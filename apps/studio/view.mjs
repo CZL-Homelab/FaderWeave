@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { btn, db, esc, icon, name, tag } from '../console/ui.mjs';
+import { trace } from '../../packages/routes/mix.mjs';
+import { limits } from '../../packages/routes/studio.mjs';
+
+export const command = (action, glyph, label, attrs = '') =>
+  `<button type="button" data-action="${action}" ${attrs}>${icon(glyph,16)}${label}</button>`;
+export const saveLabel = t => icon('save',16) + t('save');
+
+export function tools({ t, lang, live, inUse, mix }, state) {
+  const mode = live ? command('leave-hydra','next',t('returnStudio'),'class="observe"') :
+    inUse ? `<span class="mode ${mix.probe ? 'testing' : ''}"><i class="dot"></i>${t(mix.probe ? 'silent' : state.phase)}</span>` :
+      command('hydra','link','Hydra','class="observe" title="' + t('hydra') + '"');
+  return mode + `<button class="lang" data-action="lang" title="${lang === 'zh' ? 'English' : '简体中文'}">${lang === 'zh' ? 'EN' : '中'}</button>`
+    + btn('help','help',t('help'));
+}
+
+export function toolbar({ t, mix, inUse, past, future, dirty }, state) {
+  const title = mix.probe ? t('silent') : state.title || t('fresh');
+  const scene = `<button type="button" class="library" data-action="scenes" title="${t('scenes')}" ${inUse ? 'disabled' : ''}>
+    ${icon('layers',18)}<strong>${esc(title)}</strong>${dirty && !mix.probe ? '<i class="changed"></i>' : ''}${inUse ? '' : icon('down',14)}</button>`;
+  return `<div class="scene-line">${scene}
+      ${!mix.probe ? btn('save','save',t('save') + ' · Ctrl+S') : ''}
+      <i class="separator"></i>
+      ${btn('undo','undo',t('undo'),'',past.length ? '' : 'disabled')}
+      ${btn('redo','redo',t('redo'),'',future.length ? '' : 'disabled')}</div>
+    <div class="actions">
+      ${btn('matrix','matrix',t('matrix'),t('matrix'))}
+      ${inUse ? '' : btn('devices','cable',t('devices'),t('devices'))}
+      <i class="separator"></i>
+      ${inUse
+        ? command('stop-engine','stop',t(mix.probe ? 'stopTest' : 'stop'), 'class="end-engine" title="' + t('emergency') + '"' + (state.phase === 'closing' ? ' disabled' : ''))
+        : btn('probe','pulse',t('probeStart'),t('silent')) + command('run-audio','play',t('start'),'class="primary"')}
+    </div>`;
+}
+
+export function processing(item, t) {
+  return `<div class="fx" role="group" aria-label="${t('effects')}">${['highPass','gate','compressor'].map(key =>
+    `<button data-action="fx" data-id="${item.id}" data-fx="${key}" title="${t(key + 'Tip')}" aria-pressed="${item[key]}">
+      <i></i>${t(key)}</button>`).join('')}</div>`;
+}
+
+export function notice(model, state) {
+  const { t, mix, live, inUse } = model;
+  if (live) return '';
+  if (state.error) {
+    const slot = state.slot ? `<b>${esc(state.slot)}</b>` : '';
+    return `<div class="warning">${icon('alert',18)}${slot}<span>${t(state.error)} ${esc(state.detail || '')}</span>
+      ${btn('dismiss-studio','close',t('close'))}</div>`;
+  }
+  if (mix.probe) return `<div class="guide trial">${icon('pulse',17)}<span>${t('probeNote')}</span><kbd>F8</kbd></div>`;
+  if (inUse) return '';
+  if (!mix.inputs.some(item => item.target) || !mix.buses.some(item => item.target)) {
+    return `<button data-action="devices" class="guide">${icon('cable',17)}<span>${t('first')}</span>
+      <b>${t('devices')} ${icon('next',14)}</b></button>`;
+  }
+  if (!mix.edges.some(edge => edge.enabled)) {
+    return `<button data-action="matrix" class="guide">${icon('link',17)}<span>${t('needSend')}</span>
+      <b>${t('matrix')} ${icon('next',14)}</b></button>`;
+  }
+  return '';
+}
+
+export function footer({ t, mix, inUse }, state) {
+  const status = inUse ? t(state.phase) : t('idle');
+  const tag = mix.probe ? t('noDevice') : inUse ? 'WASAPI' : t('privateHint');
+  return `<span class="audio-state ${inUse ? 'on' : ''}"><i class="dot"></i>${status}</span>
+    <span>${tag}　·　48 kHz${inUse && state.buffer ? '　·　' + state.buffer + ' smp' : ''}</span>
+    <span id="limited" title="${t('ceiling')}" hidden></span>
+    <span id="sync-count" hidden></span>
+    ${inUse ? `<span class="keytip">${t('emergency')}</span>` : `<span class="keytip">${t('ceiling')}</span>`}`;
+}
+
+export const panel = (title, t, body, actions = '') =>
+  `<div class="modal-title"><h2 id="panel-title">${title}</h2>${btn('cancel-panel','close',t('close'))}</div>
+    ${body}<p id="form-error" role="alert" hidden></p>${actions ? `<div class="form-actions">${actions}</div>` : ''}`;
+
+const groups = { i:'inputDevice', a:'processDevice', l:'loopDevice', o:'outDevice' };
+function deviceOptions(item, catalog, t) {
+  const options = [];
+  const available = catalog.some(entry => entry.key === item.target);
+  options.push(`<option value="">${t('unassigned')}</option>`);
+  if (item.target && !available) options.push(`<option disabled selected value="${esc(item.target)}">${t('missing')}</option>`);
+  for (const prefix of item.kind === 'input' ? ['i','a','l'] : ['o']) {
+    const entries = catalog.filter(entry => entry.key.startsWith(prefix + ':'));
+    if (!entries.length) continue;
+    options.push(`<optgroup label="${t(groups[prefix])}">${entries.map(entry =>
+      `<option value="${esc(entry.key)}" ${item.target === entry.key ? 'selected' : ''}>${prefix === 'l' ? '↺ ' : ''}${esc(entry.title)}</option>`
+    ).join('')}</optgroup>`);
+  }
+  return options.join('');
+}
+
+export function devicePanel(draft, catalog, t) {
+  const bank = (key, items, max) => `<div class="io-heading">
+    <h3>${t(key)}</h3>
+    <select data-size="${key}" aria-label="${t(key)}">${Array.from({length:max},(_,i) =>
+      `<option ${i + 1 === items.length ? 'selected' : ''}>${i+1}</option>`).join('')}</select></div>
+    <div class="io-bank">${items.map(item => {
+      const strip = tag(item);
+      return `<div class="io-row" data-slot="${item.id}" data-role="${item.role}">
+        <b class="tag">${strip}</b>
+        <input type="text" maxlength="40" autocomplete="off" spellcheck="false" aria-label="${strip} · ${t('channel')}"
+          value="${esc(item.alias)}" placeholder="${esc(t(item.titleKey))}">
+        <select aria-label="${strip} · ${t('endpoint')}">${deviceOptions(item, catalog, t)}</select>
+      </div>`;
+    }).join('')}</div>`;
+  return panel(t('configure'), t, `<p>${t('mapping')}</p>
+    ${!catalog.length ? `<p class="warning">${t('emptyList')}</p>` : ''}
+    ${bank('inputs',draft.inputs,limits.inputs)}
+    <p>${t('processInfo')} ${t('signalInfo')}</p>
+    ${bank('buses',draft.buses,limits.outputs)}
+    <p>${t('outputInfo')}</p>`,
+    command('refresh-devices','reset',t('refresh'),'class="push"')
+      + command('cancel-panel','close',t('cancel')) + command('apply-devices','check',t('done'),'class="primary"'));
+}
+
+export function reviewPanel(mix,t) {
+  const paths = trace(mix);
+  const review = item => `<div class="review-row" data-role="${item.role}">
+    <b class="tag">${tag(item)}</b><strong>${name(item,t)}</strong><span dir="auto">${esc(item.src)}</span></div>`;
+  const input = mix.inputs.filter(item => item.target);
+  const caution = input.some(item => item.target.startsWith('l:')) ? t('signalInfo') : '';
+  const duplicate = input.some(item => item.target.startsWith('a:')) ? t('appCaution') : '';
+  return panel(t('review'), t,
+    `<p>${t('startNote')}</p><h3>${t('captures')}</h3>${input.map(review).join('')}
+    <h3>${t('destinations')}</h3>${mix.buses.filter(item => item.target).map(bus => {
+      const feeds = paths.filter(p => p.bus === bus && p.open);
+      return review(bus) + `<p class="review-feeds">${t('reviewPath')}　${feeds.map(p =>
+        tag(p.input) + ' (' + db(p.input.gain+p.gain+bus.gain) + ' dB)').join('　') || t('unconnected')}</p>`;
+    }).join('')}<p class="warning">${t('caution')} ${duplicate} ${caution}</p>`,
+    command('cancel-panel','close',t('cancel')) + command('confirm-start','play',t('confirm'),'class="primary"'));
+}
+
+export function scenePanel(scenes, title, t, saveOnly = false) {
+  const list = scenes.map((scene, i) => `<div class="saved">
+    <strong dir="auto">${esc(scene.title)}</strong>
+    <span>${scene.inputs.length} × ${scene.outputs.length}</span>
+    ${command('load-scene','layers',t('load'),`data-index="${i}"`)}
+    ${command('delete-scene','trash',t('remove'),`data-index="${i}"`)}</div>`).join('');
+  return panel(t('scenes'), t, `<p>${t('sceneInfo')}</p>
+    <p>${t('sceneApps')}</p>
+    <div class="save-bar"><input id="scene-title" aria-label="${t('sceneName')}" maxlength="40" value="${esc(title)}"
+      placeholder="${t('scenePlaceholder')}" autocomplete="off" spellcheck="false">
+      ${command('save-scene','save',t('save'),'class="primary"')}</div>
+    ${saveOnly ? '' : list || `<p class="no-scenes">${t('noScenes')}</p>`}`,
+    (saveOnly ? '' : command('new-mix','plus',t('fresh'),'class="push"')) + command('cancel-panel','close',t('close')));
+}
+
+export function hydraPanel(t) {
+  return panel(t('hydra'), t, `<p>${t('hydraHint')}</p>
+    <div class="connect-code">
+      <label>${t('accessCode')}<input id="hydra-code" type="password" maxlength="9"
+        autocomplete="off" spellcheck="false" placeholder="••••-••••"></label>
+      <label>${t('port')}<input id="hydra-port" type="number" min="1" max="65535" value="6981"></label>
+    </div><p>${t('hydraPrivacy')}</p>`,
+    command('cancel-panel','close',t('cancel')) + command('connect-hydra','lock',t('connect'),'class="primary"'));
+}
+
+export function helpPanel({t,live}) {
+  return panel('FaderWeave　·　0.2.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
+    <p>${t(live ? 'monitorHint' : 'desktopMute')}</p><p>${t(live ? 'helpGraph' : 'wiring')}</p>
+    <h3>${t('setup')}</h3><p>${t('hydraHint')}</p><p>${t('hydraPrivacy')}</p>
+    <h3>${t('about')}</h3><p>${t('aboutStudio')}</p>
+    <div class="links"><a href="https://github.com/CZL-Homelab/FaderWeave" target="_blank" rel="noreferrer">${t('source')}</a>
+      <a href="/THIRD_PARTY_NOTICES.md">${t('notices')}</a><a href="/LICENSE">AGPL-3.0</a>
+      <a href="/LICENSES/GPL-3.0-only.txt">GPL-3.0</a><a href="/LICENSES/WebView2.txt">WebView2</a></div>`);
+}

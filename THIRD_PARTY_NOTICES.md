@@ -1,6 +1,10 @@
 # Upstream references and notices
 
-FaderWeave is an independent integration project. We reviewed the following sources on 2026-12-27. The repository includes three adapted AudioRouter modules and two unmodified GNU license texts. The [revision manifest](third_party/upstreams.json) lists the upstream commits and source blob IDs. No upstream executable, driver, audio asset, model or logo is distributed here.
+FaderWeave is independently maintained. The repository includes three adapted AudioRouter modules, two unmodified GNU license texts and the WebView2 SDK notice. The [revision manifest](third_party/upstreams.json) lists the upstream commits, source blob IDs and SDK digest. No upstream application, driver, audio asset, model or logo is distributed here.
+
+## Microsoft Edge WebView2
+
+The Windows build uses [Microsoft.Web.WebView2 1.0.4443.33](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4443.33) from Microsoft Corporation. On 2026-12-27 the project added build-time extraction of `build/native/include/WebView2.h` and `build/native/x64/WebView2LoaderStatic.lib` without modification. The loader links into the desktop executable. See the unmodified [BSD-3-Clause notice](LICENSES/WebView2.txt) from the package's `LICENSE.txt`. The WebView2 Runtime is installed separately and is excluded from the package.
 
 ## Hydra Mixer
 
@@ -20,7 +24,7 @@ Hydra runs independently. FaderWeave implements a client of its Remote protocol.
 
 ### Included adaptations
 
-Modified on 2026-12-27 by FaderWeave contributors. These files and the corresponding modules embedded by the offline demo builder retain **GPL-3.0-only**. The original functions were written in TypeScript. We removed type annotations and application imports to use the algorithms in a browser without a build step.
+Modified on 2026-12-27 by FaderWeave contributors. These files and their copies in the offline demo and desktop app retain **GPL-3.0-only**. The original functions were written in TypeScript. We removed type annotations and application imports to use the algorithms in a browser without a build step.
 
 | Upstream file at the pinned revision | Local file | Changes |
 | --- | --- | --- |

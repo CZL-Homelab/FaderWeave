@@ -9,21 +9,24 @@ This guide applies to the whole repository. Start with [the project overview](RE
 | Signal gates, source identity, scene comparisons | [packages/routes](packages/routes/) | `node --test tests/routes.test.mjs tests/hydra.test.mjs` |
 | Hydra authentication, snapshots, deltas, meter frames | [adapters/hydra](adapters/hydra/) | `node --test tests/hydra.test.mjs` |
 | Mixer, inspector, matrix, graph, translations | [apps/console](apps/console/) | `npm run test:browser` |
+| Desktop devices, scenes, graph patching and review | [apps/studio](apps/studio/) and [studio.mjs](packages/routes/studio.mjs) | `npm run test:studio` and `node --test tests/studio.test.mjs` |
+| Windows host, WASAPI and mixing | [apps/windows](apps/windows/) | [Device-free desktop checks](docs/verification.md#desktop-checks) |
 | Local server and read-only MCP | [services](services/) | `node --test tests/service.test.mjs tests/inspection.test.mjs` |
 | Launchers and packaging | [scripts](scripts/) and [start.mjs](start.mjs) | `npm run build:demo` and the [release checklist](docs/releasing.md) |
 
 ## Protect the live session
 
 - Use synthetic data by default. Never open an existing audio session, capture real audio, install a driver or change a user's device settings as part of a routine test.
-- Live mode sends only `hello` and a meter subscription. Keep it one-way. The demo is the place to try edits. A slot number or a display name cannot authorize changes.
+- Both Hydra observers send only `hello` and a meter subscription. Keep them one-way. A slot number or a display name cannot authorize changes.
+- Keep Studio stopped at launch and after scene recall. Require reviewed assignments before opening devices. Rebinding clears routes. Use only in-memory probes for routine testing. Keep manual endpoint checks out of CI.
 - Keep the browser service on IPv4 loopback. The optional MCP reader uses local IPC. Preserve separate capabilities and the field allowlist. Never print or commit codes, launch links, raw frames, private source labels or session files.
 - A stale or broken connection must clear live state. Never substitute synthetic readings for missing data. Keep the distinction between a configured route and verified sound at the receiving end.
 - Keep the runtime free of npm dependencies. Preserve the standalone demo's offline operation. Change shared signal behavior in one place and check both views.
-- Keep English and Simplified Chinese strings aligned. Preserve keyboard controls and reduced motion. Use `node tests/browser.mjs --previews` only for intentional changes to synthetic screenshots.
+- Keep English and Simplified Chinese strings aligned. Preserve keyboard controls and reduced motion. Use the [synthetic preview commands](docs/verification.md#run-locally) only for intentional changes to screenshots.
 
 ## Before handing off
 
-1. Use Node 24 for routine development. Run `npm run check` from a Git checkout. Use `npm ci --ignore-scripts` before browser tests. No install is needed to run the app.
+1. Use Node 24 for routine development. Run `npm run check` from a Git checkout. Use `npm ci --ignore-scripts` before browser tests. Follow [the desktop build guide](docs/desktop.md) for Windows prerequisites.
 2. Run the relevant tests above. On Windows, follow [the optional native probe](tests/native/README.md) for protocol or DSP assumptions. Use only its disposable export. State any hardware or browser coverage gaps.
 3. Keep original modules under AGPL-3.0-only. Preserve GPL-3.0-only notices in the three [AudioRouter adaptations](third_party/audiorouter/). Record new upstream revisions and dated changes in [the notices](THIRD_PARTY_NOTICES.md).
 4. Check the diff and stage only intended files. Run `git diff --cached --check` and `node scripts/check.mjs --staged`. Exclude `.private/`, `dist/`, dependencies, binaries and recordings.

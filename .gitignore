@@ -56,5 +56,9 @@ CMakeUserPresets.json
 *.user
 *.suo
 *.pdb
+*.nupkg
+*.obj
+*.lib
+*.ilk
 Thumbs.db
 .DS_Store

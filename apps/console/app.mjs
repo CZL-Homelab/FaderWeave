@@ -7,7 +7,9 @@ import { graphMarkup, mountGraph } from './graph.mjs';
 import { listen } from './live.mjs';
 
 const $ = selector => document.querySelector(selector);
-const live = document.documentElement.dataset.mode === 'hydra';
+const embedded = document.documentElement.dataset.mode === 'studio';
+let live = document.documentElement.dataset.mode === 'hydra';
+let studio;
 const model = {
   live, lang: 'zh', t: translator('zh'), view: 'mixer', mix: live ? null : demoMix(),
   selected: live ? null : 'in2', past: [], future: [], dirty: false,
@@ -72,7 +74,7 @@ function note() {
       ${btn('matrix','matrix',t('matrix'),t('matrix'))}${btn('dismiss-feeds','close',t('close'))}</div>`);
   }
   if (mix && info?.audio === false) items.unshift(`<div class="warning">${icon('info',16)}${t('audioOff')}</div>`);
-  const value = items.join('');
+  const value = (studio?.notice() ?? '') + items.join('');
   if (alertMarkup !== value) {
     alertMarkup = value;
     $('#alerts').innerHTML = value;
@@ -85,7 +87,7 @@ function renderFooter() {
     [info.rate > 0 ? (info.rate / 1000) + ' kHz' : '', info.block > 0 ? info.block + ' smp' : '',
       'DSP ' + (info.dsp * 100).toFixed(1) + '%'].filter(Boolean).join('   ·   ');
   const status = live ? (mix ? 'Hydra ' + esc(mix.version) + '   ·   ' + stats : t('readOnly')) : t('monitorHint');
-  $('footer').innerHTML = `<div>${icon(live ? 'spark' : 'info',15)}<span>${status}</span></div><div class="links">${links(t)}</div>`;
+  $('footer').innerHTML = `<div>${studio && !live ? studio.footer() : icon(live ? 'spark' : 'info',15) + '<span>' + status + '</span>'}</div><div class="links">${links(t)}</div>`;
 }
 
 function refreshMeters() {
@@ -166,7 +168,7 @@ function focusKey() {
 
 function render() {
   const { mix, view, lang } = model;
-  const t = model.t = translator(lang);
+  const t = model.t = translator(lang, studio?.messages);
   document.documentElement.lang = lang === 'zh' ? 'zh-Hans' : 'en';
   const restore = focusKey();
   const scrollLeft = $('.desk')?.scrollLeft || 0;
@@ -177,14 +179,19 @@ function render() {
   unmount = null;
   const { views, tools } = navigation(model);
   $('#views').innerHTML = views;
-  $('#tools').innerHTML = tools;
-  $('#bar').innerHTML = toolbar(model);
+  $('#tools').innerHTML = studio ? studio.tools() : tools;
+  $('#bar').innerHTML = studio && !live ? studio.toolbar() : toolbar(model);
+  if (studio && mix) {
+    $('#bar .actions').insertAdjacentHTML('afterbegin', btn('details','mixer',t('inspect'),'',
+      `aria-controls="channel-drawer" aria-expanded="${document.body.classList.contains('inspecting')}"`));
+  }
   const workspace = $('#workspace');
   note();
   if (mix && channels(mix).length) {
     workspace.className = view;
     workspace.innerHTML = (view === 'mixer' ? consoleMarkup(model) : graphMarkup(model)) +
-      `<aside><h2>${t('inspect')}${live ? icon('lock',15) : icon('mixer',15)}</h2><div class="inspector">${inspector(model)}</div></aside>`;
+      `<aside id="channel-drawer"><h2>${t('inspect')}${live ? icon('lock',15) : icon('mixer',15)}
+        ${studio ? btn('hide-details','close',t('close')) : ''}</h2><div class="inspector">${inspector(model)}</div></aside>`;
     if (view === 'graph') unmount = mountGraph(model, select);
     else {
       $('.desk').scrollLeft = scrollLeft;
@@ -196,7 +203,7 @@ function render() {
     syncValues();
     meterNodes = document.querySelectorAll('.meter');
     peakOutput = $('[data-peak]');
-    if (!live) levels = demoLevels(mix, performance.now() / 1000);
+    if (!live && !studio) levels = demoLevels(mix, performance.now() / 1000);
     scheduleMeters();
   } else {
     workspace.className = 'empty';
@@ -241,7 +248,7 @@ function apply(action) {
 }
 
 function finish() {
-  model.dirty = JSON.stringify(model.mix) !== JSON.stringify(demoMix(model.mix.scene));
+  model.dirty = studio ? studio.commit() : JSON.stringify(model.mix) !== JSON.stringify(demoMix(model.mix.scene));
   render();
 }
 
@@ -265,6 +272,7 @@ function edit(slider, reset = false) {
   }
   previewChange ??= { element: slider, previous: structuredClone(mix) };
   item[key] = value;
+  studio?.update();
   syncValues();
 }
 
@@ -274,7 +282,7 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', event => {
   if (live) return;
-  if (event.target.id === 'scene') apply(() => { model.mix = demoMix(event.target.value); });
+  if (!studio && event.target.id === 'scene') apply(() => { model.mix = demoMix(event.target.value); });
   else if (previewChange) {
     const { previous } = previewChange;
     previewChange = null;
@@ -299,6 +307,7 @@ document.addEventListener('click', event => {
   const el = event.target.closest('button[data-action]');
   if (!el || el.disabled) return;
   const { action, id } = el.dataset;
+  if (studio?.action(action, id, el)) return;
   switch (action) {
     case 'lang':
       model.lang = model.lang === 'zh' ? 'en' : 'zh';
@@ -341,7 +350,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('keydown', event => {
-  if (modal.open || event.target.matches('input,select') || event.altKey) return;
+  if (document.querySelector('dialog[open]') || event.target.matches('input,select,textarea') || event.altKey) return;
   if (event.ctrlKey || event.metaKey) {
     if (event.key.toLowerCase() !== 'z' || live) return;
     event.preventDefault();
@@ -399,9 +408,26 @@ function receive(event) {
   }
 }
 
+function changeContext(mix, selected, observer = false) {
+  live = model.live = observer;
+  phase = { phase: 'connecting' };
+  generation = info = levels = previewChange = null;
+  readings.clear();
+  reviewBuses.clear();
+  if (modal.open) modal.close();
+  Object.assign(model, { mix, selected, past: [], future: [], dirty: false,
+    positions: new Map(), zoom: null, scroll: {x:0,y:0} });
+  unmount?.();
+  unmount = null;
+}
+
+if (embedded) {
+  const { mountStudio } = await import('../studio/studio.mjs');
+  studio = mountStudio({ model, render, apply, receive, changeContext });
+}
 render();
 if (live) listen(receive);
-else setInterval(() => {
+else if (!studio) setInterval(() => {
   if (document.hidden) return;
   levels = demoLevels(model.mix, performance.now() / 1000);
   sampleHistory(performance.now());

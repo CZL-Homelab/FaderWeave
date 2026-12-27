@@ -18,7 +18,30 @@ Hydra adapter ──── normalized snapshot, parameter changes, levels and st
 Demo tab ── synthetic mix ── same views, local undo and redo
 ```
 
-## One-way live connection
+## Native Windows mixer
+
+The [desktop host](../apps/windows/main.cpp) loads bundled resources into WebView2 without a listening server. [Studio](../apps/studio/) reuses the console and [translates its gates](../packages/routes/studio.mjs) into a bounded matrix of left and right gains. The [native bridge](../apps/windows/bridge.cpp) resolves catalog keys, validates dimensions and values, and accepts mix changes only for the current run and increasing revision. Changing devices requires a stop, a fresh catalog and explicit review. A saved scene cannot start streams.
+
+```text
+Recording endpoint ─┐
+Application tree ───┼─ WASAPI capture → strip processing → input meter
+Endpoint loopback ──┘                       │
+                                     input timeline
+                                            │
+                        independent send cursors, pan and gains
+                                            │
+                                 sum per playback bus
+                                            │
+                           sample limiter → bus meter → WASAPI
+```
+
+[The audio worker](../apps/windows/audio/session.cpp) requests shared 48 kHz stereo float streams and drains capture packets on endpoint events. Each enabled path reads from a bounded input history on its bus clock. [The mixer](../apps/windows/audio/mixer.cpp) corrects small drift with linear interpolation, discards an excessive backlog and primes from fresh samples after a gap. A closed gate clears its cursor. Reopening ramps from zero. Pre-existing samples in a device or downstream buffer can still play.
+
+Optional input processing provides an 80 Hz high-pass filter, a −45 dBFS gate with 100 ms hold and linked stereo compression above −18 dBFS. The bus limiter caps sample peaks at −1 dBFS. **Silent test** uses the same mixer with synthetic sources and memory outputs. It bypasses device setup entirely.
+
+The desktop Hydra view uses a separate [WinHTTP reader](../apps/windows/hydra.cpp) and the shared protocol decoder. It cannot run beside native mixing or forward arbitrary writes. The local Node service and MCP reader below belong to the browser workflow.
+
+## One-way Hydra connection
 
 1. [start.mjs](../start.mjs) prompts locally for a code. The [observer](../adapters/hydra/client.mjs) connects to `ws://127.0.0.1:6981/ws` by default. It sends `hello` and, after successful authentication, `meters` with `on` set to true. There is no general command transport.
 2. A complete `state` replaces the current directory of known parameters. [The decoder](../adapters/hydra/protocol.mjs) validates slot identities, bus labels and ranges, then keeps only fields needed by the views. A `p` update must validate as a whole before any bound value changes. Additional plugin and dashboard data are ignored.
@@ -41,7 +64,7 @@ FaderWeave compares the configured sources of each shared bus across successive 
 ## How to read a path
 
 - A disabled send has no line. A configured send is dashed if an input, send or bus gate blocks its steady-state path. The matrix keeps all pairs, including disabled sends.
-- With any input soloed, only soloed inputs pass the strip gate. Their ordinary mute can be overridden. Otherwise, mute closes just that strip. The fader floor, send floor, bus mute and bus floor also close their corresponding gates.
+- With any input soloed, only soloed inputs can pass the strip gate. In Hydra and its browser simulation, solo can override a strip mute. In Studio, a muted input always stays closed. The fader floor, send floor, bus mute and bus floor also close their corresponding gates.
 - A muted strip can still show a meter. Smoothing, post-fader effects, selected-bus monitoring, drivers and downstream applications can all affect the sound. See the [upstream processing loop](https://github.com/TicT4x/Hydra-Mixer/blob/8e4438a8e7773477827421d7fd02f50e1510835e/src/engine/Engine.cpp#L4312-L4359). Flow animation indicates activity on an open path. It cannot certify privacy.
 - Only the synthetic mix labels a call return explicitly. Its echo warning is a teaching example. The observer never guesses a real application's role from its name.
 
@@ -52,5 +75,6 @@ The [graph](../apps/console/graph.mjs) uses three [AudioRouter adaptations](../T
 | Stage | Exit criteria |
 | --- | --- |
 | Read-only integration, 0.1.0 | Demonstrate shared views, independent mic and music gates, scene recall after reordering and disconnection using the [offline native probe](../tests/native/README.md). |
+| Independent Studio, 0.2.0-dev | Build a [Windows app](desktop.md), exercise the mixer in memory, verify both views and keep the Hydra observer read-only. |
 | Hardware validation | Check the receiving endpoint, unplug and restore a device, switch sample rates and compare the results with the observer. Record only synthetic, reproducible cases. |
-| Controlled edits, proposed | Establish stable source identity and state revisions. Preview a change, reject stale edits, verify the engine's reply and offer rollback before opening a write path. |
+| Device compatibility | Exercise more capture and render formats, overlapping process trees and driver clock combinations before broad distribution. |

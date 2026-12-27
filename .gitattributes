@@ -9,3 +9,5 @@
 # Preserve the final blank lines in the two upstream license blobs verbatim.
 /LICENSE whitespace=-blank-at-eof
 /LICENSES/GPL-3.0-only.txt whitespace=-blank-at-eof
+# Preserve the SDK's verbatim copyright and license text.
+/LICENSES/WebView2.txt whitespace=-blank-at-eol

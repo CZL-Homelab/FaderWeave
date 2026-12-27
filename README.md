@@ -13,11 +13,26 @@
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>　 · 　<a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0">Downloads</a> · <a href="docs/architecture.md">Architecture</a> · <a href="https://github.com/CZL-Homelab/FaderWeave/discussions">Discussions</a>
 </p>
 
-**FaderWeave** is a Windows mixing console with two synchronized views. Mute your microphone while sharing music. Then follow both signals to the chat output and see which one still gets through.
+**FaderWeave** is a Windows mixer with two synchronized views. Mix a microphone and a player on separate strips, send one to headphones and both to a chat mix, then trace each path in the routing graph.
 
-![FaderWeave mixer with four simulated inputs, headphone and chat buses, and four seconds of microphone peak history](docs/images/mixer-en.png)
+![Desktop Studio in Silent test with four synthetic signals, two memory buses and input processing](docs/images/studio-en.png)
 
 ## Quick start
+
+### Windows desktop · 0.2.0-dev
+
+Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI engine mixes up to **8 inputs × 4 outputs** at 48 kHz. Each send has its own level. Drag from an input jack to an output, use the matrix or switch sends on the mixer. The app runs without Node or Hydra after the build.
+
+```powershell
+.\scripts\build-desktop.ps1 -SelfTest
+.\.private\windows-x64\Release\FaderWeave.exe
+```
+
+Start with **Silent test**. For real audio, choose **Devices**, assign an input and a playback device, enable **A1**, then review **Start mix**. Press <kbd>F8</kbd> in the app to stop. App capture keeps the original playback. A chat app needs an existing virtual cable or another suitable recording endpoint. [Setup, signal paths and troubleshooting](docs/desktop.md).
+
+### Browser preview · v0.1.0
+
+These downloads contain the offline demo and browser tools. The desktop executable is still in development and is available by building the source above.
 
 | Download | How to use it |
 | --- | --- |
@@ -27,7 +42,7 @@
 
 **Preview** · The demo uses simulated meters. It never records or plays sound. The live view observes a separately installed Hydra Mixer. Make live changes in Hydra. Switch the interface from Chinese to English with **EN**.
 
-### Follow a signal
+### Follow a signal in the demo
 
 1. Choose **Share music** and mute **Microphone**. Select **V1 · Chat mix**. Music remains open.
 2. Press <kbd>2</kbd> for **Routing**. The muted mic path is dashed. Select a node to trace its sends or drag it to rearrange the graph.
@@ -37,14 +52,14 @@
 
 ## Observe a local Hydra mix
 
-Use [Node.js](https://nodejs.org/) 24 or a compatible version from 22.14 onward. The app has no runtime npm dependencies. The protocol target is [Hydra Mixer v0.8.8](https://github.com/TicT4x/Hydra-Mixer/tree/8e4438a8e7773477827421d7fd02f50e1510835e).
+In Studio, stop the local mix and choose **Hydra** to observe [Hydra Mixer v0.8.8](https://github.com/TicT4x/Hydra-Mixer/tree/8e4438a8e7773477827421d7fd02f50e1510835e) on this computer. For the separate browser launcher use [Node.js](https://nodejs.org/) 24 or a compatible version from 22.14 onward. Neither observer can edit Hydra.
 
 1. In Hydra open **Tools → Dashboards**. Leave LAN Remote off. Find the eight-character code under **Settings → Remote**.
 2. Double-click **Start-Hydra.cmd** and enter the code in the terminal. Input is hidden. Keep the full launch link private.
 3. Change a fader in Hydra and watch both views update. Stop the console with <kbd>Ctrl</kbd> + <kbd>C</kbd>.
 
 > [!WARNING]
-> **Verify mute at the receiving end.** A soloed strip can pass audio despite mute. Meters can show pre-mute activity. If a scene restores sends by slot after a reorder, a different source may feed V1. Check the **Bus inputs changed** banner and the [tested example](docs/architecture.md#slot-identity-and-scene-changes).
+> **Verify mute at the receiving end.** In Hydra, a soloed strip can pass audio despite mute. In Studio, mute wins over solo. Both can show activity before mute. If a Hydra scene restores sends by slot after a reorder, a different source may feed V1. Check the **Bus inputs changed** banner and the [tested example](docs/architecture.md#slot-identity-and-scene-changes).
 
 <details>
 <summary><strong>Run from source or use a custom Hydra port</strong></summary>
@@ -73,6 +88,6 @@ node start.mjs --open
 
 ## Credits and licenses
 
-[Hydra Mixer](https://github.com/TicT4x/Hydra-Mixer) by **Til** supplies the independent audio engine and Remote protocol. The graph adapts layout, traversal and animation algorithms from [AudioRouter](https://github.com/MrDesjardins/audiorouter) by **Patrick Desjardins**. Thank you to both communities. FaderWeave is independently maintained.
+Studio uses FaderWeave’s own mixer. The optional observer speaks the Remote protocol of [Hydra Mixer](https://github.com/TicT4x/Hydra-Mixer) by **Til**. The graph adapts layout, traversal and animation algorithms from [AudioRouter](https://github.com/MrDesjardins/audiorouter) by **Patrick Desjardins**. Thank you to both communities. FaderWeave is independently maintained.
 
 Original work is [AGPL-3.0-only](LICENSE) unless otherwise marked. The three adapted graph modules retain [GPL-3.0-only](LICENSES/GPL-3.0-only.txt). See [notices and changes](THIRD_PARTY_NOTICES.md) and [pinned revisions](third_party/upstreams.json).

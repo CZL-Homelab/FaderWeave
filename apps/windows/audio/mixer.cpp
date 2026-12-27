@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "mixer.hpp"
+#include <numbers>
+
+namespace fw {
+namespace {
+constexpr float ceiling = 0.89125094f; // -1 dBFS sample ceiling.
+constexpr unsigned slew = rate / 200; // 5 ms for opening paths and gain changes.
+constexpr bool open(Frame gain) noexcept { return gain.l > 0 || gain.r > 0; }
+inline float clean(float x) noexcept {
+    return std::isfinite(x) ? std::clamp(x, -8.0f, 8.0f) : 0;
+}
+inline float ramp(float from, float to, float fraction) noexcept {
+    return from + (to - from) * fraction;
+}
+} // namespace
+
+void Channel::configure(Processing next) noexcept {
+    if (switches.highPass != next.highPass) previous = high = {};
+    if (switches.gate != next.gate) { envelope = 0; hold = 0; }
+    if (switches.compressor != next.compressor) gain = 1;
+    switches = next;
+}
+
+Frame Channel::process(Frame s) noexcept {
+    s = { clean(s.l), clean(s.r) };
+    if (switches.highPass) {
+        // One-pole DC and rumble cut with a corner near 80 Hz.
+        high = { 0.989636f * (high.l + s.l - previous.l),
+                 0.989636f * (high.r + s.r - previous.r) };
+        previous = s;
+        s = high;
+    }
+    if (!switches.compressor && !switches.gate) { detector = 0; return s; }
+    const float peak = std::max(std::abs(s.l), std::abs(s.r));
+    detector += (peak - detector) * (peak > detector ? 0.01036f : 0.00026f);
+    if (switches.gate) {
+        if (detector > 0.00562f) hold = rate / 10; // -45 dBFS, 100 ms hold.
+        if (hold) --hold;
+        envelope += (hold ? 1 - envelope : -envelope) * (hold ? 0.01036f : 0.00069f);
+        s.l *= envelope;
+        s.r *= envelope;
+    }
+    if (switches.compressor) {
+        // Stereo-linked 3:1 compression above -18 dBFS, no make-up gain.
+        constexpr float threshold = 0.12589254f;
+        const float wanted = detector <= threshold ? 1.0f : std::pow(threshold / detector, 2.0f / 3.0f);
+        gain += (wanted - gain) * (wanted < gain ? 0.00416f : 0.00021f);
+        s.l *= gain;
+        s.r *= gain;
+    }
+    return s;
+}
+
+void Timeline::read(Cursor& cursor, std::span<Frame> destination, Frame& current, Frame wanted,
+                    unsigned& resyncs) const noexcept {
+    if (destination.empty()) return;
+    const double need = static_cast<double>(destination.size());
+    auto available = static_cast<double>(head) - cursor.at;
+    // Do not replay a backlog after an output stalls or a device clock resets.
+    if (available > need + target * 3 || available >= capacity - 1) {
+        available = std::min<double>(target + need, capacity - 1);
+        cursor.at = static_cast<double>(head) - available;
+        cursor.primed = true;
+        current = {};
+        ++resyncs;
+    }
+    if (!cursor.primed) {
+        if (available < need + target) return;
+        cursor.primed = true;
+    }
+    // Correct small clock differences gradually. Do not chase the variation
+    // caused by two devices waking on opposite sides of a packet boundary.
+    const double delta = available - (need + target);
+    const double excess = std::copysign(std::max(0.0, std::abs(delta) - period * 0.6), delta);
+    const double step = 1.0 + std::clamp(excess / (rate * 2.0), -0.004, 0.004);
+    const auto length = static_cast<float>(std::min<std::size_t>(slew, destination.size()));
+    const auto first = current;
+    unsigned count = 0;
+    for (auto& sample : destination) {
+        auto n = static_cast<std::uint64_t>(cursor.at);
+        if (n + 1 >= head) {
+            // A silent loopback stream can legitimately stop producing packets.
+            // Re-prime from fresh frames when it resumes.
+            cursor.skip(head);
+            current = {};
+            ++resyncs;
+            return;
+        }
+        const Frame a = data[n % capacity], b = data[(n + 1) % capacity];
+        const float fraction = static_cast<float>(cursor.at - static_cast<double>(n));
+        const float weight = std::min(1.0f, static_cast<float>(++count) / length);
+        current = { ramp(first.l, wanted.l, weight), ramp(first.r, wanted.r, weight) };
+        sample.add({ ramp(a.l, b.l, fraction), ramp(a.r, b.r, fraction) }, current);
+        cursor.at += step;
+    }
+    current = wanted;
+}
+
+void Matrix::replace(const Matrix& next) noexcept {
+    for (unsigned i = 0; i < inputs; ++i) {
+        processing[i] = next.processing[i];
+        for (unsigned j = 0; j < outputs; ++j) {
+            restart[i][j] = restart[i][j] || !open(next.sends[i][j]);
+            sends[i][j] = next.sends[i][j];
+        }
+    }
+}
+
+void Mixer::apply(const Matrix& next) noexcept {
+    for (unsigned i = 0; i < next.inputs; ++i) {
+        filters[i].configure(next.processing[i]);
+        for (unsigned j = 0; j < next.outputs; ++j) {
+            auto& path = paths[i][j];
+            if (next.restart[i][j] || !open(next.sends[i][j]) || !open(mix.sends[i][j])) {
+                path.gain = {};
+                path.cursor.skip(sources[i].end());
+            }
+        }
+    }
+    mix = next;
+}
+
+void Mixer::discontinuity(unsigned input) noexcept {
+    filters[input] = {};
+    filters[input].configure(mix.processing[input]);
+    for (auto& path : paths[input]) {
+        path.gain = {};
+        path.cursor.skip(sources[input].end());
+    }
+    ++meters.resyncs;
+}
+
+void Mixer::capture(unsigned input, std::span<const Frame> frames) noexcept {
+    for (auto raw : frames) {
+        auto value = filters[input].process(raw);
+        accumulate(meters.inputs[input], value);
+        sources[input].put(value);
+    }
+}
+
+void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
+    std::fill(frames.begin(), frames.end(), Frame{});
+    for (unsigned i = 0; i < mix.inputs; ++i) {
+        auto& path = paths[i][output];
+        auto wanted = mix.sends[i][output];
+        if (open(wanted)) {
+            sources[i].read(path.cursor, frames, path.gain, wanted, meters.resyncs);
+        }
+    }
+    float& gain = limiter[output];
+    for (auto& s : frames) {
+        const float peak = std::max(std::abs(s.l), std::abs(s.r));
+        const float wanted = peak > ceiling ? ceiling / peak : 1;
+        gain = std::min(wanted, gain + (1 - gain) * 0.000208f);
+        meters.limited[output] |= wanted < 1;
+        s = { s.l * gain, s.r * gain };
+        accumulate(meters.outputs[output], s);
+    }
+}
+
+void Probe::tick(Mixer& mixer, unsigned inputs, unsigned outputs) noexcept {
+    std::array<Frame, period> block;
+    for (unsigned i = 0; i < inputs; ++i) {
+        const double step = (213 + 83 * i) * 2 * std::numbers::pi / rate;
+        for (unsigned n = 0; n < period; ++n) {
+            const double t = static_cast<double>(clock + n) / rate;
+            const float v = static_cast<float>(std::sin(phase[i]) * (0.12 + 0.10 * std::sin((3 + i) * t + 2 * i)));
+            block[n] = {v, v * 0.8f};
+            phase[i] += step;
+            if (phase[i] >= 2 * std::numbers::pi) phase[i] -= 2 * std::numbers::pi;
+        }
+        mixer.capture(i, block);
+    }
+    for (unsigned j = 0; j < outputs; ++j) mixer.render(j, block);
+    clock += period;
+}
+} // namespace fw

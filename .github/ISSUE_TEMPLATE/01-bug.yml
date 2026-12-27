@@ -13,6 +13,9 @@ body:
     attributes:
       label: Mode · 运行模式
       options:
+        - Windows desktop mixer (source build)
+        - Desktop silent test
+        - Desktop Hydra observer
         - Standalone HTML
         - Local demo server
         - Hydra read-only
@@ -25,7 +28,7 @@ body:
     id: environment
     attributes:
       label: Versions · 版本环境
-      description: Include FaderWeave, OS, browser and, where relevant, Hydra and Node.
+      description: Include FaderWeave, OS, WebView2 or browser and, where relevant, Hydra and Node.
       placeholder: v0.1.0 · Windows 11 · Edge · Node 24
     validations:
       required: true

@@ -13,11 +13,26 @@
   <a href="README.md">English</a> · <strong>简体中文</strong>　 · 　<a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0">下载预览版</a> · <a href="docs/architecture.md">技术设计</a> · <a href="https://github.com/CZL-Homelab/FaderWeave/discussions">社区讨论</a>
 </p>
 
-**织声台 · 一套混音，两种视图。** 和朋友通话时，想关掉麦克风，又想让音乐继续播放？在调音台上按下静音，再切到节点图，就能看见哪一路声音仍然通往通话总线。
+**织声台 · 一套混音，两种视图。** 麦克风和播放器各占一个推子，可以一起送进通话，也可以只让音乐进入耳机。按下麦克风静音，再切到节点图，就能看见哪一路仍通往通话总线。
 
-![织声台的调音台视图，四路模拟输入、耳机监听、通话总线和最近四秒的麦克风峰值](docs/images/mixer-zh.png)
+![桌面版静音试运行，四路合成信号、两条内存总线，以及右侧的电平历史和输入处理](docs/images/studio-zh.png)
 
 ## 快速上手
+
+### Windows 桌面版 · 0.2.0-dev
+
+在 Windows 11 x64 上[从源码构建桌面版](docs/desktop.md)。独立 WASAPI 引擎支持 **8 路输入 × 4 路输出**、48 kHz 立体声和每条发送的独立音量。在节点图上从输入端口拖到输出节点，或用矩阵、调音台接线。构建完成后无需 Node 和 Hydra 即可运行。
+
+```powershell
+.\scripts\build-desktop.ps1 -SelfTest
+.\.private\windows-x64\Release\FaderWeave.exe
+```
+
+第一次可以点 **静音试运行**。要使用真实声音，进入 **音频设备** 分配输入和播放设备，接通 **A1**，点 **启动混音** 核对后确认。窗口内按 <kbd>F8</kbd> 停止。应用捕获会保留原来的播放，通话软件接收混音需要已有的虚拟线缆或其他录音端点。[中文快速上手](docs/desktop-quickstart.txt)。
+
+### 浏览器预览版 · v0.1.0
+
+以下下载提供离线演示和浏览器工具。桌面 EXE 仍在开发中，可按上方步骤自行构建。
 
 | 下载 | 如何使用 |
 | --- | --- |
@@ -27,7 +42,7 @@
 
 **预览版说明**　离线演示只模拟电平，不采集或播放声音。实时模式只读连接独立安装的 Hydra Mixer，实际混音操作留在 Hydra 中。界面右上角可切换中英文。
 
-### 跟着一条声音走
+### 在离线演示里跟着一条声音走
 
 1. 选择 **分享音乐**，静音 **麦克风**，然后选中 **V1 · 通话混音**。右侧的总线输入里还剩音乐。
 2. 按 <kbd>2</kbd> 进入 **节点图**。麦克风路径变为虚线。点击节点可追踪发送，拖动节点可以重新布局。
@@ -37,14 +52,14 @@
 
 ## 连接本机 Hydra Mixer
 
-推荐安装 [Node.js](https://nodejs.org/) 24，最低版本为 22.14。运行时无需安装 npm 依赖。首版使用 [Hydra Mixer v0.8.8](https://github.com/TicT4x/Hydra-Mixer/tree/8e4438a8e7773477827421d7fd02f50e1510835e) 的 Remote 协议。
+桌面版停止本机混音后，点 **Hydra** 即可只读接入本机 [Hydra Mixer v0.8.8](https://github.com/TicT4x/Hydra-Mixer/tree/8e4438a8e7773477827421d7fd02f50e1510835e)。如需用独立的浏览器启动器，推荐安装 [Node.js](https://nodejs.org/) 24，最低版本为 22.14。两个入口均无法修改 Hydra。
 
 1. 在 Hydra 打开 **Tools → Dashboards**。保持局域网 Remote 关闭，在 **Settings → Remote** 查看八位访问码。
 2. 双击 **Start-Hydra.cmd**，在本机终端输入访问码。输入不会回显，请勿分享完整的启动链接。
 3. 在 Hydra 中移动推子，观察两个视图同步变化。退出时在启动终端按 <kbd>Ctrl</kbd> + <kbd>C</kbd>。
 
 > [!WARNING]
-> **需要确认隐私静音时，请在接收端核实。** 独听可能覆盖单路静音，电平也可能来自静音之前。移动通道后再召回场景，旧的发送可能落在其他音源上。看到 **总线输入有变化** 时，请打开路由矩阵核对。[查看实测案例](docs/architecture.md#slot-identity-and-scene-changes)。
+> **需要确认隐私静音时，请在接收端核实。** Hydra 的独听可能覆盖单路静音，织声台的本机混音则始终以静音为准。两者的输入表都可能显示静音前的电平。在 Hydra 移动通道后再召回场景，旧的发送可能落在其他音源上。看到 **总线输入有变化** 时，请打开路由矩阵核对。[查看实测案例](docs/architecture.md#slot-identity-and-scene-changes)。
 
 <details>
 <summary><strong>从源码运行或使用自定义 Hydra 端口</strong></summary>
@@ -73,6 +88,6 @@ node start.mjs --open
 
 ## 致谢与许可
 
-独立运行的音频引擎和 Remote 协议来自 **Til** 开发的 [Hydra Mixer](https://github.com/TicT4x/Hydra-Mixer)。节点布局、路径查找和连线动画算法改编自 **Patrick Desjardins** 开发的 [AudioRouter](https://github.com/MrDesjardins/audiorouter)。感谢两个项目的贡献者。织声台独立维护。
+桌面版使用织声台自己的混音引擎。可选的只读观察器兼容 **Til** 开发的 [Hydra Mixer](https://github.com/TicT4x/Hydra-Mixer) Remote 协议。节点布局、路径查找和连线动画算法改编自 **Patrick Desjardins** 开发的 [AudioRouter](https://github.com/MrDesjardins/audiorouter)。感谢两个项目的贡献者。织声台独立维护。
 
 除另有标注外，原创部分采用 [AGPL-3.0-only](LICENSE)。三个改编模块保留 [GPL-3.0-only](LICENSES/GPL-3.0-only.txt)。详见[版权声明和改动清单](THIRD_PARTY_NOTICES.md)及[上游版本记录](third_party/upstreams.json)。
