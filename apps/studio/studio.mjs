@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { channels, inputGate } from '../../packages/routes/mix.mjs';
-import { cleanName, configure, limits, loadScene, plan, readScenes, routingIssue, saveScene, studioMix, targets } from '../../packages/routes/studio.mjs';
+import { cleanName, configure, limits, loadScene, plan, readScenes, routingIssue, saveScene, studioMix, targets, testMix } from '../../packages/routes/studio.mjs';
+import { mountMacros } from './macros.mjs';
+import { mountImport } from './import.mjs';
 import { esc, tag } from '../console/ui.mjs';
 import { desktopObserver } from './observer.mjs';
 import { messages } from './messages.mjs';
@@ -62,10 +64,27 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     panel.scrollTop = 0;
   }
   function close() {
+    macros.cancel();
+    importer.cancel();
     waiting = draft = focusSlot = null;
     if (panel.open) panel.close();
     panel.replaceChildren();
   }
+  const macros = mountMacros({model,panel,apply,show,close});
+  const importer = mountImport({model,panel,show,scan,accept(next,preset) {
+    if (!preset) {
+      close();
+      apply(()=>{ model.mix.macros = next.macros; });
+      return;
+    }
+    const selected = next.inputs.find(input=>input.gate)?.id ?? 'in1';
+    state.title = next.layout;
+    state.error = '';
+    changeContext(next,selected);
+    model.dirty = true;
+    close();
+    render();
+  }});
   panel.addEventListener('cancel', event => { event.preventDefault(); close(); });
   panel.addEventListener('input', event => {
     if (event.target.id === 'scene-title' && secondClick?.startsWith('overwrite')) {
@@ -80,7 +99,7 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     if (id === 'scene-title') action('save-scene');
   });
   panel.addEventListener('change', event => {
-    if (event.target.dataset.size) {
+    if (event.target.dataset.size && draft && !draft.layout) {
       readDraft();
       const n = Number($('[data-size="inputs"]').value), m = Number($('[data-size="buses"]').value);
       const resized = studioMix(n,m);
@@ -142,6 +161,7 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
       .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu,' ').trim().slice(0,260)}));
     const next = waiting;
     waiting = null;
+    if (next === 'import') return importer.catalog(devices);
     if (next === 'devices') return showDevices();
     labelDevices(model.mix);
     for (const old of [...model.past, ...model.future]) labelDevices(old);
@@ -188,7 +208,8 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     close();
     if (probe) {
       keep();
-      changeContext(studioMix(4,2,true),'in1');
+      const trial = testMix(model.mix);
+      changeContext(trial,trial.layout || trial.macros?.length ? model.selected : 'in1');
     }
     model.inUse = true;
     revision = limitedUntil = 0;
@@ -224,7 +245,7 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     const slot = (data.output ? model.mix?.buses : model.mix?.inputs)?.[data.slot];
     state.slot = slot && state.error ? tag(slot) : '';
     receive({type:'meters', levels:null});
-    if (panel.open && data.why) close();
+    if (panel.open && (data.why || panel.dataset.form === 'macros')) close();
     if (model.mix?.probe) restore();
     render();
   }
@@ -315,7 +336,17 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
 
   function action(key, id, button) {
     const { t, mix, inUse, live } = model;
+    if (importer.handle(key,id) || macros.handle(key,id,button)) return true;
     switch (key) {
+      case 'jump-bank': {
+        const desk = $('.desk');
+        if (!live && desk) {
+          const bank = desk.querySelector(id === 'buses' ? '.buses' : '.inputs');
+          desk.scrollLeft += bank.getBoundingClientRect().left - desk.getBoundingClientRect().left;
+          bank.querySelector('[data-action="jump-bank"]')?.focus({preventScroll:true});
+        }
+        break;
+      }
       case 'details': drawer(!document.body.classList.contains('inspecting')); break;
       case 'hide-details': drawer(false); break;
       case 'help': show('help',ui.helpPanel(model)); break;
@@ -342,9 +373,15 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
       case 'apply-devices': if (!inUse && !live) applyDevices(); break;
       case 'fx':
         if (!live) apply(() => {
-          const item = mix.inputs.find(entry => entry.id === id);
+          const item = channels(mix).find(entry => entry.id === id);
           const fx = button.dataset.fx;
-          if (item && ['gate','highPass','compressor'].includes(fx)) item[fx] = !item[fx];
+          if (!item) return;
+          if (item.kind === 'input') {
+            if (['gate','highPass','compressor','mono'].includes(fx)) item[fx] = !item[fx];
+          } else if (['mono','swap'].includes(fx)) {
+            item[fx] = !item[fx];
+            item[fx === 'mono' ? 'swap' : 'mono'] = false;
+          }
         });
         break;
       case 'save': case 'scenes':
@@ -409,7 +446,7 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     if (event.key === 'Escape' && !document.querySelector('dialog[open]') && document.body.classList.contains('inspecting')) {
       drawer(false);
     }
-    if (event.key === 'F8' && model.inUse) {
+    if (event.key === 'F8' && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && model.inUse) {
       event.preventDefault();
       action('stop-engine');
     }

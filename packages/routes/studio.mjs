@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { channels, trace } from './mix.mjs';
+import { cleanMacros, createMacro, rebindMacros } from '../../apps/studio/macros.mjs';
 
-export const limits = { inputs: 8, outputs: 4, scenes: 24 };
+export const limits = { inputs: 8, outputs: 8, scenes: 24 };
+export const layouts = new Map([
+  ['Potato', [5,3]], ['Banana', [3,2]], ['Standard', [2,1]]
+]);
 const colors = ['mic','game','music','return','input','game','music','return'];
-const outputs = ['monitor','chat','music','game'];
+const outputs = ['monitor','chat','music','game','monitor','chat','chat','chat'];
 const guard = valid => { if (!valid) throw Error('Invalid studio settings'); };
 const count = (n, max) => Number.isInteger(n) && n > 0 && n <= max;
 const scalar = (n, min, max) => Number.isFinite(n) && n >= min && n <= max;
@@ -12,32 +16,55 @@ export const cleanName = value => String(value ?? '').replace(/[\u0000-\u001f\u0
 const validTarget = (item, value) => typeof value === 'string' &&
   (!value || (item.kind === 'input' ? /^(?:[il]:[a-f0-9]{64}|a:\d{1,10}:\d{1,20})$/ : /^o:[a-f0-9]{64}$/).test(value));
 
-export function studioMix(n = 4, m = 2, probe = false) {
+export function studioMix(n = 4, m = 2, probe = false, layout = '') {
   guard(count(n, limits.inputs) && count(m, limits.outputs));
+  guard(layout === '' || layouts.has(layout));
+  const [physical, virtual] = layouts.get(layout) ?? [5,3];
+  if (layout) guard(n === physical + virtual && m === (layout === 'Standard' ? 2 : n));
+  const hardware = layout === 'Standard' ? 1 : physical;
   const inputs = Array.from({ length: n }, (_, i) => ({
     local: true, id: 'in' + (i + 1), kind: 'input', role: colors[i], alias: '', src: '',
-    titleKey: ['mic','game','music','return'][i] || ('input' + (i + 1)), probeKey: probe ? 'signal' + (i + 1) : '',
+    titleKey: layout ? (i < physical ? 'input' + (i + 1) : 'vmInput' + (i - physical + 1)) :
+      ['mic','game','music','return'][i] || ('input' + (i + 1)), probeKey: probe ? 'signal' + (i + 1) : '',
     target: probe ? 'probe' + i : '', gain: probe ? -2 - i : -6, mute: false, pan: 0, solo: false,
-    highPass: false, gate: false, compressor: false
+    highPass: false, gate: false, compressor: false, mono:false
   }));
-  const buses = Array.from({ length: m }, (_, j) => ({
-    local: true, id: 'bus.A' + (j + 1), code: 'A' + (j + 1), label: 'A' + (j + 1),
-    kind: 'physicalOutput', role: outputs[j], alias: '', src: '',
-    titleKey: ['monitor','chat','bus3','bus4'][j], probeKey: probe ? 'silentOutput' : '',
-    target: probe ? 'null' + j : '', gain: -6, mute: false
-  }));
+  const buses = Array.from({ length: m }, (_, j) => {
+    const code = j < hardware ? 'A' + (j+1) : 'B' + (j-hardware+1);
+    return {
+      local:true, id:'bus.' + code, code, label:code, mono:false, swap:false,
+      kind:'physicalOutput', role:layout ? j < hardware ? 'monitor' : 'chat' : outputs[j], alias:'', src:'',
+      titleKey: layout ? (j < hardware ? 'vmHardware' : 'vmVirtual') :
+        ['monitor','chat'][j] || 'bus' + (j+1), probeKey:probe ? 'silentOutput' : '',
+      target:probe ? 'null' + j : '', gain:-6, mute:false
+    };
+  });
   const edges = inputs.flatMap((input, i) => buses.map((bus, j) => ({
     id: input.id + ':' + bus.code, sourceNode: input.id, destinationNode: bus.id,
     enabled: probe && (j === 0 ? i !== 0 : i === 0 || i === 2), gain: 0
   })));
-  return { inputs, buses, edges, probe };
+  return { inputs, buses, edges, probe, layout };
+}
+
+// Run the imported topology against test signals without passing a device
+// identifier, application reference or macro to the audio bridge.
+export function testMix(mix) {
+  if (!mix.layout && !mix.macros?.length) return studioMix(4,2,true);
+  const trial = structuredClone(mix);
+  trial.probe = true;
+  const simulated = channels(studioMix(mix.inputs.length,mix.buses.length,true,mix.layout));
+  channels(trial).forEach((item,i) => Object.assign(item, {
+    src:'', target:simulated[i].target, probeKey:simulated[i].probeKey
+  }));
+  if (mix.macros) trial.macros = cleanMacros(mix).map(button => createMacro(trial,button));
+  return trial;
 }
 
 // Resizing retains the same slot and bus identities. Changing a device removes
 // every send touching it, including ones hidden by a mute or a solo.
 export function configure(mix, inputs, buses) {
   guard(!mix.probe);
-  const next = studioMix(inputs.length, buses.length);
+  const next = studioMix(inputs.length, buses.length, false, mix.layout);
   const old = new Map(channels(mix).map(item => [item.id, item]));
   const altered = new Set();
   const values = [...inputs, ...buses];
@@ -45,8 +72,9 @@ export function configure(mix, inputs, buses) {
     const { target, alias, src } = values[index];
     guard(validTarget(item, target));
     const previous = old.get(item.id);
-    if (previous?.target === target) Object.assign(item, previous);
+    if (previous?.target === target || (previous?.pending && !previous.target)) Object.assign(item, previous);
     else altered.add(item.id);
+    if (target) delete item.pending;
     item.target = target;
     item.alias = cleanName(alias);
     item.src = target ? String(src ?? '').slice(0, 260) : '';
@@ -55,6 +83,7 @@ export function configure(mix, inputs, buses) {
   for (const edge of next.edges) {
     if (!altered.has(edge.sourceNode) && !altered.has(edge.destinationNode)) Object.assign(edge, edges.get(edge.id));
   }
+  if (mix.macros?.length) next.macros = rebindMacros(mix,next);
   return next;
 }
 
@@ -83,13 +112,28 @@ export function plan(mix) {
     const pan = path.input.pan / 100;
     return [level * Math.min(1, 1 - pan), level * Math.min(1, 1 + pan)];
   });
-  const processing = mix.inputs.map(input => switches.map(key => input[key]));
-  return { sends, processing };
+  const processing = mix.inputs.map(input => {
+    const row = switches.map(key => input[key]);
+    if (input.mono || input.gateParams) row.push(Boolean(input.mono),false);
+    if (input.gateParams) row.push(input.gateParams);
+    return row;
+  });
+  return { sends, processing, busMono:mix.buses.map(bus => bus.mono), busSwap:mix.buses.map(bus => bus.swap) };
 }
 
 export const targets = mix => ({
   inputs: mix.inputs.map(item => item.target), outputs: mix.buses.map(item => item.target)
 });
+
+const gateRanges = { threshold:[-60,-10], attack:[0,1000], hold:[0,5000], release:[0,5000], damping:[-60,-10] };
+export function validatedGate(data) {
+  const result = {};
+  for (const [key,[min,max]] of Object.entries(gateRanges)) {
+    guard(scalar(data?.[key],min,max));
+    result[key] = data[key];
+  }
+  return result;
+}
 
 // A scene is an explicit local save. Persist no labels obtained from the host,
 // process references, transport state, meters or access codes. A process must
@@ -98,10 +142,13 @@ export function saveScene(mix, title) {
   guard(!mix.probe && typeof title === 'string' && cleanName(title));
   const transient = new Set(mix.inputs.filter(item => item.target.startsWith('a:')).map(item => item.id));
   const strip = item => ({
-    target: transient.has(item.id) ? '' : item.target, alias: cleanName(item.alias), gain: item.gain, mute: item.mute
+    target: transient.has(item.id) ? '' : item.target, alias: cleanName(item.alias), gain: item.gain, mute: item.mute,
+    mono:item.mono, ...(item.swap ? {swap:true} : {}), ...(item.pending && !item.target ? {pending:true} : {}),
+    ...(item.gateParams ? {gateParams:validatedGate(item.gateParams)} : {})
   });
   return {
-    v: 1, title: cleanName(title),
+    v: 1, title: cleanName(title), layout:mix.layout,
+    ...(mix.macros?.length ? {macros:cleanMacros(mix,{forSave:true})} : {}),
     inputs: mix.inputs.map(item => ({ ...strip(item), pan: item.pan, solo: transient.has(item.id) ? false : item.solo,
       highPass: item.highPass, gate: item.gate, compressor: item.compressor })),
     outputs: mix.buses.map(strip),
@@ -113,7 +160,7 @@ export function loadScene(data) {
   guard(data?.v === 1 && typeof data.title === 'string' && cleanName(data.title) && data.title === cleanName(data.title));
   const { inputs, outputs, sends } = data;
   guard(Array.isArray(inputs) && Array.isArray(outputs) && Array.isArray(sends));
-  const mix = studioMix(inputs.length, outputs.length);
+  const mix = studioMix(inputs.length, outputs.length, false, data.layout);
   guard(sends.length === mix.edges.length);
   const fields = (item, source, keys) => {
     guard(scalar(source.gain,-60,12));
@@ -130,20 +177,28 @@ export function loadScene(data) {
     guard(typeof source.alias === 'string' && source.alias === cleanName(source.alias));
     item.alias = source.alias;
     item.target = source.target;
+    item.mono = source.mono === true;
+    if (source.pending === true && mix.layout && !item.target) item.pending = true;
     if (index < inputs.length) {
+      if (source.gateParams) item.gateParams = validatedGate(source.gateParams);
       guard(scalar(source.pan,-100,100));
       item.pan = source.pan;
       fields(item, source, ['mute','solo',...switches]);
-    } else fields(item, source, ['mute']);
+    } else {
+      item.swap = source.swap === true;
+      guard(!(item.swap && item.mono));
+      fields(item, source, ['mute']);
+    }
   }
   for (const [i, edge] of mix.edges.entries()) fields(edge, sends[i], ['enabled']);
   guard(!['duplicateDevice','feedbackLoop'].includes(routingIssue(mix)));
+  if (data.macros?.length) mix.macros = cleanMacros({...mix,macros:data.macros});
   return mix;
 }
 
 export function readScenes(value) {
   try {
-    if (!value || value.length > 500000) return [];
+    if (!value || value.length > 1500000) return [];
     const list = JSON.parse(value);
     if (!Array.isArray(list)) return [];
     return list.slice(0, limits.scenes).flatMap(data => {

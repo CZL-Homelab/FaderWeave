@@ -2,7 +2,13 @@
 
 User-visible changes are grouped by version. Preview builds can change before the first stable release.
 
-## Unreleased · 0.2.0-dev
+## Unreleased · 0.3.0-dev
+
+- [Import Voicemeeter XML](docs/desktop.md#import-voicemeeter-xml) into a stopped Studio draft. Preview mixer settings and MacroButtons separately or together. Keep imported sends through the first manual device assignment.
+- Mix up to eight inputs to eight buses. Check imported routes, mono, channel swaps and approximate noise gate settings with synthetic signals in **Silent test**.
+- Use up to 12 [macro buttons](docs/desktop.md#macro-buttons) for local mute, solo, gain and send changes. Shortcuts work inside Studio. F8 remains available to stop the engine.
+
+## Previous development build · 0.2.0-dev
 
 - [Windows Studio](docs/desktop.md) mixes up to eight inputs to four independent playback buses at 48 kHz. Choose recording devices, applications or whole-device loopback. Review assignments before starting. Use F8 while focused to stop.
 - Edit sends in the mixer, matrix or graph. Save local scenes, shape input signals with three optional processors and check the bus limiter. In Studio, mute wins over solo.

@@ -19,9 +19,9 @@
 
 ## Quick start
 
-### Windows desktop · 0.2.0-dev
+### Windows desktop · 0.3.0-dev
 
-Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI engine mixes up to **8 inputs × 4 outputs** at 48 kHz. Each send has its own level. Drag from an input jack to an output, use the matrix or switch sends on the mixer. The app runs without Node or Hydra after the build.
+Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI engine mixes up to **8 inputs × 8 outputs** at 48 kHz. Each send has its own level. Drag from an input jack to an output, use the matrix or switch sends on the mixer. The app runs without Node or Hydra after the build.
 
 ```powershell
 .\scripts\build-desktop.ps1 -SelfTest
@@ -29,6 +29,14 @@ Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI
 ```
 
 Start with **Silent test**. For real audio, choose **Devices**, assign an input and a playback device, enable **A1**, then review **Start mix**. Press <kbd>F8</kbd> in the app to stop. App capture keeps the original playback. A chat app needs an existing virtual cable or another suitable recording endpoint. [Setup, signal paths and troubleshooting](docs/desktop.md).
+
+#### Bring a Voicemeeter mix into Studio
+
+1. Save your current scene and stop mixing. Choose **Import XML** and select a mixer settings file, `MacroButtonConfig.xml`, or both. Review the preview before replacing the draft or just its buttons.
+2. Try the imported mix with **Silent test**. Open **Macros** to check supported buttons and shortcuts. They work only inside Studio. Stop the test to restore the draft.
+3. Check any device matches, assign remaining devices manually and review the sends. Save the scene with <kbd>Ctrl</kbd> + <kbd>S</kbd>. Import runs locally and never starts audio or saves a scene automatically.
+
+The importer targets Potato’s 8 × 8 layout. [Check the supported settings and button actions](docs/desktop.md#import-voicemeeter-xml) before switching over. Virtual drivers, VBAN and proprietary effects stay outside Studio.
 
 ### Browser preview · v0.1.0
 

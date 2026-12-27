@@ -10,7 +10,7 @@
 namespace fw {
 
 inline constexpr unsigned rate = 48000;
-inline constexpr unsigned maxInputs = 8, maxOutputs = 4;
+inline constexpr unsigned maxInputs = 8, maxOutputs = 8;
 inline constexpr unsigned period = 480; // 10 ms at the internal sample rate.
 
 struct Frame {
@@ -19,19 +19,38 @@ struct Frame {
         l += s.l * gain.l;
         r += s.r * gain.r;
     }
+    void fold() noexcept { l = r = (l + r) * 0.5f; }
 };
 static_assert(sizeof(Frame) == sizeof(float) * 2);
+
+// Convert imported dB and millisecond values once on the control thread.
+// The original Studio gate uses a smoothed detector and full attenuation.
+struct Gate {
+    float threshold = 0.00562f, damping = 0;
+    double attack = 0.01036, release = 0.00069;
+    unsigned hold = rate / 10;
+    bool usePeak = false;
+    static Gate fromSettings(double thresholdDb, double attackMs, double holdMs,
+                             double releaseMs, double dampingDb) noexcept;
+    bool operator==(const Gate&) const = default;
+};
 
 struct Processing {
     bool highPass = false;
     bool gate = false;
     bool compressor = false;
+    bool mono = false;
+    bool invert = false;
+    Gate shape{};
 };
+
+enum class BusMode { stereo, mono, swap };
 
 struct Matrix {
     // Input-major coefficients. Zero on both sides closes a path immediately.
     std::array<std::array<Frame, maxOutputs>, maxInputs> sends{};
     std::array<Processing, maxInputs> processing{};
+    std::array<BusMode, maxOutputs> modes{};
     // Preserve a closed gate even when a later update reopens it before the
     // audio thread has consumed the first one.
     std::array<std::array<bool, maxOutputs>, maxInputs> restart{};
@@ -54,7 +73,8 @@ inline void accumulate(Frame& peak, Frame value) noexcept {
 class Channel {
     Processing switches{};
     Frame previous{}, high{};
-    float detector = 0, envelope = 0, gain = 1;
+    float detector = 0, gain = 1;
+    double envelope = 0;
     unsigned hold = 0;
 public:
     void configure(Processing next) noexcept;

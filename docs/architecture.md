@@ -37,9 +37,17 @@ Endpoint loopback ──┘                       │
 
 [The audio worker](../apps/windows/audio/session.cpp) requests shared 48 kHz stereo float streams and drains capture packets on endpoint events. Each enabled path reads from a bounded input history on its bus clock. [The mixer](../apps/windows/audio/mixer.cpp) corrects small drift with linear interpolation, discards an excessive backlog and primes from fresh samples after a gap. A closed gate clears its cursor. Reopening ramps from zero. Pre-existing samples in a device or downstream buffer can still play.
 
-Optional input processing provides an 80 Hz high-pass filter, a −45 dBFS gate with 100 ms hold and linked stereo compression above −18 dBFS. The bus limiter caps sample peaks at −1 dBFS. **Silent test** uses the same mixer with synthetic sources and memory outputs. It bypasses device setup entirely.
+Optional input processing provides mono fold-down, an 80 Hz high-pass filter, a noise gate and linked stereo compression above −18 dBFS. The gate defaults to −45 dBFS with a 100 ms hold. An imported gate can supply threshold, attack, hold, release and damping. Bus mono or channel swap precedes the −1 dBFS sample limiter. **Silent test** uses the same mixer with synthetic sources and memory outputs. It bypasses device setup entirely.
 
 The desktop Hydra view uses a separate [WinHTTP reader](../apps/windows/hydra.cpp) and the shared protocol decoder. It cannot run beside native mixing or forward arbitrary writes. The local Node service and MCP reader below belong to the browser workflow.
+
+### Import and local controls
+
+The [import dialog](../apps/studio/import.mjs) holds a candidate until the user applies it. The [XML decoder](../apps/studio/voicemeeter.mjs) accepts bounded UTF-8 files, rejects DTDs and external entity declarations and reads primary strips and buses separately from auxiliary records. The resulting mix has at most 64 sends. Studio converts absolute layer levels to relative send gains before the mixer combines strip, send and bus gain.
+
+An imported slot begins unassigned. The user can request an exact match for a physical device name during preview or choose a device later. On the first assignment, Studio preserves pending sends and binds associated buttons. A different endpoint at the same slot invalidates those sends and buttons. A scene omits application process bindings and their active sends and buttons.
+
+[Macro buttons](../apps/studio/macros.mjs) resolve a limited set of actions against the current mix. A send references both its input and its destination. Studio checks all requests and device bindings before changing any value. An imported pair of opposite switch assignments becomes a toggle of the current state. The mixer receives ordinary mix changes. No XML, script text or shortcut registration crosses the audio bridge. See [compatibility and examples](desktop.md#import-voicemeeter-xml).
 
 ## One-way Hydra connection
 
@@ -76,5 +84,6 @@ The [graph](../apps/console/graph.mjs) uses three [AudioRouter adaptations](../T
 | --- | --- |
 | Read-only integration, 0.1.0 | Demonstrate shared views, independent mic and music gates, scene recall after reordering and disconnection using the [offline native probe](../tests/native/README.md). |
 | Independent Studio, 0.2.0-dev | Build a [Windows app](desktop.md), exercise the mixer in memory, verify both views and keep the Hydra observer read-only. |
+| Preset import, 0.3.0-dev | Preview an 8 × 8 mixer, test imported routing and local buttons in memory, preserve sends on first assignment and invalidate affected bindings on reassignment. |
 | Hardware validation | Check the receiving endpoint, unplug and restore a device, switch sample rates and compare the results with the observer. Record only synthetic, reproducible cases. |
 | Device compatibility | Exercise more capture and render formats, overlapping process trees and driver clock combinations before broad distribution. |

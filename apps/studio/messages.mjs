@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 export const messages = {
+  importXml: ['导入 XML','Import XML'], macros: ['宏按钮','Macros'],
+  vmFirst: ['首次分配设备保留导入的发送。更换设备会清除相关发送和宏按钮。','First assignment keeps imported sends. Rebinding clears associated sends and macros.'],
+  vmInput1: ['VAIO','VAIO'], vmInput2: ['AUX','AUX'], vmInput3: ['VAIO3','VAIO3'],
+  vmHardware: ['硬件输出','Hardware out'], vmVirtual: ['虚拟输出','Virtual out'],
+  mono: ['单声道','Mono'], swap: ['左右交换','Swap L/R'],
+  monoTip: ['混合左右声道','Mix left and right'], swapTip: ['交换左右声道','Swap left and right'],
   studio: ['本机混音', 'Studio'],
   idle: ['已停止', 'Stopped'],
   opening: ['正在启动', 'Starting'], closing: ['正在停止', 'Stopping'],
@@ -50,7 +56,7 @@ export const messages = {
   discard: ['当前调整未保存。再次点击以放弃调整并载入。', 'Unsaved edits. Click again to discard them and load.'],
   storageError: ['无法写入本地场景库，原场景已保留。', 'Could not write to local storage. Your previous scenes are intact.'],
   resetMix: ['清空分配和混音参数', 'Clear assignments and mix settings'],
-  effects: ['输入处理', 'Input processing'], highPass: ['低切', 'HPF'], gate: ['噪声门', 'Gate'], compressor: ['压缩', 'Comp'],
+  effects: ['通道处理', 'Processing'], highPass: ['低切', 'HPF'], gate: ['噪声门', 'Gate'], compressor: ['压缩', 'Comp'],
   highPassTip: ['80 Hz 低切', '80 Hz high-pass filter'], gateTip: ['−45 dBFS · 保持 100 ms', '−45 dBFS · 100 ms hold'],
   compressorTip: ['−18 dBFS · 压缩比 3∶1', '−18 dBFS · 3 to 1'],
   limiter: ['限幅', 'Limit'], ceiling: ['总线限幅 −1 dBFS', 'Bus ceiling −1 dBFS'],
@@ -78,3 +84,5 @@ export const messages = {
   wire: ['切换发送', 'Toggle send'], unavailableText: ['无法读取内置文本。', 'Could not read this embedded document.']
 };
 for (let n = 1; n <= 8; ++n) messages['signal' + n] = ['合成信号 ' + n, 'Test signal ' + n];
+for (let n = 1; n <= 4; ++n) messages['input' + n] = ['输入 ' + n, 'Input ' + n];
+for (let n = 5; n <= 8; ++n) messages['bus' + n] = ['输出 ' + n, 'Output ' + n];

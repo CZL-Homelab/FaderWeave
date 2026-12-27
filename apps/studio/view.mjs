@@ -11,7 +11,8 @@ export function tools({ t, lang, live, inUse, mix }, state) {
   const mode = live ? command('leave-hydra','next',t('returnStudio'),'class="observe"') :
     inUse ? `<span class="mode ${mix.probe ? 'testing' : ''}"><i class="dot"></i>${t(mix.probe ? 'silent' : state.phase)}</span>` :
       command('hydra','link','Hydra','class="observe" title="' + t('hydra') + '"');
-  return mode + `<button class="lang" data-action="lang" title="${lang === 'zh' ? 'English' : '简体中文'}">${lang === 'zh' ? 'EN' : '中'}</button>`
+  const imports = !inUse && !live ? btn('import-vm','import','Voicemeeter · '+t('importXml'),t('importXml')) : '';
+  return imports + mode + `<button class="lang" data-action="lang" title="${lang === 'zh' ? 'English' : '简体中文'}">${lang === 'zh' ? 'EN' : '中'}</button>`
     + btn('help','help',t('help'));
 }
 
@@ -25,6 +26,7 @@ export function toolbar({ t, mix, inUse, past, future, dirty }, state) {
       ${btn('undo','undo',t('undo'),'',past.length ? '' : 'disabled')}
       ${btn('redo','redo',t('redo'),'',future.length ? '' : 'disabled')}</div>
     <div class="actions">
+      ${btn('macros','spark',t('macros'),t('macros') + (mix.macros?.length ? ' · ' + mix.macros.length : ''))}
       ${btn('matrix','matrix',t('matrix'),t('matrix'))}
       ${inUse ? '' : btn('devices','cable',t('devices'),t('devices'))}
       <i class="separator"></i>
@@ -35,8 +37,9 @@ export function toolbar({ t, mix, inUse, past, future, dirty }, state) {
 }
 
 export function processing(item, t) {
-  return `<div class="fx" role="group" aria-label="${t('effects')}">${['highPass','gate','compressor'].map(key =>
-    `<button data-action="fx" data-id="${item.id}" data-fx="${key}" title="${t(key + 'Tip')}" aria-pressed="${item[key]}">
+  const keys = item.kind === 'input' ? ['highPass','gate','compressor','mono'] : ['mono','swap'];
+  return `<div class="fx" role="group" aria-label="${t('effects')}">${keys.map(key =>
+    `<button data-action="fx" data-id="${item.id}" data-fx="${key}" title="${key === 'gate' && item.gateParams ? item.gateParams.threshold + ' dB' : t(key + 'Tip')}" aria-pressed="${item[key]}">
       <i></i>${t(key)}</button>`).join('')}</div>`;
 }
 
@@ -51,7 +54,7 @@ export function notice(model, state) {
   if (mix.probe) return `<div class="guide trial">${icon('pulse',17)}<span>${t('probeNote')}</span><kbd>F8</kbd></div>`;
   if (inUse) return '';
   if (!mix.inputs.some(item => item.target) || !mix.buses.some(item => item.target)) {
-    return `<button data-action="devices" class="guide">${icon('cable',17)}<span>${t('first')}</span>
+    return `<button data-action="devices" class="guide">${icon('cable',17)}<span>${t(mix.layout ? 'vmFirst' : 'first')}</span>
       <b>${t('devices')} ${icon('next',14)}</b></button>`;
   }
   if (!mix.edges.some(edge => edge.enabled)) {
@@ -94,7 +97,7 @@ function deviceOptions(item, catalog, t) {
 export function devicePanel(draft, catalog, t) {
   const bank = (key, items, max) => `<div class="io-heading">
     <h3>${t(key)}</h3>
-    <select data-size="${key}" aria-label="${t(key)}">${Array.from({length:max},(_,i) =>
+    <select data-size="${key}" aria-label="${t(key)}" ${draft.layout ? 'disabled' : ''}>${Array.from({length:max},(_,i) =>
       `<option ${i + 1 === items.length ? 'selected' : ''}>${i+1}</option>`).join('')}</select></div>
     <div class="io-bank">${items.map(item => {
       const strip = tag(item);
@@ -105,7 +108,7 @@ export function devicePanel(draft, catalog, t) {
         <select aria-label="${strip} · ${t('endpoint')}">${deviceOptions(item, catalog, t)}</select>
       </div>`;
     }).join('')}</div>`;
-  return panel(t('configure'), t, `<p>${t('mapping')}</p>
+  return panel(t('configure'), t, `<p>${draft.layout ? t('vmFirst') : t('mapping')}</p>
     ${!catalog.length ? `<p class="warning">${t('emptyList')}</p>` : ''}
     ${bank('inputs',draft.inputs,limits.inputs)}
     <p>${t('processInfo')} ${t('signalInfo')}</p>
@@ -158,7 +161,7 @@ export function hydraPanel(t) {
 }
 
 export function helpPanel({t,live}) {
-  return panel('FaderWeave　·　0.2.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
+  return panel('FaderWeave　·　0.3.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
     <p>${t(live ? 'monitorHint' : 'desktopMute')}</p><p>${t(live ? 'helpGraph' : 'wiring')}</p>
     <h3>${t('setup')}</h3><p>${t('hydraHint')}</p><p>${t('hydraPrivacy')}</p>
     <h3>${t('about')}</h3><p>${t('aboutStudio')}</p>

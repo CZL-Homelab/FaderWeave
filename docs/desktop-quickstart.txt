@@ -1,4 +1,4 @@
-织声台 FaderWeave    |    Windows 11 x64    |    本地开发版
+织声台 FaderWeave    |    Windows 11 x64    |    本地开发版 0.3.0-dev
 
 解压后双击 FaderWeave.exe。需要 Microsoft Edge WebView2 运行时。
 无需安装 Node、Hydra 或驱动。程序没有签名，请仅运行自己信任的构建。
@@ -7,6 +7,33 @@
   点「静音试运行」。合成信号在内存里混音，设备保持关闭。
   静音麦克风，按 2 看节点图。麦克风到 A2 的线变成虚线，音乐仍可通过。
   按 1 回调音台。窗口内按 F8 停止，恢复试运行前的设置。
+
+导入 Voicemeeter 预设
+  1. 先保存当前场景，停止混音。点「导入 XML」，分别选择混音设置 XML 和
+     MacroButtonConfig.xml。可只选其中一份。混音文件本身不含按钮定义。
+  2. 在预览中核对布局和提示。可选的「匹配设备」只匹配名称完全相同且唯一的物理设备。
+     核对打勾的设备。如需全部手动分配，点「取消匹配」。
+  3. 点「应用导入」，如有提示请再次确认。导入混音会替换当前草稿，并绑定已匹配的设备。
+     单独导入按钮只替换当前按钮组。没有可用按钮时，不能单独应用。
+     导入在本机完成，不改原文件，不自动保存场景，也不会启动混音。
+  4. 点「静音试运行」，用合成信号检查导入的发送，在「宏按钮」里试按按钮。
+     按 F8 结束，恢复原稿。试运行期间的调整不会带回原稿。
+  5. 在「音频设备」手动补齐其余分配。导入后首次分配保留原有发送。
+     更换或清除已分配的设备会断开相关发送并移除关联按钮。
+     复核设备、推子和发送后，按 Ctrl+S 保存。需要听到声音时再手动启动。
+
+  主要支持 Potato 的 8 路输入、A1 至 A5 和 B1 至 B3。也能识别同格式的 5×5、3×2 布局。
+  可迁移名称、增益、静音、独听、单声道、总线左右互换、发送和分层音量。
+  噪声门的阈值、起音、保持、释放和衰减由本机引擎近似处理。压缩只迁移开关。
+  不迁移 VBAN、专有效果或降噪。B 总线仍需自行分配播放端，程序不安装虚拟驱动。
+
+使用宏按钮
+  导入只接收双状态按钮。开和关须对同一路静音、输入独听或发送执行相反的开关操作。
+  初始化指令不会执行，动作不兼容会跳过整个按钮。快捷键不支持或冲突时仍可点击按钮。
+  点「宏按钮」→「新建按钮」可自行添加静音、独听、增益和发送操作。
+  例如 Strip[0].Mute+=1 切换第一路静音，Bus[0].Gain-=3 把第一条总线调低 3 dB。
+  最多 12 个按钮，每个最多 6 条指令。快捷键只在织声台窗口内生效，单按 F8 始终停止。
+  请保存场景以保留按钮。绑定到应用进程的按钮仅本次有效。
 
 接入自己的声音
   1. 戴上耳机，先调低监听音量。点「音频设备」，选择需要打开的输入和输出。
@@ -27,12 +54,27 @@
   本机混音停止后可点「Hydra」，用本机访问码只读观察。返回混音即可断开。
   本版不会安装虚拟麦克风、替其他软件切换输出、改变系统默认设备或开机自启。
 
-FaderWeave Studio    |    Windows 11 x64    |    Unsigned local build
+FaderWeave Studio    |    Windows 11 x64    |    Unsigned local build 0.3.0-dev
 
 Extract the ZIP and run FaderWeave.exe with the Microsoft Edge WebView2 Runtime installed.
 Choose EN for English. Silent test mixes synthetic inputs in memory with all devices closed.
 Mute Microphone and press 2 to trace the open Music path to A2. Press 1 for Mixer.
 Press F8 inside the window to stop. Closing the app also releases its streams.
+
+To import a Voicemeeter preset, save your scene and stop mixing. Choose Import XML.
+Select the mixer XML, MacroButtonConfig.xml or both. Review any optional device matches
+before choosing Apply import. A mixer import replaces the draft. A buttons-only import
+replaces the current buttons.
+Check the imported mix in Silent test and try Macros. F8 restores your draft.
+Assign remaining endpoints in Devices.
+First assignment preserves imported sends. Rebinding clears affected sends and buttons.
+Import never starts audio or saves a scene. Use Ctrl+S to keep your changes.
+
+Potato 8 × 8 is the primary layout. Gate processing is approximate. VBAN, proprietary
+effects and drivers are excluded. Import accepts two-position buttons with opposite
+on/off requests for mute, strip solo or sends. Initial requests never run. Unsupported
+actions skip the button. A shortcut conflict leaves it clickable. Shortcuts stay in Studio.
+Create buttons in Macros to adjust gain too. App-specific buttons last for this session.
 
 For audio, lower your headphone level, open Devices, assign inputs and playback devices,
 then Apply. Enable A1 or A2 on each input or drag an input jack to a bus. Choose Start mix
