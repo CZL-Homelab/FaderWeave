@@ -1,5 +1,13 @@
 {
   "reviewed": "2026-12-27",
+  "webView2": {
+    "url": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4443.33",
+    "version": "1.0.4443.33",
+    "sha256": "a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b",
+    "license": "BSD-3-Clause",
+    "notice": "LICENSES/WebView2.txt",
+    "integration": "Windows SDK headers and static loader, externally installed WebView2 Runtime"
+  },
   "hydra": {
     "url": "https://github.com/TicT4x/Hydra-Mixer",
     "revision": "8e4438a8e7773477827421d7fd02f50e1510835e",

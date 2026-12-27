@@ -3,7 +3,7 @@ import { smartLayout } from '../../third_party/audiorouter/layout.mjs';
 import { relatedNodeIds } from '../../third_party/audiorouter/related.mjs';
 import { bezierLength, cometKeyframes } from '../../third_party/audiorouter/motion.mjs';
 import { graph, trace } from '../../packages/routes/mix.mjs';
-import { btn, db, esc, meter, name, pic, role, tag } from './ui.mjs';
+import { btn, db, meter, name, pic, role, tag, secondaryLabel } from './ui.mjs';
 
 export function graphMarkup({ t, motion }) {
   return `<section id="surface" class="graph-surface">
@@ -50,18 +50,49 @@ export function mountGraph(context, choose) {
   nodes.innerHTML = session.nodes.map(item => {
     const input = item.kind === 'input';
     const focused = item.id === context.selected;
-    const secondary = input ? esc(item.src) : t(item.kind);
+    const secondary = secondaryLabel(item, t);
     return `<button data-node="${item.id}" data-role="${role(item)}" aria-pressed="${focused}"
       title="${name(item,t)} · ${secondary}" class="node ${input ? 'src' : 'sink'} ${related.size && !related.has(item.id) ? 'unrelated' : ''}">
       <span class="node-id">${pic(item)}<span class="node-copy">
         <strong dir="auto">${name(item,t)}</strong><small dir="auto">${secondary}</small></span>
         <span class="tag">${tag(item)}</span></span>
       <div class="node-lower">${meter(item)}<output data-gain="${item.id}">${db(item.gain)}</output><small>dB</small></div>
+      ${input && item.local ? `<span class="patch-jack" data-plug="${item.id}" title="${t('wiring')}" aria-hidden="true"></span>` : ''}
       ${item.mute || item.solo ? `<span class="node-flag">${item.mute ? 'M' : ''}${item.solo ? 'S' : ''}</span>` : ''}
     </button>`;
   }).join('');
 
   const elements = new Map([...nodes.children].map(element => [element.dataset.node, element]));
+  let cable;
+  function endPatch() {
+    if (!cable) return;
+    cable.path.remove();
+    cable.target?.classList.remove('patch-hover','patch-remove');
+    root.classList.remove('patching');
+    cable = null;
+    suppressClick = true;
+  }
+  function patchTo(event) {
+    const target = document.elementFromPoint(event.clientX,event.clientY)?.closest('.node.sink');
+    const sink = target && nodes.contains(target) ? target : null;
+    if (cable.target !== sink) {
+      cable.target?.classList.remove('patch-hover','patch-remove');
+      cable.target = sink;
+      if (sink) {
+        const edge = context.mix.edges.find(p => p.sourceNode === cable.id && p.destinationNode === sink.dataset.node);
+        sink.classList.add(edge?.enabled ? 'patch-remove' : 'patch-hover');
+      }
+    }
+    const box = root.getBoundingClientRect();
+    const from = locations[cable.id];
+    const x = from.x + width, y = from.y + height / 2;
+    const to = sink && locations[sink.dataset.node];
+    const endX = to ? to.x : (event.clientX-box.left)/scale;
+    const endY = to ? to.y+height/2 : (event.clientY-box.top)/scale;
+    const d = Math.max(50, Math.abs(endX-x)/2);
+    cable.path.setAttribute('d', `M${x} ${y} C${x+d} ${y} ${endX-d} ${endY} ${endX} ${endY}`);
+    cable.path.classList.toggle('removing', Boolean(sink?.classList.contains('patch-remove')));
+  }
   function drawConnections(animate) {
     visiblePaths.clear();
     // A level-only update keeps this canvas mounted. Always read the latest
@@ -155,14 +186,34 @@ export function mountGraph(context, choose) {
 
   nodes.onpointerdown = event => {
     const node = event.target.closest('[data-node]');
-    if (!node || event.button !== 0 || drag) return;
+    if (!node || event.button !== 0 || drag || cable) return;
     suppressClick = false;
     node.setPointerCapture(event.pointerId);
     const id = node.dataset.node;
+    if (event.target.closest('[data-plug]') && context.patch && !context.live) {
+      const path = document.createElementNS('http://www.w3.org/2000/svg','path');
+      path.classList.add('patch-line');
+      wires.append(path);
+      root.classList.add('patching');
+      cable = {path, id, pointer:event.pointerId};
+      patchTo(event);
+      return;
+    }
     drag = { id, ...locations[id], clientX: event.clientX, clientY: event.clientY, pointer: event.pointerId };
   };
-  nodes.onpointermove = move;
+  nodes.onpointermove = event => {
+    if (cable?.pointer === event.pointerId) patchTo(event);
+    else move(event);
+  };
+  nodes.onpointerup = event => {
+    if (cable?.pointer !== event.pointerId) return;
+    patchTo(event);
+    const source = cable.id, sink = cable.target?.dataset.node;
+    endPatch();
+    if (sink) context.patch(source,sink);
+  };
   nodes.onlostpointercapture = event => {
+    if (cable?.pointer === event.pointerId) endPatch();
     if (drag?.pointer !== event.pointerId) return;
     suppressClick = drag.moved;
     drag = null;
@@ -175,6 +226,8 @@ export function mountGraph(context, choose) {
   };
   wires.onclick = event => { if (event.target.dataset.source) choose(event.target.dataset.source); };
   const observer = new ResizeObserver(resize);
+  const cancelPatch = event => { if (event.key === 'Escape') endPatch(); };
+  document.addEventListener('keydown', cancelPatch);
   observer.observe(viewport);
   const redraw = () => drawConnections(true);
   document.addEventListener('visibilitychange', redraw);
@@ -183,6 +236,8 @@ export function mountGraph(context, choose) {
   viewport.scrollLeft = context.scroll.x;
   viewport.scrollTop = context.scroll.y;
   return () => {
+    endPatch();
+    document.removeEventListener('keydown', cancelPatch);
     context.scroll = { x: viewport.scrollLeft, y: viewport.scrollTop };
     observer.disconnect();
     reduced.removeEventListener('change', redraw);

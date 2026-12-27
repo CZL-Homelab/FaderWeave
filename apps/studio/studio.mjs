@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { channels, inputGate } from '../../packages/routes/mix.mjs';
+import { cleanName, configure, limits, loadScene, plan, readScenes, routingIssue, saveScene, studioMix, targets } from '../../packages/routes/studio.mjs';
+import { esc, tag } from '../console/ui.mjs';
+import { desktopObserver } from './observer.mjs';
+import { messages } from './messages.mjs';
+import * as ui from './view.mjs';
+
+const $ = selector => document.querySelector(selector);
+const sceneKey = 'fw.studio.scenes.v1';
+const serialize = mix => JSON.stringify(mix, (key,value) => key === 'src' ? undefined : value);
+const textFiles = new Set(['/LICENSE','/LICENSES/GPL-3.0-only.txt','/LICENSES/WebView2.txt','/THIRD_PARTY_NOTICES.md']);
+
+export function mountStudio({ model, render, receive, apply, changeContext }) {
+  const host = window.chrome.webview;
+  const post = data => host.postMessage(data);
+  const observer = desktopObserver(post);
+  const state = { title:'', phase:'idle', error:'', buffer:0, run:0, sync:0 };
+  let devices = [], scenes = [], previous, draft, focusSlot, waiting, secondClick;
+  let revision = 0, queued, lastPlan, stale, limitedUntil = 0;
+  const main = studioMix();
+  let baseline = serialize(main);
+  const panel = document.createElement('dialog');
+  panel.id = 'studio-panel';
+  panel.setAttribute('aria-labelledby', 'panel-title');
+  document.body.append(panel);
+  try { scenes = readScenes(localStorage.getItem(sceneKey)); } catch { /* Saving will report errors. */ }
+  model.processing = ui.processing;
+  model.patch = (source, target) => {
+    if (model.live || !model.mix) return;
+    const edge = model.mix.edges.find(e => e.sourceNode === source && e.destinationNode === target);
+    if (edge) apply(() => { edge.enabled = !edge.enabled; });
+  };
+  model.inUse = false;
+  changeContext(main, 'in1');
+
+  const warning = key => {
+    const area = $('#form-error');
+    area.hidden = false;
+    area.textContent = model.t(key);
+    area.scrollIntoView({block:'nearest'});
+  };
+  function drawer(open) {
+    document.body.classList.toggle('inspecting',open);
+    const toggle = $('[data-action="details"]');
+    toggle?.setAttribute('aria-expanded',String(open));
+    if (open) $('[data-action="hide-details"]')?.focus();
+    else toggle?.focus();
+  }
+  document.addEventListener('pointerdown', event => {
+    if (document.body.classList.contains('inspecting') &&
+        !event.target.closest('#channel-drawer,[data-action="details"],dialog')) {
+      document.body.classList.remove('inspecting');
+      $('[data-action="details"]')?.setAttribute('aria-expanded','false');
+    }
+  });
+  function show(kind, body) {
+    panel.dataset.form = kind;
+    panel.innerHTML = body;
+    secondClick = null;
+    if (!panel.open) panel.showModal();
+    panel.scrollTop = 0;
+  }
+  function close() {
+    waiting = draft = focusSlot = null;
+    if (panel.open) panel.close();
+    panel.replaceChildren();
+  }
+  panel.addEventListener('cancel', event => { event.preventDefault(); close(); });
+  panel.addEventListener('input', event => {
+    if (event.target.id === 'scene-title' && secondClick?.startsWith('overwrite')) {
+      secondClick = null;
+      $('[data-action="save-scene"]').innerHTML = ui.saveLabel(model.t);
+    }
+  });
+  panel.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    const id = event.target.id;
+    if (id === 'hydra-code' || id === 'hydra-port') action('connect-hydra');
+    if (id === 'scene-title') action('save-scene');
+  });
+  panel.addEventListener('change', event => {
+    if (event.target.dataset.size) {
+      readDraft();
+      const n = Number($('[data-size="inputs"]').value), m = Number($('[data-size="buses"]').value);
+      const resized = studioMix(n,m);
+      resized.inputs = resized.inputs.map((item,i) => draft.inputs[i] ?? item);
+      resized.buses = resized.buses.map((item,i) => draft.buses[i] ?? item);
+      draft = resized;
+      const top = panel.scrollTop;
+      show('devices', ui.devicePanel(draft, devices, model.t));
+      panel.scrollTop = top;
+      $('[data-size="' + event.target.dataset.size + '"]').focus({preventScroll:true});
+    }
+  });
+  document.addEventListener('click', async event => {
+    const link = event.target.closest('a');
+    if (!link || !textFiles.has(link.getAttribute('href'))) return;
+    event.preventDefault();
+    const linkTitle = link.textContent;
+    const path = link.getAttribute('href');
+    show('text',ui.panel(esc(linkTitle),model.t,'<pre></pre>'));
+    try {
+      const result = await fetch(path, {redirect:'error'});
+      if (!result.ok) throw Error();
+      const text = await result.text();
+      if (panel.open && panel.dataset.form === 'text') panel.querySelector('pre').textContent = text;
+    } catch { if (panel.open && panel.dataset.form === 'text') warning('unavailableText'); }
+  });
+
+  const available = () => new Map(devices.map(device => [device.key, device.title]));
+  function labelDevices(mix) {
+    const titles = available();
+    for (const item of channels(mix)) {
+      const label = titles.get(item.target);
+      item.src = !item.target ? '' : label ? (item.target.startsWith('l:') ? '↺ ' : '') + label : model.t('missing');
+    }
+  }
+  function readDraft() {
+    for (const item of channels(draft)) {
+      const row = panel.querySelector('[data-slot="' + item.id + '"]');
+      item.alias = cleanName(row.querySelector('input').value);
+      item.target = row.querySelector('select').value;
+    }
+    labelDevices(draft);
+  }
+  function scan(next, id) {
+    Object.assign(state,{ error:'', slot:'', detail:'' });
+    waiting = next;
+    focusSlot = id;
+    show('scan', ui.panel(model.t('devices'),model.t,'<p>' + model.t('scanning') + '</p>'));
+    post({action:'devices'});
+  }
+  function showDevices() {
+    draft ??= structuredClone(model.mix);
+    show('devices', ui.devicePanel(draft, devices, model.t));
+    if (focusSlot) panel.querySelector('[data-slot="' + focusSlot + '"] select')?.focus();
+  }
+  function catalog(data) {
+    if (!waiting || !panel.open || model.live || model.inUse) return;
+    devices = data.map(({key, title}) => ({key, title:String(title)
+      .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu,' ').trim().slice(0,260)}));
+    const next = waiting;
+    waiting = null;
+    if (next === 'devices') return showDevices();
+    labelDevices(model.mix);
+    for (const old of [...model.past, ...model.future]) labelDevices(old);
+    const issue = routingIssue(model.mix,available());
+    render();
+    if (next === 'scene') {
+      close();
+      if (issue === 'missingDevice') { state.error = issue; render(); }
+    } else if (issue) {
+      showDevices();
+      warning(issue);
+    } else show('confirm',ui.reviewPanel(model.mix,model.t));
+  }
+  function applyDevices() {
+    readDraft();
+    const next = configure(model.mix, draft.inputs, draft.buses);
+    const issue = routingIssue(next,available());
+    if (issue && !['needDevices','needSend'].includes(issue)) return warning(issue);
+    const current = model.selected;
+    const selection = channels(next).find(item => item.id === focusSlot || (!focusSlot && item.id === current));
+    // A device rebind is a hard boundary. Undo must never restore old endpoint IDs.
+    changeContext(next, selection?.id ?? 'in1');
+    model.dirty = baseline !== serialize(next);
+    state.error = '';
+    close();
+    render();
+  }
+
+  function keep() {
+    previous = {
+      mix:model.mix, selected:model.selected, past:model.past, future:model.future, dirty:model.dirty,
+      view:model.view, positions:model.positions, scroll:model.scroll, zoom:model.zoom
+    };
+  }
+  function restore() {
+    if (!previous) return;
+    changeContext(previous.mix, previous.selected);
+    Object.assign(model, previous);
+    previous = null;
+  }
+  function begin(probe) {
+    if (model.inUse || model.live) return;
+    if (!probe && (panel.dataset.form !== 'confirm' || !panel.open || routingIssue(model.mix, available()))) return;
+    close();
+    if (probe) {
+      keep();
+      changeContext(studioMix(4,2,true),'in1');
+    }
+    model.inUse = true;
+    revision = limitedUntil = 0;
+    if (!probe) { model.past.length = 0; model.future.length = 0; }
+    Object.assign(state, { error:'', slot:'', detail:'', phase:'opening', sync:0, buffer:0, run:state.run + 1 });
+    const config = plan(model.mix);
+    lastPlan = JSON.stringify(config);
+    post({action:'start', run:state.run, probe, ...targets(model.mix), plan:config});
+    render();
+  }
+  function sendMix() {
+    if (queued) cancelAnimationFrame(queued);
+    queued = null;
+    if (!model.inUse || state.phase === 'closing') return;
+    const patch = plan(model.mix);
+    const key = JSON.stringify(patch);
+    if (lastPlan === key) return;
+    lastPlan = key;
+    post({action:'mix', run:state.run, revision:++revision, plan:patch});
+  }
+  function update() {
+    // Coalesce slider movement, never a discrete mute, solo or routing action.
+    if (model.inUse && !queued) queued = requestAnimationFrame(sendMix);
+  }
+  function ended(data = {}) {
+    cancelAnimationFrame(queued);
+    queued = null;
+    clearTimeout(stale);
+    model.inUse = false;
+    state.phase = 'idle';
+    state.error = data.why ?? '';
+    state.detail = data.detail ? '0x' + (data.detail >>> 0).toString(16).toUpperCase().padStart(8,'0') : '';
+    const slot = (data.output ? model.mix?.buses : model.mix?.inputs)?.[data.slot];
+    state.slot = slot && state.error ? tag(slot) : '';
+    receive({type:'meters', levels:null});
+    if (panel.open && data.why) close();
+    if (model.mix?.probe) restore();
+    render();
+  }
+  function advance(data) {
+    if (data.run !== state.run || !model.inUse) return;
+    if (data.state === 'failed' || data.state === 'stopped') return ended(data);
+    if (state.phase === 'closing' && data.state !== 'closing') return;
+    state.phase = data.state;
+    state.buffer = data.buffer;
+    render();
+  }
+  function meters(data) {
+    if (data.run !== state.run || !model.inUse || state.phase !== 'running') return;
+    const levels = {};
+    const items = channels(model.mix);
+    for (const [i, item] of items.entries()) {
+      const [l,r,limited] = data.values[i];
+      const muted = item.kind === 'input' ? inputGate(model.mix,item) !== 'open' : item.mute;
+      levels[item.id] = { l,r,muted };
+      if (limited) limitedUntil = performance.now() + 1200;
+    }
+    state.sync += data.resyncs;
+    const indicator = $('#limited'), sync = $('#sync-count');
+    indicator.hidden = limitedUntil < performance.now();
+    indicator.textContent = model.t('limiter');
+    sync.hidden = !state.sync;
+    sync.textContent = model.t('sync') + ' ' + state.sync;
+    receive({type:'meters',levels});
+    clearTimeout(stale);
+    stale = setTimeout(() => receive({type:'meters', levels:null}), 1200);
+  }
+  function disconnect() {
+    observer.disconnect();
+    restore();
+    render();
+  }
+  function connect() {
+    const field = $('#hydra-code');
+    const code = field.value.trim();
+    const port = Number($('#hydra-port').value);
+    if (!/^[a-z0-9]{4}[- ]?[a-z0-9]{4}$/i.test(code) || !Number.isInteger(port) || port < 1 || port > 65535) return warning('badCode');
+    field.value = '';
+    close();
+    keep();
+    changeContext(null,null,true);
+    observer.connect({ code,port,emit:receive });
+  }
+
+  function write(list) {
+    try { localStorage.setItem(sceneKey,JSON.stringify(list)); }
+    catch { warning('storageError'); return false; }
+    scenes = list;
+    return true;
+  }
+  function save() {
+    const title = cleanName($('#scene-title').value);
+    if (!title) return warning('invalidName');
+    const existing = scenes.find(item => item.title === title);
+    if (!existing && scenes.length >= limits.scenes) return warning('fullLibrary');
+    if (existing && secondClick !== 'overwrite' + title) {
+      secondClick = 'overwrite' + title;
+      $('[data-action="save-scene"]').textContent = model.t('overwrite');
+      return;
+    }
+    const saved = saveScene(model.mix, title);
+    if (!write([saved,...scenes.filter(item => item !== existing)])) return;
+    baseline = serialize(model.mix);
+    state.title = title;
+    model.dirty = false;
+    close();
+    render();
+  }
+  function recall(index) {
+    if (model.dirty && secondClick !== 'recall' + index) {
+      secondClick = 'recall' + index;
+      return warning('discard');
+    }
+    const scene = scenes[index];
+    const mix = scene ? loadScene(scene) : studioMix();
+    state.title = scene?.title ?? '';
+    state.error = '';
+    baseline = serialize(mix);
+    close();
+    changeContext(mix,'in1');
+    render();
+    if (channels(mix).some(item => item.target)) scan('scene');
+  }
+
+  function action(key, id, button) {
+    const { t, mix, inUse, live } = model;
+    switch (key) {
+      case 'details': drawer(!document.body.classList.contains('inspecting')); break;
+      case 'hide-details': drawer(false); break;
+      case 'help': show('help',ui.helpPanel(model)); break;
+      case 'cancel-panel': close(); break;
+      case 'dismiss-studio': state.error = ''; render(); break;
+      case 'stop-engine':
+        if (inUse) {
+          state.phase = 'closing';
+          post({action:'stop'});
+          render();
+        }
+        break;
+      case 'probe': begin(true); break;
+      case 'run-audio': {
+        if (inUse || live) break;
+        const issue = routingIssue(mix);
+        if (issue === 'needSend') { $('[data-action="matrix"]').click(); break; }
+        scan(issue ? 'devices' : 'review');
+        break;
+      }
+      case 'confirm-start': begin(false); break;
+      case 'devices': if (!inUse && !live) scan('devices',id); break;
+      case 'refresh-devices': readDraft(); scan('devices',focusSlot); break;
+      case 'apply-devices': if (!inUse && !live) applyDevices(); break;
+      case 'fx':
+        if (!live) apply(() => {
+          const item = mix.inputs.find(entry => entry.id === id);
+          const fx = button.dataset.fx;
+          if (item && ['gate','highPass','compressor'].includes(fx)) item[fx] = !item[fx];
+        });
+        break;
+      case 'save': case 'scenes':
+        if (!live && !mix.probe) {
+          show('scenes', ui.scenePanel(scenes,state.title,t,inUse));
+          if (key === 'save') $('#scene-title').select();
+        }
+        break;
+      case 'save-scene': save(); break;
+      case 'new-mix': if (!inUse && !live) recall(-1); break;
+      case 'load-scene': if (!inUse && !live) recall(Number(button.dataset.index)); break;
+      case 'delete-scene': {
+        const index = Number(button.dataset.index);
+        if (secondClick !== 'delete' + index) {
+          secondClick = 'delete' + index;
+          button.textContent = t('confirmDelete');
+        } else if (write(scenes.filter((_,i) => i !== index))) {
+          if (!scenes.some(item => item.title === state.title)) state.title = '';
+          show('scenes',ui.scenePanel(scenes,state.title,t));
+          render();
+        }
+        break;
+      }
+      case 'hydra': if (!live && !inUse) { show('hydra',ui.hydraPanel(t)); $('#hydra-code').focus(); } break;
+      case 'connect-hydra': if (!live && !inUse) connect(); break;
+      case 'leave-hydra': disconnect(); break;
+      case 'reset': break;
+      case 'route': if (!live) state.error = ''; return false;
+      default: return false;
+    }
+    return true;
+  }
+  host.addEventListener('message', ({data}) => {
+    switch (data.type) {
+      case 'catalog': catalog(data.devices); break;
+      case 'scanFailed':
+        if (waiting && panel.open && !model.live && !model.inUse) {
+          close();
+          state.error = 'initError';
+          render();
+        }
+        break;
+      case 'engine': advance(data); break;
+      case 'levels': meters(data); break;
+      case 'wire': if (model.live) observer.accept(data); break;
+      case 'rejected':
+        if (model.live) disconnect();
+        close();
+        ended({why:'rejected'});
+        break;
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (model.inUse) post({action:'stop'});
+    observer.disconnect();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.ctrlKey && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      if (!document.querySelector('dialog[open]')) action('save');
+    }
+    if (event.key === 'Escape' && !document.querySelector('dialog[open]') && document.body.classList.contains('inspecting')) {
+      drawer(false);
+    }
+    if (event.key === 'F8' && model.inUse) {
+      event.preventDefault();
+      action('stop-engine');
+    }
+  });
+  return {
+    messages, action, update,
+    commit() { sendMix(); return baseline !== serialize(model.mix); },
+    notice:() => ui.notice(model,state), tools:() => ui.tools(model,state),
+    toolbar:() => ui.toolbar(model,state), footer:() => ui.footer(model,state)
+  };
+}

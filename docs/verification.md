@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [中文首页](../README.zh-CN.md) · [Native probe](../tests/native/README.md)
 
-The test layers below use synthetic data. No microphone, audio driver, conferencing account or existing Hydra profile is needed. Use a clean Git checkout for the publication check. For a ZIP without Git metadata, run `npm test` instead of `npm run check`.
+Routine tests use synthetic data. No microphone, audio driver, conferencing account or existing Hydra profile is needed. Use a clean Git checkout for the publication check. For a ZIP without Git metadata, run `npm test` instead of `npm run check`.
 
 ## Run locally
 
@@ -10,6 +10,7 @@ The test layers below use synthetic data. No microphone, audio driver, conferenc
 npm run check
 npm ci --ignore-scripts --no-audit --no-fund
 npm run test:browser
+npm run test:studio
 node scripts/build-demo.mjs
 ```
 
@@ -22,9 +23,36 @@ The console uses only Node built-ins. Browser tests use the pinned `playwright-c
 | [Loopback service](../tests/service.test.mjs) | Static allowlist, request boundaries, launch keys, late readers and cleanup. |
 | [MCP](../tests/inspection.test.mjs) | Initialization, real stdio framing, tool arguments, opt-in live reader, separate keys and redacted responses. |
 | [Browser](../tests/browser.mjs) | Fader and keyboard edits, scenes, graph movement, matrix, bilingual UI, read-only controls, inert names, loss of signal, 256 sends and the offline HTML. |
-| [Optional native Windows tests](../tests/native/README.md) | Actual upstream DSP and Remote server in a test build, compared with the observer, browser and official MCP client. |
+| [Studio model](../tests/studio.test.mjs) | Gate combinations, stereo coefficients, device assignment, feedback prevention, scene validation and privacy. |
+| [Desktop browser tests](../tests/desktop/browser.mjs) | Embedded resources with a synthetic catalog, bilingual sizing, patch gestures, review, scene recall, stale messages, stop and observer isolation. |
+| [Optional upstream tests](../tests/native/README.md) | Actual upstream DSP and Remote server in a test build, compared with the observer, browser and official MCP client. |
 
-The browser suite covers both views at 320, 390, 768, 1024, 1280 and 1440 pixels wide and checks reduced motion. To regenerate the four README images from the demo only, run `node tests/browser.mjs --previews`. Inspect them before committing.
+The browser suite covers both views at 320, 390, 768, 1024, 1280 and 1440 pixels wide and checks reduced motion. Run `node tests/browser.mjs --previews` for the browser demo images or `node tests/desktop/browser.mjs --previews` for the desktop Silent test images. Inspect every image before committing.
+
+## Desktop checks
+
+Build with [the Windows prerequisites](desktop.md#build-and-launch). These commands never enumerate or open audio devices.
+
+```powershell
+.\scripts\build-desktop.ps1 -SelfTest
+.\.private\windows-x64\Release\fw_mixer_tests.exe --extended
+```
+
+CTest exercises stereo mixing, filters, mute, limiter, stream lifecycle, native message validation and the read-only observer against a synthetic loopback peer. The hidden app test opens a separate profile and verifies meters, mute, the graph and shutdown. Its native bridge rejects device access and external connections.
+
+The optional extended test advances 4,492,800,000 synthetic frames at 48 kHz, with two clocks at ±200 ppm. It crosses the 32-bit boundary and requires zero drift resyncs. This simulates 26 hours of clock arithmetic. Actual sustained playback and device reliability require a separate test.
+
+On Linux, the processing core can be tested independently.
+
+```sh
+cmake -S apps/windows -B .private/portable -DFW_DESKTOP=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build .private/portable
+ctest --test-dir .private/portable --output-on-failure
+```
+
+### Optional silent endpoint check
+
+Only with explicit permission on a Windows 11 test system, build target `fw_silent_check` in Release and run it with `--check-silent-process`. [This opt-in program](../tests/desktop/silent_check.cpp) is excluded from default builds, CTest and the application. It starts a child rendering silence, captures only that process tree and sends zeros to the default multimedia playback endpoint. It never requests the microphone or whole-device loopback. The send stays at zero. It requires at least one second of frames on both sides, exactly zero output and an input residual below two PCM16 steps. It cannot establish audible routing, isolation between active sound sources or call quality.
 
 ## What to expect
 
@@ -35,7 +63,7 @@ The browser suite covers both views at 320, 390, 768, 1024, 1280 and 1440 pixels
 
 ## Hardware checklist
 
-**Pending for 0.1.0.** The synthetic tests exercise processing and protocol behavior. They do not establish actual endpoint identity, audible latency, driver reliability or privacy on a physical system.
+**Still pending.** Synthetic and silent tests do not establish actual endpoint identity, audible latency, driver reliability or privacy on a physical system.
 
 Use a disposable session and a private receiving endpoint with test signals. Avoid active calls. Save the starting configuration and restore it after testing.
 

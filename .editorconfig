@@ -11,5 +11,5 @@ trim_trailing_whitespace = true
 [*.cmd]
 end_of_line = crlf
 
-[*.cpp]
+[*.{cpp,hpp}]
 indent_size = 4

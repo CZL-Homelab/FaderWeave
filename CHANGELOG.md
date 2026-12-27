@@ -2,6 +2,13 @@
 
 User-visible changes are grouped by version. Preview builds can change before the first stable release.
 
+## Unreleased · 0.2.0-dev
+
+- [Windows Studio](docs/desktop.md) mixes up to eight inputs to four independent playback buses at 48 kHz. Choose recording devices, applications or whole-device loopback. Review assignments before starting. Use F8 while focused to stop.
+- Edit sends in the mixer, matrix or graph. Save local scenes, shape input signals with three optional processors and check the bus limiter. In Studio, mute wins over solo.
+- Exercise the native engine in **Silent test** without devices. Observe Hydra separately from the same window with read-only controls.
+- Build the unsigned desktop app from source. Application capture retains original playback. External virtual endpoints require an existing driver. The v0.1.0 downloads remain browser-only.
+
 ## [0.1.0](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0) · Preview
 
 ### Added

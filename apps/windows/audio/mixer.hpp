@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <span>
+
+namespace fw {
+
+inline constexpr unsigned rate = 48000;
+inline constexpr unsigned maxInputs = 8, maxOutputs = 4;
+inline constexpr unsigned period = 480; // 10 ms at the internal sample rate.
+
+struct Frame {
+    float l = 0, r = 0;
+    void add(Frame s, Frame gain) noexcept {
+        l += s.l * gain.l;
+        r += s.r * gain.r;
+    }
+};
+static_assert(sizeof(Frame) == sizeof(float) * 2);
+
+struct Processing {
+    bool highPass = false;
+    bool gate = false;
+    bool compressor = false;
+};
+
+struct Matrix {
+    // Input-major coefficients. Zero on both sides closes a path immediately.
+    std::array<std::array<Frame, maxOutputs>, maxInputs> sends{};
+    std::array<Processing, maxInputs> processing{};
+    // Preserve a closed gate even when a later update reopens it before the
+    // audio thread has consumed the first one.
+    std::array<std::array<bool, maxOutputs>, maxInputs> restart{};
+    void replace(const Matrix& next) noexcept;
+    unsigned inputs = 0, outputs = 0;
+};
+
+struct Meters {
+    std::array<Frame, maxInputs> inputs{};
+    std::array<Frame, maxOutputs> outputs{};
+    std::array<bool, maxOutputs> limited{};
+    unsigned resyncs = 0;
+};
+
+inline void accumulate(Frame& peak, Frame value) noexcept {
+    peak.l = std::max(peak.l, std::abs(value.l));
+    peak.r = std::max(peak.r, std::abs(value.r));
+}
+
+class Channel {
+    Processing switches{};
+    Frame previous{}, high{};
+    float detector = 0, envelope = 0, gain = 1;
+    unsigned hold = 0;
+public:
+    void configure(Processing next) noexcept;
+    Frame process(Frame sample) noexcept;
+};
+
+// One writer and one independent read position per output clock. The entire
+// signal path is owned by a single audio thread, including both sides of a FIFO.
+class Timeline {
+public:
+    static constexpr unsigned capacity = 8192;
+    static constexpr unsigned target = period * 2;
+    struct Cursor {
+        double at = 0;
+        bool primed = false;
+        void skip(std::uint64_t end) noexcept { at = static_cast<double>(end); primed = false; }
+    };
+    void put(Frame value) noexcept { data[head++ % capacity] = value; }
+    std::uint64_t end() const noexcept { return head; }
+    void read(Cursor& cursor, std::span<Frame> destination, Frame& current, Frame targetGain,
+              unsigned& resyncs) const noexcept;
+private:
+    std::array<Frame, capacity> data{};
+    std::uint64_t head = 0;
+};
+
+class Mixer {
+    struct Path {
+        Timeline::Cursor cursor;
+        Frame gain{};
+    };
+    std::array<Timeline, maxInputs> sources{};
+    std::array<Channel, maxInputs> filters{};
+    std::array<std::array<Path, maxOutputs>, maxInputs> paths{};
+    std::array<float, maxOutputs> limiter{};
+    Matrix mix{};
+    Meters meters{};
+public:
+    Mixer() { limiter.fill(1); }
+    void apply(const Matrix& next) noexcept;
+    void discontinuity(unsigned input) noexcept;
+    void capture(unsigned input, std::span<const Frame> frames) noexcept;
+    void render(unsigned output, std::span<Frame> frames) noexcept;
+    Meters readMeters() noexcept {
+        const auto snapshot = meters;
+        meters = {};
+        return snapshot;
+    }
+};
+
+// An isolated, in-memory test source. Never exposed as a device in the real graph.
+class Probe {
+    std::array<double, maxInputs> phase{};
+    std::uint64_t clock = 0;
+public:
+    void tick(Mixer& mixer, unsigned inputs, unsigned outputs) noexcept;
+};
+} // namespace fw

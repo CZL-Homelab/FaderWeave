@@ -1,0 +1,48 @@
+织声台 FaderWeave    |    Windows 11 x64    |    本地开发版
+
+解压后双击 FaderWeave.exe。需要 Microsoft Edge WebView2 运行时。
+无需安装 Node、Hydra 或驱动。程序没有签名，请仅运行自己信任的构建。
+
+先试一下
+  点「静音试运行」。合成信号在内存里混音，设备保持关闭。
+  静音麦克风，按 2 看节点图。麦克风到 A2 的线变成虚线，音乐仍可通过。
+  按 1 回调音台。窗口内按 F8 停止，恢复试运行前的设置。
+
+接入自己的声音
+  1. 戴上耳机，先调低监听音量。点「音频设备」，选择需要打开的输入和输出。
+     可以用录音设备、正在播放的应用及其子进程，或回采某个输出设备的全部声音。
+     找不到应用时，先让它播放，再点「重新扫描」。
+  2. 点「应用配置」，在输入条底部点 A1、A2，或在节点图把输入圆点拖到目标总线。
+     举例：用已有虚拟线缆把人声和播放器一起送入通话。
+     A2 选择线缆播放端。麦克风、播放器各接通 A2。通话软件选线缆录音端作为麦克风。
+     对方语音只进耳机，别接回 A2。播放器原声仍在播放，避免再送回同一耳机。
+  3. 点「启动混音」，核对所有输入、输出和发送，再点「确认并启动」。
+     所有已分配设备都会打开，包括静音或未接线的通道。无需采集的输入请设为「未分配」。
+  4. 双击推子回到 0 dB。选中通道可调声像、发送音量、低切、噪声门和压缩。
+     本机静音优先于独听。输入表显示静音前电平。静音只切断织声台内的发送。
+     要确认对方能听到什么，请在接收端核实。停止混音或关闭窗口会释放本机音频流。
+
+常用操作
+  Ctrl+S 保存本机场景。场景库在左上角。载入后要手动启动，应用进程需重新选择和接线。
+  本机混音停止后可点「Hydra」，用本机访问码只读观察。返回混音即可断开。
+  本版不会安装虚拟麦克风、替其他软件切换输出、改变系统默认设备或开机自启。
+
+FaderWeave Studio    |    Windows 11 x64    |    Unsigned local build
+
+Extract the ZIP and run FaderWeave.exe with the Microsoft Edge WebView2 Runtime installed.
+Choose EN for English. Silent test mixes synthetic inputs in memory with all devices closed.
+Mute Microphone and press 2 to trace the open Music path to A2. Press 1 for Mixer.
+Press F8 inside the window to stop. Closing the app also releases its streams.
+
+For audio, lower your headphone level, open Devices, assign inputs and playback devices,
+then Apply. Enable A1 or A2 on each input or drag an input jack to a bus. Choose Start mix
+and review every assignment. Start audio opens all assigned devices, even muted strips.
+App capture includes children and keeps the original playback. Loopback taps the whole device.
+Avoid feeding a caller or virtual cable back into itself. Verify privacy at the receiver.
+
+To feed a call through an existing virtual cable, choose its playback side on A2. Send the mic
+and the player to A2. Choose the recording side as the call input. Keep the caller off A2.
+Ctrl+S saves a local scene. Reselect and reconnect apps after loading. Start audio manually.
+Stop Studio to use the optional read-only Hydra observer. No driver is included.
+
+See BUILD.txt and Source.zip for the exact revision and build instructions.

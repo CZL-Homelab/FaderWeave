@@ -38,12 +38,16 @@ export function compareFeeds(mix, previous = new Map()) {
   return { current, changed };
 }
 
-export const hasSoloConflict = input => Boolean(input.mute && input.solo);
+export const hasSoloConflict = input => Boolean(!input.local && input.mute && input.solo);
 
 // Signal gates in Hydra v0.8.8. This predicts the strip/bus settings only.
 // A configured path is not proof of end-to-end audio or of privacy.
 export function inputGate(mix, input) {
-  if (mix.inputs.some(other => other.solo)) {
+  if (input.local && !input.target) return 'unassigned';
+  // In our own engine a solo may narrow a mix, but can never reopen a mute.
+  // Keep the observer faithful to the different upstream behavior.
+  if (input.local && input.mute) return 'muted';
+  if (mix.inputs.some(other => other.solo && (!other.local || other.target))) {
     if (!input.solo) return 'otherSolo';
   } else if (input.mute) return 'muted';
   return input.gain <= -60 ? 'faderOff' : 'open';
@@ -59,6 +63,7 @@ export function trace(mix) {
     if (!edge.enabled) reason = 'disconnected';
     else if (gate !== 'open') reason = gate;
     else if (edge.gain <= -60) reason = 'sendOff';
+    else if (bus.local && !bus.target) reason = 'unassigned';
     else if (bus.mute) reason = 'busMuted';
     else if (bus.gain <= -60) reason = 'busOff';
     return { ...edge, input, bus, reason, open: reason === 'open' };
@@ -76,7 +81,7 @@ export function warnings(mix) {
   }
   // Only the sandbox carries an explicit call-return role. Never infer it from a real app name.
   for (const path of trace(mix)) {
-    if (path.enabled && path.input.role === 'return' && path.bus.role === 'chat') {
+    if (!path.input.local && path.enabled && path.input.role === 'return' && path.bus.role === 'chat') {
       items.push({ kind: 'echoRisk', id: path.input.id });
     }
   }

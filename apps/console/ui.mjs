@@ -3,6 +3,13 @@ import { channels, faderPosition, hasSoloConflict, inputGate, trace } from '../.
 
 // Fixed paths, drawn on a 24 × 24 grid.
 const paths = {
+  play: 'M6 4l14 8-14 8z', stop: 'M5 5h14v14H5z',
+  save: 'M4 4h13l3 3v13H4zM8 4v6h8V4M8 20v-6h8v6',
+  settings: 'M5 3v5m0 5v8m7-18v10m0 5v3m7-18v3m0 5v10M2 8h6v5H2zM9 13h6v5H9zM16 6h6v5h-6z',
+  cable: 'M6 2v5m5-5v5M3 7h11v3a5.5 5.5 0 0 1-11 0zM8.5 16c0 7 12 8 12 0v-5',
+  trash: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+  check: 'm5 12 4 4L19 6',
+  pulse: 'M2 12h4l3-8 5 16 3-8h5',
   mixer: 'M5 3v5m0 6v7m7-18v10m0 6v2m7-18v3m0 6v9M2 8h6v6H2zM9 13h6v6H9zM16 6h6v6h-6z',
   graph: 'M3 3h6v6H3zM15 15h6v6h-6zM3 15h6v6H3zM9 6h2a4 4 0 0 1 4 4v4M9 18h6',
   mic: 'M8 6a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0zM5 11v1a7 7 0 0 0 14 0v-1M12 19v3m-4 0h8',
@@ -38,7 +45,11 @@ const paths = {
 export const icon = (key, size = 18) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[key] || paths.input}"/></svg>`;
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = value => String(value).replace(/[&<>"']/g, c => entities[c]);
-export const name = (item, t) => esc(item.role ? t(item.role) : item.name || item.id);
+export const name = (item, t) => esc(item.alias || (item.local && item.titleKey
+  ? t(item.titleKey) : item.role ? t(item.role) : item.name || item.id));
+export const secondaryLabel = (item, t) => item.local
+  ? (item.probeKey ? t(item.probeKey) : esc(item.src) || t(item.target ? 'unresolved' : 'unassigned'))
+  : item.kind === 'input' ? esc(item.src) : t(item.kind);
 export const role = item => item.role || item.kind;
 export const tag = item => item.label || 'IN ' + item.id.slice(2).padStart(2, '0');
 export const db = n => n <= -60 ? '−∞' : (n > 0 ? '+' : '') + n.toFixed(1).replace('-', '−');
@@ -75,7 +86,7 @@ function strip(item, context, paths) {
   const { mix, t, live, selected } = context;
   const input = item.kind === 'input';
   const title = name(item, t);
-  const secondary = input ? esc(item.src) : t(item.kind);
+  const secondary = secondaryLabel(item, t);
   const key = item.id;
   const state = input ? inputGate(mix, item) : item.mute ? 'busMuted' : item.gain <= -60 ? 'busOff' : 'open';
   const locked = live ? 'disabled' : '';
@@ -85,8 +96,10 @@ function strip(item, context, paths) {
   return `<article class="strip ${key === selected ? 'selected' : ''}" data-id="${key}" data-role="${role(item)}" data-gate="${state}">
     <button class="strip-head" data-action="select" data-id="${key}" aria-pressed="${key === selected}" title="${title} · ${secondary}">
       <span class="identity">${pic(item)}<span class="tag">${tag(item)}</span></span>
-      <strong dir="auto">${title}</strong><small dir="auto">${secondary || '—'}</small>
+      <strong dir="auto">${title}</strong>${item.local && !mix.probe ? '' : `<small dir="auto">${secondary || '—'}</small>`}
     </button>
+    ${item.local && !mix.probe ? `<button class="assign" title="${secondary} · ${t('devices')}" data-action="devices" data-id="${key}" ${context.inUse ? 'disabled' : ''}>
+      <span dir="auto">${secondary}</span>${context.inUse ? '' : icon('down', 13)}</button>` : ''}
     <div class="rack">
       <div class="fader">
         <div class="rail"><div class="fill"></div><div class="thumb"><i></i></div></div>
@@ -132,7 +145,7 @@ function sendRow(path, input, t, live) {
   </div>`;
 }
 
-export function inspector({ mix, selected, t, live }) {
+export function inspector({ mix, selected, t, live, processing }) {
   const item = channels(mix).find(channel => channel.id === selected);
   if (!item) return `<div class="no-selection">${icon('info',26)}<strong>${t('unknown')}</strong><p>${t('noFocus')}</p></div>`;
   const input = item.kind === 'input';
@@ -154,6 +167,7 @@ export function inspector({ mix, selected, t, live }) {
       <label for="balance">${t('pan')} <output data-pan="${item.id}">${side(item.pan,t)}</output></label>
       <div><span>L</span><input id="balance" data-field="pan" data-id="${item.id}" type="range" min="-100" max="100" step="1" value="${item.pan}" ${live ? 'disabled' : ''}><span>R</span></div>
     </div>` : ''}
+    ${input && item.local && processing ? processing(item, t) : ''}
     <h3>${t(input ? 'outputTo' : 'feeds')}<span>${paths.filter(p => p.open).length} / ${paths.length}</span></h3>
     <div class="send-list">${paths.map(path => sendRow(path, input, t, live)).join('') || `<small>${t('noLinks')}</small>`}</div>
     <section class="preview"><h3>${t('outputPreview')}${icon('spark',17)}</h3>${preview(mix,t)}</section>

@@ -32,6 +32,11 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Check both views with synthetic data in headless Chrome
         run: npm run test:browser
+      - name: Test the desktop resources and a synthetic device catalog
+        run: npm run test:studio
+      - name: Compile the Windows app and run device-free native tests
+        shell: pwsh
+        run: ./scripts/build-desktop.ps1
       - name: Build and verify the preview bundle
         run: npm run package
       - name: Keep a tested candidate for maintainers
@@ -60,6 +65,11 @@ jobs:
           package-manager-cache: false
       - run: npm run check
       - run: npm run build:demo
+      - name: Exercise the portable mixing core
+        run: |
+          cmake -S apps/windows -B .private/portable -DCMAKE_BUILD_TYPE=Release -DFW_DESKTOP=OFF
+          cmake --build .private/portable --parallel 2
+          ctest --test-dir .private/portable --output-on-failure
 
   dependency-review:
     name: Dependency review

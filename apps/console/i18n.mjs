@@ -67,7 +67,7 @@ const messages = {
   choose: ['选择', 'Select'], helpShortcuts: ['切换视图', 'Switch view']
 };
 
-export function translator(language) {
+export function translator(language, extra) {
   const column = language === 'en' ? 1 : 0;
-  return key => messages[key]?.[column] ?? key;
+  return key => extra?.[key]?.[column] ?? messages[key]?.[column] ?? key;
 }

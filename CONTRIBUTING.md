@@ -15,11 +15,13 @@ node start.mjs
 
 Open the local link printed by the terminal. The demo needs no audio hardware. Try **Share music**, mute the microphone and compare V1 in the mixer, routing graph and matrix. Use **Ctrl+C** to stop the service.
 
+For [Windows Studio](docs/desktop.md), run `.\scripts\build-desktop.ps1 -SelfTest` on Windows. Use **Silent test** to try the native mixer without opening devices. Test real endpoints only with explicit permission in a disposable setup.
+
 ## Make one verifiable change
 
 - For signal behavior, add a synthetic case to [tests](tests/) and put the shared rule in [packages/routes](packages/routes/). Preserve source tracking and clear stale data after a disconnect.
 - For UI work, update [both languages](apps/console/i18n.mjs), check narrow and desktop widths, keyboard use and reduced motion. Generate public screenshots from the demo only.
-- Keep live access read-only and bound to loopback. Do not add arbitrary host selection, permanent tokens, telemetry or recorded user sessions. Discuss any proposed write path separately.
+- Keep Hydra access read-only and bound to loopback. Keep Studio's device selection and start review explicit. Do not add arbitrary host selection, permanent tokens, telemetry or recorded user sessions.
 - Include version and platform information when reporting compatibility. Replace private names with generic slot labels. Omit recordings, profile exports, real launch URLs, access codes and raw frames.
 
 ## Test and submit
@@ -28,6 +30,7 @@ Open the local link printed by the terminal. The demo needs no audio hardware. T
 npm run check
 npm ci --ignore-scripts
 npm run test:browser
+npm run test:studio
 ```
 
 The first command runs source checks and Node tests. The other commands prepare and run headless browser tests. See [verification](docs/verification.md) for Edge, synthetic previews, optional native tests and hardware coverage. Consult [AGENTS.md](AGENTS.md) for the code map.

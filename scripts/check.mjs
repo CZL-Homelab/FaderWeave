@@ -17,7 +17,8 @@ const documents = new Map();
 const must = (condition, file, reason) => { if (!condition) failures.push(file + ' — ' + reason); };
 const licenses = {
   LICENSE: '8d56b405468aad11f87ab5763f901e276e08d9646ff5c8481b1762b6b789e9ed',
-  'LICENSES/GPL-3.0-only.txt': 'e57f1c320b8cf8798a7d2ff83a6f9e06a33a03585f6e065fea97f1d86db84052'
+  'LICENSES/GPL-3.0-only.txt': 'e57f1c320b8cf8798a7d2ff83a6f9e06a33a03585f6e065fea97f1d86db84052',
+  'LICENSES/WebView2.txt': '0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55'
 };
 
 const patterns = [
@@ -53,6 +54,9 @@ for (const file of files) {
     continue;
   }
   for (const [reason, pattern] of patterns) must(!pattern.test(content),file,reason);
+  if (/^(?:apps\/windows|tests\/desktop)\/.*\.(?:cpp|hpp)$/.test(file)) {
+    must(content.startsWith('// SPDX-License-Identifier: AGPL-3.0-only\n'),file,'missing native SPDX identifier');
+  }
   if (file.endsWith('.mjs')) {
     const spdx = file.startsWith('third_party/audiorouter/') ? 'GPL-3.0-only' : 'AGPL-3.0-only';
     must(content.startsWith('// SPDX-License-Identifier: ' + spdx + '\n'),file,'wrong SPDX identifier');

@@ -14,6 +14,8 @@ For a defect isolated to an upstream component, follow its own disclosure proces
 
 ## Using the preview safely
 
+- Studio starts with audio stopped. Review every assigned input and output before starting. Whole-device loopback includes other applications. Process capture includes descendants. Mute stops the strip's sends while the input remains open. Press **F8** in the app or close the window to stop all local streams.
+- Keep the WebView2 profile and saved scenes private. The desktop app stores aliases and device fingerprints locally. Include only synthetic device information when reporting a defect. Local development builds are unsigned. See [the desktop guide](docs/desktop.md).
 - Use a trusted workstation and keep Hydra and the FaderWeave console on loopback. Do not forward either listener. Confirm which local process owns Hydra's port before entering the access code.
 - The live launch link grants access to names, source descriptions and mix activity for one run. Stop the terminal with **Ctrl+C** to invalidate it. Replace an exposed Hydra code in Hydra itself.
 - [MCP inspection](docs/mcp.md) is off by default. Keep the checkout private to your OS account. Access to the session key can expose settings and activity. Only authorize clients you trust.

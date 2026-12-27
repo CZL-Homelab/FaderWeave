@@ -2,7 +2,13 @@
 
 [Home](../README.md) · [Verification guide](verification.md) · [Changelog](../CHANGELOG.md)
 
-FaderWeave ships a Windows source bundle with two launchers and a separate self-contained HTML demo. The local application uses a browser for its interface. There is no hosted application, driver, installer or bundled Node runtime.
+The browser preview ships as a Windows source bundle with two launchers and a separate self-contained HTML demo. There is no hosted application, driver, installer or bundled Node runtime.
+
+## Local desktop build
+
+For the [Windows desktop app](desktop.md), run `.\scripts\package-desktop.ps1` in PowerShell 7 from a clean, reviewed checkout. The script checks the index, builds the app and runs the isolated WebView test. It writes an unsigned folder, a ZIP and its SHA-256 under `dist/desktop/`. The folder includes the executable, quick start, notices, licenses, commit metadata, a file manifest and the corresponding `Source.zip` from the same commit. Check the extracted files and run the isolated test on the extracted binary.
+
+The browser workflow below only retains source and demo artifacts. Publishing a desktop executable requires a separate release decision, review of signing and driver compatibility, and verification of the corresponding source.
 
 ## Prepare a candidate
 
