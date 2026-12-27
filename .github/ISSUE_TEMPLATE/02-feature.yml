@@ -1,0 +1,42 @@
+name: Feature request · 功能建议
+description: Propose a specific change with a way to verify it.
+labels: ["enhancement", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English and Chinese are welcome. 请使用模拟通道名，避免提供真实会话配置。
+        For open-ended ideas, start in [Discussions](https://github.com/CZL-Homelab/FaderWeave/discussions/categories/ideas).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area · 涉及模块
+      options:
+        - Mixer and inspector
+        - Routing and matrix
+        - Hydra integration
+        - MCP
+        - Accessibility and translation
+        - Packaging or documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do? · 使用场景
+      description: Describe one real task and where the current workflow gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would success look like? · 预期体验
+      description: Give an example that someone else could check.
+    validations:
+      required: true
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: Trade-offs or alternatives · 取舍与替代方案
+      description: Mention any effect on audio, privacy, live controls or keyboard access.

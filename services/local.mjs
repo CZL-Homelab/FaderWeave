@@ -95,13 +95,6 @@ export async function startLocal({ port = 0, hydra, observe = observeHydra, allo
     const origin = req.headers.origin;
     if (req.headers.host !== host || (origin && origin !== 'http://' + host)) return reject(403);
     if (req.method !== 'GET') return reject(405);
-    if (req.url === '/inspect' && reader) {
-      if (origin || req.headers.authorization !== 'Bearer ' + reader.key) return reject(403);
-      const snapshot = hub.inspect();
-      if (!snapshot) return reject(503);
-      res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify(snapshot));
-    }
     if (req.url === '/events' && session) {
       if (req.headers.authorization !== 'Bearer ' + session) return reject(403);
       return hub.subscribe(res);
@@ -117,7 +110,7 @@ export async function startLocal({ port = 0, hydra, observe = observeHydra, allo
   host = '127.0.0.1:' + server.address().port;
   let stop;
   try {
-    if (allowMcp) reader = await registerReader(server.address().port, readerFile);
+    if (allowMcp) reader = await registerReader(hub.inspect, readerFile);
     if (hydra) stop = observe({ ...hydra, emit: hub.publish });
   } catch (error) {
     server.close();

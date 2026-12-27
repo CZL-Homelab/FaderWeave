@@ -34,6 +34,10 @@ AudioRouter's engine, drivers, user interface assets, translations and MCP imple
 
 [Playwright Core](https://github.com/microsoft/playwright) is used only for isolated UI tests. Its npm package is locked in [package-lock.json](package-lock.json) and carries its own Apache-2.0 license. Optional interoperability tests use the separately installed [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk). Neither dependency is included in the application or the offline demo.
 
+## Community documents
+
+The [code of conduct](CODE_OF_CONDUCT.md) uses the [Contributor Covenant 2.0](https://www.contributor-covenant.org/version/2/0/code_of_conduct/) by Coraline Ada Ehmke and contributors, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). FaderWeave contributors supplied reporting instructions and the license note.
+
 ## Future imports and distribution
 
 For each import, record the source repository, exact revision, upstream and destination paths, applicable license, copyright holders and dated changes. Preserve original notices and mark modified files. Review nested dependencies and assets separately.
