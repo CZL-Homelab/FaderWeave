@@ -27,20 +27,50 @@ void put(const JsonObject& target, const wchar_t* key, unsigned value) {
     target.SetNamedValue(key, JsonValue::CreateNumberValue(value));
 }
 
+Processing processing(const JsonArray& row) {
+    expect(row.Size() == 3 || row.Size() == 5 || row.Size() == 6);
+    Processing input{row.GetBooleanAt(0), row.GetBooleanAt(1), row.GetBooleanAt(2)};
+    if (row.Size() >= 5) {
+        input.mono = row.GetBooleanAt(3);
+        input.invert = row.GetBooleanAt(4);
+    }
+    if (row.Size() == 6) {
+        const auto gate = row.GetObjectAt(5);
+        const auto field = [&](const wchar_t* key, double min, double max) {
+            const auto value = gate.GetNamedNumber(key);
+            expect(value >= min && value <= max);
+            return value;
+        };
+        input.shape = Gate::fromSettings(field(L"threshold", -60, -10), field(L"attack", 0, 1000),
+            field(L"hold", 0, 5000), field(L"release", 0, 5000), field(L"damping", -60, -10));
+    }
+    return input;
+}
+
 Matrix decode(const JsonObject& plan, unsigned n, unsigned m) {
     Matrix matrix;
     matrix.inputs = n;
     matrix.outputs = m;
     const auto sends = plan.GetNamedArray(L"sends"), settings = plan.GetNamedArray(L"processing");
     expect(sends.Size() == n * m && settings.Size() == n);
+    const auto setModes = [&](const wchar_t* key, BusMode mode) {
+        if (!plan.HasKey(key)) return;
+        const auto flags = plan.GetNamedArray(key);
+        expect(flags.Size() == m);
+        for (unsigned j = 0; j < m; ++j) {
+            if (!flags.GetBooleanAt(j)) continue;
+            expect(matrix.modes[j] == BusMode::stereo);
+            matrix.modes[j] = mode;
+        }
+    };
+    setModes(L"busMono", BusMode::mono);
+    setModes(L"busSwap", BusMode::swap);
     auto gain = [](double x) {
         expect(x >= 0 && x <= 63.10); // maximum of three +12 dB stages
         return static_cast<float>(x);
     };
     for (unsigned i = 0; i < n; ++i) {
-        const auto filter = settings.GetArrayAt(i);
-        expect(filter.Size() == 3);
-        matrix.processing[i] = {filter.GetBooleanAt(0), filter.GetBooleanAt(1), filter.GetBooleanAt(2)};
+        matrix.processing[i] = processing(settings.GetArrayAt(i));
         for (unsigned j = 0; j < m; ++j) {
             const auto pair = sends.GetArrayAt(i * m + j);
             expect(pair.Size() == 2);

@@ -84,7 +84,7 @@ const screenshot = async (page,id) => {
 };
 const count = async (page,cmd) => page.evaluate(cmd=>window.traffic.filter(item=>item.action===cmd).length,cmd);
 
-async function layouts(page) {
+async function layouts(page,prefix='studio') {
   const sizes = [[1440,900],[1280,720],[1120,700],[1024,700],[900,610],[800,560]];
   for (const locale of ['zh','en']) {
     for (const [width,height] of sizes) {
@@ -98,7 +98,7 @@ async function layouts(page) {
       }));
       if (stats.issues.length || stats.x>width || stats.y>height) errors.push({width,locale,...stats});
       if (process.argv.includes('--images')) console.log(locale,width,height,'page',stats.x,stats.y,stats.issues);
-      if (width === 1440 || width === 800 || width === 1280) await screenshot(page,'studio-'+locale+'-'+width);
+      if (width === 1440 || width === 800 || width === 1280) await screenshot(page,prefix+'-'+locale+'-'+width);
     }
     await click(page,'lang');
   }
@@ -266,6 +266,149 @@ async function exercise() {
   await page.close();
 }
 
+// Entirely synthetic. Use the File input path and the packaged renderer.
+async function imports() {
+  const page = await create();
+  const send = (target,source) => page.locator('#vm-'+target).setInputFiles({
+    name:target+'.xml',mimeType:'application/xml',buffer:Buffer.from(source)
+  });
+  const write = (count,fn) => Array.from({length:count},(_,i)=>fn(i+1)).join('');
+  const xml = `<VBAudioVoicemeeterSettings>
+    <VoiceMeeterDeviceConfiguration><InputDev index="1" name="Studio mic · USB"/>
+      <OutputDev index="1" name="Studio headphones"/></VoiceMeeterDeviceConfiguration>
+    <VoiceMeeterParameters>
+    <VoiceMeeterParameters>
+    ${write(8,i=>`<Strip index="${i}" dblevel="-3" mute="0" busa="${+(i===1)}"
+        busb3="${+(i===8)}" layer8="-7" mono="${+(i===1)}"/>
+      <Strip index="${i}" sendD="1"/><Bus index="${i}" dblevel="-2" mono="${i===7?2:0}" mute="0"/>`)}
+    <Strip index="1" audibility_g="2" audibility_c="0"/>
+    <StripGate index="1" thresin="-37" damping="-50" attack="8" hold="50" release="320"/>
+    <LabelStrip1>Talk &amp; listen</LabelStrip1><LabelVirtualStrip3>Room</LabelVirtualStrip3>
+    <LabelVirtualBus3>&lt;img src=x&gt;</LabelVirtualBus3>
+    <VoiceMeeterStripEQ><Strip index="1" dblevel="7" mute="1"/></VoiceMeeterStripEQ>
+    </VoiceMeeterParameters><VBANConfiguration><VBAN status="1"/></VBANConfiguration>
+  </VBAudioVoicemeeterSettings>`;
+  const buttons = `<VBAudioVoicemeeterMacroButtonMap><MacroButtonConfiguration>
+    <MacroButton type="1" key="59" ctrl="1"><MB_Name>Talk</MB_Name><MB_InitRequest>Strip[0].Mute=1;</MB_InitRequest>
+      <MB_OnRequest>Strip[0].Mute=1;</MB_OnRequest><MB_OffRequest>Strip[0].Mute=0;</MB_OffRequest></MacroButton>
+    <MacroButton type="1"><MB_OnRequest>Strip[0].Mute=1;System.Run("ignored");</MB_OnRequest>
+      <MB_OffRequest>Strip[0].Mute=0;</MB_OffRequest></MacroButton>
+    <MacroButton type="0"><MB_OnRequest>Bus[0].Mute=1;</MB_OnRequest></MacroButton>
+  </MacroButtonConfiguration></VBAudioVoicemeeterMacroButtonMap>`;
+  await click(page,'import-vm');
+  const apply = action(page,'apply-import');
+  for (const invalid of ['<!DOCTYPE a [<!ENTITY x SYSTEM "file:///ignored">]>'+xml,
+    xml.replace('index="8" dblevel','index="9" dblevel'),xml.replace('mute="0"','mute="3"'),
+    xml.replace('dblevel="-3"','dblevel="NaN"'),xml.slice(0,-1),buttons,'x'.repeat(2*1024*1024+1)]) {
+    await send('mix',invalid);
+    await page.waitForSelector('.vm-attention:has-text("UTF-8")');
+    assert.ok(await apply.isDisabled());
+  }
+  await send('mix',xml);
+  await page.waitForSelector('[data-channel="bus.B3"]');
+  await send('buttons',buttons);
+  await page.waitForSelector('.vm-binding');
+  assert.equal(await page.locator('.vm-binding').count(),1);
+  assert.equal(await page.locator('.vm-binding kbd').innerText(),'Ctrl+F7');
+  assert.equal(await page.locator('#studio-panel img').count(),0);
+  assert.equal(await page.evaluate(()=>window.traffic.length + localStorage.length),0);
+  await screenshot(page,'vm-preview');
+  await click(page,'vm-match');
+  await page.waitForSelector('.vm-match:has-text("2 / 2")');
+  await apply.click();
+  assert.equal(await page.locator('.strip').count(),16);
+  assert.equal(await page.locator('.send-pad[aria-pressed=true]').count(),2);
+  assert.match(await strip(page,'in1').innerText(),/Talk & listen/);
+  assert.match(await strip(page,'in8').innerText(),/Room/);
+  assert.match(await strip(page,'bus.B3').innerText(),/<img src=x>/);
+  assert.equal(await page.locator('#workspace img').count(),0);
+  assert.equal(await count(page,'start'),0);
+  await screenshot(page,'vm-desk');
+  await layouts(page,'large');
+  await page.locator('.inputs [data-action="jump-bank"]').click();
+  assert.ok(await page.locator('.desk').evaluate(el=>el.scrollLeft>0));
+  await page.locator('.buses [data-action="jump-bank"]').click();
+  assert.equal(await page.locator('.desk').evaluate(el=>el.scrollLeft),0);
+  await click(page,'matrix');
+  assert.equal(await page.locator('dialog td').count(),64);
+  await page.keyboard.press('Escape');
+  await click(page,'probe');
+  const start = await page.evaluate(()=>window.traffic.at(-1));
+  assert.ok(start.probe && start.inputs.every(t=>t.startsWith('probe')) && start.outputs.every(t=>t.startsWith('null')));
+  assert.equal(start.plan.sends.length,64);
+  assert.equal(start.plan.sends[0][0],10**(-5/20));
+  assert.equal(start.plan.sends[63][0],10**(-9/20));
+  assert.ok(start.plan.busSwap[6]);
+  assert.deepEqual(start.plan.processing[0],[false,true,false,true,false,
+    {threshold:-37,damping:-50,attack:8,hold:50,release:320}]);
+  await page.keyboard.press('Control+F7');
+  await page.waitForFunction(()=>window.traffic.at(-1).plan?.sends[0][0]===0);
+  await click(page,'macros');
+  await screenshot(page,'vm-buttons');
+  assert.equal(await page.locator('.macro-pad').getAttribute('aria-pressed'),'true');
+  await page.locator('.macro-pad').click();
+  assert.equal(await page.locator('.macro-pad').getAttribute('aria-pressed'),'false');
+  await page.keyboard.press('Control+F8');
+  assert.equal(await count(page,'stop'),0);
+  await page.keyboard.press('F8');
+  await action(page,'probe').waitFor();
+  assert.equal(await count(page,'stop'),1);
+  assert.equal(await strip(page,'in1').locator('.mute').getAttribute('aria-pressed'),'false');
+  await click(page,'devices');
+  assert.ok(await page.locator('[data-size="inputs"]').isDisabled());
+  assert.equal(await pick(page,'in1').inputValue(),dev('i',1));
+  assert.equal(await pick(page,'bus.A1').inputValue(),dev('o',4));
+  await pick(page,'in8').selectOption(dev('i',2));
+  await pick(page,'bus.B3').selectOption(dev('o',5));
+  await click(page,'apply-devices');
+  assert.equal(await page.locator('.send-pad[aria-pressed=true]').count(),2);
+  await click(page,'save');
+  await page.locator('#scene-title').fill('Imported');
+  await click(page,'save-scene');
+  assert.doesNotMatch(await page.evaluate(()=>JSON.stringify(localStorage)),/MB_InitRequest|VBAN|Studio headphones|System.Run/);
+  await page.reload();
+  await click(page,'scenes');
+  await click(page,'load-scene');
+  await action(page,'probe').waitFor();
+  await page.keyboard.press('Control+F7');
+  assert.equal(await strip(page,'in1').locator('.mute').getAttribute('aria-pressed'),'true');
+  await click(page,'import-vm');
+  await send('buttons',buttons);
+  await page.waitForSelector('.vm-binding');
+  await apply.click();
+  assert.ok(await page.locator('#form-error').isVisible());
+  await apply.click();
+  await click(page,'devices');
+  await pick(page,'in1').selectOption('');
+  await click(page,'apply-devices');
+  assert.equal(await page.locator('.send-pad[aria-pressed=true]').count(),1);
+  await click(page,'macros');
+  assert.equal(await page.locator('.macro-pad').count(),0);
+  await click(page,'macro-starter');
+  await click(page,'macro-edit');
+  await page.locator('#macro-key').press('Control+F8');
+  await click(page,'macro-save');
+  await page.keyboard.press('Control+F8');
+  assert.equal(await page.locator('.macro-pad').first().getAttribute('aria-pressed'),'true');
+  await page.close();
+
+  const plain = await create();
+  await click(plain,'import-vm');
+  await plain.locator('#vm-buttons').setInputFiles({name:'buttons.xml',mimeType:'application/xml',buffer:Buffer.from(buttons)});
+  await plain.waitForSelector('.vm-binding');
+  await click(plain,'apply-import');
+  await click(plain,'probe');
+  await strip(plain,'in1').locator('input[type="range"]').focus();
+  await plain.keyboard.press('Control+F7');
+  assert.equal(await strip(plain,'in1').locator('.mute').getAttribute('aria-pressed'),'true');
+  await plain.keyboard.press('F8');
+  await action(plain,'probe').waitFor();
+  await click(plain,'undo');
+  await click(plain,'macros');
+  assert.equal(await plain.locator('.macro-pad').count(),0);
+  await plain.close();
+}
+
 // The public preview never opens the device dialog or displays endpoint labels.
 async function previews() {
   const page = await create();
@@ -297,6 +440,7 @@ async function previews() {
 }
 
 try {
+  await imports();
   await exercise();
   if (process.argv.includes('--previews')) await previews();
   assert.deepEqual(errors,[]);

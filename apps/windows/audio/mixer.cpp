@@ -15,15 +15,32 @@ inline float ramp(float from, float to, float fraction) noexcept {
 }
 } // namespace
 
+Gate Gate::fromSettings(double thresholdDb, double attackMs, double holdMs,
+                        double releaseMs, double dampingDb) noexcept {
+    const auto level = [](double db) { return static_cast<float>(std::pow(10.0, db / 20.0)); };
+    const auto coefficient = [](double ms) {
+        return ms == 0 ? 1.0 : -std::expm1(-1000.0 / (rate * ms));
+    };
+    return {level(thresholdDb), level(dampingDb), coefficient(attackMs), coefficient(releaseMs),
+            static_cast<unsigned>(std::lround(holdMs * rate / 1000.0)), true};
+}
+
 void Channel::configure(Processing next) noexcept {
-    if (switches.highPass != next.highPass) previous = high = {};
-    if (switches.gate != next.gate) { envelope = 0; hold = 0; }
+    const bool remap = switches.mono != next.mono || switches.invert != next.invert;
+    if (remap || switches.highPass != next.highPass) previous = high = {};
+    if (remap) detector = 0;
+    if (remap || switches.gate != next.gate || switches.shape != next.shape) {
+        envelope = next.shape.damping;
+        hold = 0;
+    }
     if (switches.compressor != next.compressor) gain = 1;
     switches = next;
 }
 
 Frame Channel::process(Frame s) noexcept {
     s = { clean(s.l), clean(s.r) };
+    if (switches.mono) s.fold();
+    if (switches.invert) s = {-s.l, -s.r};
     if (switches.highPass) {
         // One-pole DC and rumble cut with a corner near 80 Hz.
         high = { 0.989636f * (high.l + s.l - previous.l),
@@ -35,11 +52,15 @@ Frame Channel::process(Frame s) noexcept {
     const float peak = std::max(std::abs(s.l), std::abs(s.r));
     detector += (peak - detector) * (peak > detector ? 0.01036f : 0.00026f);
     if (switches.gate) {
-        if (detector > 0.00562f) hold = rate / 10; // -45 dBFS, 100 ms hold.
-        if (hold) --hold;
-        envelope += (hold ? 1 - envelope : -envelope) * (hold ? 0.01036f : 0.00069f);
-        s.l *= envelope;
-        s.r *= envelope;
+        const auto& shape = switches.shape;
+        const bool above = (shape.usePeak ? peak : detector) > shape.threshold;
+        const bool pass = above || hold != 0;
+        if (above) hold = shape.hold;
+        else if (hold) --hold;
+        const double target = pass ? 1.0 : shape.damping;
+        envelope += (target - envelope) * (pass ? shape.attack : shape.release);
+        s.l *= static_cast<float>(envelope);
+        s.r *= static_cast<float>(envelope);
     }
     if (switches.compressor) {
         // Stereo-linked 3:1 compression above -18 dBFS, no make-up gain.
@@ -98,6 +119,7 @@ void Timeline::read(Cursor& cursor, std::span<Frame> destination, Frame& current
 }
 
 void Matrix::replace(const Matrix& next) noexcept {
+    modes = next.modes;
     for (unsigned i = 0; i < inputs; ++i) {
         processing[i] = next.processing[i];
         for (unsigned j = 0; j < outputs; ++j) {
@@ -150,6 +172,8 @@ void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
     }
     float& gain = limiter[output];
     for (auto& s : frames) {
+        if (mix.modes[output] == BusMode::mono) s.fold();
+        else if (mix.modes[output] == BusMode::swap) std::swap(s.l, s.r);
         const float peak = std::max(std::abs(s.l), std::abs(s.r));
         const float wanted = peak > ceiling ? ceiling / peak : 1;
         gain = std::min(wanted, gain + (1 - gain) * 0.000208f);

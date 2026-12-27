@@ -19,34 +19,74 @@ CMake downloads the [pinned WebView2 SDK](../third_party/upstreams.json) from Nu
 
 ## Try the mixer
 
-Choose **Silent test**. The native engine creates four synthetic inputs and renders to two memory buses. Mute the mic. The input meter can keep moving while the route to A2 turns dashed. Music should still reach A2. Try soloing the muted mic. All paths close until the mic is unmuted or solo is cleared. End the test to restore your working mix.
+In a new mix, choose **Silent test**. The native engine creates four synthetic inputs and renders to two memory buses. Mute the mic. The input meter can keep moving while the route to A2 turns dashed. Music should still reach A2. Try soloing the muted mic. All paths close until the mic is unmuted or solo is cleared. End the test to restore your working mix.
 
 | Control | Effect |
 | --- | --- |
 | **1** or **2** | Switch between the mixer and routing graph outside editable fields. |
-| **A1** through **A4** or **Matrix** | Toggle one send. Select the strip to adjust its send level. |
+| **A1** or another bus button, or **Matrix** | Toggle one send. Select the strip to adjust its send level. |
 | Drag an input jack onto a bus | Toggle a connection. Escape cancels the drag. Moving the node itself only changes layout. |
 | Double-click a fader | Set it to 0 dB. The bottom position cuts the signal. |
 | **Ctrl+Z**, **Ctrl+Shift+Z** | Undo or redo mix changes in the current configuration. |
 | **Ctrl+S** | Save a scene, including while mixing. |
 | **F8** | Stop the audio engine while the app has focus. Closing the window also stops it. |
 
+## Import Voicemeeter XML
+
+1. Save your current scene, stop the mix and choose **Import XML**. Select a mixer settings XML, a separate `MacroButtonConfig.xml`, or both. The mixer export alone does not contain your buttons.
+2. Review the layout, sends, buttons and warnings. If available, **Match devices** scans for unique, exact matches to physical device names. Review the check marks before applying. Choose **Clear** to discard all matches and assign devices yourself.
+3. Choose **Apply import**. Confirm again if prompted. A mixer import replaces the draft, including its buttons, and binds any reviewed matches. A buttons-only import checks the actions against the current layout and replaces its button set. If no usable buttons remain, Studio blocks the buttons-only import.
+4. Use **Silent test** to check the imported mixer with synthetic inputs and memory outputs. Follow sends in the matrix and try a button in **Macros**. Press **F8** to restore the draft, discarding test edits.
+5. Open **Devices** to assign unmatched and virtual slots. For instance, use a playing application for a VAIO input and the playback side of an existing virtual cable for B1. The first assignment to an imported slot keeps its sends. Changing or clearing a bound device clears its sends and removes buttons that reference it.
+6. Check the routing and levels, then save the scene with **Ctrl+S**. [Start the mix](#connect-real-devices) separately when ready. Import works offline, leaves the XML intact and never starts audio or saves a scene automatically.
+
+### Compatibility
+
+The main target is Potato with eight inputs and buses **A1–A5** and **B1–B3**. Studio also recognizes matching 5 × 5 Banana and 3 × 2 Standard layouts. Support depends on the exported fields. A bus label alone cannot create a virtual recording device.
+
+| Setting | What Studio uses |
+| --- | --- |
+| Strips and buses | Labels, fader levels, mute and mono. Inputs also support solo. A bus can swap left and right channels. |
+| Sends and layers | On/off assignments and per-bus levels. Studio subtracts the strip fader from each layer level to get the send gain. For example, a −9 dB layer on a −6 dB strip gives a −3 dB send. |
+| Input processing | Gate threshold, attack, hold, release and damping are approximations in Studio’s own processor. The compressor imports its on/off state and uses Studio’s settings. |
+| Other processing and transport | No VBAN streams, proprietary effects, noise suppression or drivers. Compare the sound and check the destination before using an imported mix on a call. |
+
+Use UTF-8 XML up to 2 MiB per file. A malformed document, unsupported bus mode or out-of-range fader or send can prevent mixer import. If the preview fails, check the export and selected file type. Keep personal presets and button files private.
+
+For the original controls and parameter names, see VB-Audio’s [Voicemeeter Potato manual](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf) and [Remote API reference](https://download.vb-audio.com/Download_CABLE/VoicemeeterRemoteAPI.pdf). Studio reads the files locally and never sends commands to Voicemeeter.
+
+## Macro buttons
+
+**Imported buttons** must be two-position buttons (`type=1`). ON and OFF must each set the same switch to opposite values, such as `Strip[0].Mute=1` and `Strip[0].Mute=0`. The button toggles the current state, including after a manual edit. Supported switches are strip or bus mute, strip solo and strip sends. Studio discards initialization requests. It skips the whole button if either action is unsupported. A reserved, unsupported or duplicate shortcut leaves that button available by click.
+
+**To make a button**, open **Macros** and choose **New button**. Pick a target and action, then choose **Add**. You can also enter requests directly. Strip and bus indices start at zero. Send names refer to the visible bus codes. Studio accepts up to 12 buttons with up to six requests per button.
+
+| Example request | Effect |
+| --- | --- |
+| `Strip[0].Mute+=1` | Toggle mute on the first strip. |
+| `Strip[1].Solo=0` | Turn off solo on the second strip. |
+| `Strip[0].A1=1` | Connect the first strip to A1. |
+| `Bus[0].Gain-=3` | Lower the first bus by 3 dB. |
+| `Strip[0].Gain=-6` | Set the first strip to −6 dB. |
+
+Click a pad or use its shortcut while Studio has focus. Shortcuts stay local and pause during text entry. **F8** alone always stops the engine. Use **Delete** in the shortcut field to clear a binding. Save the scene to keep edits. Buttons targeting applications last only for the current session.
+
 ## Connect real devices
 
-1. Lower the headphone mix. Select **Devices** and choose 1–8 input strips and 1–4 buses. Leave unused endpoints unassigned. Give strips meaningful names. The default names are suggestions.
-2. For input, choose a recording endpoint, a playing application and its children, or the entire playback mix of another device. For output, choose a playback endpoint. Select **Apply**. Changing a device clears that strip’s sends and resets its settings. Check the new levels before reconnecting.
+1. Lower the headphone mix. For a new mix, select **Devices** and choose 1–8 input strips and 1–8 buses. Imported layouts keep their original dimensions. Leave unused endpoints unassigned. Give strips meaningful names.
+2. For input, choose a recording endpoint, a playing application and its children, or the entire playback mix of another device. For output, choose a playback endpoint. Select **Apply**. Changing an assigned device clears that strip’s sends, resets its settings and removes affected buttons. Check the new levels before reconnecting.
 3. Enable sends with the buttons, graph or matrix. Select **Start mix**. Review every input, output and open route before choosing **Start audio**. All assigned endpoints open, including muted or disconnected strips. Mute cuts the sends in this app. Use **Stop mix** to close the streams.
 4. Check the destination independently. The bus meters describe the samples leaving this mixer. A downstream app or device can resample, mix or discard them. Other applications can continue to use the microphone.
 
 ### Example for sharing music on a call
 
-If a virtual cable is already installed, assign its playback side to A2 and select its recording side as the microphone in the call application. Send both the mic and player to A2. Leave the caller off A2. Monitor on headphones. If the player already uses those headphones, leave its A1 send off to avoid hearing it twice.
+If a virtual cable is already installed, assign its playback side to A2 and select its recording side as the microphone in the call application. Send both the mic and player to A2. Leave the caller off A2. Listen through headphones on A1. If the player already uses those headphones, leave its A1 send off to avoid hearing it twice.
 
 [Process loopback](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) copies playback and includes the selected process tree. A browser can play several tabs through a single audio process. Whole-device loopback includes every sound rendered there, potentially including the call. Studio rejects repeated endpoints and direct output-to-loopback connections. It cannot detect acoustic feedback, every overlap between process trees or a loop through the two sides of an external cable.
 
 ### Scenes and privacy
 
-Save up to 24 named scenes. The app stores aliases, endpoint fingerprints, processing, faders and routing in the local WebView2 profile under `%LOCALAPPDATA%\FaderWeave\WebView2`. Treat the profile as private. Application selections and their enabled sends, raw endpoint paths, discovered names, audio and Hydra codes are excluded from scenes. Reassign and reconnect applications after loading. Loading a scene never starts audio. Save before closing the window.
+Save up to 24 named scenes. The app stores aliases, endpoint fingerprints, processing, faders, routing and eligible macro buttons in the local WebView2 profile under `%LOCALAPPDATA%\FaderWeave\WebView2`. Treat the profile as private. Application selections, their enabled sends and associated buttons, raw endpoint paths, discovered device names, audio and Hydra codes are excluded from scenes. Reassign and reconnect applications after loading. Loading a scene never starts audio. Save before closing the window.
 
 When Studio is stopped, choose **Hydra** to observe a separately running local mixer. Use **Tools → Dashboards** and the code from **Settings → Remote**. Leave LAN Remote off. The observer accepts only local connections to the selected port. **Back to Studio** disconnects it and restores your mix. Hydra's own mute and solo behavior [differs from Studio](architecture.md#how-to-read-a-path).
 

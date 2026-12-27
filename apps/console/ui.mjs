@@ -3,6 +3,7 @@ import { channels, faderPosition, hasSoloConflict, inputGate, trace } from '../.
 
 // Fixed paths, drawn on a 24 × 24 grid.
 const paths = {
+  import: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   play: 'M6 4l14 8-14 8z', stop: 'M5 5h14v14H5z',
   save: 'M4 4h13l3 3v13H4zM8 4v6h8V4M8 20v-6h8v6',
   settings: 'M5 3v5m0 5v8m7-18v10m0 5v3m7-18v3m0 5v10M2 8h6v5H2zM9 13h6v5H9zM16 6h6v5h-6z',
@@ -122,8 +123,10 @@ function strip(item, context, paths) {
 export function consoleMarkup(context) {
   const { mix, t } = context;
   const paths = trace(mix);
+  const jump = key => mix.inputs[0]?.local && mix.inputs.length + mix.buses.length > 6 ?
+    `<button type="button" data-action="jump-bank" data-id="${key}">${t(key)}${icon('next',13)}</button>` : '';
   const group = (key, items) => !items.length ? '' :
-    `<section class="bank ${key}"><h2>${t(key)} <span>${String(items.length).padStart(2,'0')}</span></h2>
+    `<section class="bank ${key}"><h2>${t(key)} <span>${String(items.length).padStart(2,'0')}</span>${jump(key === 'inputs' ? 'buses' : 'inputs')}</h2>
       <div class="bank-strips">${items.map(channel => strip(channel, context, paths)).join('')}</div></section>`;
   return `<div class="desk" id="surface">${group('inputs',mix.inputs)}${group('buses',mix.buses)}</div>`;
 }
@@ -167,7 +170,7 @@ export function inspector({ mix, selected, t, live, processing }) {
       <label for="balance">${t('pan')} <output data-pan="${item.id}">${side(item.pan,t)}</output></label>
       <div><span>L</span><input id="balance" data-field="pan" data-id="${item.id}" type="range" min="-100" max="100" step="1" value="${item.pan}" ${live ? 'disabled' : ''}><span>R</span></div>
     </div>` : ''}
-    ${input && item.local && processing ? processing(item, t) : ''}
+    ${item.local && processing ? processing(item, t) : ''}
     <h3>${t(input ? 'outputTo' : 'feeds')}<span>${paths.filter(p => p.open).length} / ${paths.length}</span></h3>
     <div class="send-list">${paths.map(path => sendRow(path, input, t, live)).join('') || `<small>${t('noLinks')}</small>`}</div>
     <section class="preview"><h3>${t('outputPreview')}${icon('spark',17)}</h3>${preview(mix,t)}</section>

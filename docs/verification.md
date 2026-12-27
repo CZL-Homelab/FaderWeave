@@ -24,6 +24,7 @@ The console uses only Node built-ins. Browser tests use the pinned `playwright-c
 | [MCP](../tests/inspection.test.mjs) | Initialization, real stdio framing, tool arguments, opt-in live reader, separate keys and redacted responses. |
 | [Browser](../tests/browser.mjs) | Fader and keyboard edits, scenes, graph movement, matrix, bilingual UI, read-only controls, inert names, loss of signal, 256 sends and the offline HTML. |
 | [Studio model](../tests/studio.test.mjs) | Gate combinations, stereo coefficients, device assignment, feedback prevention, scene validation and privacy. |
+| [Macro buttons](../tests/macros.test.mjs) | Opposite switch assignments, grouped requests, shortcut handling, reserved F8, invalid actions, device changes and local scene filtering. |
 | [Desktop browser tests](../tests/desktop/browser.mjs) | Embedded resources with a synthetic catalog, bilingual sizing, patch gestures, review, scene recall, stale messages, stop and observer isolation. |
 | [Optional upstream tests](../tests/native/README.md) | Actual upstream DSP and Remote server in a test build, compared with the observer, browser and official MCP client. |
 
@@ -49,6 +50,14 @@ cmake -S apps/windows -B .private/portable -DFW_DESKTOP=OFF -DCMAKE_BUILD_TYPE=R
 cmake --build .private/portable
 ctest --test-dir .private/portable --output-on-failure
 ```
+
+### Preset compatibility checks
+
+Run `node --test tests/macros.test.mjs tests/studio.test.mjs` and `npm run test:studio`. For [import changes](desktop.md#import-voicemeeter-xml), use synthetic XML strings and a synthetic catalog. Keep personal exports out of fixtures, issue reports and screenshots.
+
+- Preview an 8 × 8 mixer with different strip and layer levels. Cancel and verify the original draft. Apply and check the resulting send trim and stopped transport.
+- Check an opposite mute pair after a manual change. Reject a mixed or unsupported action without a partial edit. Check that a conflicting shortcut still leaves a clickable button. Leave F8 available to stop.
+- In **Silent test**, change a send and close the test. Confirm that the draft returns unchanged. Use the simulated catalog to check duplicate device names, first assignment and replacement of an already bound endpoint.
 
 ### Optional silent endpoint check
 

@@ -82,6 +82,73 @@ void signalPaths() {
     check(headphones.back().l == 0, "reset after discontinuity");
 }
 
+void channelModes() {
+    static_assert(maxInputs == 8 && maxOutputs == 8);
+    Channel input;
+    input.configure({false, false, false, true, false});
+    auto value = input.process({0.6f, -0.2f});
+    check(near(value.l, 0.2f) && near(value.r, 0.2f), "input stereo average");
+    input.configure({false, false, false, false, true});
+    value = input.process({0.6f, -0.2f});
+    check(near(value.l, -0.6f) && near(value.r, 0.2f), "polarity invert preserves stereo");
+
+    auto mixer = std::make_unique<Mixer>();
+    Matrix mix;
+    mix.inputs = maxInputs;
+    mix.outputs = maxOutputs;
+    mix.sends[7][6] = mix.sends[7][7] = {1, 0.5f};
+    mix.modes[6] = BusMode::mono;
+    mix.modes[7] = BusMode::swap;
+    mixer->apply(mix);
+    Block source, mono, swapped;
+    source.fill({0.6f, -0.2f});
+    auto tick = [&] {
+        mixer->capture(7, source);
+        mixer->render(6, mono);
+        mixer->render(7, swapped);
+    };
+    for (int i = 0; i < 4; ++i) tick();
+    check(near(mono.back().l, 0.25f) && near(mono.back().r, 0.25f), "bus fold after pan");
+    check(near(swapped.back().l, -0.1f) && near(swapped.back().r, 0.6f), "swap on eighth bus");
+    const auto levels = mixer->readMeters();
+    check(near(levels.outputs[7].l, 0.1f) && near(levels.outputs[7].r, 0.6f), "bus meters after swap");
+    auto next = mix;
+    next.modes = {};
+    next.processing[7] = {false, false, false, true, true};
+    mix.replace(next);
+    mixer->apply(mix);
+    for (int i = 0; i < 4; ++i) tick();
+    check(near(swapped.back().l, -0.2f) && near(swapped.back().r, -0.1f), "mode reset on live edit");
+}
+
+void gateSettings() {
+    Channel input;
+    Processing controls{false, true, false};
+    controls.shape = Gate::fromSettings(-20, 0, 1, 0, -20);
+    input.configure(controls);
+    const Frame quiet{0.01f, -0.02f}, loud{0.2f, -0.02f};
+    check(near(input.process(quiet).l, 0.001f), "gate closed attenuation");
+    check(near(input.process(loud).r, -0.02f), "zero attack opens both channels");
+    for (unsigned i = 0; i < rate / 1000; ++i) {
+        // Fader updates must not reset an unchanged gate.
+        input.configure(controls);
+        check(near(input.process(quiet).r, -0.02f), "gate hold time");
+    }
+    check(near(input.process(quiet).r, -0.002f), "zero release after hold");
+    controls.shape = Gate::fromSettings(-20, 10, 0, 10, -20);
+    input.configure(controls);
+    Frame value;
+    for (unsigned i = 0; i < period; ++i) value = input.process(loud);
+    const float opened = 1 - 0.9f * std::exp(-1.0f);
+    check(near(value.l, loud.l * opened), "gate attack time constant");
+    for (unsigned i = 0; i < period; ++i) value = input.process(quiet);
+    const float closing = 0.1f + (opened - 0.1f) * std::exp(-1.0f);
+    check(near(value.r, quiet.r * closing), "gate release with no hold");
+    controls.gate = false;
+    input.configure(controls);
+    check(near(input.process(quiet).r, quiet.r), "gate bypass");
+}
+
 void protection() {
     auto mixer = std::make_unique<Mixer>();
     Matrix matrix;
@@ -148,8 +215,10 @@ void clocks(unsigned blocks) {
 
 int main(int argc, char** argv) {
     signalPaths();
+    channelModes();
+    gateSettings();
     protection();
     // The optional accelerated run passes the 32-bit sample counter boundary.
     clocks(argc == 2 && std::string_view(argv[1]) == "--extended" ? 26 * 3600 * 100 : 30000);
-    std::cout << "Mixer passed. Stereo paths, mute flush, 8 x 4, filters, limiter and clock drift.\n";
+    std::cout << "Mixer passed. Stereo, mono, swap, mute flush, 8 x 8, gate, filters, limiter and clock drift.\n";
 }

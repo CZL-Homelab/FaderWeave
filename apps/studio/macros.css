@@ -1,0 +1,47 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+#studio-panel[data-form="macros"] { width:min(810px,94vw) }
+.macro-empty {
+  display:grid; justify-items:center; text-align:center; gap:15px; padding:35px 12px;
+  border-radius:10px; border:1px dashed #3e464b; color:var(--sub); font-size:14px;
+}
+.macro-empty svg { color:var(--a) }
+.macro-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(174px,1fr)); gap:10px }
+.macro-cell { position:relative; min-width:0 }
+.macro-cell .tool { position:absolute; top:4px; right:3px; color:var(--muted) }
+#studio-panel .macro-cell button.macro-pad {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:4px; text-align:left;
+  width:100%; padding:10px 11px 13px; background:#202429; border-radius:11px;
+}
+#studio-panel .macro-cell button.macro-pad:hover { background:#2b3036; border-color:#626b72 }
+#studio-panel .macro-cell button.macro-pad[aria-pressed="true"] {
+  border-color:var(--accent); background:color-mix(in srgb,var(--accent) 12%,#181c1f);
+}
+.macro-pad span { display:flex; align-items:center; gap:5px; height:22px; margin:0 25px 11px 0 }
+.macro-pad kbd {
+  padding:3px 4px; background:#15181a; border-radius:4px; color:var(--sub);
+  font:11px var(--mono); white-space:nowrap;
+}
+.macro-pad b { font:600 11px var(--mono); color:var(--muted); white-space:nowrap }
+.macro-pad:not([aria-pressed="false"]) b { color:var(--accent) }
+.macro-pad strong,.macro-pad small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.macro-pad strong { font-size:15px }
+.macro-pad small { font-size:12px; color:var(--sub); font-weight:400 }
+.macro-editor { display:grid; gap:10px }
+.macro-editor > div { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+.macro-editor label { display:grid; min-width:0; gap:6px; font-size:13px; color:var(--sub) }
+.macro-editor small { color:var(--sub); line-height:1.55; font-size:12px }
+.macro-editor .macro-builder {
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; margin-top:8px;
+  padding:14px 0 3px; border-top:1px solid var(--border);
+}
+#macro-key { cursor:pointer }
+#macro-request {
+  box-sizing:border-box; width:100%; padding:9px 12px; resize:vertical; min-height:80px;
+  background:#131619; color:var(--ink); border:1px solid #343a42; border-radius:7px;
+  font:13px/1.65 var(--mono);
+}
+#studio-panel #macro-error { margin:0; color:var(--warn) }
+@media (max-width:540px) {
+  .macro-editor > div,.macro-editor .macro-builder { grid-template-columns:minmax(0,1fr) }
+  #studio-panel[data-form="macros"] .form-actions { flex-wrap:wrap }
+}

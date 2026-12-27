@@ -30,5 +30,46 @@ int main() {
     if (bridge.active()) return 5;
     bridge.request(start);
     if (bridge.active() || rejected != 6) return 6;
-    std::cout << "Bridge isolation, bounds, stale updates, session IDs and meters passed.\n";
+
+    const std::wstring prefix = LR"({"action":"start","run":2,"probe":true,"inputs":["x"],"outputs":["y"],"plan":{"sends":[[1,1]],)";
+    const auto invalid = [&](const std::wstring& fields) {
+        const int before = rejected;
+        bridge.request(prefix + fields + L"}}");
+        return rejected == before + 1 && !bridge.active();
+    };
+    for (const auto fields : {
+        LR"("processing":[[false,false,false,true]])",
+        LR"("processing":[[false,false,false,true,1]])",
+        LR"("processing":[[false,false,false]],"busMono":[])",
+        LR"("processing":[[false,false,false]],"busSwap":[0])",
+        LR"("processing":[[false,false,false]],"busMono":[true],"busSwap":[true])"
+    }) if (!invalid(fields)) return 7;
+    const std::wstring withGate = LR"("processing":[[false,true,false,true,true,)";
+    for (const auto shape : {
+        LR"({"threshold":-30,"attack":1,"hold":2,"release":3})",
+        LR"({"threshold":-9,"attack":1,"hold":2,"release":3,"damping":-60})",
+        LR"({"threshold":-30,"attack":1001,"hold":2,"release":3,"damping":-60})",
+        LR"({"threshold":-30,"attack":1,"hold":5001,"release":3,"damping":-60})",
+        LR"({"threshold":-30,"attack":1,"hold":2,"release":-1,"damping":-60})",
+        LR"({"threshold":-30,"attack":1,"hold":2,"release":3,"damping":-61})"
+    }) if (!invalid(withGate + shape + L"]]")) return 8;
+
+    const int failures = rejected;
+    levels = 0;
+    bridge.request(LR"({"action":"start","run":2,"probe":true,"inputs":["x"],
+        "outputs":["a","b","c","d","e","f","g","h"],"plan":{
+        "sends":[[1,1],[1,1],[1,1],[1,1],[1,1],[1,1],[1,1],[1,1]],
+        "processing":[[false,true,false,true,true,{"threshold":-60,"attack":0,"hold":5000,"release":5000,"damping":-10}]],
+        "busMono":[false,false,false,false,false,false,true,false],
+        "busSwap":[false,false,false,false,false,false,false,true]}})");
+    for (int tick = 0; tick < 400 && !levels && bridge.active(); ++tick) { Sleep(5); bridge.poll(); }
+    if (!levels || rejected != failures) return 9;
+    bridge.request(LR"({"action":"mix","run":2,"revision":1,"plan":{
+        "sends":[[1,1],[1,1],[1,1],[1,1],[1,1],[1,1],[1,1],[1,1]],
+        "processing":[[false,false,false,false,true]]}})");
+    if (!bridge.active() || rejected != failures) return 10;
+    bridge.request(LR"({"action":"stop"})");
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { Sleep(5); bridge.poll(); }
+    if (bridge.active()) return 11;
+    std::cout << "Bridge isolation, bounds, stale updates, channel modes, gate parameters and meters passed.\n";
 }

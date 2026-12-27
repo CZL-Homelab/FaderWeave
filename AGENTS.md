@@ -10,6 +10,7 @@ This guide applies to the whole repository. Start with [the project overview](RE
 | Hydra authentication, snapshots, deltas, meter frames | [adapters/hydra](adapters/hydra/) | `node --test tests/hydra.test.mjs` |
 | Mixer, inspector, matrix, graph, translations | [apps/console](apps/console/) | `npm run test:browser` |
 | Desktop devices, scenes, graph patching and review | [apps/studio](apps/studio/) and [studio.mjs](packages/routes/studio.mjs) | `npm run test:studio` and `node --test tests/studio.test.mjs` |
+| Voicemeeter XML preview, mapping and local buttons | [Import dialog](apps/studio/import.mjs), [decoder](apps/studio/voicemeeter.mjs) and [macros](apps/studio/macros.mjs) | `node --test tests/macros.test.mjs tests/studio.test.mjs` and `npm run test:studio` |
 | Windows host, WASAPI and mixing | [apps/windows](apps/windows/) | [Device-free desktop checks](docs/verification.md#desktop-checks) |
 | Local server and read-only MCP | [services](services/) | `node --test tests/service.test.mjs tests/inspection.test.mjs` |
 | Launchers and packaging | [scripts](scripts/) and [start.mjs](start.mjs) | `npm run build:demo` and the [release checklist](docs/releasing.md) |
@@ -18,7 +19,8 @@ This guide applies to the whole repository. Start with [the project overview](RE
 
 - Use synthetic data by default. Never open an existing audio session, capture real audio, install a driver or change a user's device settings as part of a routine test.
 - Both Hydra observers send only `hello` and a meter subscription. Keep them one-way. A slot number or a display name cannot authorize changes.
-- Keep Studio stopped at launch and after scene recall. Require reviewed assignments before opening devices. Rebinding clears routes. Use only in-memory probes for routine testing. Keep manual endpoint checks out of CI.
+- Keep Studio stopped at launch, after scene recall and after import. Require reviewed assignments before opening devices. Preserve sends on first assignment to an imported slot. Rebinding clears affected routes and buttons. Use only in-memory probes for routine testing. Keep manual endpoint checks out of CI.
+- Treat XML and macro requests as untrusted data. Use synthetic strings for fixtures. Never publish presets, device names or personal shortcut maps. Keep actions local and allowlisted. Skip an unsupported button as a unit, never execute initialization requests and reserve bare F8 for stop.
 - Keep the browser service on IPv4 loopback. The optional MCP reader uses local IPC. Preserve separate capabilities and the field allowlist. Never print or commit codes, launch links, raw frames, private source labels or session files.
 - A stale or broken connection must clear live state. Never substitute synthetic readings for missing data. Keep the distinction between a configured route and verified sound at the receiving end.
 - Keep the runtime free of npm dependencies. Preserve the standalone demo's offline operation. Change shared signal behavior in one place and check both views.

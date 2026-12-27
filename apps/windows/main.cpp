@@ -32,6 +32,12 @@ struct Text {
     std::wstring_view view() const { return value ? value : L""; }
 };
 
+// Reserve plain F8 for stop. Leave modified chords to Studio's shortcuts.
+bool isStopKey(WPARAM key) noexcept {
+    return key == VK_F8 && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0 &&
+        GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_LWIN) >= 0 && GetKeyState(VK_RWIN) >= 0;
+}
+
 std::wstring storage(bool test) {
     if (test) {
         wchar_t tmp[MAX_PATH + 1]{};
@@ -70,6 +76,32 @@ constexpr wchar_t smoke[] = LR"JS(
     step=4;
     click('stop-engine');
     await wait(() => find('[data-action="probe"]'));
+    step=5;
+    click('import-vm');
+    // Feed the file control entirely in memory. Route only input 8 to B3.
+    const rows = Array.from({length:8}, (_, i) => {
+      const attrs = 'index="' + (i+1) + '" dblevel="-6" mute="0"';
+      return '<Strip ' + attrs + ' busb3="' + Number(i===7) + '"/><Bus ' + attrs + '/>';
+    }).join('');
+    const xml = '<VBAudioVoicemeeterSettings><VoiceMeeterParameters>' + rows +
+      '</VoiceMeeterParameters></VBAudioVoicemeeterSettings>';
+    const files = new DataTransfer();
+    files.items.add(new File([xml], 'probe.xml', {type:'application/xml'}));
+    const input = find('#vm-mix');
+    input.files = files.files;
+    input.dispatchEvent(new Event('change', {bubbles:true}));
+    await wait(() => document.querySelectorAll('.vm-lane').length === 16);
+    step=6;
+    click('apply-import');
+    await wait(() => document.querySelectorAll('.strip').length === 16);
+    step=7;
+    click('probe');
+    const extent = id => parseFloat(find('[data-meter="' + id + '"] i')?.style.getPropertyValue('--extent'));
+    await wait(() => find('[data-action="stop-engine"]') && document.querySelectorAll('.strip').length === 16 &&
+      extent('in8') > 0 && extent('bus.B3') > 0 && extent('bus.A1') === 0);
+    step=8;
+    click('stop-engine');
+    await wait(() => find('[data-action="probe"]') && document.querySelectorAll('.strip').length === 16);
     window.chrome.webview.postMessage('self-test-0');
   } catch {
     window.chrome.webview.postMessage('self-test-' + step);
@@ -200,7 +232,7 @@ class Desktop {
                 COREWEBVIEW2_KEY_EVENT_KIND kind{};
                 args->get_VirtualKey(&key);
                 args->get_KeyEventKind(&kind);
-                if (key == VK_F8 && kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && bridge.active()) {
+                if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && isStopKey(key) && bridge.active()) {
                     bridge.stop();
                     args->put_Handled(TRUE);
                 }
@@ -290,7 +322,7 @@ LRESULT CALLBACK window(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_SIZE: app->resize(); return 0;
     case WM_SETFOCUS: app->focus(); return 0;
-    case WM_KEYDOWN: if (w == VK_F8) { app->stop(); return 0; } break;
+    case WM_KEYDOWN: if (isStopKey(w)) { app->stop(); return 0; } break;
     case WM_TIMER: app->poll(); return 0;
     case WM_DPICHANGED: {
         auto* r = reinterpret_cast<RECT*>(l);

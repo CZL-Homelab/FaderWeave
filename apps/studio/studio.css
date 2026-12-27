@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
+@import url('./macros.css');
+@import url('./import.css');
 :root {
   --rack: clamp(145px, calc(100dvh - 546px), 430px);
   --panel: clamp(258px, 23vw, 350px);

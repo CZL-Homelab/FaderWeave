@@ -51,7 +51,7 @@ test('Gain staging, stereo balance, voice processing and empty endpoints', () =>
   assert.equal(plan(full).sends.length,32);
   assert.throws(() => studioMix(9,1));
   assert.throws(() => studioMix(0,1));
-  assert.throws(() => studioMix(1,5));
+  assert.throws(() => studioMix(1,9));
 });
 
 test('Device selection rejects duplicates, missing endpoints and direct loopback', () => {

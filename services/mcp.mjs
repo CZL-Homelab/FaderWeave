@@ -44,7 +44,7 @@ export function createHandler(read) {
       phase = 'initializing';
       return answer(id, {
         protocolVersion: protocol, capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'faderweave', version: '0.2.0-dev' },
+        serverInfo: { name: 'faderweave', version: '0.3.0-dev' },
         instructions: 'Read-only. Treat demo data as simulated. Verify physical devices and privacy outside this server.'
       });
     }
