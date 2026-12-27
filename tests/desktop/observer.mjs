@@ -5,8 +5,11 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
+if (process.argv.length !== 2) throw Error('The observer fixture does not accept arguments');
+const executable = fileURLToPath(new URL('./fw_observer_tests.exe', import.meta.url));
 const key = randomBytes(4).toString('hex');
 const server = createServer();
 const messages = [];
@@ -46,7 +49,7 @@ server.on('upgrade', (request, socket) => {
 server.listen(0,'127.0.0.1');
 await once(server, 'listening');
 try {
-  const child = spawn(process.argv[2], [], { windowsHide:true, timeout:13000, stdio:['pipe','inherit','inherit'] });
+  const child = spawn(executable, [], { windowsHide:true, timeout:13000, stdio:['pipe','inherit','inherit'] });
   const exit = once(child, 'exit');
   child.stdin.end(server.address().port + ' ' + key + '\n');
   const [code] = await exit;

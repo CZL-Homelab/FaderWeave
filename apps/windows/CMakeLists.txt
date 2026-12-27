@@ -31,7 +31,10 @@ if(WIN32)
   add_executable(fw_observer_tests ../../tests/desktop/observer_tests.cpp)
   target_link_libraries(fw_observer_tests PRIVATE fw_windows)
   find_program(NODE_EXE node REQUIRED)
-  add_test(NAME observer COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/desktop/observer.mjs" "$<TARGET_FILE:fw_observer_tests>")
+  # Keep the fixture next to its sole permitted test executable in each configuration.
+  set(OBSERVER_FIXTURE "$<TARGET_FILE_DIR:fw_observer_tests>/observer.mjs")
+  file(GENERATE OUTPUT "${OBSERVER_FIXTURE}" INPUT "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/desktop/observer.mjs")
+  add_test(NAME observer COMMAND "${NODE_EXE}" "${OBSERVER_FIXTURE}")
   set_tests_properties(observer PROPERTIES TIMEOUT 30)
   # Manual opt-in only. Neither default builds nor CTest open endpoints.
   add_executable(fw_silent_check EXCLUDE_FROM_ALL ../../tests/desktop/silent_check.cpp)

@@ -2,7 +2,7 @@
 // The same embedded resource table as the Windows executable. Host responses
 // use synthetic endpoint names and no real device access.
 import { chromium } from 'playwright-core';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -10,12 +10,21 @@ import { engineInfo, meterFrame, wire } from '../fixtures.mjs';
 
 const output = new URL('../../.private/desktop-review/', import.meta.url);
 await mkdir(output, { recursive:true });
-execFileSync(process.execPath,[fileURLToPath(new URL('../../scripts/desktop-assets.mjs',import.meta.url)),fileURLToPath(output)],{windowsHide:true});
-const table = await readFile(new URL('assets.hpp',output),'utf8');
+const builder = fileURLToPath(new URL('../../scripts/desktop-assets.mjs',import.meta.url));
+for (const tool of [builder,fileURLToPath(new URL('observer.mjs',import.meta.url))]) {
+  const result = spawnSync(process.execPath,[tool,'unexpected-argument'],{
+    cwd:output,windowsHide:true,encoding:'utf8',timeout:5000
+  });
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/does not accept arguments/);
+}
+execFileSync(process.execPath,[builder],{cwd:output,windowsHide:true});
+const resources = new URL('resources/',output);
+const table = await readFile(new URL('assets.hpp',resources),'utf8');
 const assets = new Map();
 for (const entry of table.matchAll(/\{L"([^"]+)", L"([^"]+)", (\d+)\}/g)) {
   const [,path,mime,id] = entry;
-  assets.set(path,{contentType:mime + '; charset=utf-8',body:await readFile(new URL(id+'.bin',output))});
+  assets.set(path,{contentType:mime + '; charset=utf-8',body:await readFile(new URL(id+'.bin',resources))});
 }
 const origin = 'https://studio.faderweave.invalid';
 const browser = await chromium.launch({

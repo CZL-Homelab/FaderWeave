@@ -6,7 +6,9 @@ import { createHash } from 'node:crypto';
 import { resolve, extname } from 'node:path';
 import { buildIcon } from './desktop-icon.mjs';
 
-const folder = resolve(process.argv[2]);
+// The build system selects an isolated working directory. No path parameters.
+if (process.argv.length !== 2) throw Error('The asset builder does not accept arguments');
+const folder = resolve('resources');
 const root = new URL('../', import.meta.url);
 mkdirSync(folder, { recursive:true });
 const put = (path, content) => {
