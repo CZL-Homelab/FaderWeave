@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 240" role="img" aria-labelledby="title desc">
+  <title id="title">FaderWeave</title>
+  <desc id="desc">One mix, two views. Three faders feed the H1 and V1 outputs.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="0.4">
+      <stop stop-color="#101316"/><stop offset=".55" stop-color="#162123"/><stop offset="1" stop-color="#181928"/>
+    </linearGradient>
+    <linearGradient id="steel" x2="0" y2="1">
+      <stop stop-color="#d7e0e6"/><stop offset=".45" stop-color="#87939f"/>
+      <stop offset=".55" stop-color="#64717b"/><stop offset="1" stop-color="#dbe2e8"/>
+    </linearGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1.3" fill="#9ab0b6" opacity=".21"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop stop-color="white" stop-opacity="0"/><stop offset=".22" stop-color="white"/>
+    </linearGradient>
+    <mask id="transition"><rect x="484" width="700" height="240" fill="url(#fade)"/></mask>
+    <g id="strip">
+      <rect width="56" height="168" rx="10" fill="#1e262c" stroke="#414c53"/>
+      <rect x="15" y="18" width="7" height="132" rx="3.5" fill="#0c1012"/>
+      <path stroke="#48525b" stroke-width="6" stroke-dasharray="5 3" d="M40 150V18"/>
+    </g>
+    <g id="knob">
+      <rect x="-17" y="-11" width="34" height="25" rx="5" fill="#070a0c"/>
+      <rect x="-16" y="-12" width="32" height="24" rx="4" fill="url(#steel)"/>
+      <path stroke="#101316" stroke-width="6" d="M-15 0H15"/>
+    </g>
+    <g id="bus">
+      <rect width="126" height="64" rx="13" fill="#21232e" stroke="currentColor" stroke-opacity=".6" stroke-width="2"/>
+      <circle cy="32" r="6.5" fill="currentColor" stroke="#151720" stroke-width="3"/>
+      <g stroke-width="6" stroke-dasharray="4 3">
+        <path stroke="#535866" d="M60 26h49M60 38h49"/>
+        <path stroke="currentColor" d="M60 26h40M60 38h29"/>
+      </g>
+    </g>
+  </defs>
+  <rect width="1200" height="240" rx="20" fill="url(#bg)"/>
+  <rect width="1200" height="240" rx="20" fill="url(#dots)" mask="url(#transition)"/>
+  <g transform="translate(60 67) scale(2.45)" fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-width="4.2">
+    <path stroke="#65e1bb" d="M5 33V13a6 6 0 0 1 6-6h24M5 21h13c11 0 7-14 17-14"/>
+    <path stroke="#a69cff" d="M5 7h3c12 0 9 26 20 26h7M20 33V22"/>
+    <rect x="1" y="24" width="8" height="5" rx="1.4" fill="#acffe2" stroke="#101316" stroke-width="1.4"/>
+    <rect x="16" y="26" width="8" height="5" rx="1.4" fill="#d4ccff" stroke="#101316" stroke-width="1.4"/>
+  </g>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="179" y="120" font-size="72" font-weight="700" letter-spacing="-3.2" fill="#f5f7fa">FaderWeave</text>
+    <text x="184" y="166" font-size="30" letter-spacing=".2" fill="#c2cbd4">One mix, two views.</text>
+  </g>
+  <g transform="translate(665 36)">
+    <use href="#strip"/>
+    <use href="#strip" x="66"/>
+    <use href="#strip" x="132"/>
+    <g stroke-width="6" stroke-dasharray="5 3">
+      <path stroke="#65e1bb" d="M40 150V41"/><path stroke="#ffbd6a" d="M106 150V99"/>
+      <path stroke="#b6a5ff" d="M172 150V69"/>
+    </g>
+    <use href="#knob" x="18.5" y="47"/><use href="#knob" x="84.5" y="104"/><use href="#knob" x="150.5" y="74"/>
+    <path stroke="#65e1bb" stroke-width="2.5" d="M4 47H33"/>
+    <path stroke="#ffbd6a" stroke-width="2.5" d="M70 104H99"/>
+    <path stroke="#b6a5ff" stroke-width="2.5" d="M136 74H165"/>
+  </g>
+  <g stroke-linecap="round" stroke-width="3.5" fill="none">
+    <path stroke="#65e1bb" d="M854 66C940 66 912 71 1014 71"/>
+    <path stroke="#65e1bb" d="M854 120C936 120 930 71 1014 71"/>
+    <path stroke="#b6a5ff" d="M854 120C940 120 919 169 1014 169"/>
+    <path stroke="#b6a5ff" d="M854 174C940 174 925 169 1014 169"/>
+  </g>
+  <g stroke="#141a20" stroke-width="3">
+    <circle cx="854" cy="66" r="7" fill="#65e1bb"/><circle cx="854" cy="120" r="7" fill="#ffbd6a"/>
+    <circle cx="854" cy="174" r="7" fill="#b6a5ff"/>
+  </g>
+  <use href="#bus" x="1014" y="39" color="#65e1bb"/><use href="#bus" x="1014" y="137" color="#b6a5ff"/>
+  <g font-family="Consolas, monospace" font-size="23" font-weight="bold">
+    <text x="1034" y="79" fill="#65e1bb">H1</text><text x="1034" y="177" fill="#b6a5ff">V1</text>
+  </g>
+</svg>

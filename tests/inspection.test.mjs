@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, mkdtemp, rmdir, access } from 'node:fs/promises';
+import { readFile, mkdtemp, rmdir, access, writeFile, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -68,10 +68,12 @@ test('The live reader is opt-in and has a distinct, single-purpose key', async t
   const descriptor = await readFile(readerFile, 'utf8');
   const { key } = JSON.parse(descriptor);
   assert.ok(!descriptor.includes(hydra.code) && !live.url.includes(key));
-  await assert.rejects(registerReader(45001,readerFile), { code:'EEXIST' });
+  assert.deepEqual(Object.keys(JSON.parse(descriptor)), ['key']);
+  await assert.rejects(registerReader(() => null, readerFile), { code:'EEXIST' });
   const viewer = new URL(live.url).hash.slice(1);
   const auth = token => ({ headers:{ Authorization:'Bearer ' + token } });
-  assert.equal((await fetch(new URL('/inspect',live.url),auth(viewer))).status,403);
+  assert.equal((await fetch(new URL('/inspect',live.url),auth(viewer))).status,404);
+  assert.equal((await fetch(new URL('/inspect',live.url),auth(key))).status,404);
   assert.equal((await fetch(new URL('/events',live.url),auth(key))).status,403);
   const handle = createHandler(() => inspectLive(readerFile));
   await handle(hello);
@@ -90,6 +92,37 @@ test('The live reader is opt-in and has a distinct, single-purpose key', async t
   const body = JSON.stringify(await inspectLive(readerFile));
   assert.doesNotMatch(body,/Voice|Lab|src|name|Hydra Virtual|TEST-2345/);
   assert.ok(!body.includes(key) && !body.includes(viewer));
+  const other = pathToFileURL(join(dir,'other-session.json'));
+  try {
+    for (const bad of [{ key, port: 1234 }, { key: 'bad' }, { key: 'A'.repeat(43) }]) {
+      await writeFile(other, JSON.stringify(bad));
+      await assert.rejects(inspectLive(other));
+    }
+  } finally {
+    await unlink(other);
+  }
   emit({ type:'link',phase:'retrying',why:'closed' });
   assert.ok((await handle(call('get_mix'))).result.isError);
+});
+
+test('Closing an IPC reader invalidates its file without removing a replacement session', async () => {
+  const dir = await mkdtemp(join(tmpdir(),'faderweave-'));
+  const file = pathToFileURL(join(dir,'reader.json'));
+  const reader = await registerReader(demoInspection, file);
+  const session = await readFile(file, 'utf8');
+  try {
+    const results = await Promise.all(Array.from({length: 4}, () => inspectLive(file)));
+    assert.ok(results.every(result => result.mode === 'demo'));
+    await writeFile(file, '{}');
+  } finally {
+    await reader.release();
+  }
+  try {
+    assert.equal(await readFile(file, 'utf8'), '{}');
+    await writeFile(file, session);
+    await assert.rejects(inspectLive(file));
+  } finally {
+    await unlink(file);
+    await rmdir(dir);
+  }
 });

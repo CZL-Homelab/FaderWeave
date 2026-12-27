@@ -13,6 +13,7 @@
     "start": "node start.mjs --open",
     "demo": "node start.mjs",
     "build:demo": "node scripts/build-demo.mjs",
+    "package": "node scripts/package.mjs",
     "hydra": "node start.mjs --hydra --open",
     "test": "node --test tests/*.test.mjs",
     "test:browser": "node tests/browser.mjs",

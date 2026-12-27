@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability privately · 私密报告漏洞
+    url: https://github.com/CZL-Homelab/FaderWeave/security/advisories/new
+    about: Keep security details out of public issues. 请勿公开泄露细节或密钥。
+  - name: Setup and support · 使用与排障
+    url: https://github.com/CZL-Homelab/FaderWeave/discussions/categories/q-a
+    about: Ask how to use the demo, connect Hydra or read a routing graph. 可用中文。
+  - name: Explore an idea · 讨论想法
+    url: https://github.com/CZL-Homelab/FaderWeave/discussions/categories/ideas
+    about: Discuss a workflow or a design before filing a specific request.

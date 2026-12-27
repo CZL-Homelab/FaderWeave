@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
+import { credentialPatterns } from './credentials.mjs';
 
 const staged = process.argv.includes('--staged');
 const git = (...args) => execFileSync('git', ['-c','core.fsmonitor=false',...args], {
@@ -22,11 +23,7 @@ const licenses = {
 const patterns = [
   ['local user path', /[a-z]:[\\/]Users[\\/][\w.-]+|\/(?:home|Users)\/[\w.-]+\//i],
   ['local network address', /\b(?:192\.168|10\.\d{1,3}|172\.(?:1[6-9]|2[0-9]|3[01]))\.\d{1,3}\.\d{1,3}\b/],
-  ['private key', /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/],
-  ['possible access token', /\b(?:gh[pousr]_|github_pat_|sk-[a-z]*-?|AKIA|xox[baprs]-)[A-Za-z0-9_-]{16,}/],
-  ['literal bearer value', /Bearer\s+[A-Za-z0-9_.-]{18,}/i],
-  ['local launch link', /127\.0\.0\.1:\d+\/#[-_\w]{20}/],
-  ['URL with credentials', /https?:\/\/[^\s/:]+:[^\s/@]+@/]
+  ...credentialPatterns
 ];
 
 function reviewPng(file, buffer) {
@@ -69,7 +66,7 @@ for (const file of [...Object.keys(licenses),'README.md','README.zh-CN.md','THIR
 // A checkout on Windows can mask broken case-sensitive image and document links.
 // Check the actual tracked spelling, including when reviewing only the Git index.
 for (const [file, source] of documents) {
-  for (const match of source.matchAll(/\]\(([^)\s]+)\)|<img\s+src="([^"]+)"/g)) {
+  for (const match of source.matchAll(/\]\(([^)\s]+)\)|<(?:img|a)\s+(?:src|href)="([^"]+)"/g)) {
     const link = match[1] || match[2];
     if (link.startsWith('https://')) continue;
     const [path, anchor] = link.split('#');
@@ -88,5 +85,5 @@ if (failures.length) {
   console.error(failures.join('\n'));
   process.exitCode = 1;
 } else {
-  console.log(`Checked ${files.length} ${staged ? 'index' : 'source'} files, license text, metadata and common private-data patterns.`);
+  console.log(`Checked ${files.length} ${staged ? 'index' : 'source'} files, local links, license text, metadata and common private-data patterns.`);
 }

@@ -1,61 +1,78 @@
-# <img src="apps/console/mark.svg" width="34" alt=""> FaderWeave · 织声台
+<p align="center">
+  <img src="docs/images/faderweave.svg" width="100%" alt="FaderWeave · 织声台 — One mix, two views.">
+</p>
 
-**One mix, two views.** Follow a signal from the fader to the people who might hear it.
+<p align="center">
+  <a href="https://github.com/CZL-Homelab/FaderWeave/actions/workflows/checks.yml"><img src="https://github.com/CZL-Homelab/FaderWeave/actions/workflows/checks.yml/badge.svg?branch=main" alt="FaderWeave checks"></a>
+  <a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/preview-v0.1.0-a99afa?style=flat" alt="Preview v0.1.0"></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A522.14-65dfbb?style=flat" alt="Node.js 22.14+"></a>
+  <a href="THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-AGPLv3_%2B_GPLv3-7896b9?style=flat" alt="AGPL-3.0-only and GPL-3.0-only components"></a>
+</p>
 
-[简体中文](README.zh-CN.md) · [How it works](docs/architecture.md) · [MCP](docs/mcp.md) · [Verification](docs/verification.md) · [Credits](THIRD_PARTY_NOTICES.md)
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>　 · 　<a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0">Downloads</a> · <a href="docs/architecture.md">Architecture</a> · <a href="https://github.com/CZL-Homelab/FaderWeave/discussions">Discussions</a>
+</p>
 
-FaderWeave pairs a channel-strip mixer with a routing graph for Windows. Both views use the same mix. Select a microphone, switch views and see which outputs it feeds. Trace a call return back to a chat mix to investigate an echo.
+**FaderWeave** is a Windows mixing console with two synchronized views. Mute your microphone while sharing music. Then follow both signals to the chat output and see which one still gets through.
 
-**0.1.0** includes an interactive simulation and a read-only connection to [Hydra Mixer](https://github.com/TicT4x/Hydra-Mixer) by Til. The graph adapts layout, path traversal and animation algorithms from [AudioRouter](https://github.com/MrDesjardins/audiorouter) by Patrick Desjardins.
+![FaderWeave mixer with four simulated inputs, headphone and chat buses, and four seconds of microphone peak history](docs/images/mixer-en.png)
 
-![Demo mixer with four input strips, two outputs and the microphone inspector](docs/images/mixer-en.png)
+## Quick start
 
-## Try it in a minute
+| Download | How to use it |
+| --- | --- |
+| **[Windows ZIP · v0.1.0](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.1.0/FaderWeave-0.1.0-Windows.zip)** | Extract the folder and double-click `Start-Demo.cmd`. Includes the live launcher, full source and licenses. |
+| [Standalone demo](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.1.0/FaderWeave-Demo.html) | Save the HTML file and open it in Chrome or Edge. Works offline without installing Node or Hydra. |
+| [SHA-256 checksums](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.1.0/SHA256SUMS.txt) | Compare the digest for your download with [PowerShell](docs/releasing.md#publish-deliberately). |
 
-1. Download the [source ZIP](https://github.com/CZL-Homelab/FaderWeave/archive/refs/heads/main.zip) and extract it, or clone the repository. Use [Node.js](https://nodejs.org/) 24 or a compatible version from 22.14 onward. The app has no runtime npm dependencies.
-2. On Windows, double-click **Start-Demo.cmd**. From a terminal, run `node start.mjs` and open the loopback link it prints. Click **EN** to switch from Chinese to English.
-3. Choose **Share music**. Mute **Microphone**. Select **V1 · Chat mix** and look at the open inputs. Music still goes through.
-4. Press **2** for **Routing**. The microphone path is dashed. Drag a node or use **Arrange**. Open **Matrix** for a compact view of all sends. Press **1** to return to **Mixer**.
+**Preview** · The demo uses simulated meters. It never records or plays sound. The live view observes a separately installed Hydra Mixer. Make live changes in Hydra. Switch the interface from Chinese to English with **EN**.
 
-The demo uses synthetic levels. It captures and plays no sound. Double-click a fader for 0 dB, undo an edit or reload to reset. Try **Solo + mute** to see why the mute button alone can be misleading.
+### Follow a signal
 
-**Want a single file?** Run `node scripts/build-demo.mjs` and open `dist/FaderWeave-Demo.html` in a current browser. The simulation and license texts work offline without a server. To stop a running local console, press **Ctrl+C** in its terminal.
+1. Choose **Share music** and mute **Microphone**. Select **V1 · Chat mix**. Music remains open.
+2. Press <kbd>2</kbd> for **Routing**. The muted mic path is dashed. Select a node to trace its sends or drag it to rearrange the graph.
+3. Open **Matrix** and connect **Call return** to **V1** to see the echo warning. Undo the edit and press <kbd>1</kbd> to return to **Mixer**.
 
-![Routing view showing the microphone and music feeding V1 and three sources feeding headphones](docs/images/graph-en.png)
+![Routing view before muting the mic. Music goes to both V1 and H1 while call return goes only to H1.](docs/images/graph-en.png)
 
 ## Observe a local Hydra mix
 
-Use a separately installed Hydra Mixer. The protocol target is [v0.8.8](https://github.com/TicT4x/Hydra-Mixer/tree/8e4438a8e7773477827421d7fd02f50e1510835e). FaderWeave ships no drivers and makes no mixer changes.
+Use [Node.js](https://nodejs.org/) 24 or a compatible version from 22.14 onward. The app has no runtime npm dependencies. The protocol target is [Hydra Mixer v0.8.8](https://github.com/TicT4x/Hydra-Mixer/tree/8e4438a8e7773477827421d7fd02f50e1510835e).
 
-1. In Hydra, open **Tools → Dashboards** to start the local listener. Leave LAN Remote off. Look up the eight-character code under **Settings → Remote**.
-2. Run **Start-Hydra.cmd** or `node start.mjs --hydra --open`. If you changed Hydra's port, append `--hydra-port 7001` with your actual port. The default is 6981.
-3. Enter the code in the terminal. Input is hidden. Keep the local launch link private. Adjust the mix in Hydra and watch the two views update. Stop with **Ctrl+C**.
+1. In Hydra open **Tools → Dashboards**. Leave LAN Remote off. Find the eight-character code under **Settings → Remote**.
+2. Double-click **Start-Hydra.cmd** and enter the code in the terminal. Input is hidden. Keep the full launch link private.
+3. Change a fader in Hydra and watch both views update. Stop the console with <kbd>Ctrl</kbd> + <kbd>C</kbd>.
 
-> **Check the receiving end before relying on mute.** In the tested Hydra engine, solo can override strip mute. Meters may show pre-mute activity. A configured path, a meter or a source label cannot prove what another person hears. After a reconnect or ambiguous source change, check the source in Hydra and select it again.
+> [!WARNING]
+> **Verify mute at the receiving end.** A soloed strip can pass audio despite mute. Meters can show pre-mute activity. If a scene restores sends by slot after a reorder, a different source may feed V1. Check the **Bus inputs changed** banner and the [tested example](docs/architecture.md#slot-identity-and-scene-changes).
 
-Watch for a **Bus inputs changed** banner after a scene recall. A scene can restore sends by slot even when a different source now occupies the slot. Open the matrix to review the affected buses. [See the tested example](docs/architecture.md#slot-identity-and-scene-changes).
-
-The live integration has been tested against a separate build of the upstream Remote server and DSP with synthetic inputs. Physical device changes, drivers and real calls still need [hardware verification](docs/verification.md#hardware-checklist). Optional [MCP inspection](docs/mcp.md) is off by default.
-
-## Development
-
-From a Git checkout, run the first command for source checks and Node tests. The last two install the browser test dependency and exercise an existing Chrome or Edge installation.
+<details>
+<summary><strong>Run from source or use a custom Hydra port</strong></summary>
 
 ```sh
-npm run check
-npm ci --ignore-scripts
-npm run test:browser
+git clone https://github.com/CZL-Homelab/FaderWeave.git
+cd FaderWeave
+node start.mjs --open
 ```
 
-See [the architecture and next steps](docs/architecture.md), [verification guide](docs/verification.md) and [contributing guide](CONTRIBUTING.md).
+| Command | Result |
+| --- | --- |
+| `node start.mjs --hydra --open` | Observe the loopback listener on port 6981. |
+| `node start.mjs --hydra --hydra-port 7001 --open` | Use your configured Hydra port in place of 7001. |
+| `npm run build:demo` | Write a standalone demo to `dist/FaderWeave-Demo.html`. |
+| `npm run check` | Run source checks and Node tests from a Git checkout. |
 
-## Upstream projects and licenses
+</details>
 
-Thank you to **Til** and **Patrick Desjardins** and the contributors to both projects. FaderWeave is independently maintained. No affiliation or endorsement is implied.
+## Explore and contribute
 
-| Project | Role | Terms |
-| --- | --- | --- |
-| [Hydra Mixer](https://github.com/TicT4x/Hydra-Mixer) | Separately running audio engine and Remote protocol | [Upstream AGPL v3](https://github.com/TicT4x/Hydra-Mixer/blob/8e4438a8e7773477827421d7fd02f50e1510835e/LICENSE) |
-| [AudioRouter](https://github.com/MrDesjardins/audiorouter) | Three adapted graph modules | [GPL-3.0-only](LICENSES/GPL-3.0-only.txt) |
+- **[MCP tools](docs/mcp.md)** · Inspect anonymous settings, sends and levels. Live access is off by default.
+- **[Verification](docs/verification.md)** · The Windows test peer exercises upstream DSP and Remote with synthetic inputs. Physical devices, driver changes and real calls still need [hardware checks](docs/verification.md#hardware-checklist).
+- **[Contribute](CONTRIBUTING.md)** · Read the [code map](AGENTS.md), [roadmap](docs/architecture.md#next-milestones) and [changelog](CHANGELOG.md). English and Chinese are welcome.
+- **[Get help](SUPPORT.md)** · [Report a bug](https://github.com/CZL-Homelab/FaderWeave/issues/new/choose) or [report a vulnerability privately](SECURITY.md).
 
-Original FaderWeave work is licensed under [AGPL-3.0-only](LICENSE) unless otherwise marked. The adapted modules retain their own terms. See the [copyright notices and dated changes](THIRD_PARTY_NOTICES.md) and [pinned revisions](third_party/upstreams.json).
+## Credits and licenses
+
+[Hydra Mixer](https://github.com/TicT4x/Hydra-Mixer) by **Til** supplies the independent audio engine and Remote protocol. The graph adapts layout, traversal and animation algorithms from [AudioRouter](https://github.com/MrDesjardins/audiorouter) by **Patrick Desjardins**. Thank you to both communities. FaderWeave is independently maintained.
+
+Original work is [AGPL-3.0-only](LICENSE) unless otherwise marked. The three adapted graph modules retain [GPL-3.0-only](LICENSES/GPL-3.0-only.txt). See [notices and changes](THIRD_PARTY_NOTICES.md) and [pinned revisions](third_party/upstreams.json).

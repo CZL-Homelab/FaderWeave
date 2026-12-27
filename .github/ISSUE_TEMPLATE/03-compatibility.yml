@@ -1,0 +1,40 @@
+name: Hardware and compatibility · 兼容性实测
+description: Share a sanitized result from a private test setup.
+labels: ["compatibility", "area: hydra", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use test signals on a private endpoint. 请勿上传通话录音、访问码、设备标识、真实名称或完整日志。
+        Follow the [hardware checklist](https://github.com/CZL-Homelab/FaderWeave/blob/main/docs/verification.md#hardware-checklist).
+  - type: input
+    id: versions
+    attributes:
+      label: FaderWeave, Hydra and OS versions · 版本
+    validations:
+      required: true
+  - type: input
+    id: signal
+    attributes:
+      label: Generic path and settings · 匿名信号路径与参数
+      placeholder: USB input → IN 02 → V1 → private receiver · 48 kHz · 256 samples
+    validations:
+      required: true
+  - type: dropdown
+    id: observation
+    attributes:
+      label: Observation · 验证范围
+      options:
+        - Received audio agreed with the graph
+        - Received audio differed from the graph
+        - Display only, receiving end unverified
+        - Device or connection failure
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Steps and result · 步骤与结果
+      description: Include changes to solo, mute, monitoring, device state, slot order or scenes where relevant.
+    validations:
+      required: true

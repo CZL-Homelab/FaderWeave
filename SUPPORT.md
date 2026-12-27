@@ -1,0 +1,21 @@
+# Get help · 获取帮助
+
+| I want to… | Go to |
+| --- | --- |
+| Run my first mix · 体验演示 | [Quick start](README.md#quick-start) · [中文指南](README.zh-CN.md) |
+| Ask a question · 使用问题 | [Q&A](https://github.com/CZL-Homelab/FaderWeave/discussions/categories/q-a) |
+| Discuss an idea · 讨论想法 | [Ideas](https://github.com/CZL-Homelab/FaderWeave/discussions/categories/ideas) |
+| File a reproducible bug or a compatibility report · 报告问题 | [Issue forms](https://github.com/CZL-Homelab/FaderWeave/issues/new/choose) |
+| Report a vulnerability · 私密报告安全问题 | [Private advisory](https://github.com/CZL-Homelab/FaderWeave/security/advisories/new) |
+
+## First checks
+
+**The demo shows moving meters but I hear nothing.** The standalone file simulates a session. For real levels, run a separate Hydra Mixer instance and follow [live setup](README.md#observe-a-local-hydra-mix). Make all live edits in Hydra.
+
+**Hydra will not connect.** Confirm the local dashboard is running and the port matches. Keep LAN Remote off. A rejected code or a changed code stops retries. Restart the FaderWeave console and enter the current code in the terminal. Use the complete link from that run, then stop the terminal with **Ctrl+C** when finished.
+
+**A path changed after recall.** Check the matrix and source descriptions. A scene can restore a send by slot while a different source occupies that slot. See [the example](docs/architecture.md#slot-identity-and-scene-changes).
+
+**MCP reports no live snapshot.** Confirm the running terminal was started with `--hydra --allow-mcp`, both processes use the same checkout and the observer is connected. Follow [access and recovery](docs/mcp.md#access-and-recovery).
+
+Public posts are searchable. Use slot IDs and generic names. 请勿在公开讨论中粘贴访问码、本机链接、真实设备名、会话文件或录音。

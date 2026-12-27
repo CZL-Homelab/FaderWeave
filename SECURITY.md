@@ -1,9 +1,24 @@
-# Local access and reporting
+# Security policy · 安全策略
 
-FaderWeave is intended to run on a trusted workstation. Keep the browser service and Hydra Remote on loopback. Avoid forwarding the ports or exposing them through a reverse proxy. The observer uses the upstream code only to authenticate to a local Hydra process. A different program listening on that port could receive the code. Verify the local listener before connecting.
+**[Report a vulnerability privately](https://github.com/CZL-Homelab/FaderWeave/security/advisories/new)**
 
-The full launch URL grants read access to channel names, source descriptions and mix activity for that run. Keep it out of screenshots, logs and public reports. Stop the terminal with **Ctrl+C** to invalidate it. If a Hydra access code was exposed, replace it in Hydra and reconnect.
+请通过上面的 GitHub 私密入口提交漏洞。不要在公开 Issue、讨论区或 PR 中粘贴访问码、完整启动链接、会话、录音或复现敏感细节。
 
-[MCP inspection](docs/mcp.md) is opt-in. Clients can record or forward the returned settings, routings and activity. Keep `.private` outside synced or shared folders and restrict access to your OS account.
+## Scope and reporting
 
-For a vulnerability, use GitHub's **Report a vulnerability** option in the repository's Security tab if available. Otherwise, request a private reporting channel from the maintainers without publishing sensitive details. Include affected versions and a minimal synthetic reproduction. Do not attach real session files, credentials, raw Remote messages or audio recordings.
+During preview development, fixes target `main` and the newest preview. Older previews receive no separate backports. Please report problems in the console, launchers, Hydra adapter, MCP reader, build scripts or published packages.
+
+Include the affected version or commit, operating system, mode, expected behavior, observed impact and a minimal reproduction using synthetic inputs. If a credential was exposed, rotate it at the issuing service first. Never include a live credential in the report. Maintainers will coordinate a fix and disclosure through the private advisory.
+
+For a defect isolated to an upstream component, follow its own disclosure process. If the integration is affected or ownership is unclear, start here. For ordinary setup and compatibility issues, see [support](SUPPORT.md).
+
+## Using the preview safely
+
+- Use a trusted workstation and keep Hydra and the FaderWeave console on loopback. Do not forward either listener. Confirm which local process owns Hydra's port before entering the access code.
+- The live launch link grants access to names, source descriptions and mix activity for one run. Stop the terminal with **Ctrl+C** to invalidate it. Replace an exposed Hydra code in Hydra itself.
+- [MCP inspection](docs/mcp.md) is off by default. Keep the checkout private to your OS account. Access to the session key can expose settings and activity. Only authorize clients you trust.
+- Check routing at the receiving endpoint. The graph predicts signal gates. Solo, monitoring, effect tails and downstream applications can affect what is heard.
+
+## Downloads
+
+Use the [project's release page](https://github.com/CZL-Homelab/FaderWeave/releases) and compare the downloaded file with `SHA256SUMS.txt`. This checks file integrity against that published list. Preview attachments can be replaced. A checksum is not a publisher signature.

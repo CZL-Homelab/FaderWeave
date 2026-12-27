@@ -13,7 +13,7 @@ Hydra adapter ──── normalized snapshot, parameter changes, levels and st
   ├── local GET /events ──── browser ──┬── mixer and inspector
   │                                   ├── routing graph
   │                                   └── send matrix
-  └── optional redacted GET /inspect ─── MCP stdio tools
+  └── optional local IPC ── redacted snapshot ── MCP stdio tools
 
 Demo tab ── synthetic mix ── same views, local undo and redo
 ```
