@@ -10,7 +10,9 @@
 #include <WebView2.h>
 #include <string_view>
 
-namespace {
+// A named implementation namespace keeps callback type names stable across
+// checkout locations in MSVC's generated runtime type information.
+namespace fw::desktop {
 using namespace Microsoft::WRL;
 using fw::require;
 constexpr wchar_t title[] = L"FaderWeave  ·  织声台";
@@ -351,7 +353,7 @@ int run(HINSTANCE instance, bool test, int show) {
     }
     return app.exitCode;
 }
-} // namespace
+} // namespace fw::desktop
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR arguments, int show) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS);
@@ -359,7 +361,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR arguments, int show) {
     const bool test = std::wstring_view(arguments) == L"--self-test";
     try {
         winrt::init_apartment(winrt::apartment_type::single_threaded);
-        const auto result = run(instance, test, show);
+        const auto result = fw::desktop::run(instance, test, show);
         winrt::uninit_apartment();
         return result;
     } catch (...) { return 1; }

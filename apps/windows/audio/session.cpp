@@ -10,7 +10,7 @@
 #include <xmmintrin.h>
 
 namespace fw {
-namespace {
+namespace session_detail {
 using namespace Microsoft::WRL;
 constexpr unsigned maxBlock = 2048;
 
@@ -200,7 +200,8 @@ void merge(Meters& to, const Meters& from) {
     }
     to.resyncs += from.resyncs;
 }
-} // namespace
+} // namespace session_detail
+using namespace session_detail;
 
 Session::Session() {
     quit = CreateEventW(nullptr, TRUE, FALSE, nullptr);

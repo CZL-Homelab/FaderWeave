@@ -7,7 +7,7 @@
 #include <utility>
 
 namespace fw {
-namespace {
+namespace hydra_detail {
 constexpr size_t maxFrame = 4 * 1024 * 1024;
 using Type = Packet::Type;
 void ensure(bool ok) { if (!ok) throw Type::closed; }
@@ -102,7 +102,8 @@ Packet receive(HINTERNET ws, HANDLE cancel, const Owner& op, unsigned id) {
         }
     }
 }
-} // namespace
+} // namespace hydra_detail
+using namespace hydra_detail;
 
 void Hydra::start(unsigned id, unsigned port, const std::wstring& code) {
     if (!id || !port || port > 65535 || !cancel.get() || (code.size() != 8 && code.size() != 9))
