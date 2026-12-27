@@ -51,7 +51,7 @@ The main target is Potato with eight inputs and buses **A1–A5** and **B1–B3*
 | Input processing | Gate threshold, attack, hold, release and damping are approximations in Studio’s own processor. The compressor imports its on/off state and uses Studio’s settings. |
 | Other processing and transport | No VBAN streams, proprietary effects, noise suppression or drivers. Compare the sound and check the destination before using an imported mix on a call. |
 
-Use UTF-8 XML up to 2 MiB per file. A malformed document, unsupported bus mode or out-of-range fader or send can prevent mixer import. If the preview fails, check the export and selected file type. Keep personal presets and button files private.
+Use UTF-8 XML up to 2 MiB per file. The reader accepts the export format as plain records with a maximum of 32 levels, 32,768 elements and 128 attributes per element. It rejects DTDs, external entities, namespaces and processing instructions. An unsupported bus mode or out-of-range fader or send can also prevent mixer import. If the preview fails, check the export and selected file type. Keep personal presets and button files private.
 
 For the original controls and parameter names, see VB-Audio’s [Voicemeeter Potato manual](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf) and [Remote API reference](https://download.vb-audio.com/Download_CABLE/VoicemeeterRemoteAPI.pdf). Studio reads the files locally and never sends commands to Voicemeeter.
 

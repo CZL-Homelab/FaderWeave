@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { cleanName, layouts, studioMix, validatedGate } from '../../packages/routes/studio.mjs';
+import { parsePresetXml } from '../../packages/routes/preset-xml.mjs';
 import { isShortcut, macroFromRequests } from './macros.mjs';
 
 const requireValue = ok => { if (!ok) throw Error('Invalid preset'); };
-const children = (parent, key) => [...parent.children].filter(node => node.tagName === key);
+const children = (parent, key) => parent.children.filter(node => node.tag === key);
 function one(parent, key, required = false) {
   const items = children(parent, key);
   requireValue(items.length <= 1 && (!required || items.length === 1));
@@ -11,12 +12,12 @@ function one(parent, key, required = false) {
 }
 function label(parent, key) {
   const node = one(parent, key);
-  requireValue(!node?.childElementCount);
-  return node?.textContent.trim() ?? '';
+  requireValue(!node?.children.length);
+  return node?.text.trim() ?? '';
 }
 function number(node, key, fallback) {
-  const value = node.getAttribute(key);
-  if (value === null && fallback !== undefined) return fallback;
+  const value = node.attrs.get(key);
+  if (value === undefined && fallback !== undefined) return fallback;
   requireValue(/^[+-]?\d{1,5}(?:\.\d{1,8})?$/.test(value));
   return Number(value);
 }
@@ -33,20 +34,17 @@ function gain(value) {
 export async function readXml(file, kind) {
   requireValue(file.size > 0 && file.size <= 2 * 1024 * 1024);
   const text = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
-  requireValue(!/<!DOCTYPE|<!ENTITY|<\?(?!xml\s)/i.test(text));
-  const parse = source => new DOMParser().parseFromString(source,'application/xml');
-  const failed = doc => doc.getElementsByTagName('parsererror').length > 0;
-  let doc = parse(text), repaired = false;
-  if (failed(doc) && kind === 'mix') {
+  let root, repaired = false;
+  try { root = parsePresetXml(text); }
+  catch {
+    requireValue(kind === 'mix');
     // Some exports repeat just this opening tag. Retry once, in memory.
     const fixed = text.replace(/<VoiceMeeterParameters>\s*<VoiceMeeterParameters>/,'<VoiceMeeterParameters>');
     requireValue(fixed !== text);
-    doc = parse(fixed);
+    root = parsePresetXml(fixed);
     repaired = true;
   }
-  requireValue(!failed(doc) && !doc.doctype);
-  const root = doc.documentElement;
-  requireValue(root.tagName === (kind === 'mix' ? 'VBAudioVoicemeeterSettings' : 'VBAudioVoicemeeterMacroButtonMap'));
+  requireValue(root.tag === (kind === 'mix' ? 'VBAudioVoicemeeterSettings' : 'VBAudioVoicemeeterMacroButtonMap'));
   return kind === 'mix' ? decodeMix(root,repaired) : readButtons(root);
 }
 
@@ -55,7 +53,7 @@ export async function readXml(file, kind) {
 function records(parent, tag, field) {
   const table = new Map();
   for (const node of children(parent,tag)) {
-    if (field && !node.hasAttribute(field)) continue;
+    if (field && !node.attrs.has(field)) continue;
     const index = number(node,'index');
     requireValue(Number.isInteger(index) && index >= 1 && index <= 8 && !table.has(index));
     table.set(index,node);
@@ -84,7 +82,7 @@ function decodeMix(root, repaired) {
       const suffix = k <= n ? tag + k : 'Virtual' + tag + (k-n);
       item.alias = cleanName(label(block,'Label' + suffix));
       item.pending = true;
-      const hint = k <= n && hardware?.get(k)?.getAttribute('name')?.trim();
+      const hint = k <= n && hardware?.get(k)?.attrs.get('name')?.trim();
       if (hint && hint !== '-') hints.set(item.id,hint.slice(0,260));
       item.gain = gain(number(node,'dblevel'));
       item.mute = flag(node,'mute');
@@ -118,7 +116,7 @@ function decodeMix(root, repaired) {
     });
   }
   const network = one(root,'VBANConfiguration');
-  const vban = network && one(network,'VBAN')?.getAttribute('status') === '1';
+  const vban = network && one(network,'VBAN')?.attrs.get('status') === '1';
   return { mix, repaired, vban, hints };
 }
 

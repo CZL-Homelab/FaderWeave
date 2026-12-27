@@ -24,6 +24,7 @@ const files = [
   'apps/studio/studio.css', 'apps/studio/view.mjs', 'apps/studio/messages.mjs',
   'apps/studio/macros.mjs', 'apps/studio/macros.css', 'apps/studio/import.mjs',
   'apps/studio/voicemeeter.mjs', 'apps/studio/import.css',
+  'packages/routes/preset-xml.mjs',
   'apps/studio/observer.mjs', 'packages/routes/mix.mjs', 'packages/routes/demo.mjs',
   'packages/routes/studio.mjs', 'adapters/hydra/client.mjs', 'adapters/hydra/protocol.mjs',
   'third_party/audiorouter/layout.mjs', 'third_party/audiorouter/related.mjs',
