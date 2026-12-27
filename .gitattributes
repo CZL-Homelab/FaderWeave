@@ -1,2 +1,11 @@
 # Auto detect text files and perform LF normalization
-* text=auto
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.png binary
+*.webp binary
+*.ico binary
+*.zip binary
+
+# Preserve the final blank lines in the two upstream license blobs verbatim.
+/LICENSE whitespace=-blank-at-eof
+/LICENSES/GPL-3.0-only.txt whitespace=-blank-at-eof

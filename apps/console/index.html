@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-Hans" data-mode="demo">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101315">
+  <title>FaderWeave · 织声台</title>
+  <link rel="icon" href="/apps/console/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/apps/console/style.css">
+  <script type="module" src="/apps/console/app.mjs"></script>
+</head>
+<body>
+  <header>
+    <div class="top inner">
+      <div class="brand"><img src="/apps/console/mark.svg" alt="" width="34" height="34">FaderWeave</div>
+      <nav id="views" aria-label="Views"></nav>
+      <div id="tools"></div>
+    </div>
+  </header>
+  <main class="inner">
+    <section id="bar"></section>
+    <div id="alerts" role="status" aria-live="polite"></div>
+    <div id="workspace"></div>
+    <noscript>请启用 JavaScript。Enable JavaScript to open the console.</noscript>
+  </main>
+  <footer class="inner"></footer>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
+</body>
+</html>

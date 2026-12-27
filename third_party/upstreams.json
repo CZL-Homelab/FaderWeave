@@ -1,0 +1,26 @@
+{
+  "reviewed": "2026-12-27",
+  "hydra": {
+    "url": "https://github.com/TicT4x/Hydra-Mixer",
+    "revision": "8e4438a8e7773477827421d7fd02f50e1510835e",
+    "tag": "v0.8.8",
+    "license": "AGPL-3.0-only",
+    "copyright": "Copyright (C) 2026 Til",
+    "licenseBlob": "fe6b9036ba1818c79c15f802a586a9711ece2b97",
+    "integration": "External process over Hydra Remote on loopback",
+    "protocolSources": ["src/remote/RemoteControl.cpp", "src/remote/RemoteServer.cpp", "src/engine/Engine.cpp", "src/Common.h"],
+    "testJuceRevision": "91ad83ae34a81e0833b1a2b0866f54846370ae53"
+  },
+  "audioRouter": {
+    "url": "https://github.com/MrDesjardins/audiorouter",
+    "revision": "99a09a74e0ea999c924f3bdf6e5b5d71c09d1410",
+    "license": "GPL-3.0-only",
+    "copyright": "Copyright (C) 2026 Patrick Desjardins",
+    "licenseBlob": "53d1f3d01864c35841739c55aeba9700657627b7",
+    "sourceBlobs": {
+      "ui/src/graphView.ts": "fae79c3316a7f9d0bc036e9c8e4e5c05bb01a5ed",
+      "ui/src/flowLine.tsx": "accebfefb587ee4302b44846f1ab41f47ab7c6da",
+      "ui/src/smartLayout.ts": "e480b99c46595e0861e1bd1451f17fa07d13b5dc"
+    }
+  }
+}

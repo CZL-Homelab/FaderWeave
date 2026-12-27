@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { channels, faderPosition, faderDb, followSource, warnings } from '../../packages/routes/mix.mjs';
+import { demoMix, demoLevels } from '../../packages/routes/demo.mjs';
+import { translator } from './i18n.mjs';
+import { btn, consoleMarkup, db, esc, icon, inspector, links, modalContent, name, navigation, side, toolbar } from './ui.mjs';
+import { graphMarkup, mountGraph } from './graph.mjs';
+import { listen } from './live.mjs';
+
+const $ = selector => document.querySelector(selector);
+const live = document.documentElement.dataset.mode === 'hydra';
+const model = {
+  live, lang: 'zh', t: translator('zh'), view: 'mixer', mix: live ? null : demoMix(),
+  selected: live ? null : 'in2', past: [], future: [], dirty: false,
+  positions: new Map(), zoom: null, scroll: { x: 0, y: 0 }, motion: true
+};
+try {
+  if (localStorage.getItem('fw.lang') === 'en') model.lang = 'en';
+  model.motion = localStorage.getItem('fw.motion') !== 'off';
+} catch { /* Preferences are optional. */ }
+
+const modal = $('#modal');
+let phase = { phase: 'connecting' };
+let info, levels, unmount, modalKind, previewChange, generation, framePending;
+let meterNodes = [], lightNodes = [], peakOutput;
+const maxHistory = 40;
+const readings = new Map();
+const reviewBuses = new Set();
+let alertMarkup = '';
+
+// Keep four seconds of meter peaks in memory only. Never interpolate across
+// reconnects, source changes or tab suspension.
+function sampleHistory(now) {
+  if (!levels) {
+    readings.clear();
+    return;
+  }
+  const bucket = Math.floor(now / 50);
+  for (const [id, pair] of Object.entries(levels)) {
+    const history = readings.get(id) ?? [];
+    const peak = Math.max(pair.l, pair.r);
+    if (history.at(-1)?.bucket === bucket) {
+      history.at(-1).peak = Math.max(history.at(-1).peak, peak);
+    } else history.push({ bucket, peak });
+    while (history.length && history[0].bucket < bucket - 80) history.shift();
+    readings.set(id, history);
+  }
+}
+
+function drawHistory(now) {
+  const chart = $('.history');
+  if (!chart) return;
+  const history = readings.get(model.selected) ?? [];
+  const origin = Math.floor(now / 50) - 80;
+  const points = history.map(({ bucket, peak }) =>
+    [(3.2 * (bucket - origin)).toFixed(1), (66 - (peak + 60) * 0.96).toFixed(1)].join(' '));
+  const d = points.length ? 'M' + points.join(' L') : '';
+  chart.querySelector('.chart-line').setAttribute('d', d);
+  const x = points[0]?.split(' ')[0];
+  chart.querySelector('.chart-area').setAttribute('d', d ? d + ' L256 68 L' + x + ' 68 Z' : '');
+}
+
+function note() {
+  const { mix, t } = model;
+  const items = mix ? warnings(mix).filter(issue => issue.kind !== 'feedsChanged').map(issue => {
+    const input = channels(mix).find(item => item.id === issue.id);
+    return `<button class="warning" data-action="select" data-id="${issue.id}">${icon('alert',16)}<b>${name(input,t)}</b>${t(issue.kind)}</button>`;
+  }) : [];
+  if (mix && reviewBuses.size) {
+    const labels = mix.buses.filter(bus => reviewBuses.has(bus.id)).map(bus => bus.label);
+    items.push(`<div class="warning review-feeds">${icon('alert',16)}
+      <span><b>${labels.join(' · ')}</b> ${t('feedsChanged')}</span>
+      ${btn('matrix','matrix',t('matrix'),t('matrix'))}${btn('dismiss-feeds','close',t('close'))}</div>`);
+  }
+  if (mix && info?.audio === false) items.unshift(`<div class="warning">${icon('info',16)}${t('audioOff')}</div>`);
+  const value = items.join('');
+  if (alertMarkup !== value) {
+    alertMarkup = value;
+    $('#alerts').innerHTML = value;
+  }
+}
+
+function renderFooter() {
+  const { t, mix } = model;
+  const stats = !info ? t('waiting') :
+    [info.rate > 0 ? (info.rate / 1000) + ' kHz' : '', info.block > 0 ? info.block + ' smp' : '',
+      'DSP ' + (info.dsp * 100).toFixed(1) + '%'].filter(Boolean).join('   ·   ');
+  const status = live ? (mix ? 'Hydra ' + esc(mix.version) + '   ·   ' + stats : t('readOnly')) : t('monitorHint');
+  $('footer').innerHTML = `<div>${icon(live ? 'spark' : 'info',15)}<span>${status}</span></div><div class="links">${links(t)}</div>`;
+}
+
+function refreshMeters() {
+  framePending = false;
+  if (document.hidden || !model.mix) return;
+  for (const el of meterNodes) {
+    const pair = levels?.[el.dataset.meter];
+    el.classList.toggle('quiet', Boolean(pair?.muted));
+    el.children[0].style.setProperty('--extent', (pair ? faderPosition(pair.l) * 100 : 0) + '%');
+    el.children[1].style.setProperty('--extent', (pair ? faderPosition(pair.r) * 100 : 0) + '%');
+  }
+  if (peakOutput) {
+    const pair = levels?.[model.selected];
+    peakOutput.textContent = pair ? db(Math.max(pair.l, pair.r)) + ' dB' : '—';
+    drawHistory(performance.now());
+  }
+  if (model.view === 'graph') {
+    lightNodes = document.querySelectorAll('.lights i');
+    for (const light of lightNodes) {
+      const pair = levels?.[light.dataset.input];
+      light.hidden = !pair || pair.muted || Math.max(pair.l,pair.r) <= -60 || info?.audio === false;
+    }
+  }
+}
+
+function scheduleMeters() {
+  if (framePending || document.hidden) return;
+  framePending = true;
+  requestAnimationFrame(refreshMeters);
+}
+
+function syncValues() {
+  const { mix, t } = model;
+  for (const item of channels(mix)) {
+    const target = $(`[data-gain="${item.id}"]`);
+    if (target) target.textContent = db(item.gain);
+    const slider = $(`[data-field="fader"][data-id="${item.id}"]`);
+    if (slider) {
+      const pos = faderPosition(item.gain);
+      slider.closest('.fader').style.setProperty('--pos', (pos * 100) + '%');
+      slider.setAttribute('aria-valuetext', db(item.gain) + ' dB');
+      if (slider !== previewChange?.element) slider.value = Math.round(pos * 1000);
+    }
+  }
+  for (const slider of document.querySelectorAll('.details input')) {
+    const { field, id } = slider.dataset;
+    if (field === 'pan') {
+      const value = mix.inputs.find(item => item.id === id).pan;
+      if (slider !== previewChange?.element) slider.value = value;
+      $('[data-pan]').textContent = side(value,t);
+    } else {
+      const edge = mix.edges.find(edge => edge.id === id);
+      if (slider !== previewChange?.element) slider.value = edge.gain;
+      $(`[data-send="${id}"]`).textContent = edge.enabled ? db(edge.gain) + ' dB' : t('disconnected');
+    }
+    slider.style.setProperty('--pos', ((+slider.value - +slider.min) / (+slider.max - +slider.min) * 100) + '%');
+  }
+  if (model.view === 'graph') {
+    const gains = new Map(mix.edges.map(edge => [edge.id, edge.gain]));
+    for (const text of document.querySelectorAll('[data-edge-gain]')) {
+      const value = (text.dataset.caption || '') + db(gains.get(text.dataset.edgeGain)) + ' dB';
+      if (text.textContent !== value) text.textContent = value;
+    }
+  }
+}
+
+function focusKey() {
+  const current = document.activeElement;
+  if (current?.id && current !== modal) return '#' + current.id;
+  const d = current?.dataset;
+  if (!d) return '';
+  const action = d.action ? `[data-action="${d.action}"]` : d.field ? `[data-field="${d.field}"]` : d.node ? `[data-node="${d.node}"]` : '';
+  if (!action) return '';
+  const area = current.closest('dialog,aside,#surface,#views,#bar,#tools');
+  const prefix = area ? (area.id ? '#' + area.id : area.tagName) + ' ' : '';
+  return prefix + action + (d.id ? `[data-id="${d.id}"]` : '');
+}
+
+function render() {
+  const { mix, view, lang } = model;
+  const t = model.t = translator(lang);
+  document.documentElement.lang = lang === 'zh' ? 'zh-Hans' : 'en';
+  const restore = focusKey();
+  const scrollLeft = $('.desk')?.scrollLeft || 0;
+  const tabScroll = $('.table-scroll');
+  const tableOffset = [tabScroll?.scrollLeft || 0, tabScroll?.scrollTop || 0];
+  const asideTop = $('aside')?.scrollTop || 0;
+  unmount?.();
+  unmount = null;
+  const { views, tools } = navigation(model);
+  $('#views').innerHTML = views;
+  $('#tools').innerHTML = tools;
+  $('#bar').innerHTML = toolbar(model);
+  const workspace = $('#workspace');
+  note();
+  if (mix && channels(mix).length) {
+    workspace.className = view;
+    workspace.innerHTML = (view === 'mixer' ? consoleMarkup(model) : graphMarkup(model)) +
+      `<aside><h2>${t('inspect')}${live ? icon('lock',15) : icon('mixer',15)}</h2><div class="inspector">${inspector(model)}</div></aside>`;
+    if (view === 'graph') unmount = mountGraph(model, select);
+    else {
+      $('.desk').scrollLeft = scrollLeft;
+      for (const tick of document.querySelectorAll('[data-db]')) {
+        tick.style.bottom = (100 * faderPosition(+tick.dataset.db)) + '%';
+      }
+    }
+    $('aside').scrollTop = asideTop;
+    syncValues();
+    meterNodes = document.querySelectorAll('.meter');
+    peakOutput = $('[data-peak]');
+    if (!live) levels = demoLevels(mix, performance.now() / 1000);
+    scheduleMeters();
+  } else {
+    workspace.className = 'empty';
+    workspace.innerHTML = `<div>${icon(mix ? 'input' : 'link',36)}
+      <h2>${t(mix ? 'noData' : phase.phase)}</h2>
+      <p>${phase.why ? t(phase.why) : t('readOnly')}</p>${btn('help','help',t('help'),t('help'))}</div>`;
+    if (modalKind === 'matrix') modal.close();
+    meterNodes = [];
+    peakOutput = null;
+  }
+  renderFooter();
+  if (modal.open && modalKind === 'matrix') {
+    modal.innerHTML = modalContent(model,modalKind);
+    $('.table-scroll')?.scrollTo(...tableOffset);
+  }
+  if (restore) $(restore)?.focus({ preventScroll: true });
+}
+
+function select(id) {
+  if (!model.mix) return;
+  model.selected = id;
+  render();
+  const el = $('.strip.selected');
+  if (el) {
+    const rect = el.getBoundingClientRect(), box = $('.desk').getBoundingClientRect();
+    if (rect.left < box.left || rect.right > box.right) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
+function remember(previous) {
+  model.past.push(previous);
+  if (model.past.length > maxHistory) model.past.shift();
+  model.future.length = 0;
+}
+
+function apply(action) {
+  if (live) return;
+  const previous = structuredClone(model.mix);
+  action();
+  if (JSON.stringify(previous) !== JSON.stringify(model.mix)) remember(previous);
+  finish();
+}
+
+function finish() {
+  model.dirty = JSON.stringify(model.mix) !== JSON.stringify(demoMix(model.mix.scene));
+  render();
+}
+
+function travel(from, to) {
+  if (live || !from.length) return;
+  to.push(model.mix);
+  model.mix = from.pop();
+  finish();
+}
+
+function edit(slider, reset = false) {
+  if (live || slider.disabled) return;
+  const { id, field } = slider.dataset;
+  const { mix } = model;
+  const item = field === 'send' ? mix.edges.find(edge => edge.id === id) : channels(mix).find(channel => channel.id === id);
+  const key = field === 'pan' ? 'pan' : 'gain';
+  const value = reset ? 0 : field === 'fader' ? faderDb(+slider.value / 1000) : +slider.value;
+  if (reset) {
+    apply(() => { item[key] = value; });
+    return;
+  }
+  previewChange ??= { element: slider, previous: structuredClone(mix) };
+  item[key] = value;
+  syncValues();
+}
+
+document.addEventListener('input', event => {
+  if (event.target.matches('input[data-field]')) edit(event.target);
+});
+
+document.addEventListener('change', event => {
+  if (live) return;
+  if (event.target.id === 'scene') apply(() => { model.mix = demoMix(event.target.value); });
+  else if (previewChange) {
+    const { previous } = previewChange;
+    previewChange = null;
+    if (JSON.stringify(previous) !== JSON.stringify(model.mix)) remember(previous);
+    finish();
+  }
+});
+
+document.addEventListener('dblclick', event => {
+  if (event.target.matches('input[data-field]')) edit(event.target, true);
+});
+
+function zoom(action) {
+  if (action === 'arrange') model.positions.clear();
+  model.zoom = action === 'fit' ? 'fit' : action === 'arrange' ? null :
+    Math.min(2, Math.max(0.25, parseInt($('#zoom').textContent) / 100 + (action === 'in' ? 0.1 : -0.1)));
+  render();
+  if (action === 'fit' || action === 'arrange') $('.viewport')?.scrollTo(0,0);
+}
+
+document.addEventListener('click', event => {
+  const el = event.target.closest('button[data-action]');
+  if (!el || el.disabled) return;
+  const { action, id } = el.dataset;
+  switch (action) {
+    case 'lang':
+      model.lang = model.lang === 'zh' ? 'en' : 'zh';
+      try { localStorage.setItem('fw.lang', model.lang); } catch { /* optional */ }
+      render();
+      break;
+    case 'mixer': case 'graph':
+      model.view = action;
+      render();
+      break;
+    case 'in': case 'out': case 'fit': case 'arrange': zoom(action); break;
+    case 'motion':
+      model.motion = !model.motion;
+      try { localStorage.setItem('fw.motion', model.motion ? 'on' : 'off'); } catch { /* optional */ }
+      render();
+      break;
+    case 'matrix': case 'help':
+      modalKind = action;
+      modal.innerHTML = modalContent(model, action);
+      modal.showModal();
+      break;
+    case 'close': modal.close(); break;
+    case 'dismiss-feeds':
+      reviewBuses.clear();
+      note();
+      $('#bar [data-action="matrix"]')?.focus();
+      break;
+    case 'select': select(id); break;
+    case 'reset': apply(() => { model.mix = demoMix(model.mix.scene); }); break;
+    case 'undo': travel(model.past, model.future); break;
+    case 'redo': travel(model.future, model.past); break;
+    case 'mute': case 'solo': case 'route':
+      apply(() => {
+        const key = action === 'route' ? 'enabled' : action;
+        const target = (action === 'route' ? model.mix.edges : channels(model.mix)).find(item => item.id === id);
+        target[key] = !target[key];
+      });
+      break;
+  }
+});
+
+document.addEventListener('keydown', event => {
+  if (modal.open || event.target.matches('input,select') || event.altKey) return;
+  if (event.ctrlKey || event.metaKey) {
+    if (event.key.toLowerCase() !== 'z' || live) return;
+    event.preventDefault();
+    if (event.shiftKey) travel(model.future,model.past);
+    else travel(model.past,model.future);
+  } else if (event.key === '1' || event.key === '2') {
+    model.view = event.key === '1' ? 'mixer' : 'graph';
+    render();
+  }
+});
+
+// Compare only values that affect structure. Faders and send levels can arrive
+// at 25 Hz. They must not tear down the canvas or interrupt a node drag.
+function structure(mix) {
+  return JSON.stringify([
+    mix.monitor, channels(mix).map(item => [item.id, item.mute, item.solo, item.listened, item.gain <= -60]),
+    mix.edges.map(edge => [edge.id, edge.enabled, edge.gain <= -60, edge.gain === 0])
+  ]);
+}
+
+function receive(event) {
+  if (event.type === 'meters') {
+    levels = event.levels;
+    sampleHistory(performance.now());
+    scheduleMeters();
+  } else if (event.type === 'status') {
+    info = event.info;
+    note();
+    renderFooter();
+  } else if (event.type === 'link') {
+    phase = event;
+    generation = info = model.mix = model.selected = levels = null;
+    reviewBuses.clear();
+    readings.clear();
+    model.positions.clear();
+    render();
+  } else if (event.type === 'snapshot') {
+    if (generation !== event.generation) reviewBuses.clear();
+    for (const id of reviewBuses) {
+      if (!event.mix.buses.some(bus => bus.id === id)) reviewBuses.delete(id);
+    }
+    for (const id of event.mix.changedFeeds ?? []) reviewBuses.add(id);
+    model.selected = generation === event.generation ? followSource(model.mix,event.mix,model.selected) : null;
+    generation = event.generation;
+    levels = null;
+    readings.clear();
+    model.positions.clear();
+    model.mix = event.mix;
+    render();
+  } else if (event.type === 'mix' && event.generation === generation) {
+    const rebuild = structure(model.mix) !== structure(event.mix) || (modal.open && modalKind === 'matrix');
+    model.mix = event.mix;
+    if (rebuild) render();
+    else syncValues();
+  }
+}
+
+render();
+if (live) listen(receive);
+else setInterval(() => {
+  if (document.hidden) return;
+  levels = demoLevels(model.mix, performance.now() / 1000);
+  sampleHistory(performance.now());
+  scheduleMeters();
+}, 65);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) readings.clear();
+  else scheduleMeters();
+});
