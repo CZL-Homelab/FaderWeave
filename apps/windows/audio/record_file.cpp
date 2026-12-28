@@ -6,8 +6,9 @@
 #include <string>
 
 namespace fw {
-namespace {
-using Microsoft::WRL::ComPtr;
+// MSVC includes a path-dependent discriminator in anonymous-namespace RTTI.
+// Keep the private writer's type name stable across independent checkouts.
+namespace record_detail {
 struct ShellPath {
     PWSTR value = nullptr;
     ~ShellPath() { CoTaskMemFree(value); }
@@ -109,13 +110,13 @@ public:
         return trimmed && patched && flushed && closed;
     }
 };
-} // namespace
+} // namespace record_detail
 
 RecordChoice reviewRecording(HWND owner, unsigned slot, bool probe, bool zh) noexcept {
     if (!owner || !IsWindowVisible(owner) || IsIconic(owner) || GetForegroundWindow() != owner || slot >= maxOutputs)
         return {nullptr, RecordError::unavailable};
     try {
-        ComPtr<IFileSaveDialog> dialog;
+        Microsoft::WRL::ComPtr<IFileSaveDialog> dialog;
         auto check = [](HRESULT hr) { if (FAILED(hr)) throw hr; };
         check(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)));
         FILEOPENDIALOGOPTIONS flags{};
@@ -141,12 +142,12 @@ RecordChoice reviewRecording(HWND owner, unsigned slot, bool probe, bool zh) noe
         const auto result = dialog->Show(owner);
         if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return {};
         check(result);
-        ComPtr<IShellItem> item;
+        Microsoft::WRL::ComPtr<IShellItem> item;
         check(dialog->GetResult(&item));
-        ShellPath path;
+        record_detail::ShellPath path;
         check(item->GetDisplayName(SIGDN_FILESYSPATH, &path.value));
         if (!path.value) return {nullptr, RecordError::destination};
-        return {std::make_unique<WaveFile>(path.value), RecordError::none};
+        return {std::make_unique<record_detail::WaveFile>(path.value), RecordError::none};
     } catch (...) {
         return {nullptr, RecordError::unavailable};
     }
