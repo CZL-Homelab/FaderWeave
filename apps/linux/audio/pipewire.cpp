@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "pipewire.hpp"
-#include "fingerprint.hpp"
+#include "audio/fingerprint.hpp"
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/raw-utils.h>
 #include <spa/param/buffers.h>
