@@ -125,6 +125,25 @@ const wording = {
     processGone:['无法连接所选应用。请重新扫描并选择正在播放的应用。','Cannot capture that app. Rescan and select an app that is playing.'],
     initError:['启动失败。请检查 PipeWire 是否在运行。','Startup failed. Check that PipeWire is running.'],
     aboutStudio:['本机混音通过 PipeWire 连接设备，不修改系统默认设备。节点图使用 AudioRouter 的布局、关联和动画算法。','Studio connects to devices through PipeWire and leaves system defaults unchanged. Graph algorithms are adapted from AudioRouter.']
+  },
+  macos:{
+    emergency:['按 F8 或 ⌘. 停止引擎','F8 or ⌘. stops the engine'],
+    desktopHelp:['先分配输入和播放设备，接通 A1 等发送，再核对并启动混音。双击推子归零。按 1 / 2 切换视图。窗口内按 F8 或 ⌘. 停止混音，多数 Mac 键盘需同时按住 fn 才是 F8。','Assign inputs and playback devices, enable sends and review before starting. Double-click a fader for unity. Press 1 or 2 to change views. In the app, F8 or ⌘. stops the mix. Most Mac keyboards need fn for F8.'],
+    deckTip:['打开本机独立控制窗，可拖到副屏','Open a separate control pad on this Mac'],
+    deckHelp:['停机时选择「采访演练」，用合成信号练习五路接线。「副屏控制」会打开同一台 Mac 上的独立窗口。点星号把输入和输出放入本次混音的「常用」。关闭副屏不停止混音。','Choose Interview while stopped to rehearse with five synthetic inputs. Control pad opens another window on this Mac. Star inputs and outputs to group them for this run. Closing the pad keeps mixing.'],
+    trayHint:['最小化后继续混音，可用菜单栏图标控制。关闭窗口退出。','Mixing continues while minimized, with controls in the menu bar. Close to exit.'],
+    processInfo:['先让应用播放，再重新扫描。首次采集时系统会询问是否允许录制系统音频。拒绝后，应用和回采只有静音。原有播放仍会继续。','Play audio, then rescan. macOS asks once to record system audio. If you refuse, apps and loopback stay silent. Original playback continues.'],
+    processDevice:['正在播放的应用','Playing application'],
+    outputInfo:['总线连接系统播放设备。需要虚拟麦克风时，请选择已安装虚拟声卡的播放端。','Buses use system playback devices. For a virtual microphone, choose the playback side of an existing virtual audio device.'],
+    emptyList:['没有可用设备。请检查「系统设置 → 声音」。','No devices found. Check System Settings → Sound.'],
+    deviceBusy:['设备被其他应用独占。请在该应用中关闭独占模式。','Another app has exclusive use of this device. Turn that off in the other app.'],
+    denied:['没有麦克风权限。请在「系统设置 → 隐私与安全性 → 麦克风」中允许织声台。','No microphone access. Allow FaderWeave in System Settings → Privacy & Security → Microphone.'],
+    captureError:['无法打开输入。请检查设备连接和录音权限。','Cannot open input. Check the device connection and recording permissions.'],
+    renderError:['无法打开输出。请检查设备连接。','Cannot open output. Check the device connection.'],
+    formatError:['不支持该设备当前的格式。请在「音频 MIDI 设置」中换一个采样率。','This device format is not supported. Choose another rate in Audio MIDI Setup.'],
+    processGone:['无法连接所选应用。请重新扫描并选择正在播放的应用。','Cannot capture that app. Rescan and select an app that is playing.'],
+    initError:['启动失败。请重新启动织声台。','Startup failed. Restart FaderWeave.'],
+    aboutStudio:['本机混音通过 Core Audio 连接设备，不修改系统设置。节点图使用 AudioRouter 的布局、关联和动画算法。','Studio connects to devices through Core Audio and leaves system settings unchanged. Graph algorithms are adapted from AudioRouter.']
   }
 };
 Object.assign(messages,wording[platform.name]);

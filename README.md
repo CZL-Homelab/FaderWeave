@@ -31,6 +31,8 @@ Studio starts stopped. Try **Silent test** first. For real audio, choose **Devic
 
 **On Linux?** [Try the early PipeWire version](docs/linux.md). Build it from source or as a deb, rpm or AppImage.
 
+**On a Mac?** [Try the early Core Audio version](docs/macos.md). Build it from source.
+
 #### Insert effects on a cable
 
 Choose **Interview → FX canvas**, select a send and apply **Parallel · Warmth**. Select a cable before adding an effect or drag between ports. Use the inspector to reorder nodes, edit parameters or bypass one effect. Compare **A Dry / B Wet**. Stopping Interview restores your draft. To keep changes, edit outside rehearsal and save a scene. Explore 24 processors and 11 effect templates with a six-band EQ and XY controls. [Canvas guide and limits](docs/node-studio.md)

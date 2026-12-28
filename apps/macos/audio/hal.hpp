@@ -30,14 +30,18 @@ public:
 // up does not look like a stalled device.
 struct Moment { std::chrono::milliseconds elapsed{0}, awake{0}; };
 
+enum class Access { granted, denied, asking };
+
 class Hal {
 public:
     virtual ~Hal() = default;
     virtual Moment now() const noexcept;
     virtual std::vector<Endpoint> endpoints() = 0;
     virtual std::vector<Program> programs() = 0; // Programs that are playing now.
-    // Open exactly this device or throw. Never start it, change its settings or
-    // ask for permission here.
+    // Ask for microphone access the first time. While the user decides, return
+    // asking and signal the waker afterwards. Never wait here.
+    virtual Access microphone(const std::shared_ptr<Waker>& waker) = 0;
+    // Open exactly this device or throw. Never start it or change its settings here.
     virtual std::unique_ptr<Port> open(const Device& device, std::shared_ptr<Line> line) = 0;
 };
 Hal& systemHal();

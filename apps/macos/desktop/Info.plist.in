@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleExecutable</key><string>FaderWeave</string>
+  <key>CFBundleIconFile</key><string>app.icns</string>
+  <key>CFBundleIdentifier</key><string>io.github.czl_homelab.FaderWeave</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string></array>
+  <key>CFBundleName</key><string>FaderWeave</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@PROJECT_VERSION@</string>
+  <key>CFBundleVersion</key><string>@PROJECT_VERSION@</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+  <key>LSMinimumSystemVersion</key><string>@CMAKE_OSX_DEPLOYMENT_TARGET@</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSHumanReadableCopyright</key><string>FaderWeave contributors · AGPL-3.0-only</string>
+  <key>NSMicrophoneUsageDescription</key><string>FaderWeave mixes the microphones you assign. 织声台只混合你分配的麦克风。</string>
+  <key>NSAudioCaptureUsageDescription</key><string>FaderWeave mixes the apps and outputs you assign. 织声台只混合你分配的应用和输出设备的声音。</string>
+</dict>
+</plist>
