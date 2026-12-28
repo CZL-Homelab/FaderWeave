@@ -20,7 +20,7 @@ Demo tab ── synthetic mix ── same views, local undo and redo
 
 ## Native Windows mixer
 
-The [desktop host](../apps/windows/main.cpp) loads bundled resources into WebView2 without a listening server. [Studio](../apps/studio/) reuses the console and [translates its gates](../packages/routes/studio.mjs) into a bounded matrix of left and right gains. The [native bridge](../apps/windows/bridge.cpp) resolves catalog keys, validates dimensions and values, and accepts mix changes only for the current run and increasing revision. Changing devices requires a stop, a fresh catalog and explicit review. A saved scene cannot start streams.
+The [desktop host](../apps/windows/main.cpp) loads bundled resources into WebView2 without a listening server. [Studio](../apps/studio/) reuses the console and [translates its gates](../packages/routes/studio.mjs) into a bounded matrix of left and right gains. The [shared bridge](../apps/native/studio_bridge.cpp) parses messages with a [strict, bounded reader](../apps/native/json.cpp), resolves catalog keys, validates dimensions and values, and accepts mix changes only for the current run and increasing revision. Changing devices requires a stop, a fresh catalog and explicit review. A saved scene cannot start streams.
 
 ```text
 Recording endpoint ─┐
@@ -55,6 +55,8 @@ The desktop Hydra view uses a separate [WinHTTP reader](../apps/windows/hydra.cp
 The shared code in [apps/native](../apps/native/) owns the session state, device order, mute rules, recording queue and error locations. It never includes a system header. A platform host depends on it, never the reverse.
 
 A platform implements one small [Backend](../apps/native/audio/backend.hpp) to open, start, wait on, read, write and close the reviewed devices. Samples pass only through its `Feed`, so every backend shares the same post-limiter recording tap. Native error codes are translated at this boundary. The [backend tests](../tests/desktop/backend_tests.cpp) drive the live path with a scripted backend and no devices.
+
+The [shared bridge](../apps/native/studio_bridge.hpp) checks every renderer request and owns the session. A host derives from it to add file dialogs, system shortcuts and optional observers. The [Windows bridge](../apps/windows/bridge.hpp) is one example. A hook left out means the feature reports as unavailable.
 
 **Silent test** needs no backend. Without one, a session refuses to start a live mix.
 

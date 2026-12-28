@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "audio/session.hpp"
+#include "json.hpp"
+#include <functional>
+#include <future>
+
+namespace fw {
+
+struct RecordChoice {
+    std::unique_ptr<RecordSink> sink;
+    RecordError error = RecordError::none; // No sink and no error means user cancellation.
+};
+
+// Validates renderer requests and owns one audio session. All rules that must
+// match between platforms live here. A host derives from this class to supply
+// its dialogs and shortcuts. All calls belong to the owner's UI thread.
+class StudioBridge {
+public:
+    using Sender = std::function<void(const wchar_t*)>;
+    struct Platform {
+        BackendFactory backend = nullptr;
+        Catalog (*scan)() = nullptr; // Runs on a separate thread.
+    };
+    StudioBridge(Sender reply, Platform services, bool isolated = false)
+        : test(isolated), publish(std::move(reply)), platform(services), audio(services.backend) {}
+    virtual ~StudioBridge() = default;
+    StudioBridge(const StudioBridge&) = delete;
+    StudioBridge& operator=(const StudioBridge&) = delete;
+
+    void request(std::wstring_view json) noexcept;
+    void poll(bool background = false);
+    void stop();
+    void trayToggle();
+    bool recording() const noexcept { return takeRun && take.phase != RecordPhase::selecting; }
+    unsigned recordingSlot() const noexcept { return takeSlot; }
+    unsigned recordedFrames() const noexcept { return take.frames; }
+    RecordError lastRecordError() const noexcept { return take.reason; }
+    void stopRecording() noexcept;
+    unsigned timer(bool background) const noexcept;
+    bool active() const noexcept { return runId != 0; }
+    bool running() const noexcept { return active() && last == Phase::running && !stopping; }
+    bool probing() const noexcept { return running() && probe; }
+    bool chinese() const noexcept { return zh; }
+    unsigned registered() const noexcept { return keyCount(); }
+    unsigned conflicts() const noexcept { return requested - keyCount(); }
+    int muted() const noexcept { return running() && slot && !waiting ? int(isMuted) : -1; }
+
+protected:
+    const bool test; // Never opens devices, dialogs, connections or system shortcuts.
+    Sender publish;
+    void trigger(std::wstring_view label, bool tray);
+
+    // Whether a visible window can review a new recording file.
+    virtual bool canReview() const noexcept { return false; }
+    // May run a modal event loop. The bridge checks every gate again afterwards.
+    virtual RecordChoice reviewRecording(unsigned, bool, bool) noexcept { return {nullptr, RecordError::unavailable}; }
+
+    // System-wide shortcuts. Labels that cannot be registered are omitted from activeKeys().
+    virtual void bindKeys(const std::vector<std::wstring>&) {}
+    virtual void releaseKeys() noexcept {}
+    virtual std::vector<std::wstring> activeKeys() const { return {}; }
+    virtual unsigned keyCount() const noexcept { return 0; }
+
+    // Optional read-only observer of another local mixer.
+    virtual void observe(unsigned id, unsigned port, const std::wstring& code);
+    virtual void endObserve() noexcept {}
+    virtual void pollObserver() {}
+
+private:
+    friend struct Simulation; // Isolated tests wire mock registrations to a probe.
+    const Platform platform;
+    void resetKeys() noexcept;
+    void updateAudio();
+    void publishRecording(RecordStatus state);
+    void pollRecording();
+    using Clock = std::chrono::steady_clock;
+    Matrix current{};
+    unsigned epoch = 0, serial = 0, waiting = 0, requested = 0, slot = 0;
+    Clock::time_point deadline{};
+    std::wstring toggle;
+    bool stopping = false, probe = false, zh = true, isMuted = false, held = false;
+    Session audio;
+    RecordStatus take{};
+    unsigned takeSlot = 0, takeRun = 0, assignedOutputs = 0;
+    bool cancelReview = false, inReview = false;
+    std::future<Catalog> scanning;
+    Catalog devices;
+    unsigned runId = 0, lastRun = 0, version = 0, observing = 0;
+    unsigned inputs = 0, outputs = 0;
+    Phase last = Phase::idle;
+};
+} // namespace fw
