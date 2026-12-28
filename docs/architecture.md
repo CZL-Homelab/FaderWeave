@@ -47,7 +47,15 @@ The [import dialog](../apps/studio/import.mjs) holds a candidate until the user 
 
 An imported slot begins unassigned. The user can request an exact match for a physical device name during preview or choose a device later. On the first assignment, Studio preserves pending sends and binds associated buttons. A different endpoint at the same slot invalidates those sends and buttons. A scene omits application process bindings and their active sends and buttons.
 
-[Macro buttons](../apps/studio/macros.mjs) resolve a limited set of actions against the current mix. A send references both its input and its destination. Studio checks all requests and device bindings before changing any value. An imported pair of opposite switch assignments becomes a toggle of the current state. The mixer receives ordinary mix changes. No XML, script text or shortcut registration crosses the audio bridge. See [compatibility and examples](desktop.md#import-voicemeeter-xml).
+[Macro buttons](../apps/studio/macros.mjs) resolve a limited set of actions against the current mix. A send references both its input and its destination. Studio checks all requests and device bindings before changing any value. An imported pair of opposite switch assignments becomes a toggle of the current state. XML, button titles and request text stay in the renderer. See [compatibility and examples](desktop.md#import-voicemeeter-xml).
+
+### Background controls
+
+[Studio](../apps/studio/shortcuts.mjs) selects buttons with explicit global permission and assigned targets for the current run. The [Windows host](../apps/windows/hotkeys.cpp) validates each combination, uses `RegisterHotKey` with repeat suppression and reports accepted shortcuts back to Studio. It releases registrations on stop. Fresh identifiers, run and registration checks, and event serial numbers guard against stale messages. No keyboard hook is installed.
+
+When exactly one selected button toggles a single input mute, Studio shares its slot and mute state with the host. The [tray](../apps/windows/tray.cpp) and shortcut can both trigger that action. The bridge closes the input’s sends while waiting for Studio to acknowledge the change. If an action times out, the host stops the mix. The mute control affects Studio routing only.
+
+While minimized, the host hides WebView2, skips local meter delivery and checks steady-state mix status less often. The audio worker continues independently. The host stops its polling timer when idle. The [optional benchmark](verification.md#optional-mixer-benchmark) exercises the mixer core separately from the UI and devices.
 
 ## One-way Hydra connection
 
@@ -85,5 +93,6 @@ The [graph](../apps/console/graph.mjs) uses three [AudioRouter adaptations](../T
 | Read-only integration, 0.1.0 | Demonstrate shared views, independent mic and music gates, scene recall after reordering and disconnection using the [offline native probe](../tests/native/README.md). |
 | Independent Studio, 0.2.0-dev | Build a [Windows app](desktop.md), exercise the mixer in memory, verify both views and keep the Hydra observer read-only. |
 | Preset import, 0.3.0-dev | Preview an 8 × 8 mixer, test imported routing and local buttons in memory, preserve sends on first assignment and invalidate affected bindings on reassignment. |
+| Background controls, 0.4.0-dev | Keep global shortcuts opt-in, handle conflicts and stop from the tray. Release registrations on stop and keep the Hydra observer read-only. |
 | Hardware validation | Check the receiving endpoint, unplug and restore a device, switch sample rates and compare the results with the observer. Record only synthetic, reproducible cases. |
 | Device compatibility | Exercise more capture and render formats, overlapping process trees and driver clock combinations before broad distribution. |

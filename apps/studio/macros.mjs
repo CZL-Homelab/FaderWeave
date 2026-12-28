@@ -4,6 +4,7 @@ import { btn, db, esc, icon, name, tag } from '../console/ui.mjs';
 const limit = 12;
 const shortcut = /^(?:Ctrl\+(?:Shift\+)?[0-9A-RT-X]|Shift\+\d|Num\d|(?:Ctrl\+)?F(?:2|3|[6-9]|1[0-2]))$/;
 export const isShortcut = key => typeof key === 'string' && key !== 'F8' && shortcut.test(key);
+export const isGlobalKey = key => isShortcut(key) && /^Ctrl\+(?:F(?:2|3|[6-9]|10|11)|Shift\+[A-Z0-9])$/.test(key);
 const guard = ok => { if (!ok) throw Error('Invalid macro'); };
 const clean = text => text.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu,'').trim().slice(0,32);
 
@@ -58,9 +59,11 @@ function parse(mix, request) {
   return { steps, bindings:[...subjects], request:steps.map(step=>step.normalized).join('\n') };
 }
 
-function definition({title='',key=''},parsed) {
+function definition({title='',key='',global},parsed) {
   guard(typeof title === 'string' && (key === '' || isShortcut(key)));
-  return {title:clean(title),key,request:parsed.request,bindings:parsed.bindings};
+  const button = {title:clean(title),key,request:parsed.request,bindings:parsed.bindings};
+  if (global === true && isGlobalKey(key)) button.global = true;
+  return button;
 }
 
 export function createMacro(mix, button) {
@@ -130,7 +133,7 @@ export function runMacro(mix, button) {
   }
 }
 
-export function mountMacros({model,apply,show,close,panel}) {
+export function mountMacros({model,apply,show,panel,globals}) {
   const text = (zh,en) => model.lang === 'zh' ? zh : en;
   const field = id => panel.querySelector('#macro-' + id);
   const local = () => !model.live && model.mix?.inputs[0]?.local;
@@ -139,8 +142,19 @@ export function mountMacros({model,apply,show,close,panel}) {
     ${btn('cancel-panel','close',model.t('close'))}</div>`;
   const command = (action,label,attrs='') => `<button type="button" data-action="macro-${action}" ${attrs}>${label}</button>`;
   const inside = () => panel.open && panel.dataset.form === 'macros';
-  let context, editing;
-  function cancel() { editing = context = null; }
+  const globalHint = () => text('全局键可用 Ctrl + F2、F3、F6–F11 或 Ctrl + Shift + 字母或数字（保留 S、Y、Z）。',
+    'For global use, choose Ctrl + F2, F3 or F6–F11, or Ctrl + Shift + a digit or letter except S, Y and Z.');
+  let context, editing, recording = false;
+  const listing = () => inside() && editing === null && context === model.positions && local();
+  function capture(value) {
+    if (recording === value) return;
+    recording = value;
+    globals.edit(value);
+  }
+  function cancel() {
+    editing = context = null;
+    capture(false);
+  }
   function error(message) {
     const area = field('error');
     area.hidden = !message;
@@ -153,19 +167,48 @@ export function mountMacros({model,apply,show,close,panel}) {
       field === 'gain' ? (op === '=' ? '' : op[0]) + amount + ' dB' : model.t(field === 'solo' ? 'soloButton' : 'mute');
     const extra = steps.length === 1 ? '' : ' +' + (steps.length - 1);
     const label = tag(source) + ' · ' + action + extra;
-    const state = field === 'gain' ? db(target.gain) + ' dB' : target[field] ? text('开','On') : text('关','Off');
-    const mark = field === 'gain' ? '' : `aria-pressed="${target[field]}"`;
     const edit = text('编辑','Edit') + ' ' + (index + 1);
-    return `<div class="macro-cell" data-role="${esc(source.role)}">
-      <button class="macro-pad" data-action="macro-run" data-id="${index}" title="${esc(button.request)}" ${mark}>
-        <span><kbd>${button.key || '—'}</kbd><b>${state}</b></span>
+    const toggle = text('全局','Global');
+    return `<div class="macro-cell" data-role="${esc(source.role)}" data-id="${index}">
+      <button class="macro-pad" data-action="macro-run" data-id="${index}" title="${esc(button.request)}">
+        <span><kbd>${button.key || '—'}</kbd><b></b></span>
         <strong dir="auto">${esc(button.title) || label}</strong>
         <small dir="auto">${button.title ? label : name(source,model.t)}</small>
       </button>${btn('macro-edit','settings',edit,'',`data-id="${index}"`)}
+      ${command('global',`<i aria-hidden="true"></i>${toggle}<small></small>`,
+        `class="macro-global" data-id="${index}" title="${globalHint()}" ${isGlobalKey(button.key) ? '' : 'disabled'}`)}
     </div>`;
+  }
+  // Do not replace the dialog, steal focus or reset scroll on host updates.
+  function refresh() {
+    if (!listing()) return;
+    const buttons = cleanMacros(model.mix);
+    const labels = {
+      active:text('已生效','Active'), busy:text('已占用','In use'), waiting:text('注册中','Pending'),
+      idle:text('待启动','On start'), off:text('仅窗口','Window')
+    };
+    let conflict = false;
+    for (const cell of panel.querySelectorAll('.macro-cell')) {
+      const button = buttons[cell.dataset.id];
+      if (!button) continue;
+      const [{field,target}] = checked(model.mix,button).steps;
+      const pad = cell.querySelector('.macro-pad');
+      pad.querySelector('b').textContent = field === 'gain' ? db(target.gain) + ' dB' : target[field] ? text('开','On') : text('关','Off');
+      if (field !== 'gain') pad.setAttribute('aria-pressed',String(target[field]));
+      const toggle = cell.querySelector('.macro-global');
+      const state = button.global ? globals.state(button.key) : 'off';
+      const status = toggle.disabled ? text('需改键','Set key') : labels[state];
+      cell.dataset.global = state;
+      toggle.setAttribute('aria-pressed',String(!!button.global));
+      toggle.setAttribute('aria-label',[text('全局','Global'),button.key || button.title,status].join(' · '));
+      toggle.querySelector('small').textContent = status;
+      if (state === 'busy') conflict = true;
+    }
+    field('conflict').hidden = !conflict;
   }
   function open() {
     if (!local()) return;
+    capture(false);
     context = model.positions;
     editing = null;
     const buttons = cleanMacros(model.mix);
@@ -178,10 +221,15 @@ export function mountMacros({model,apply,show,close,panel}) {
           'Mute or solo input 1 and adjust the first bus level')}</strong>
         ${command('starter',text('添加四个常用按钮','Add four starter buttons'))}
       </section>`;
-    show('macros',title(caption()) + `<p>${text('快捷键仅在织声台窗口内生效。','Shortcuts work inside Studio only.')} ${hint}</p>
+    show('macros',title(caption()) + `<p>${text('快捷键默认仅在窗口内生效。开启「全局」后，混音或静音试运行期间可在后台使用。',
+      'Shortcuts work in Studio by default. Enable Global for background use during mixing or a silent test.')} ${hint}</p>
+      <div id="macro-conflict" role="status" hidden><span>${text('部分全局快捷键已被占用。释放按键后请手动重试，或编辑按钮换键。',
+        'Some global shortcuts are in use. Free them and retry, or edit the affected buttons.')}</span>
+        ${command('retry',text('重试','Retry'))}</div>
       ${content}<div class="form-actions"><small class="push">${buttons.length} / ${limit}</small>
       ${command('new',icon('plus',16)+text('新建按钮','New button'),`class="primary" ${buttons.length >= limit ? 'disabled' : ''}`)}
       </div>`);
+    refresh();
   }
   function edit(index) {
     const {mix,t} = model;
@@ -190,7 +238,7 @@ export function mountMacros({model,apply,show,close,panel}) {
     const options = (items,type)=>items.map((item,i)=>
       `<option value="${type}[${i}]">${tag(item)} · ${name(item,t)}</option>`).join('');
     const label = text('按钮名称','Button name');
-    const key = text('窗口快捷键','Shortcut');
+    const key = text('快捷键','Shortcut');
     const requests = text('操作指令','Requests');
     show('macros',title(button ? text('编辑按钮','Edit button') : text('新建按钮','New button')) +
       `<div class="macro-editor">
@@ -200,6 +248,9 @@ export function mountMacros({model,apply,show,close,panel}) {
           placeholder="${text('按下组合键','Press a shortcut')}"></label></div>
         <small>${text('支持 Ctrl + 字母或数字、Shift + 数字、小键盘数字、F6 或 Ctrl + F6 等。按 Delete 清除。',
           'Try Ctrl + letter or digit, Shift + digit, a numpad digit, F6 or Ctrl + F6. Delete clears the key.')}</small>
+        <label class="macro-opt-in"><input id="macro-global" type="checkbox" ${button?.global ? 'checked' : ''}
+          ${isGlobalKey(button?.key) ? '' : 'disabled'}>
+          <span>${text('全局快捷键','Global shortcut')}<small>${globalHint()}</small></span></label>
         <div class="macro-builder">
           <select id="macro-target" aria-label="${text('目标','Target')}">${options(mix.inputs,'Strip')}${options(mix.buses,'Bus')}</select>
           <select id="macro-command" aria-label="${text('操作','Action')}"></select>
@@ -215,27 +266,30 @@ export function mountMacros({model,apply,show,close,panel}) {
         ${command('back',t('cancel'))}${command('save',icon('check',16)+text('应用按钮','Apply button'),'class="primary"')}
       </div>`);
     const target = field('target');
-    const refresh = () => {
+    const choicesForTarget = () => {
       const choices = [['Mute+=1',t('mute')],['Gain-=3','−3 dB'],['Gain+=3','+3 dB']];
       if (target.value.startsWith('Strip')) {
         choices.push(['Solo+=1',t('soloButton')],...mix.buses.map(bus=>[bus.code+'+=1',text('发送到 ','Send to ')+bus.code]));
       }
       field('command').innerHTML = choices.map(([value,title])=>`<option value="${esc(value)}">${esc(title)}</option>`).join('');
     };
-    target.addEventListener('change',refresh);
-    refresh();
+    target.addEventListener('change',choicesForTarget);
+    choicesForTarget();
+    field('key').addEventListener('focus',()=>capture(true));
+    field('key').addEventListener('blur',()=>capture(false));
     field('title').focus();
   }
   function change(buttons) {
+    capture(false);
     apply(()=>{ model.mix.macros = buttons; });
     open();
   }
-  function fire(button,index) {
+  function fire(button) {
     apply(()=>runMacro(model.mix,button));
-    if (inside()) {
-      open();
-      panel.querySelectorAll('.macro-pad')[index]?.focus();
-    }
+    refresh();
+  }
+  function fireGlobal(button) {
+    if (local() && !recording && button.global === true && isGlobalKey(button.key)) fire(button);
   }
   function handle(key,id) {
     if (key === 'macros') { open(); return true; }
@@ -245,7 +299,18 @@ export function mountMacros({model,apply,show,close,panel}) {
     const buttons = cleanMacros(mix);
     const index = Number(id);
     if (editing === null) {
-      if (key === 'macro-run' && buttons[index]) fire(buttons[index],index);
+      if (key === 'macro-run' && buttons[index]) fire(buttons[index]);
+      if (key === 'macro-global' && isGlobalKey(buttons[index]?.key)) {
+        const button = buttons[index];
+        if (button.global) delete button.global;
+        else button.global = true;
+        apply(()=>{ mix.macros = buttons; });
+        refresh();
+      }
+      if (key === 'macro-retry' && !field('conflict').hidden) {
+        globals.retry();
+        refresh();
+      }
       if (key === 'macro-edit' && buttons[index]) edit(index);
       if (key === 'macro-new' && buttons.length < limit) edit(buttons.length);
       if (key === 'macro-starter' && !buttons.length) {
@@ -271,7 +336,8 @@ export function mountMacros({model,apply,show,close,panel}) {
         return true;
       }
       try {
-        buttons[editing] = createMacro(mix,{key,title:field('title').value,request:field('request').value});
+        buttons[editing] = createMacro(mix,{key,title:field('title').value,request:field('request').value,
+          global:field('global').checked});
       } catch {
         error(text('请添加有效指令并核对目标、范围和语法。','Check requests, target indices, ranges and syntax.'));
         return true;
@@ -290,6 +356,8 @@ export function mountMacros({model,apply,show,close,panel}) {
       event.stopImmediatePropagation();
       if (event.repeat) return;
       if (key || ['Delete','Backspace'].includes(event.key)) {
+        if (event.target.value !== key) field('global').checked = false;
+        field('global').disabled = !isGlobalKey(key);
         event.target.value = key;
         error('');
       } else error(text('此按键已保留或不受支持。','Reserved or unsupported shortcut.'));
@@ -305,7 +373,8 @@ export function mountMacros({model,apply,show,close,panel}) {
     if (index === -1) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    fire(buttons[index],index);
+    if (buttons[index].global && ['active','waiting'].includes(globals.state(key))) return;
+    fire(buttons[index]);
   },true);
-  return {open,handle,cancel};
+  return {open,handle,cancel,refresh,fireGlobal};
 }

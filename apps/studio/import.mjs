@@ -4,12 +4,14 @@ import { configure } from '../../packages/routes/studio.mjs';
 import { db, esc, icon, name, tag } from '../console/ui.mjs';
 import { command, panel as dialog } from './view.mjs';
 import { readXml, mapButtons } from './voicemeeter.mjs';
+import { isGlobalKey } from './macros.mjs';
 
 export function mountImport({model,panel,show,scan,accept}) {
   const text = (zh,en) => model.lang === 'zh' ? zh : en;
   const active = () => panel.open && panel.dataset.form === 'import' && !model.live && !model.inUse;
   let files, matched, confirmation;
-  function cancel() { files = matched = null; confirmation = false; }
+  const optedIn = new Set();
+  function cancel() { files = matched = null; confirmation = false; optedIn.clear(); }
   function open() {
     if (model.live || model.inUse) return;
     cancel();
@@ -27,12 +29,20 @@ export function mountImport({model,panel,show,scan,accept}) {
   // The file handle stays inside the change event. A late read cannot populate
   // a different dialog or replace the user's more recent file choice.
   panel.addEventListener('change',async event => {
+    if (active() && event.target.matches('input[data-global-key]')) {
+      const key = event.target.dataset.globalKey;
+      if (event.target.checked) optedIn.add(key);
+      else optedIn.delete(key);
+      confirmation = false;
+      return;
+    }
     const kind = { 'vm-mix':'mix', 'vm-buttons':'buttons' }[event.target.id];
     if (!active() || !kind) return;
     const file = event.target.files?.[0];
     if (!file) return;
     const entry = {name:file.name, pending:true};
     files[kind] = entry;
+    optedIn.clear();
     confirmation = false;
     if (kind === 'mix') matched = null;
     draw();
@@ -71,8 +81,9 @@ export function mountImport({model,panel,show,scan,accept}) {
     return `<div class="vm-summary"><strong>MacroButtons · ${buttons.length}</strong>
       <span>${text('跳过','Skipped')} ${skipped}　·　${text('未沿用快捷键','Keys omitted')} ${unbound}</span></div>
       ${buttons.map(b=>`<div class="vm-binding"><kbd>${b.key || '—'}</kbd><strong>${esc(b.title)}</strong>
-        <code>${esc(b.request)}</code></div>`).join('')}
-      <p>${text('仅在本窗口生效，按当前状态切换。忽略初始化、外部命令与自动触发。应用后替换当前宏组。','Window shortcuts toggle the current state. No initialization, external commands or automatic triggers. Apply replaces the button bank.')}</p>`;
+        <code>${esc(b.request)}</code>${isGlobalKey(b.key) ? `<label><input type="checkbox" data-global-key="${b.key}"
+          ${optedIn.has(b.key) ? 'checked' : ''}>${text('全局','Global')}</label>` : ''}</div>`).join('')}
+      <p>${text('勾选「全局」后，混音或静音试运行时可在游戏和会议中使用。默认仅窗口内生效。应用后替换宏组，忽略初始化和外部命令。','Select Global to use a shortcut in other apps while mixing or testing. Default is window-only. Apply replaces the button bank. Initialization and external commands are ignored.')}</p>`;
   }
   function candidate() {
     const preset = files.mix?.result;
@@ -118,6 +129,7 @@ export function mountImport({model,panel,show,scan,accept}) {
     if (key === 'import-vm') { open(); return true; }
     if (!active()) return false;
     if (key === 'clear-file') {
+      optedIn.clear();
       delete files[id];
       if (id === 'mix') matched = null;
       confirmation = false;
@@ -148,7 +160,8 @@ export function mountImport({model,panel,show,scan,accept}) {
         };
         next = configure(next,next.inputs.map(bind),next.buses.map(bind));
       }
-      if (mapped) next.macros = mapButtons(next,files.buttons.result).buttons;
+      if (mapped) next.macros = mapButtons(next,files.buttons.result).buttons.map(button=>
+        isGlobalKey(button.key) && optedIn.has(button.key) ? {...button,global:true} : button);
       accept(next,!!preset);
     } else return false;
     return true;

@@ -5,10 +5,11 @@
 
 int main() {
     winrt::init_apartment(winrt::apartment_type::single_threaded);
-    int rejected = 0, levels = 0;
+    int rejected = 0, levels = 0, events = 0;
     fw::Bridge bridge([&](std::wstring_view value) {
         if (value.find(L"rejected") != value.npos) ++rejected;
         if (value.find(L"levels") != value.npos) ++levels;
+        if (value.find(L"\"hotkey\"") != value.npos) ++events;
     }, true);
     bridge.request(LR"({"action":"devices"})");
     bridge.request(LR"({"action":"start","run":1,"probe":false})");
@@ -68,8 +69,30 @@ int main() {
         "sends":[[1,1],[1,1],[1,1],[1,1],[1,1],[1,1],[1,1],[1,1]],
         "processing":[[false,false,false,false,true]]}})");
     if (!bridge.active() || rejected != failures) return 10;
+    if (bridge.timer(false) != 35 || bridge.timer(true) != 250) return 12;
+    levels = 0;
+    for (int i=0; i<6; ++i) { Sleep(8); bridge.poll(true); }
+    if (levels) return 13;
+    // Isolated hosts simulate a registration conflict and never touch Windows keys.
+    bridge.request(LR"({"action":"hotkeys","run":2,"epoch":1,"keys":["Ctrl+F7"],"toggle":"Ctrl+F7","slot":1,"muted":false})");
+    if (bridge.registered() || bridge.conflicts()!=1 || bridge.muted()!=0) return 14;
+    bridge.trayToggle();
+    if (events!=1 || bridge.muted()!=-1 || bridge.timer(true)!=35) return 15;
+    bridge.request(LR"({"action":"keyState","run":1,"epoch":1,"serial":1,"muted":true})");
+    bridge.request(LR"({"action":"keyState","run":2,"epoch":2,"serial":1,"muted":true})");
+    bridge.request(LR"({"action":"keyState","run":2,"epoch":1,"serial":2,"muted":true})");
+    if (bridge.muted()!=-1) return 16;
+    bridge.request(LR"({"action":"mix","run":2,"revision":2,"plan":{
+        "sends":[[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0]],
+        "processing":[[false,false,false]]}})");
+    bridge.request(LR"({"action":"keyState","run":2,"epoch":1,"serial":1,"muted":true})");
+    if (bridge.muted()!=1 || bridge.timer(true)!=250) return 17;
+    bridge.request(LR"({"action":"hotkeys","run":2,"epoch":1,"keys":[],"toggle":"","muted":false})");
+    if (bridge.muted()!=1 || rejected != failures) return 18;
     bridge.request(LR"({"action":"stop"})");
     for (int tick = 0; tick < 400 && bridge.active(); ++tick) { Sleep(5); bridge.poll(); }
     if (bridge.active()) return 11;
+    bridge.trayToggle();
+    if (bridge.muted()!=-1 || events!=1 || bridge.timer(true) || bridge.timer(false) || bridge.conflicts()) return 19;
     std::cout << "Bridge isolation, bounds, stale updates, channel modes, gate parameters and meters passed.\n";
 }

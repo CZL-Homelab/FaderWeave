@@ -187,6 +187,67 @@ void protection() {
     check(compressed.l > 0.24f && compressed.l < 0.26f && near(compressed.l, 2 * compressed.r), "compression");
 }
 
+void steadyReads() {
+    Timeline line;
+    constexpr unsigned start = Timeline::capacity - 23;
+    const auto value = [](unsigned i) {
+        return Frame{(i % 17) * 0.03125f, (i % 11) * -0.0625f};
+    };
+    for (unsigned n = 0; n < start + period + Timeline::target; ++n) line.put(value(n));
+    // Both clocks run at 1:1. Only the first cursor is directly sample-aligned.
+    for (double fraction : {0.0, 0.25}) {
+        Timeline::Cursor cursor{start + fraction, true};
+        unsigned resyncs = 0;
+        Block out;
+        out.fill({0.25f, -0.125f});
+        Frame gain{0.5f, 0.75f};
+        line.read(cursor, out, gain, gain, resyncs);
+        for (unsigned k = 0; k < period; ++k) {
+            const auto a = value(start + k), b = value(start + k + 1);
+            const float t = static_cast<float>(fraction);
+            check(out[k].l == 0.25f + 0.5f * (a.l + t * (b.l - a.l)) &&
+                  out[k].r == -0.125f + 0.75f * (a.r + t * (b.r - a.r)), "ring wrap and interpolation");
+        }
+        check(cursor.at == start + period + fraction && !resyncs, "steady clock position");
+    }
+}
+
+void silentBus() {
+    auto mixer = std::make_unique<Mixer>();
+    Matrix mix;
+    mix.inputs = mix.outputs = 1;
+    mixer->apply(mix);
+    Block source, out;
+    out.fill({1,1});
+    mixer->render(0, out);
+    for (auto sample : out) check(sample.l == 0 && sample.r == 0, "empty bus clears old output");
+    mix.sends[0][0] = {1,1};
+    mixer->apply(mix);
+    source.fill({4,4});
+    for (int n = 0; n < 4; ++n) {
+        mixer->capture(0, source);
+        mixer->render(0, out);
+    }
+    const float limited = out.back().l / 4;
+    mix.sends[0][0] = {};
+    mixer->apply(mix);
+    mixer->render(0, out);
+    check(mixer->readMeters().limited[0], "silent bus preserves unreported peak");
+    for (int n = 1; n < 10; ++n) mixer->render(0, out);
+    check(mixer->readMeters().outputs[0].l == 0, "empty bus resets meters");
+    mix.sends[0][0] = {1,1};
+    mixer->apply(mix);
+    source.fill({0.25f,0.25f});
+    for (int n = 0; n < 3; ++n) {
+        mixer->capture(0, source);
+        mixer->render(0, out);
+    }
+    // Ten disconnected blocks and three quiet blocks, including pre-roll.
+    float recovered = limited;
+    for (unsigned k = 0; k < 13 * period; ++k) recovered += (1 - recovered) * 0.000208f;
+    check(near(out.back().l, recovered * 0.25f), "limiter release advances while disconnected");
+}
+
 void clocks(unsigned blocks) {
     Timeline line;
     Timeline::Cursor fast{}, slow{};
@@ -218,6 +279,8 @@ int main(int argc, char** argv) {
     channelModes();
     gateSettings();
     protection();
+    steadyReads();
+    silentBus();
     // The optional accelerated run passes the 32-bit sample counter boundary.
     clocks(argc == 2 && std::string_view(argv[1]) == "--extended" ? 26 * 3600 * 100 : 30000);
     std::cout << "Mixer passed. Stereo, mono, swap, mute flush, 8 x 8, gate, filters, limiter and clock drift.\n";

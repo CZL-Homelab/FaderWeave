@@ -51,6 +51,10 @@ export function notice(model, state) {
     return `<div class="warning">${icon('alert',18)}${slot}<span>${t(state.error)} ${esc(state.detail || '')}</span>
       ${btn('dismiss-studio','close',t('close'))}</div>`;
   }
+  if (state.busy?.length || state.unassignedKeys) {
+    return `<button class="warning" data-action="macros">${icon('alert',17)}
+      <b>${esc(state.busy?.join(' · ') ?? '')}</b>${t(state.busy?.length ? 'keyConflict' : 'keyMissing')}</button>`;
+  }
   if (mix.probe) return `<div class="guide trial">${icon('pulse',17)}<span>${t('probeNote')}</span><kbd>F8</kbd></div>`;
   if (inUse) return '';
   if (!mix.inputs.some(item => item.target) || !mix.buses.some(item => item.target)) {
@@ -71,7 +75,8 @@ export function footer({ t, mix, inUse }, state) {
     <span>${tag}　·　48 kHz${inUse && state.buffer ? '　·　' + state.buffer + ' smp' : ''}</span>
     <span id="limited" title="${t('ceiling')}" hidden></span>
     <span id="sync-count" hidden></span>
-    ${inUse ? `<span class="keytip">${t('emergency')}</span>` : `<span class="keytip">${t('ceiling')}</span>`}`;
+    ${state.globalCount ? `<span class="key-count">${t('globalKeys')} ${state.globalCount}</span>` : ''}
+    ${inUse ? `<span class="keytip" title="${t('emergency')}">${t('trayHint')}</span>` : `<span class="keytip">${t('ceiling')}</span>`}`;
 }
 
 export const panel = (title, t, body, actions = '') =>
@@ -161,8 +166,9 @@ export function hydraPanel(t) {
 }
 
 export function helpPanel({t,live}) {
-  return panel('FaderWeave　·　0.3.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
+  return panel('FaderWeave　·　0.4.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
     <p>${t(live ? 'monitorHint' : 'desktopMute')}</p><p>${t(live ? 'helpGraph' : 'wiring')}</p>
+    ${live ? '' : `<p>${t('trayHint')} ${t('emergency')}</p>`}
     <h3>${t('setup')}</h3><p>${t('hydraHint')}</p><p>${t('hydraPrivacy')}</p>
     <h3>${t('about')}</h3><p>${t('aboutStudio')}</p>
     <div class="links"><a href="https://github.com/CZL-Homelab/FaderWeave" target="_blank" rel="noreferrer">${t('source')}</a>

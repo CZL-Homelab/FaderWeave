@@ -12,6 +12,10 @@
 }
 [hidden] { display:none !important; }
 body { user-select: none; }
+/* Peak frames already arrive on the control clock. Avoid repainting every
+   meter at the monitor refresh rate between two samples. */
+.meter i::after { transition:none; }
+.meter { contain:paint; }
 .top { height: 64px; }
 .inner { width: min(1780px, 100% - clamp(32px, 4.6vw, 86px)); }
 .brand { font-size: 20px; }

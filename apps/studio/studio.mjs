@@ -2,6 +2,7 @@
 import { channels, inputGate } from '../../packages/routes/mix.mjs';
 import { cleanName, configure, limits, loadScene, plan, readScenes, routingIssue, saveScene, studioMix, targets, testMix } from '../../packages/routes/studio.mjs';
 import { mountMacros } from './macros.mjs';
+import { globalShortcuts } from './shortcuts.mjs';
 import { mountImport } from './import.mjs';
 import { esc, tag } from '../console/ui.mjs';
 import { desktopObserver } from './observer.mjs';
@@ -70,7 +71,9 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     if (panel.open) panel.close();
     panel.replaceChildren();
   }
-  const macros = mountMacros({model,panel,apply,show,close});
+  const globals = globalShortcuts({model,state,post,fire:button=>macros.fireGlobal(button),
+    refresh() { macros.refresh(); render(); }});
+  const macros = mountMacros({model,panel,apply,show,globals});
   const importer = mountImport({model,panel,show,scan,accept(next,preset) {
     if (!preset) {
       close();
@@ -217,7 +220,7 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     Object.assign(state, { error:'', slot:'', detail:'', phase:'opening', sync:0, buffer:0, run:state.run + 1 });
     const config = plan(model.mix);
     lastPlan = JSON.stringify(config);
-    post({action:'start', run:state.run, probe, ...targets(model.mix), plan:config});
+    post({action:'start', run:state.run, probe, zh:model.lang === 'zh', ...targets(model.mix), plan:config});
     render();
   }
   function sendMix() {
@@ -239,8 +242,10 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     queued = null;
     clearTimeout(stale);
     model.inUse = false;
+    globals.reset();
     state.phase = 'idle';
-    state.error = data.why ?? '';
+    state.error = state.timeout ? 'shortcutTimeout' : data.why ?? '';
+    state.timeout = false;
     state.detail = data.detail ? '0x' + (data.detail >>> 0).toString(16).toUpperCase().padStart(8,'0') : '';
     const slot = (data.output ? model.mix?.buses : model.mix?.inputs)?.[data.slot];
     state.slot = slot && state.error ? tag(slot) : '';
@@ -255,6 +260,8 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     if (state.phase === 'closing' && data.state !== 'closing') return;
     state.phase = data.state;
     state.buffer = data.buffer;
+    globals.sync();
+    macros.refresh();
     render();
   }
   function meters(data) {
@@ -270,9 +277,9 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     state.sync += data.resyncs;
     const indicator = $('#limited'), sync = $('#sync-count');
     indicator.hidden = limitedUntil < performance.now();
-    indicator.textContent = model.t('limiter');
+    if (!indicator.hidden && indicator.textContent !== model.t('limiter')) indicator.textContent = model.t('limiter');
     sync.hidden = !state.sync;
-    sync.textContent = model.t('sync') + ' ' + state.sync;
+    if (state.sync && (data.resyncs || !sync.textContent)) sync.textContent = model.t('sync') + ' ' + state.sync;
     receive({type:'meters',levels});
     clearTimeout(stale);
     stale = setTimeout(() => receive({type:'meters', levels:null}), 1200);
@@ -338,6 +345,7 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     const { t, mix, inUse, live } = model;
     if (importer.handle(key,id) || macros.handle(key,id,button)) return true;
     switch (key) {
+      case 'lang': post({action:'language',zh:model.lang !== 'zh'}); return false;
       case 'jump-bank': {
         const desk = $('.desk');
         if (!live && desk) {
@@ -355,6 +363,7 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
       case 'stop-engine':
         if (inUse) {
           state.phase = 'closing';
+          globals.reset();
           post({action:'stop'});
           render();
         }
@@ -425,6 +434,8 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
         }
         break;
       case 'engine': advance(data); break;
+      case 'hotkeys': case 'hotkey': globals.receive(data); break;
+      case 'shortcutTimeout': state.timeout = true; break;
       case 'levels': meters(data); break;
       case 'wire': if (model.live) observer.accept(data); break;
       case 'rejected':
@@ -446,14 +457,14 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     if (event.key === 'Escape' && !document.querySelector('dialog[open]') && document.body.classList.contains('inspecting')) {
       drawer(false);
     }
-    if (event.key === 'F8' && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && model.inUse) {
+    if (event.key === 'F8' && !event.repeat && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && model.inUse) {
       event.preventDefault();
       action('stop-engine');
     }
   });
   return {
     messages, action, update,
-    commit() { sendMix(); return baseline !== serialize(model.mix); },
+    commit() { sendMix(); globals.sync(); return baseline !== serialize(model.mix); },
     notice:() => ui.notice(model,state), tools:() => ui.tools(model,state),
     toolbar:() => ui.toolbar(model,state), footer:() => ui.footer(model,state)
   };

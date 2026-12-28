@@ -26,6 +26,9 @@
 .vm-match button,.vm-binding kbd { flex:none; }
 .vm-binding { padding:7px 10px; border-radius:6px; background:#131619; margin:4px 0; }
 .vm-binding code { margin-left:auto; font-size:12px; color:var(--sub); }
+.vm-binding label { display:flex; align-items:center; gap:6px; color:var(--sub); font-size:13px; cursor:pointer; }
+#studio-panel .vm-binding input { min-height:0; width:16px; height:16px; }
+.vm-binding label:has(:checked), .key-count { color:var(--a); }
 #studio-panel .vm-attention { color:var(--warn); }
 #studio-panel[data-form="import"] .form-actions { position:sticky; bottom:-24px; background:#1a1e22; padding:12px; border-radius:9px; }
 #tools [data-action="import-vm"] { font-size:13px; color:var(--a); white-space:nowrap; }

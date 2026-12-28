@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "bridge.hpp"
+#include "tray.hpp"
 #include "assets.hpp"
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -91,6 +92,16 @@ constexpr wchar_t smoke[] = LR"JS(
     input.files = files.files;
     input.dispatchEvent(new Event('change', {bubbles:true}));
     await wait(() => document.querySelectorAll('.vm-lane').length === 16);
+    const buttons = new DataTransfer();
+    const defs = '<VBAudioVoicemeeterMacroButtonMap><MacroButtonConfiguration>' +
+      '<MacroButton type="1" key="59" ctrl="1"><MB_OnRequest>Strip[7].Mute=1;</MB_OnRequest>' +
+      '<MB_OffRequest>Strip[7].Mute=0;</MB_OffRequest></MacroButton></MacroButtonConfiguration></VBAudioVoicemeeterMacroButtonMap>';
+    buttons.items.add(new File([defs], 'test.xml', {type:'application/xml'}));
+    const picker = find('#vm-buttons');
+    picker.files = buttons.files;
+    picker.dispatchEvent(new Event('change',{bubbles:true}));
+    await wait(() => find('[data-global-key]'));
+    find('[data-global-key]').click();
     step=6;
     click('apply-import');
     await wait(() => document.querySelectorAll('.strip').length === 16);
@@ -100,6 +111,13 @@ constexpr wchar_t smoke[] = LR"JS(
     await wait(() => find('[data-action="stop-engine"]') && document.querySelectorAll('.strip').length === 16 &&
       extent('in8') > 0 && extent('bus.B3') > 0 && extent('bus.A1') === 0);
     step=8;
+    // Simulate the tray command while the WebView is hidden. No system
+    // shortcut, notification icon or real audio endpoint exists in this test.
+    await wait(() => find('#alerts .warning[data-action="macros"]'));
+    window.chrome.webview.postMessage('test-tray-toggle');
+    await wait(() => find('.strip[data-id="in8"] .mute[aria-pressed="true"]') &&
+      extent('in8') > 0 && extent('bus.B3') === 0);
+    step=9;
     click('stop-engine');
     await wait(() => find('[data-action="probe"]') && document.querySelectorAll('.strip').length === 16);
     window.chrome.webview.postMessage('self-test-0');
@@ -114,9 +132,30 @@ class Desktop {
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
     fw::Bridge bridge;
+    Tray tray;
+    UINT interval = 0;
+    bool hidden = false, reduced = false;
     bool navigated = false, loaded = false, closing = false;
-    ULONGLONG started = GetTickCount64();
     std::wstring profile;
+
+    void refresh() {
+        if (closing) return;
+        // Let the runtime trim an idle hidden view, never suspend active controls.
+        const bool trim = hidden && !bridge.timer(false);
+        if (web && trim != reduced) {
+            ComPtr<ICoreWebView2_19> memory;
+            if (SUCCEEDED(web.As(&memory))) memory->put_MemoryUsageTargetLevel(trim ?
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            reduced = trim;
+        }
+        tray.update(bridge.running(),bridge.probing(),bridge.chinese(),bridge.registered(),
+            bridge.conflicts(),bridge.muted());
+        const auto next = bridge.timer(hidden);
+        if (next == interval) return;
+        if (interval) KillTimer(hwnd,1);
+        interval = next;
+        if (interval && !SetTimer(hwnd,1,interval,nullptr)) fail(16);
+    }
 
     HRESULT resource(ICoreWebView2WebResourceRequestedEventArgs* args) {
         ComPtr<ICoreWebView2WebResourceRequest> request;
@@ -204,6 +243,11 @@ class Desktop {
                 if (closing || FAILED(args->get_Source(&url.value)) || url.view() != home) return S_OK;
                 if (test && SUCCEEDED(args->TryGetWebMessageAsString(&data.value))) {
                     const auto tag = data.view();
+                    if (tag == L"test-tray-toggle" && bridge.probing() && bridge.muted() == 0) {
+                        background(true);
+                        try { bridge.trayToggle(); refresh(); } catch (...) { fail(28); }
+                        return S_OK;
+                    }
                     if (tag.starts_with(L"self-test-") && tag.size() == 11) {
                         const int code = tag.back() - L'0';
                         finish(code == 0 ? 0 : 20 + code);
@@ -211,7 +255,11 @@ class Desktop {
                     return S_OK;
                 }
                 Text json;
-                if (SUCCEEDED(args->get_WebMessageAsJson(&json.value))) bridge.request(json.view());
+                if (SUCCEEDED(args->get_WebMessageAsJson(&json.value))) {
+                    bridge.request(json.view());
+                    if (test && hidden && bridge.muted() == 1) background(false);
+                    refresh();
+                }
                 return S_OK;
             }).Get(), &token));
         require(web->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
@@ -221,6 +269,7 @@ class Desktop {
                 if (FAILED(args->get_IsSuccess(&ok)) || !ok) { fail(13); return S_OK; }
                 loaded = true;
                 if (test) return web->ExecuteScript(smoke, nullptr);
+                KillTimer(hwnd,2);
                 return S_OK;
             }).Get(), &token));
         require(web->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
@@ -232,14 +281,17 @@ class Desktop {
                 COREWEBVIEW2_KEY_EVENT_KIND kind{};
                 args->get_VirtualKey(&key);
                 args->get_KeyEventKind(&kind);
-                if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && isStopKey(key) && bridge.active()) {
-                    bridge.stop();
+                COREWEBVIEW2_PHYSICAL_KEY_STATUS status{};
+                args->get_PhysicalKeyStatus(&status);
+                if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && !status.WasKeyDown &&
+                    isStopKey(key) && bridge.active()) {
+                    stop();
                     args->put_Handled(TRUE);
                 }
                 return S_OK;
             }).Get(), &token));
         resize();
-        controller->put_IsVisible(TRUE);
+        controller->put_IsVisible(!hidden);
         require(web->Navigate(home));
     }
 
@@ -252,7 +304,8 @@ public:
     }, isolated), test(isolated) {}
 
     void begin() {
-        SetTimer(hwnd, 1, 35, nullptr);
+        bridge.attach(hwnd);
+        if (!SetTimer(hwnd,2,35000,nullptr)) throw E_FAIL;
         profile = storage(test);
         require(CreateCoreWebView2EnvironmentWithOptions(nullptr, profile.c_str(), nullptr,
             Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
@@ -281,10 +334,52 @@ public:
     }
     void poll() {
         if (closing) return;
-        if ((!loaded || test) && GetTickCount64() - started > 35000) { fail(16); return; }
-        try { bridge.poll(); } catch (...) { fail(15); }
+        try { bridge.poll(hidden); refresh(); } catch (...) { fail(15); }
     }
-    void stop() { bridge.stop(); }
+    void stop() { bridge.stop(); refresh(); }
+    void background(bool value) {
+        hidden = value;
+        if (controller) controller->put_IsVisible(!value);
+        refresh();
+    }
+    void size(WPARAM mode) {
+        if (closing) return;
+        if (!test && mode == SIZE_MINIMIZED) {
+            // On shell failure leave the taskbar button available.
+            background(true);
+            if (tray.show(hwnd)) ShowWindow(hwnd,SW_HIDE);
+        } else {
+            if (hidden && !test) { tray.hide(); background(false); }
+            resize();
+        }
+    }
+    void restore(bool activate) {
+        if (closing || test) return;
+        tray.hide();
+        background(false);
+        ShowWindow(hwnd,activate ? SW_RESTORE : SW_SHOWNOACTIVATE);
+        resize();
+        if (activate) { SetForegroundWindow(hwnd); focus(); }
+    }
+    void shellRestart() {
+        if (!closing && !test && !tray.restart()) restore(false);
+    }
+    void hotkey(WPARAM id, LPARAM packed) {
+        if (closing || test) return;
+        try { bridge.key(id,packed); refresh(); } catch (...) { fail(15); }
+    }
+    void trayEvent(WPARAM w, LPARAM l) {
+        if (closing || test) return;
+        switch (tray.event(w,l)) {
+        case Tray::Command::restore: restore(true); break;
+        case Tray::Command::stop: stop(); break;
+        case Tray::Command::exit: finish(0); break;
+        case Tray::Command::toggle:
+            try { bridge.trayToggle(); refresh(); } catch (...) { fail(15); }
+            break;
+        case Tray::Command::none: break;
+        }
+    }
     void focus() {
         if (!test && controller) controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }
@@ -299,6 +394,8 @@ public:
     void destroy() {
         closing = true;
         KillTimer(hwnd, 1);
+        KillTimer(hwnd, 2);
+        tray.hide();
         bridge.stop();
         if (controller) controller->Close();
         web.Reset();
@@ -319,11 +416,19 @@ LRESULT CALLBACK window(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
     }
     if (!app) return DefWindowProcW(hwnd, msg, w, l);
+    static const UINT restarted = RegisterWindowMessageW(L"TaskbarCreated");
+    if (restarted && msg == restarted) { app->shellRestart(); return 0; }
     switch (msg) {
-    case WM_SIZE: app->resize(); return 0;
+    case WM_SIZE: app->size(w); return 0;
+    case WM_APP+71: app->restore(true); return 0;
+    case Tray::callback: app->trayEvent(w,l); return 0;
+    case WM_HOTKEY: app->hotkey(w,l); return 0;
     case WM_SETFOCUS: app->focus(); return 0;
-    case WM_KEYDOWN: if (isStopKey(w)) { app->stop(); return 0; } break;
-    case WM_TIMER: app->poll(); return 0;
+    case WM_KEYDOWN: if (!(l & (1L << 30)) && isStopKey(w)) { app->stop(); return 0; } break;
+    case WM_TIMER:
+        if (w == 1) app->poll();
+        else if (w == 2) app->fail(16);
+        return 0;
     case WM_DPICHANGED: {
         auto* r = reinterpret_cast<RECT*>(l);
         SetWindowPos(hwnd, nullptr, r->left, r->top, r->right-r->left, r->bottom-r->top, SWP_NOACTIVATE | SWP_NOZORDER);
@@ -350,8 +455,10 @@ int run(HINSTANCE instance, bool test, int show) {
         if (!unique.get()) return 3;
         if (GetLastError() == ERROR_ALREADY_EXISTS) {
             if (HWND other = FindWindowW(className, title)) {
-                if (IsIconic(other)) ShowWindow(other, SW_RESTORE);
-                SetForegroundWindow(other);
+                DWORD process{};
+                GetWindowThreadProcessId(other,&process);
+                if (process) AllowSetForegroundWindow(process);
+                PostMessageW(other,WM_APP+71,0,0);
             }
             return 0;
         }

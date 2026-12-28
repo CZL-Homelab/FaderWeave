@@ -95,6 +95,17 @@ void Timeline::read(Cursor& cursor, std::span<Frame> destination, Frame& current
     const double delta = available - (need + target);
     const double excess = std::copysign(std::max(0.0, std::abs(delta) - period * 0.6), delta);
     const double step = 1.0 + std::clamp(excess / (rate * 2.0), -0.004, 0.004);
+    const bool changing = current.l != wanted.l || current.r != wanted.r;
+    // Synchronized, integer-aligned clocks need no interpolation. Keep the
+    // lookahead frame required by the normal underrun check, even at 1:1.
+    if (!changing && step == 1.0 && available > need && cursor.at == std::floor(cursor.at)) {
+        const auto offset = static_cast<std::uint64_t>(cursor.at) % capacity;
+        const auto first = std::min<std::size_t>(destination.size(), capacity - offset);
+        for (std::size_t k = 0; k < first; ++k) destination[k].add(data[offset + k], wanted);
+        for (std::size_t k = first; k < destination.size(); ++k) destination[k].add(data[k - first], wanted);
+        cursor.at += need;
+        return;
+    }
     const auto length = static_cast<float>(std::min<std::size_t>(slew, destination.size()));
     const auto first = current;
     unsigned count = 0;
@@ -110,8 +121,10 @@ void Timeline::read(Cursor& cursor, std::span<Frame> destination, Frame& current
         }
         const Frame a = data[n % capacity], b = data[(n + 1) % capacity];
         const float fraction = static_cast<float>(cursor.at - static_cast<double>(n));
-        const float weight = std::min(1.0f, static_cast<float>(++count) / length);
-        current = { ramp(first.l, wanted.l, weight), ramp(first.r, wanted.r, weight) };
+        if (changing) {
+            const float weight = std::min(1.0f, static_cast<float>(++count) / length);
+            current = { ramp(first.l, wanted.l, weight), ramp(first.r, wanted.r, weight) };
+        }
         sample.add({ ramp(a.l, b.l, fraction), ramp(a.r, b.r, fraction) }, current);
         cursor.at += step;
     }
@@ -163,14 +176,18 @@ void Mixer::capture(unsigned input, std::span<const Frame> frames) noexcept {
 
 void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
     std::fill(frames.begin(), frames.end(), Frame{});
+    bool connected = false;
     for (unsigned i = 0; i < mix.inputs; ++i) {
         auto& path = paths[i][output];
         auto wanted = mix.sends[i][output];
         if (open(wanted)) {
+            connected = true;
             sources[i].read(path.cursor, frames, path.gain, wanted, meters.resyncs);
         }
     }
     float& gain = limiter[output];
+    // An empty bus is already silent. A recovering limiter must still advance.
+    if (!connected && gain == 1) return;
     for (auto& s : frames) {
         if (mix.modes[output] == BusMode::mono) s.fold();
         else if (mix.modes[output] == BusMode::swap) std::swap(s.l, s.r);

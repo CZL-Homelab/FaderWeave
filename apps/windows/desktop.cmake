@@ -26,7 +26,7 @@ add_custom_target(fw_assets
   WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
   BYPRODUCTS "${ASSETS}/bundle.rc" "${ASSETS}/assets.hpp"
   VERBATIM)
-add_executable(FaderWeave WIN32 main.cpp "${ASSETS}/bundle.rc")
+add_executable(FaderWeave WIN32 main.cpp tray.cpp "${ASSETS}/bundle.rc")
 add_dependencies(FaderWeave fw_assets)
 target_include_directories(FaderWeave PRIVATE "${ASSETS}")
 target_include_directories(FaderWeave SYSTEM PRIVATE "${SDK}/build/native/include")
