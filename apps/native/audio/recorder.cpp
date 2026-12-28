@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "recorder.hpp"
-#include <chrono>
 #include <cstring>
 
 namespace fw {
@@ -8,6 +7,13 @@ namespace {
 using namespace std::chrono_literals;
 using Bytes = std::uint8_t;
 constexpr std::uint64_t slotMask = 7, ready = 8, copying = 16;
+// Recorded audio must not linger in freed memory. Volatile writes cannot be elided.
+template<class T>
+void wipe(T& storage) noexcept {
+    static_assert(std::is_trivially_copyable_v<T>);
+    auto* bytes = reinterpret_cast<volatile unsigned char*>(&storage);
+    for (std::size_t i = 0; i < sizeof(T); ++i) bytes[i] = 0;
+}
 constexpr unsigned frameBytes = 6;
 constexpr unsigned batch = 2048;
 static_assert(maxOutputs <= slotMask + 1 && rate == 48000);
@@ -49,18 +55,19 @@ struct Recorder::Queue {
     std::atomic<unsigned> produced{0};
     std::array<Frame, capacity> data{};
     std::atomic<unsigned> consumed{0};
-    ~Queue() { SecureZeroMemory(data.data(), sizeof(data)); }
+    ~Queue() { wipe(data); }
 };
 
 Recorder::Recorder(unsigned frameLimit) : limit(std::min(frameLimit, maxFrames)) {}
 Recorder::~Recorder() {
     stop();
     if (writer.joinable()) {
-        // Give a healthy disk time to drain. Ask Windows to cancel a hung
+        // Give a healthy disk time to drain. Ask the platform to cancel a hung
         // synchronous request before joining. Never detach a writer that still
         // owns the queue or a file handle.
-        while (WaitForSingleObject(writer.native_handle(), abort.load() ? 1000 : 5000) == WAIT_TIMEOUT)
-            interrupt();
+        std::unique_lock lock(exitMutex);
+        while (!exit.wait_for(lock, abort.load() ? 1s : 5s, [&] { return finished; })) interrupt();
+        lock.unlock();
         writer.join();
     }
 }
@@ -70,7 +77,7 @@ void Recorder::interrupt() noexcept {
     // Do not start another append or flush after the shutdown deadline.
     fail(RecordError::interrupted);
     abort = true;
-    CancelSynchronousIo(writer.native_handle());
+    if (cancel) cancel(writer.native_handle());
 }
 
 bool Recorder::start(unsigned slot, std::unique_ptr<RecordSink> sink) noexcept {
@@ -78,7 +85,9 @@ bool Recorder::start(unsigned slot, std::unique_ptr<RecordSink> sink) noexcept {
     const auto token = (++serial << 5) | slot;
     try {
         queue = std::make_unique<Queue>();
-        cancelAt = 0;
+        cancelAt = {};
+        cancel = sink->canceller();
+        finished = false;
         abort = false;
         sink->abort = &abort;
         written = 0;
@@ -103,11 +112,11 @@ RecordStatus Recorder::poll() noexcept {
         writer.joinable()) writer.join();
     if ((state == RecordPhase::opening || state == RecordPhase::recording) && gate.load() <= copying) {
         state = RecordPhase::finishing;
-        const auto now = GetTickCount64();
-        if (!cancelAt) cancelAt = now + 5000;
+        const auto now = Clock::now();
+        if (cancelAt == Clock::time_point{}) cancelAt = now + 5s;
         else if (now >= cancelAt) {
             interrupt();
-            cancelAt = now + 1000;
+            cancelAt = now + 1s;
         }
     }
     return {state, error.load(), written.load()};
@@ -193,8 +202,11 @@ void Recorder::write(std::unique_ptr<RecordSink> sink, std::uint64_t token) noex
     while (gate.load(std::memory_order_acquire) & copying) std::this_thread::sleep_for(1ms);
     sink.reset();
     queue.reset();
-    SecureZeroMemory(bytes.data(), bytes.size());
+    wipe(bytes);
     phase = error.load() != RecordError::none ? RecordPhase::failed :
         cancelled ? RecordPhase::cancelled : RecordPhase::saved;
+    std::lock_guard lock(exitMutex);
+    finished = true;
+    exit.notify_all();
 }
 } // namespace fw

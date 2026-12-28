@@ -6,11 +6,11 @@
 #include <cstring>
 #include <wrl/implements.h>
 #include <memory>
+#include <optional>
 #include <stdexcept>
-#include <xmmintrin.h>
 
 namespace fw {
-namespace session_detail {
+namespace wasapi_detail {
 using namespace Microsoft::WRL;
 constexpr unsigned maxBlock = 2048;
 
@@ -67,10 +67,16 @@ struct Stream {
     ComPtr<IAudioCaptureClient> capture;
     ComPtr<IAudioRenderClient> render;
     UINT32 capacity = 0;
-    std::uint64_t frames = 0;
     ULONGLONG lastWrite = 0, lastRead = 0;
     bool started = false, received = false;
-    ~Stream() { if (started) client->Stop(); }
+    ~Stream() { close(); }
+    void close() noexcept {
+        if (started) client->Stop();
+        started = false;
+        render.Reset();
+        capture.Reset();
+        client.Reset();
+    }
 
     void setup(IMMDeviceEnumerator* catalog, const Device& source, HANDLE quit) {
         const bool app = source.kind == Kind::app;
@@ -123,7 +129,7 @@ struct Stream {
         lastWrite = GetTickCount64();
     }
 
-    void read(Mixer& mixer, unsigned index, std::span<Frame> scratch) {
+    void read(Feed& feed, unsigned index, std::span<Frame> scratch) {
         if (!capture) return;
         if (process.get() && WaitForSingleObject(process.get(), 0) != WAIT_TIMEOUT) throw Fault::process;
         // Bound a bad driver's drain loop so other clocks and the stop event run.
@@ -140,7 +146,7 @@ struct Stream {
             // primed FIFO must not replay the old tail on a later stream.
             const auto now = GetTickCount64();
             if (received && ((flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) || now - lastRead > 120))
-                mixer.discontinuity(index);
+                feed.discontinuity(index);
             lastRead = now;
             received = true;
             if (size > Timeline::capacity) {
@@ -154,14 +160,13 @@ struct Stream {
                 } else {
                     std::memcpy(part.data(), data + sizeof(Frame) * first, part.size_bytes());
                 }
-                mixer.capture(index, part);
+                feed.capture(index, part);
             }
             require(capture->ReleaseBuffer(size));
-            frames += size;
         }
     }
 
-    void write(Mixer& mixer, unsigned index, std::span<Frame> scratch, Recorder& recorder) {
+    void write(Feed& feed, unsigned index, std::span<Frame> scratch) {
         if (!render) return;
         UINT32 padding = 0;
         require(client->GetCurrentPadding(&padding));
@@ -173,188 +178,83 @@ struct Stream {
         BYTE* data = nullptr;
         require(render->GetBuffer(size, &data));
         auto output = scratch.first(size);
-        const auto take = recorder.ticket();
-        mixer.render(index, output);
-        recorder.push(take, index, output);
+        feed.render(index, output);
         std::memcpy(data, output.data(), output.size_bytes());
         require(render->ReleaseBuffer(size, 0));
-        frames += size;
         lastWrite = GetTickCount64();
     }
 };
 
-Fault classify(HRESULT hr, Fault fallback) {
+Fault classify(HRESULT hr) {
     switch (hr) {
     case AUDCLNT_E_DEVICE_IN_USE: return Fault::busy;
     case E_ACCESSDENIED: return Fault::permission;
     case AUDCLNT_E_DEVICE_INVALIDATED: case AUDCLNT_E_RESOURCES_INVALIDATED:
     case AUDCLNT_E_SERVICE_NOT_RUNNING: case E_NOTFOUND: return Fault::device;
     case AUDCLNT_E_UNSUPPORTED_FORMAT: return Fault::format;
-    default: return fallback;
+    default: return Fault::none; // Let the session name the stage.
     }
 }
 
-void merge(Meters& to, const Meters& from) {
-    for (unsigned i = 0; i < maxInputs; ++i) accumulate(to.inputs[i], from.inputs[i]);
-    for (unsigned i = 0; i < maxOutputs; ++i) {
-        accumulate(to.outputs[i], from.outputs[i]);
-        to.limited[i] |= from.limited[i];
+// Keep COM result codes inside this file.
+template<class Action>
+decltype(auto) guarded(Action action) {
+    try { return action(); }
+    catch (HRESULT hr) { throw Failure{classify(hr), static_cast<std::uint32_t>(hr)}; }
+}
+
+class Wasapi final : public Backend {
+    Handle quit{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    std::optional<Apartment> com;
+    ComPtr<IMMDeviceEnumerator> catalog;
+    std::array<Stream, maxInputs> ins;
+    std::array<Stream, maxOutputs> outs;
+    std::array<Frame, maxBlock> scratch{};
+    std::array<HANDLE, 1 + maxInputs + maxOutputs> wake{};
+    DWORD count = 1;
+    std::optional<Priority> priority;
+
+    Stream& stream(Side side, unsigned slot) { return side == Side::output ? outs[slot] : ins[slot]; }
+public:
+    Wasapi() {
+        if (!quit.get()) throw std::runtime_error("Audio stop event");
+        wake[0] = quit.get();
     }
-    to.resyncs += from.resyncs;
-}
-} // namespace session_detail
-using namespace session_detail;
-
-Session::Session() {
-    quit = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!quit) throw std::runtime_error("Audio stop event");
-}
-Session::~Session() {
-    recorder.stop();
-    SetEvent(quit);
-    if (worker.joinable()) worker.join();
-    CloseHandle(quit);
-}
-
-void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
-    if (worker.joinable() || recorder.pending() || !matrix.inputs || matrix.inputs > maxInputs ||
-        !matrix.outputs || matrix.outputs > maxOutputs) throw std::logic_error("Audio session state");
-    ResetEvent(quit);
-    recordable = 0;
-    for (unsigned j = 0; j < matrix.outputs; ++j)
-        if (probe || patch.outputs[j].kind == Kind::output) recordable |= 1u << j;
-    report = {Phase::opening};
-    changed = false;
-    pending = matrix;
-    worker = std::thread(&Session::run, this, patch, probe);
-}
-void Session::apply(const Matrix& matrix) {
-    std::lock_guard lock(mutex);
-    if (matrix.inputs != pending.inputs || matrix.outputs != pending.outputs) throw std::logic_error("Audio shape");
-    pending.replace(matrix);
-    changed = true;
-}
-bool Session::startRecording(unsigned slot, std::unique_ptr<RecordSink> sink) {
-    std::lock_guard lock(mutex);
-    return report.phase == Phase::running && slot < maxOutputs && (recordable & (1u << slot)) &&
-        recorder.start(slot, std::move(sink));
-}
-void Session::stop() {
-    recorder.stop();
-    SetEvent(quit);
-    std::lock_guard lock(mutex);
-    if (report.phase == Phase::opening || report.phase == Phase::running) report.phase = Phase::closing;
-}
-Status Session::poll() {
-    Status result;
-    {
-        std::lock_guard lock(mutex);
-        result = report;
-        report.updated = false;
-        report.meters = {};
+    void enter() override {
+        guarded([&] {
+            com.emplace();
+            catalog = enumerator();
+        });
     }
-    if (worker.joinable() && (result.phase == Phase::stopped || result.phase == Phase::failed)) worker.join();
-    return result;
-}
+    unsigned open(Side side, unsigned slot, const Device& device) override {
+        return guarded([&]() -> unsigned {
+            auto& target = stream(side, slot);
+            target.setup(catalog.Get(), device, quit.get());
+            wake[count++] = target.event.get();
+            return target.capacity;
+        });
+    }
+    void start(Side side, unsigned slot) override { guarded([&] { stream(side, slot).start(); }); }
+    void ready() override {
+        catalog.Reset();
+        priority.emplace();
+    }
+    void wait(unsigned milliseconds) override {
+        if (WaitForMultipleObjects(count, wake.data(), FALSE, milliseconds) == WAIT_FAILED) throw Fault::stream;
+    }
+    void read(unsigned slot, Feed& feed) override { guarded([&] { ins[slot].read(feed, slot, scratch); }); }
+    void write(unsigned slot, Feed& feed) override { guarded([&] { outs[slot].write(feed, slot, scratch); }); }
+    void close() noexcept override {
+        // Release every interface on the worker before leaving its apartment.
+        priority.reset();
+        for (auto& output : outs) output.close();
+        for (auto& input : ins) input.close();
+        catalog.Reset();
+        com.reset();
+    }
+    void cancel() noexcept override { SetEvent(quit.get()); }
+};
+} // namespace wasapi_detail
 
-void Session::run(Patch patch, bool probe) noexcept {
-    Fault error = Fault::none, stage = Fault::init;
-    HRESULT detail = S_OK;
-    unsigned slot = 0;
-    bool writing = false;
-    try {
-        Apartment com;
-        _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
-        auto mixer = std::make_unique<Mixer>();
-        Matrix setup;
-        {
-            std::lock_guard lock(mutex);
-            setup = pending;
-        }
-        mixer->apply(setup);
-        Probe source;
-        std::array<Stream, maxInputs> ins;
-        std::array<Stream, maxOutputs> outs;
-        std::array<Frame, maxBlock> scratch{};
-        std::array<HANDLE, 1 + maxInputs + maxOutputs> wake{quit};
-        DWORD count = 1;
-        unsigned buffer = 0;
-        if (!probe) {
-            const auto devices = enumerator();
-            const auto attach = [&](Stream& stream, const Device& device) {
-                if (device.kind == Kind::empty) return;
-                if (WaitForSingleObject(quit, 0) == WAIT_OBJECT_0) throw Fault::none;
-                stage = device.kind == Kind::app ? Fault::process : writing ? Fault::render : Fault::capture;
-                stream.setup(devices.Get(), device, quit);
-                wake[count++] = stream.event.get();
-                buffer = std::max(buffer, stream.capacity);
-            };
-            writing = true;
-            for (slot = 0; slot < setup.outputs; ++slot) attach(outs[slot], patch.outputs[slot]);
-            writing = false;
-            for (slot = 0; slot < setup.inputs; ++slot) attach(ins[slot], patch.inputs[slot]);
-            if (WaitForSingleObject(quit, 0) == WAIT_OBJECT_0) throw Fault::none;
-            stage = Fault::stream;
-            for (slot = 0; slot < setup.inputs; ++slot) ins[slot].start();
-            writing = true;
-            for (slot = 0; slot < setup.outputs; ++slot) outs[slot].start();
-        }
-        {
-            std::lock_guard lock(mutex);
-            if (report.phase == Phase::opening) report.phase = Phase::running;
-            report.buffer = probe ? period : buffer;
-        }
-        Priority priority;
-        Matrix next; // Reuse fixed graph storage between control updates.
-        auto lastPublication = GetTickCount64();
-        for (;;) {
-            const auto event = WaitForMultipleObjects(count, wake.data(), FALSE, probe ? 10 : 50);
-            if (event == WAIT_OBJECT_0) break;
-            if (event == WAIT_FAILED) throw Fault::stream;
-            bool update = false;
-            {
-                std::unique_lock lock(mutex, std::try_to_lock);
-                if (lock && changed) {
-                    next = pending;
-                    pending.restart = {};
-                    changed = false;
-                    update = true;
-                }
-            }
-            if (update) mixer->apply(next);
-            if (probe) {
-                const auto take = recorder.ticket();
-                auto output = std::span(scratch).first(period);
-                source.tick(*mixer, setup.inputs, setup.outputs, take.slot, output);
-                if (take.slot < setup.outputs) recorder.push(take, take.slot, output);
-            } else {
-                writing = false;
-                for (slot = 0; slot < setup.inputs; ++slot) ins[slot].read(*mixer, slot, scratch);
-                writing = true;
-                for (slot = 0; slot < setup.outputs; ++slot) outs[slot].write(*mixer, slot, scratch, recorder);
-            }
-            const auto now = GetTickCount64();
-            if (now - lastPublication >= 35) {
-                std::unique_lock lock(mutex, std::try_to_lock);
-                if (lock) {
-                    merge(report.meters, mixer->readMeters());
-                    report.captured = report.rendered = 0;
-                    for (const auto& stream : ins) report.captured += stream.frames;
-                    for (const auto& stream : outs) report.rendered += stream.frames;
-                    report.updated = true;
-                    lastPublication = now;
-                }
-            }
-        }
-    } catch (Fault failure) { error = failure; }
-      catch (HRESULT hr) { detail = hr; error = classify(hr, stage); }
-      catch (...) { error = Fault::init; }
-    if (WaitForSingleObject(quit, 0) == WAIT_OBJECT_0) error = Fault::none;
-    std::lock_guard lock(mutex);
-    recorder.stop(error == Fault::none ? RecordError::none : RecordError::interrupted);
-    report = {error == Fault::none ? Phase::stopped : Phase::failed, error};
-    report.slot = slot;
-    report.output = writing;
-    report.detail = detail;
-}
+std::unique_ptr<Backend> createWasapi() { return std::make_unique<wasapi_detail::Wasapi>(); }
 } // namespace fw

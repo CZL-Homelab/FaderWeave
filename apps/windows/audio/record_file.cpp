@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "recorder.hpp"
+#include "record_file.hpp"
 #include <shobjidl.h>
 #include <wrl/client.h>
 #include <cwchar>
@@ -77,6 +77,9 @@ public:
     explicit WaveFile(std::wstring name) : path(std::move(name)) {}
     ~WaveFile() override {
         if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+    }
+    Cancel canceller() const noexcept override {
+        return [](std::thread::native_handle_type writer) noexcept { CancelSynchronousIo(writer); };
     }
     RecordError open() noexcept override try {
         Directory parent;

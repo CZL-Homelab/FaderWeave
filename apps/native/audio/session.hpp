@@ -1,34 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
-#include "audio/mixer.hpp"
-#include "recorder.hpp"
-#include <windows.h>
+#include "backend.hpp"
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
-#include <string>
 #include <thread>
-#include <vector>
 
 namespace fw {
 
-enum class Kind { empty, input, output, loopback, app };
-struct Device {
-    Kind kind = Kind::empty;
-    std::wstring key, title, endpoint;
-    DWORD pid = 0;
-    std::uint64_t birth = 0;
-};
-
-using Catalog = std::vector<Device>;
-Catalog enumerateDevices();
-
-struct Patch {
-    std::array<Device, maxInputs> inputs{};
-    std::array<Device, maxOutputs> outputs{};
-};
-
 enum class Phase { idle, opening, running, closing, stopped, failed };
-enum class Fault { none, init, capture, render, busy, permission, device, process, format, stream, stalled };
 
 struct Status {
     Phase phase = Phase::idle;
@@ -39,12 +19,15 @@ struct Status {
     unsigned slot = 0;
     bool output = false;
     std::uint64_t captured = 0, rendered = 0;
-    HRESULT detail = S_OK;
+    std::uint32_t detail = 0; // Native error code, for diagnostics only.
 };
 
 class Session {
     friend struct Simulation; // Snapshot the probe matrix under its mutex.
-    HANDLE quit = nullptr;
+    const BackendFactory create;
+    std::unique_ptr<Backend> backend; // Absent during a silent test.
+    std::atomic<bool> quit{false};
+    std::condition_variable wake;
     std::thread worker;
     std::mutex mutex;
     Matrix pending{};
@@ -54,8 +37,10 @@ class Session {
     bool changed = false;
 
     void run(Patch patch, bool probe) noexcept;
+    void cancel() noexcept;
 public:
-    Session();
+    // Without a factory, only the device-free silent test can run.
+    explicit Session(BackendFactory factory = nullptr) : create(factory) {}
     ~Session();
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
