@@ -6,7 +6,7 @@
 
 ## Scope and reporting
 
-During preview development, fixes target `main` and the newest preview. Older previews receive no separate backports. Please report problems in the console, launchers, Hydra adapter, MCP reader, build scripts or published packages.
+During preview development, fixes target `main` and the newest preview. Older previews receive no separate backports. Please report problems in Studio, its recorder or remote controls, the console, launchers, Hydra adapter, MCP reader, build scripts or published packages.
 
 Include the affected version or commit, operating system, mode, expected behavior, observed impact and a minimal reproduction using synthetic inputs. If a credential was exposed, rotate it at the issuing service first. Never include a live credential in the report. Maintainers will coordinate a fix and disclosure through the private advisory.
 
@@ -14,7 +14,7 @@ For a defect isolated to an upstream component, follow its own disclosure proces
 
 ## Using the preview safely
 
-- Studio starts with audio stopped. Review every assigned input and output before starting. Whole-device loopback includes other applications. Process capture includes descendants. Mute stops the strip's sends while the input remains open. Press **F8** in the app or close the main window to stop all local streams.
+- Studio starts with audio stopped. Choose hardware manually and review every assigned input and output before starting. Whole-device loopback includes other applications. Process capture includes descendants. Mute stops the strip's sends while the input remains open. Press **F8** in the app or close the main window to stop all local streams.
 - The [control pad](docs/desktop.md#control-pad) is a second local window with access to assigned channel names, mute, gain and meters. Anyone at that display can unmute a channel. Lock prevents accidental touches and can be undone from the pad. Closing the pad leaves the mix running. No network listener is added.
 - The [optional remote launcher](docs/remote.md) needs a trusted HTTPS certificate for one selected private adapter. Never bypass browser warnings, publish the key, QR or access logs, or forward the port. Match all six digits before approval. Approved devices see assigned aliases and meters. Granting a channel permits **unmute**. Lock prevents accidents, while revocation on the PC ends access. Stop sharing before leaving a trusted network. Do not attach real QR screenshots to reports.
 - Keep mixer XML and button files private. Review imported sends, device matches and button actions before applying. Use synthetic XML when reporting an [import problem](docs/desktop.md#import-voicemeeter-xml).
@@ -27,4 +27,4 @@ For a defect isolated to an upstream component, follow its own disclosure proces
 
 ## Downloads
 
-Use the [project's release page](https://github.com/CZL-Homelab/FaderWeave/releases) and compare the downloaded file with `SHA256SUMS.txt`. This checks file integrity against that published list. Preview attachments can be replaced. A checksum is not a publisher signature.
+The [v0.9.0-dev Windows preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev) is **unsigned**. [Verify the ZIP](docs/desktop.md#download-and-verify) against `SHA256SUMS.txt` from the same release. The [v0.1.0 browser tools](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0) have a separate checksum list. Preview attachments can be replaced. A checksum alone cannot authenticate the publisher.
