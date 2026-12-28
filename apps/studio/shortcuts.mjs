@@ -51,7 +51,8 @@ export function globalShortcuts({model, state, post, fire, refresh}) {
   function receive(data) {
     if (!running() || data.run !== state.run || data.epoch !== epoch || recording) return;
     if (data.type === 'hotkeys') {
-      if (!Array.isArray(data.active) || !keys.length || active) return;
+      // The desktop can add or remove a key later in the same registration.
+      if (!Array.isArray(data.active) || !keys.length) return;
       active = new Set(keys.filter(key=>data.active.includes(key)));
       state.busy = keys.filter(key=>!active.has(key));
       state.globalCount = active.size;
@@ -61,8 +62,9 @@ export function globalShortcuts({model, state, post, fire, refresh}) {
     if (data.type !== 'hotkey' || !Number.isSafeInteger(data.serial) || data.serial <= serial ||
         !Number.isSafeInteger(data.time) || Math.abs(Date.now()-data.time) > 1500) return;
     const selected = optedIn().filter(assigned);
-    if (!active || !keys.length || JSON.stringify(selected) !== lastBank) return;
-    if (data.tray ? !toggle || data.key !== toggle : !active.has(data.key)) return;
+    if (!keys.length || JSON.stringify(selected) !== lastBank) return;
+    // The tray works while the desktop still asks the user about the keys.
+    if (data.tray ? !toggle || data.key !== toggle : !active?.has(data.key)) return;
     const button = selected.find(b=>b.key === data.key);
     if (!button) return;
     serial = data.serial;

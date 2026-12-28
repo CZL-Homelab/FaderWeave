@@ -20,11 +20,12 @@ constexpr char scheme[] = "faderweave";
 
 // Runs after Qt's own channel script and before any module of the page.
 constexpr char adapter[] = R"JS(
-(() => {
+(shortcuts => {
   const host = new EventTarget();
   const waiting = [];
   let link;
   host.platform = 'linux';
+  host.shortcuts = shortcuts;
   host.postMessage = data => {
     const text = JSON.stringify(data);
     if (link) link.post(text); else waiting.push(text);
@@ -36,8 +37,7 @@ constexpr char adapter[] = R"JS(
       host.dispatchEvent(new MessageEvent('message',{data:JSON.parse(text)})));
     for (const text of waiting.splice(0)) link.post(text);
   });
-})();
-)JS";
+}))JS";
 
 QString encode(const QString& text) {
     const auto array = QString::fromUtf8(QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact));
@@ -86,7 +86,7 @@ void Offline::interceptRequest(QWebEngineUrlRequestInfo& info) {
 
 QUrl Page::address(const QString& path) { return QUrl(QLatin1String(scheme) + "://studio" + path); }
 
-Page::Page(QWebEngineProfile* profile, const QString& path, Receiver receive, QObject* parent)
+Page::Page(QWebEngineProfile* profile, const QString& path, bool shortcuts, Receiver receive, QObject* parent)
     : QWebEnginePage(profile, parent), home(address(path)) {
     auto* const channels = new QWebChannel(this);
     channels->registerObject(QStringLiteral("host"), &channel);
@@ -100,7 +100,8 @@ Page::Page(QWebEngineProfile* profile, const QString& path, Receiver receive, QO
     script.setInjectionPoint(QWebEngineScript::DocumentCreation);
     script.setWorldId(QWebEngineScript::MainWorld);
     script.setRunsOnSubFrames(false);
-    script.setSourceCode(QString::fromUtf8(library.readAll()) + QLatin1String(adapter));
+    script.setSourceCode(QString::fromUtf8(library.readAll()) + QLatin1String(adapter) +
+        (shortcuts ? QLatin1String("(true);") : QLatin1String("(false);")));
     scripts().insert(script);
 
     auto* const options = settings();

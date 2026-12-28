@@ -40,7 +40,7 @@ const fixtures = [
   {key:dev('o',4),title:'Studio headphones'}, {key:dev('o',5),title:'Virtual cable · send'},
   {key:dev('o',7),title:'<img src=x onerror=bad()> " Lab'}
 ];
-async function create(padOwner, platform) {
+async function create(padOwner, platform, shortcuts = false) {
   const viewport = padOwner ? {width:394,height:906} : {width:1440,height:900};
   const page = await browser.newPage({viewport,reducedMotion:'reduce',locale:'zh-CN'});
   page.setDefaultTimeout(15000); // Shared CI machines can pause for several seconds.
@@ -56,9 +56,9 @@ async function create(padOwner, platform) {
     await padOwner.exposeFunction('sendToPad',data=>page.evaluate(data=>window.respond(data),data));
     await page.exposeFunction('control',data=>padOwner.evaluate(data=>window.respond('control:'+data),data));
   }
-  await page.addInitScript(({items,platform}) => {
+  await page.addInitScript(({items,platform,shortcuts}) => {
     const host = new EventTarget();
-    if (platform) window.faderweave = Object.assign(host,{platform});
+    if (platform) window.faderweave = Object.assign(host,{platform,shortcuts});
     else window.chrome.webview = host;
     window.traffic = [];
     window.respond = data => host.dispatchEvent(new MessageEvent('message',{data}));
@@ -89,7 +89,7 @@ async function create(padOwner, platform) {
       }
       if (action === 'stop') queueMicrotask(()=>window.respond({type:'engine',run:window.activeRun,state:'stopped'}));
     };
-  },{items:fixtures,platform});
+  },{items:fixtures,platform,shortcuts});
   if (padOwner) {
     await page.goto(origin+'/apps/studio/deck.html');
     return page;
@@ -331,6 +331,40 @@ async function linux() {
   await click(page,'stop-engine');
   await page.waitForSelector('[data-action="probe"]');
   await page.close();
+
+  // A desktop with system shortcuts. It can enable a key late or take it away.
+  const keys = await create(null,'linux',true);
+  await click(keys,'macros');
+  await click(keys,'macro-starter');
+  await click(keys,'macro-edit');
+  await keys.locator('#macro-key').press('Control+Shift+KeyM');
+  await keys.locator('#macro-global').check();
+  await click(keys,'macro-save');
+  await click(keys,'cancel-panel');
+  await keys.evaluate(()=>{window.holdKeys=true;});
+  await click(keys,'probe');
+  await click(keys,'macros');
+  const answer = active => keys.evaluate(active=>{
+    const {run,epoch} = window.traffic.filter(m=>m.action==='hotkeys').at(-1);
+    window.respond({type:'hotkeys',run,epoch,active});
+  },active);
+  await keys.waitForSelector('.macro-cell[data-global="waiting"]');
+  await answer(['Ctrl+Shift+M']);
+  await keys.waitForSelector('.macro-cell[data-global="active"]');
+  await answer([]);
+  await keys.waitForSelector('.macro-cell[data-global="busy"]');
+  for (const locale of ['zh','en']) {
+    const text = await keys.evaluate(()=>document.querySelector('#macro-conflict').innerText +
+      document.querySelector('.macro-cell[data-global="busy"]').innerText);
+    assert.match(text,locale === 'zh' ? /系统设置/ : /system settings/);
+    assert.doesNotMatch(text,/占用|In use|Windows/i);
+    if (locale === 'zh') {
+      await click(keys,'cancel-panel');
+      await click(keys,'lang');
+      await click(keys,'macros');
+    }
+  }
+  await keys.close();
 }
 
 async function imports() {

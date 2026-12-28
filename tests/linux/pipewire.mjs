@@ -40,6 +40,11 @@ context.objects = [
   ${device('fw-test-a','Test headphones','Audio/Sink')}
   ${device('fw-test-b','Test cable','Audio/Sink')}
 ]`);
+// A bus without any services. The window test adds a simulated desktop portal.
+const bus = join(runtime,'bus');
+await writeFile(join(root,'bus.conf'),`<busconfig><type>session</type><listen>unix:path=${bus}</listen>
+  <policy context="default"><allow send_destination="*"/>
+    <allow receive_sender="*"/><allow own="*"/></policy></busconfig>`);
 const env = {...process.env,XDG_RUNTIME_DIR:runtime,PIPEWIRE_RUNTIME_DIR:runtime,XDG_CONFIG_HOME:config,
   XDG_STATE_HOME:state,XDG_DATA_HOME:state,XDG_CACHE_HOME:state,FW_SYNTHETIC_PIPEWIRE:runtime,
   DBUS_SESSION_BUS_ADDRESS:'unix:path='+join(runtime,'none'),DBUS_SYSTEM_BUS_ADDRESS:'unix:path='+join(runtime,'none')};
@@ -67,6 +72,14 @@ try {
   start('wireplumber',['-p','synthetic']);
   await delay(700);
   if (children.some(child=>child.exitCode !== null)) throw Error('A synthetic service stopped');
+  if (desktop) {
+    start('dbus-daemon',['--nofork','--config-file='+join(root,'bus.conf')]);
+    env.DBUS_SESSION_BUS_ADDRESS = 'unix:path='+bus;
+    for (let i=0; ; ++i) {
+      try { await access(bus); break; } catch { if (i>100) throw Error('Private bus did not start'); }
+      await delay(50);
+    }
+  }
   const test = spawn(command,args,{env,stdio:['ignore','pipe','pipe']});
   for (const stream of [test.stdout,test.stderr]) stream.on('data',data=>{ report += data; });
   code = await new Promise((resolve,reject)=>{ test.on('close',value=>resolve(value ?? 1)); test.on('error',reject); });

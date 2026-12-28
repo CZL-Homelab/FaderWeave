@@ -78,7 +78,7 @@ An imported slot begins unassigned. The user can request an exact match for a ph
 
 ### Background controls
 
-[Studio](../apps/studio/shortcuts.mjs) selects buttons with explicit global permission and assigned targets for the current run. The [Windows host](../apps/windows/hotkeys.cpp) validates each combination, uses `RegisterHotKey` with repeat suppression and reports accepted shortcuts back to Studio. It releases registrations on stop. Fresh identifiers, run and registration checks, and event serial numbers guard against stale messages. No keyboard hook is installed.
+[Studio](../apps/studio/shortcuts.mjs) selects buttons with explicit global permission and assigned targets for the current run. The [Windows host](../apps/windows/hotkeys.cpp) validates each combination, uses `RegisterHotKey` with repeat suppression and reports accepted shortcuts back to Studio. It releases registrations on stop. The [Linux host](../apps/linux/desktop/shortcuts.cpp) asks the GlobalShortcuts portal instead. The desktop owns the keys, may ask the user and can change its answer later, so buttons stay **Pending** until it replies. Each list gets its own portal session, which closes on stop. Fresh identifiers, run and registration checks, and event serial numbers guard against stale messages. No keyboard hook is installed.
 
 When exactly one selected button toggles a single input mute, Studio shares its slot and mute state with the host. The [tray](../apps/windows/tray.cpp) and shortcut can both trigger that action. The bridge closes the input’s sends while waiting for Studio to acknowledge the change. If an action times out, the host stops the mix. The mute control affects Studio routing only.
 
