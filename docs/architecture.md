@@ -40,11 +40,11 @@ Endpoint loopback ──┘                       │
                                             └─ optional WAV tap
 ```
 
-[The audio worker](../apps/windows/audio/session.cpp) requests shared 48 kHz stereo float streams and drains capture packets on endpoint events. Each enabled path reads from a bounded input history on its bus clock. [The mixer](../apps/windows/audio/mixer.cpp) corrects small drift with linear interpolation, discards an excessive backlog and primes from fresh samples after a gap. A closed gate clears its cursor. Reopening ramps from zero. Pre-existing samples in a device or downstream buffer can still play.
+[The audio worker](../apps/windows/audio/session.cpp) requests shared 48 kHz stereo float streams and drains capture packets on endpoint events. Each enabled path reads from a bounded input history on its bus clock. [The mixer](../apps/native/audio/mixer.cpp) corrects small drift with linear interpolation, discards an excessive backlog and primes from fresh samples after a gap. A closed gate clears its cursor. Reopening ramps from zero. Pre-existing samples in a device or downstream buffer can still play.
 
 Optional input processing provides mono fold-down, an 80 Hz high-pass filter, a noise gate and linked stereo compression above −18 dBFS. The gate defaults to −45 dBFS with a 100 ms hold. An imported gate can supply threshold, attack, hold, release and damping. Bus mono or channel swap precedes the −1 dBFS sample limiter. **Silent test** uses the same mixer with synthetic sources and memory outputs. It bypasses device setup entirely.
 
-[The graph compiler](../packages/routes/workflow.mjs) lowers only paths that feed the output. The native bridge independently checks opcodes, input slot order, finite ranges and aggregate limits. [The render loop](../apps/windows/audio/effects.cpp) uses preallocated slots and bounded delay storage. Muting invalidates affected processor histories. Notes, positions and recorder nodes never become DSP operations.
+[The graph compiler](../packages/routes/workflow.mjs) lowers only paths that feed the output. The native bridge independently checks opcodes, input slot order, finite ranges and aggregate limits. [The render loop](../apps/native/audio/effects.cpp) uses preallocated slots and bounded delay storage. Muting invalidates affected processor histories. Notes, positions and recorder nodes never become DSP operations.
 
 [Recording](../apps/windows/audio/recorder.cpp) uses a generation token acquired before rendering. Only blocks for the selected bus and take enter the bounded single-producer queue. A separate worker converts stereo floats to PCM24, appends batches, fixes the RIFF lengths and closes the file. A full queue ends the take. The foreground file dialog passes the chosen path directly to the native writer. The UI receives phase, elapsed frames, slot and error codes. A stop request allows the writer to drain. Cancellation of a stalled storage driver is best effort.
 
@@ -105,7 +105,7 @@ The [graph](../apps/console/graph.mjs) uses three [AudioRouter adaptations](../T
 
 [Studio](../packages/routes/workflow.mjs) accepts one stereo DAG per send or bus. Validate the entire patch first, including disconnected islands. Starting at its output, prune unreachable processors and bypassed branches. Only numeric operands, effect kinds and bounded parameter tuples reach the native bridge. Slot zero is the gated source. Every other operand names a preceding instruction. An unconnected output compiles to silence. The graph editor has independent history so undoing an effect cannot undo a later remote mute.
 
-The [native effect engine](../apps/windows/audio/effects.cpp) validates instructions and compiles coefficients on the control thread. It runs send inserts on each bus clock after existing gain and pan. Bus inserts follow the sum and bus mode, before limiting. A closed branch, rewire or discontinuity clears affected history. The no-insert path still reads the timeline directly into the destination. Scene notes and untrusted display strings stay out of the plan.
+The [native effect engine](../apps/native/audio/effects.cpp) validates instructions and compiles coefficients on the control thread. It runs send inserts on each bus clock after existing gain and pan. Bus inserts follow the sum and bus mode, before limiting. A closed branch, rewire or discontinuity clears affected history. The no-insert path still reads the timeline directly into the destination. Scene notes and untrusted display strings stay out of the plan.
 
 ## Phone control
 

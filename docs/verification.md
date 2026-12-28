@@ -48,10 +48,10 @@ The [simulation test](virtual-testing.md) compares bus samples for a game, meeti
 
 The optional extended test advances 4,492,800,000 synthetic frames at 48 kHz, with two clocks at ±200 ppm. It crosses the 32-bit boundary and requires zero drift resyncs. This simulates 26 hours of clock arithmetic. Actual sustained playback and device reliability require a separate test.
 
-On Linux, the processing core can be tested independently.
+On Linux or macOS, the [portable processing core](../apps/native/) can be tested independently.
 
 ```sh
-cmake -S apps/windows -B .private/portable -DFW_DESKTOP=OFF -DCMAKE_BUILD_TYPE=Release
+cmake -S apps/native -B .private/portable -DCMAKE_BUILD_TYPE=Release
 cmake --build .private/portable
 ctest --test-dir .private/portable --output-on-failure
 ```

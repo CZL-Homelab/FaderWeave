@@ -12,7 +12,7 @@
 
 ## Where we start
 
-The [0.9 canvas](node-studio.md) has 24 processors, 11 templates, stereo graphs on individual sends and buses, dry/wet comparison and one post-limiter recording. The [final limiter](../apps/windows/audio/mixer.cpp) controls sample peaks at −1 dBFS. True peaks between samples need a separate measurement. The two-input mixer combines branches within one graph. Cross-channel sidechains and shared auxiliary returns are future work.
+The [0.9 canvas](node-studio.md) has 24 processors, 11 templates, stereo graphs on individual sends and buses, dry/wet comparison and one post-limiter recording. The [final limiter](../apps/native/audio/mixer.cpp) controls sample peaks at −1 dBFS. True peaks between samples need a separate measurement. The two-input mixer combines branches within one graph. Cross-channel sidechains and shared auxiliary returns are future work.
 
 Use the [Potato manual](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=97) to understand the mixer's controls. [XML import today](desktop.md#compatibility) preserves supported routes, approximates gate settings and reads only the compressor switch. A future preview should mark each field **preserved, approximate, needs a choice or unsupported** and show affected destinations. Offer a copy for auditioning alternatives to unmapped tone, denoising and reverb settings. Leave the XML, existing scenes and shortcut targets intact. Keep the engine stopped for device review.
 
