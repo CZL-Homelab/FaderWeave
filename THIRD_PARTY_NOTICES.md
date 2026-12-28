@@ -6,6 +6,10 @@ FaderWeave is independently maintained. The repository includes three adapted Au
 
 The Windows build uses [Microsoft.Web.WebView2 1.0.4443.33](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4443.33) from Microsoft Corporation. On 2026-12-27 the project added build-time extraction of `build/native/include/WebView2.h` and `build/native/x64/WebView2LoaderStatic.lib` without modification. The loader links into the desktop executable. See the unmodified [BSD-3-Clause notice](LICENSES/WebView2.txt) from the package's `LICENSE.txt`. The WebView2 Runtime is installed separately and is excluded from the package.
 
+## Qt and PipeWire
+
+The Linux build links dynamically to the installed [Qt 6](https://www.qt.io/) libraries under LGPL-3.0-only, including Qt WebEngine with its bundled Chromium components, and to [PipeWire](https://pipewire.org/) under MIT. On 2026-12-28 the project added this integration. It reads the Qt WebChannel script from the installed library at run time. No Qt, Chromium or PipeWire source or binary is copied into this repository.
+
 ## Hydra Mixer
 
 - [TicT4x/Hydra-Mixer](https://github.com/TicT4x/Hydra-Mixer/tree/8e4438a8e7773477827421d7fd02f50e1510835e) · v0.8.8

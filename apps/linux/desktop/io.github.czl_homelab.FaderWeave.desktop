@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=FaderWeave
+Name[zh_CN]=织声台
+GenericName=Audio Mixer
+GenericName[zh_CN]=混音台
+Comment=Mix and route audio between devices and applications
+Comment[zh_CN]=在设备与应用之间混音和接线
+Exec=faderweave
+Icon=io.github.czl_homelab.FaderWeave
+Categories=AudioVideo;Audio;Mixer;
+Keywords=PipeWire;mixer;routing;microphone;
+StartupNotify=true
+SingleMainWindow=true

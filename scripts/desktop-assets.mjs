@@ -92,3 +92,8 @@ BEGIN
 END
 `);
 put('bundle.rc', resources.join('\n'));
+// The Qt host embeds the same files under the same numbers.
+put('bundle.qrc', `<RCC><qresource prefix="/studio">
+${['app.ico', ...files.map((_, i) => i + 101 + '.bin')].map(file => `  <file>${file}</file>`).join('\n')}
+</qresource></RCC>
+`);
