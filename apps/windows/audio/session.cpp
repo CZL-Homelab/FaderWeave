@@ -293,12 +293,12 @@ void Session::run(Patch patch, bool probe) noexcept {
             report.buffer = probe ? period : buffer;
         }
         Priority priority;
+        Matrix next; // Reuse fixed graph storage between control updates.
         auto lastPublication = GetTickCount64();
         for (;;) {
             const auto event = WaitForMultipleObjects(count, wake.data(), FALSE, probe ? 10 : 50);
             if (event == WAIT_OBJECT_0) break;
             if (event == WAIT_FAILED) throw Fault::stream;
-            Matrix next;
             bool update = false;
             {
                 std::unique_lock lock(mutex, std::try_to_lock);

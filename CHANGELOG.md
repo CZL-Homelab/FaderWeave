@@ -2,7 +2,13 @@
 
 User-visible changes are grouped by version. Preview builds can change before the first stable release.
 
-## Unreleased · 0.6.0-dev
+## Unreleased · 0.7.0-dev
+
+- Build an effect graph on a send or a bus. Add notes, branch and sum stereo signals, rearrange nodes, compare dry and processed sound, and save graphs with local scenes.
+- Run ten processor types in bounded native programs. Preserve mute priority and exclude presentation data from DSP and remote messages.
+- Adapt LiteGraph ordering and node placement from the ComfyUI frontend under MIT.
+
+## 0.6.0-dev
 
 - Pair a [phone browser](docs/remote.md) with a short-lived QR and desktop approval. Use a trusted HTTPS certificate for LAN access or rehearse on loopback.
 - Authorize channels per device, star controls, lock touches and monitor up to 16 rows. Stop sharing independently of playback. No phone audio is captured.

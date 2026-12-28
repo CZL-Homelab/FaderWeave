@@ -1,5 +1,14 @@
 {
   "reviewed": "2026-12-28",
+  "liteGraph": {
+    "url": "https://github.com/Comfy-Org/ComfyUI_frontend",
+    "revision": "d78282455512ed8331c5101c9c2a5bda05366f83",
+    "sourceBlobs": {"src/lib/litegraph/src/LGraph.ts":"bb0dffdf44cb7a5a9bfe1309693326e2883be976"},
+    "licenseBlob": "9f95642a05e70fc5ec4fe9ca82b02477910b935d",
+    "copyright":"Copyright (C) 2013 by Javi Agenjo",
+    "license": "MIT",
+    "integration": "Execution order and column arrangement adapted for bounded stereo insert graphs"
+  },
   "qrCode": {
     "url": "https://github.com/nayuki/QR-Code-generator",
     "revision": "720f62bddb7226106071d4728c292cb1df519ceb",

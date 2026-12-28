@@ -13,6 +13,12 @@ inline float clean(float x) noexcept {
 inline float ramp(float from, float to, float fraction) noexcept {
     return from + (to - from) * fraction;
 }
+bool rewired(const Matrix& before, const Matrix& after, unsigned i, unsigned j) noexcept {
+    return fx::rewired(before.effects.rack(i, j), after.effects.rack(i, j));
+}
+bool relocated(fx::Rack before, fx::Rack after) noexcept {
+    return !after.empty() && (before.empty() || before.front().slot != after.front().slot);
+}
 } // namespace
 
 Gate Gate::fromSettings(double thresholdDb, double attackMs, double holdMs,
@@ -136,32 +142,55 @@ void Matrix::replace(const Matrix& next) noexcept {
     for (unsigned i = 0; i < inputs; ++i) {
         processing[i] = next.processing[i];
         for (unsigned j = 0; j < outputs; ++j) {
-            restart[i][j] = restart[i][j] || !open(next.sends[i][j]);
+            // A branch may close and reopen in two UI updates within a
+            // single packet. Keep the privacy boundary until consumed.
+            restart[i][j] = restart[i][j] || next.restart[i][j] || !open(next.sends[i][j]) ||
+                rewired(*this, next, i, j) || rewired(*this, next, fx::bus, j);
             sends[i][j] = next.sends[i][j];
         }
     }
+    effects = next.effects;
 }
 
 void Mixer::apply(const Matrix& next) noexcept {
+    std::array<bool, maxOutputs> resetBus{};
+    for (unsigned j = 0; j < next.outputs; ++j) {
+        const auto before = mix.effects.rack(fx::bus, j), after = next.effects.rack(fx::bus, j);
+        resetBus[j] = fx::rewired(before, after);
+        if (relocated(before, after) || mix.modes[j] != next.modes[j]) effects.clear(after);
+    }
+    auto clearBus = resetBus;
     for (unsigned i = 0; i < next.inputs; ++i) {
         filters[i].configure(next.processing[i]);
         for (unsigned j = 0; j < next.outputs; ++j) {
             auto& path = paths[i][j];
-            if (next.restart[i][j] || !open(next.sends[i][j]) || !open(mix.sends[i][j])) {
+            const auto before = mix.effects.rack(i, j), after = next.effects.rack(i, j);
+            const bool wasOpen = open(mix.sends[i][j]);
+            if (next.restart[i][j] || !open(next.sends[i][j]) || !wasOpen ||
+                resetBus[j] || fx::rewired(before, after)) {
                 path.gain = {};
                 path.cursor.skip(sources[i].end());
-            }
+                effects.clear(after);
+                // Do not keep flushing a shared return just because some
+                // unrelated send on this bus was already closed.
+                if (wasOpen) clearBus[j] = true;
+            } else if (relocated(before, after)) effects.clear(after);
         }
     }
+    for (unsigned j = 0; j < next.outputs; ++j)
+        if (clearBus[j]) effects.clear(next.effects.rack(fx::bus, j));
     mix = next;
 }
 
 void Mixer::discontinuity(unsigned input) noexcept {
     filters[input] = {};
     filters[input].configure(mix.processing[input]);
-    for (auto& path : paths[input]) {
+    for (unsigned j = 0; j < mix.outputs; ++j) {
+        auto& path = paths[input][j];
         path.gain = {};
         path.cursor.skip(sources[input].end());
+        effects.clear(mix.effects.rack(input, j));
+        if (open(mix.sends[input][j])) effects.clear(mix.effects.rack(fx::bus, j));
     }
     ++meters.resyncs;
 }
@@ -176,21 +205,55 @@ void Mixer::capture(unsigned input, std::span<const Frame> frames) noexcept {
 
 void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
     std::fill(frames.begin(), frames.end(), Frame{});
+    if (frames.empty()) return;
+    const auto bus = mix.effects.rack(fx::bus, output);
     bool connected = false;
     for (unsigned i = 0; i < mix.inputs; ++i) {
         auto& path = paths[i][output];
         auto wanted = mix.sends[i][output];
         if (open(wanted)) {
             connected = true;
-            sources[i].read(path.cursor, frames, path.gain, wanted, meters.resyncs);
+            const auto send = mix.effects.rack(i, output);
+            if (send.empty() && bus.empty()) {
+                sources[i].read(path.cursor, frames, path.gain, wanted, meters.resyncs);
+                continue;
+            }
+            // Read once at this output's clock and gain. Never add the dry
+            // signal around a rack, including on underrun or invalid blocks.
+            if (frames.size() > scratch.size()) {
+                path.cursor.skip(sources[i].end());
+                path.gain = {};
+                effects.clear(send);
+                effects.clear(bus);
+                ++meters.resyncs;
+                continue;
+            }
+            auto part = std::span(scratch).first(frames.size());
+            std::fill(part.begin(), part.end(), Frame{});
+            const unsigned prior = meters.resyncs;
+            sources[i].read(path.cursor, part, path.gain, wanted, meters.resyncs);
+            if (prior != meters.resyncs) {
+                effects.clear(send);
+                effects.clear(bus);
+            }
+            if (!path.cursor.primed) continue;
+            if (!send.empty()) effects.process(send, part);
+            for (std::size_t k = 0; k < part.size(); ++k) frames[k].add(part[k], {1, 1});
         }
     }
     float& gain = limiter[output];
     // An empty bus is already silent. A recovering limiter must still advance.
     if (!connected && gain == 1) return;
+    auto mode = mix.modes[output];
+    if (!bus.empty()) {
+        if (mode == BusMode::mono) for (auto& s : frames) s.fold();
+        if (mode == BusMode::swap) for (auto& s : frames) std::swap(s.l, s.r);
+        effects.process(bus, frames);
+        mode = BusMode::stereo;
+    }
     // At unity gain the limiter cannot change an in-range stereo sample.
     // Meter that prefix once, then resume the full limiter at the first peak.
-    if (gain == 1 && mix.modes[output] == BusMode::stereo) {
+    if (gain == 1 && mode == BusMode::stereo) {
         auto& peak = meters.outputs[output];
         std::size_t prefix = 0;
         for (const auto s : frames) {
@@ -201,8 +264,8 @@ void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
         frames = frames.subspan(prefix);
     }
     for (auto& s : frames) {
-        if (mix.modes[output] == BusMode::mono) s.fold();
-        else if (mix.modes[output] == BusMode::swap) std::swap(s.l, s.r);
+        if (mode == BusMode::mono) s.fold();
+        else if (mode == BusMode::swap) std::swap(s.l, s.r);
         const float peak = std::max(std::abs(s.l), std::abs(s.r));
         const float wanted = peak > ceiling ? ceiling / peak : 1;
         gain = std::min(wanted, gain + (1 - gain) * 0.000208f);

@@ -48,6 +48,30 @@ Processing processing(const JsonArray& row) {
     return input;
 }
 
+void decodeRacks(Matrix& matrix, const JsonArray& racks) {
+    expect(racks.Size() <= fx::maxRacks);
+    for (unsigned i = 0; i < racks.Size(); ++i) {
+        const auto rack = racks.GetArrayAt(i);
+        expect(rack.Size() == 3);
+        const double input = rack.GetNumberAt(0), output = rack.GetNumberAt(1);
+        expect(input >= -1 && input < matrix.inputs && std::floor(input) == input);
+        expect(output >= 0 && output < matrix.outputs && std::floor(output) == output);
+        const auto rows = rack.GetArrayAt(2);
+        expect(rows.Size() > 0 && rows.Size() <= fx::maxLength);
+        fx::Draft draft;
+        for (unsigned k = 0; k < rows.Size(); ++k) {
+            const auto row = rows.GetArrayAt(k);
+            expect(row.Size() >= 3 && row.Size() <= 3 + fx::maxParams);
+            std::array<double, fx::maxParams> params{};
+            for (unsigned p = 3; p < row.Size(); ++p) params[p - 3] = row.GetNumberAt(p);
+            expect(draft.append(row.GetStringAt(0), row.GetNumberAt(1), row.GetNumberAt(2),
+                                std::span(params).first(row.Size() - 3)));
+        }
+        expect(matrix.effects.attach(input == -1 ? fx::bus : static_cast<unsigned>(input),
+                                     static_cast<unsigned>(output), draft));
+    }
+}
+
 Matrix decode(const JsonObject& plan, unsigned n, unsigned m) {
     Matrix matrix;
     matrix.inputs = n;
@@ -66,6 +90,7 @@ Matrix decode(const JsonObject& plan, unsigned n, unsigned m) {
     };
     setModes(L"busMono", BusMode::mono);
     setModes(L"busSwap", BusMode::swap);
+    if (plan.HasKey(L"racks")) decodeRacks(matrix, plan.GetNamedArray(L"racks"));
     auto gain = [](double x) {
         expect(x >= 0 && x <= 63.10); // maximum of three +12 dB stages
         return static_cast<float>(x);

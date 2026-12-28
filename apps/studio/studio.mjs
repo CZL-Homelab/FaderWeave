@@ -10,6 +10,7 @@ import { messages } from './messages.mjs';
 import { controlLink } from './control.mjs';
 import { interviewMix } from './interview.mjs';
 import { mountRemote } from './remote.mjs';
+import { workflowHost } from './workflow-host.mjs';
 import * as ui from './view.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -78,6 +79,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   const globals = globalShortcuts({model,state,post,fire:button=>macros.fireGlobal(button),
     refresh() { macros.refresh(); render(); }});
   const macros = mountMacros({model,panel,apply,show,globals});
+  const editor = workflowHost({model,apply,render});
   const remote = mountRemote({model,panel,apply,show,post,state,render,editing});
   const importer = mountImport({model,panel,show,scan,accept(next,preset) {
     if (!preset) {
@@ -247,6 +249,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     cancelAnimationFrame(queued);
     queued = null;
     clearTimeout(stale);
+    editor.close();
     model.inUse = false;
     globals.reset();
     state.phase = 'idle';
@@ -310,7 +313,11 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   }
 
   function write(list) {
-    try { localStorage.setItem(sceneKey,JSON.stringify(list)); }
+    try {
+      const raw=JSON.stringify(list);
+      if (raw.length>1500000) throw Error('Scene capacity');
+      localStorage.setItem(sceneKey,raw);
+    }
     catch { warning('storageError'); return false; }
     scenes = list;
     return true;
@@ -363,6 +370,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
         }
         break;
       }
+      case 'workflow': if (!live) editor.open(id); break;
       case 'details': drawer(!document.body.classList.contains('inspecting')); break;
       case 'hide-details': drawer(false); break;
       case 'help': show('help',ui.helpPanel(model)); break;

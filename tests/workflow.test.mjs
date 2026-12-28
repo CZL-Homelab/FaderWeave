@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { assignRacks, catalog, compileGraph, createNode, emptyGraph, makePreset, presets, validateGraph, arrange } from '../packages/routes/workflow.mjs';
+import { configure, loadScene, plan, readScenes, saveScene, studioMix, testMix } from '../packages/routes/studio.mjs';
+import { trace } from '../packages/routes/mix.mjs';
+
+function insert(graph,kind) {
+  const node=createNode(graph,kind,20,20);
+  graph.nodes.push(node);
+  const last=graph.links.find(link=>link.to==='out');
+  graph.links.push({from:last.from,to:node.id,port:0});
+  last.from=node.id;
+  return node;
+}
+test('serial, split, dry, mute, partial mixer and layout preserve signal order',()=>{
+  const g=makePreset('parallel');
+  const desired=[['highpass',0,0,110],['softclip',1,0,8],['mix',0,2,-3,-12]];
+  assert.deepEqual(compileGraph(g),desired);
+  g.nodes.reverse();
+  g.links.reverse();
+  assert.deepEqual(compileGraph(arrange(g)),desired);
+  for(const p of presets) assert.equal(validateGraph(makePreset(p.id)),true);
+  const mixer=g.nodes.find(n=>n.kind==='mix');
+  mixer.bypass=true;
+  assert.deepEqual(compileGraph(g),[]);
+  mixer.bypass=false;
+  g.links=g.links.filter(e=>e.port!==1);
+  assert.deepEqual(compileGraph(g),[['mix',0,0,-3,-60]]);
+  mixer.values[0]=-60;
+  assert.deepEqual(compileGraph(g),[['silence',0,0]]);
+  g.links=[];
+  assert.deepEqual(compileGraph(g),[['silence',0,0]]);
+  g.bypass=true;
+  assert.deepEqual(compileGraph(g),[]);
+});
+test('every palette effect validates bounded parameters and compiles without presentation data',()=>{
+  for (const [kind,spec] of Object.entries(catalog)) {
+    if(kind==='note') continue;
+    const g=emptyGraph(), n=insert(g,kind);
+    assert.equal(compileGraph(g)[0][0],kind);
+    for (const [i,p] of spec.params.entries()) {
+      for (const value of [p.min,p.max]) {
+        n.values[i]=value;
+        assert.equal(validateGraph(g),true);
+      }
+      for (const value of [p.min-1,p.max+1,NaN,Infinity,'1',null]) {
+        n.values[i]=value;
+        assert.throws(()=>compileGraph(g));
+      }
+      n.values[i]=p.initial;
+    }
+    n.bypass=true;
+    assert.deepEqual(compileGraph(g),[]);
+  }
+});
+test('annotations, islands and coordinates stay out of the native program',()=>{
+  const mix=studioMix(4,2,true);
+  const graph=makePreset('voice');
+  const note=createNode(graph,'note',180,70);
+  note.text='Private caption\n<canvas> & "line"';
+  graph.nodes.push(note);
+  const detached=createNode(graph,'gain',300,40);
+  graph.nodes.push(detached);
+  assignRacks(mix,{'in2:A1':graph,'bus.A2':makePreset('parallel')});
+  const before=plan(mix);
+  assert.equal(before.racks[0][2].length,3);
+  assert.equal(before.racks[1][0],-1);
+  assert.doesNotMatch(JSON.stringify(before),/caption|note|canvas|bypass|links/);
+  assert.deepEqual(arrange(graph).nodes.find(n=>n.kind==='note'),note);
+  mix.racks['in2:A1'].nodes.find(n=>n.kind==='note').text='Edited privately';
+  assert.deepEqual(plan(mix),before);
+});
+test('invalid topology, cycles including islands, illegal ports and excessive graphs are rejected',()=>{
+  const g=makePreset('voice');
+  const fail=mutate=>{ const next=structuredClone(g); mutate(next); assert.throws(()=>validateGraph(next)); };
+  fail(d=>d.links.push(d.links[0]));
+  fail(d=>d.links[0].port=1);
+  fail(d=>d.nodes[0].x=NaN);
+  fail(d=>d.nodes.push(d.nodes[0]));
+  fail(d=>d.nodes[2].kind='constructor');
+  fail(d=>d.nodes[2].kind='execute');
+  fail(d=>d.nodes[2].type='unknown');
+  fail(d=>d.links[0].from='out');
+  fail(d=>d.links[0].from='n3');
+  fail(d=>d.links[0].to='src');
+  fail(d=>d.links[0].to='missing');
+  fail(d=>{const n=createNode(d,'note',10,10);d.nodes.push(n);d.links[0].from=n.id;});
+  fail(d=>{const n=createNode(d,'note',10,10);n.text='x'.repeat(641);d.nodes.push(n);});
+  fail(d=>{for(let i=0;i<14;i++) insert(d,'mono');});
+  const mix=studioMix(8,8,true);
+  assert.throws(()=>assignRacks(mix,{'in2:A9':g}));
+  assert.throws(()=>assignRacks(mix,Object.fromEntries(mix.edges.slice(0,17).map(e=>[e.id,g]))));
+  for(let i=0;i<13;i++) insert(g,'mono');
+  assert.throws(()=>assignRacks(mix,Object.fromEntries(mix.edges.slice(0,5).map(e=>[e.id,g]))));
+  assert.equal(mix.racks,undefined);
+});
+test('closed FX cuts only its send or bus in both the route projection and native matrix',()=>{
+  const mix=studioMix(4,2,true);
+  const graph=emptyGraph();
+  graph.links=[];
+  assignRacks(mix,{'in2:A1':graph});
+  const paths=trace(mix);
+  assert.equal(paths.find(p=>p.id==='in2:A1').reason,'fxClosed');
+  assert.ok(paths.find(p=>p.id==='in3:A1').open);
+  assert.deepEqual(plan(mix).sends[2],[0,0]);
+  assignRacks(mix,{'bus.A1':graph});
+  assert.equal(trace(mix).filter(p=>p.bus.code==='A1'&&p.open).length,0);
+  assert.ok(trace(mix).some(p=>p.bus.code==='A2'&&p.open));
+  graph.bypass=true;
+  assignRacks(mix,{'bus.A1':graph});
+  mix.inputs[1].mute=true;
+  assert.deepEqual(plan(mix).sends[2],[0,0]);
+  assert.ok(trace(mix).find(p=>p.id==='in3:A1').open);
+});
+test('scene and silent probe retain FX and notes, bound sends expire on device change and process save',()=>{
+  const mix=studioMix(2,1);
+  const graph=makePreset('voice');
+  graph.nodes.push({...createNode(graph,'note',40,500),text:'Pad cue',color:'blue'});
+  assignRacks(mix,{'in1:A1':graph,'bus.A1':makePreset('headphones')});
+  const trial=testMix(mix);
+  assert.ok(trial.probe && trial.edges[0].enabled);
+  assert.equal(plan(trial).racks.length,2);
+  const payload=saveScene(mix,'saved');
+  const loaded=loadScene(payload);
+  assert.deepEqual(loaded.racks,mix.racks);
+  payload.racks['bus.A1'].nodes[2].values=[9000];
+  assert.equal(readScenes(JSON.stringify([payload])).length,0);
+  const device=(prefix,c)=>({target:prefix+':'+c.repeat(64)});
+  const out=device('o','c');
+  const first=configure(loaded,[device('i','a'),{target:''}],[out]);
+  assert.deepEqual(first.racks,mix.racks);
+  const second=configure(first,[device('i','b'),{target:''}],[out]);
+  assert.deepEqual(Object.keys(second.racks),['bus.A1']);
+  first.inputs[0].target='a:100:200';
+  assert.deepEqual(Object.keys(saveScene(first,'app').racks),['bus.A1']);
+  assert.equal(loadScene(saveScene(studioMix(),'old')).racks,undefined);
+});

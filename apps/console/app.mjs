@@ -242,11 +242,16 @@ function remember(previous) {
   model.future.length = 0;
 }
 
-function apply(action) {
+function apply(action, deferCanvas = false) {
   if (live) return;
   const previous = structuredClone(model.mix);
   action();
   if (JSON.stringify(previous) !== JSON.stringify(model.mix)) remember(previous);
+  if (deferCanvas && studio) {
+    model.dirty = studio.commit();
+    studio.syncDeck();
+    return;
+  }
   finish();
 }
 

@@ -66,6 +66,7 @@ export function trace(mix) {
     else if (bus.local && !bus.target) reason = 'unassigned';
     else if (bus.mute) reason = 'busMuted';
     else if (bus.gain <= -60) reason = 'busOff';
+    else if (input.local && (edge.rackClosed || bus.rackClosed)) reason = 'fxClosed';
     return { ...edge, input, bus, reason, open: reason === 'open' };
   });
 }

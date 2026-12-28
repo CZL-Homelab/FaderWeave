@@ -92,6 +92,12 @@ FaderWeave compares the configured sources of each shared bus across successive 
 
 The [graph](../apps/console/graph.mjs) uses three [AudioRouter adaptations](../THIRD_PARTY_NOTICES.md#included-adaptations) for layout, connected-component highlighting and Bézier motion. Above 48 configured sends, selecting a node isolates its immediate sends. A dense 16 × 16 matrix still exposes all 256 pairs. Node positions belong to the tab. Moving a node has no effect on audio.
 
+## Insert graphs
+
+[Studio](../packages/routes/workflow.mjs) accepts one stereo DAG per send or bus. Validate the entire patch first, including disconnected islands. Starting at its output, prune unreachable processors and bypassed branches. Only numeric operands, effect kinds and bounded parameter tuples reach the native bridge. Slot zero is the gated source. Every other operand names a preceding instruction. An unconnected output compiles to silence. The graph editor has independent history so undoing an effect cannot undo a later remote mute.
+
+The [native effect engine](../apps/windows/audio/effects.cpp) validates instructions and compiles coefficients on the control thread. It runs send inserts on each bus clock after existing gain and pan. Bus inserts follow the sum and bus mode, before limiting. A closed branch, rewire or discontinuity clears affected history. The no-insert path still reads the timeline directly into the destination. Scene notes and untrusted display strings stay out of the plan.
+
 ## Phone control
 
 The [optional companion](../services/start-remote.mjs) hosts only the [phone client](../apps/remote/) and [v1 endpoints](control-api.md) on one selected address. Local rehearsal stays on IPv4 loopback. A private LAN address requires HTTPS. The observer, Hydra and MCP are separate. A normal launch creates no companion or listener.
@@ -108,7 +114,9 @@ Studio launches stopped. After an explicit invite, Studio sends projected views 
 | Background controls, 0.4.0-dev | Keep global shortcuts opt-in, handle conflicts and stop from the tray. Release registrations on stop and keep the Hydra observer read-only. |
 | Interview and secondary controls, 0.5.0-dev | Rehearse five independent sources, verify mix-minus returns, operate a second local window and [test three synthetic scenarios](virtual-testing.md). |
 | Phone control, 0.6.0-dev | [Pair](remote.md) over HTTPS and exercise the [v1 contract](control-api.md) in isolation. A real-network pilot is pending. |
-| Node studio, 0.6.5 proposal | [Insert effects, notes and recorder taps](node-studio.md) with a real-time execution plan and safe mute boundaries. |
-| Android, 0.7 proposal | Reuse the control contract and test [multi-device operation](multi-device.md) on Wi-Fi and USB. Treat phone audio as a separate capability. |
+| Node studio, 0.7 | [Edit stereo effect graphs](node-studio.md), split, mix, compare, annotate and recall them. |
+| Effect library, 0.8 | Add EQ, dynamics, modulation and delay effects with bounded history. |
+| Recording, 0.9 | Tap a post-limiter output after local confirmation. Check disk errors and end-of-run handling. |
+| Android, later proposal | Reuse the control contract and test [multi-device operation](multi-device.md) on Wi-Fi and USB. Treat phone audio as a separate capability. |
 | Hardware validation | Check the receiving endpoint, unplug and restore a device, switch sample rates and compare the results with the observer. Record only synthetic, reproducible cases. |
 | Device compatibility | Exercise more capture and render formats, overlapping process trees and driver clock combinations before broad distribution. |

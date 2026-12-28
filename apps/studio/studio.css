@@ -2,6 +2,7 @@
 @import url('./macros.css');
 @import url('./import.css');
 @import url('./remote.css');
+@import url('./workflow.css');
 @import url('../console/graph-workspace.css');
 [data-role=phone] { --accent:#83baff; }
 [data-role=tablet] { --accent:#cdabff; }
@@ -268,4 +269,17 @@ footer { padding-block: 17px; }
   .scale span[data-db="6"],.scale span[data-db="-6"],.scale span[data-db="-18"] { display:none; }
   .inspector { max-height:calc(var(--rack) + 221px); }
   footer { padding-block:8px; }
+}
+
+#bar [data-action=workflow],.graph-route .rack-edit { color:var(--a); background:#18352f; border:1px solid #34584d; white-space:nowrap }
+.graph-workspace .graph-route { grid-template-columns:minmax(0,1fr) 15px minmax(0,1fr) auto auto minmax(146px,1fr) }
+@container (max-width:760px) {
+  .graph-workspace .graph-route { gap:6px; padding:8px; grid-template-columns:minmax(0,1fr) 15px minmax(0,1fr) auto auto }
+  .graph-route .level-line { grid-column:1/-1 }
+}
+@media (max-width:1180px) {
+  #bar [data-action=workflow] { font-size:0; gap:0; padding-inline:8px }
+}
+@media (max-width:970px) {
+  #bar .library { max-width:116px }
 }

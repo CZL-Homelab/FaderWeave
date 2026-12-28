@@ -31,6 +31,7 @@ export function toolbar({ t, mix, inUse, past, future, dirty }, state) {
       ${btn('undo','undo',t('undo'),'',past.length ? '' : 'disabled')}
       ${btn('redo','redo',t('redo'),'',future.length ? '' : 'disabled')}</div>
     <div class="actions">
+      ${btn('workflow','graph',t('workflowTitle'),t('workflows')+(mix.racks?' · '+Object.keys(mix.racks).length:''))}
       ${btn('macros','spark',t('macros'),t('macros') + (mix.macros?.length ? ' · ' + mix.macros.length : ''))}
       ${btn('matrix','matrix',t('matrix'),t('matrix'))}
       ${inUse ? '' : btn('devices','cable',t('devices'),t('devices'))}
@@ -176,7 +177,7 @@ export function hydraPanel(t) {
 }
 
 export function helpPanel({t,live}) {
-  return panel('FaderWeave　·　0.6.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
+  return panel('FaderWeave　·　0.7.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
     <p>${t(live ? 'monitorHint' : 'desktopMute')}</p><p>${t(live ? 'helpGraph' : 'wiring')}</p>
     ${live ? '' : `<p>${t('deckHelp')}</p><p>${t('trayHint')} ${t('emergency')}</p>`}
     <h3>${t('setup')}</h3><p>${t('hydraHint')}</p><p>${t('hydraPrivacy')}</p>

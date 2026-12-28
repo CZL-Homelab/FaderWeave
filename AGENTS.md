@@ -9,6 +9,7 @@ This guide applies to the whole repository. Start with [the project overview](RE
 | Signal gates, source identity, scene comparisons | [packages/routes](packages/routes/) | `node --test tests/routes.test.mjs tests/hydra.test.mjs` |
 | Hydra authentication, snapshots, deltas, meter frames | [adapters/hydra](adapters/hydra/) | `node --test tests/hydra.test.mjs` |
 | Mixer, inspector, matrix, graph, translations | [apps/console](apps/console/) | `npm run test:browser` |
+| Effect graphs and recording | [Compiler](packages/routes/workflow.mjs), [canvas](apps/studio/workflow.mjs), [engine](apps/windows/audio/effects.cpp) | node --test tests/workflow.test.mjs, npm run test:studio and native synthetic checks |
 | Desktop devices, scenes, graph patching and review | [apps/studio](apps/studio/) and [studio.mjs](packages/routes/studio.mjs) | `npm run test:studio` and `node --test tests/studio.test.mjs` |
 | Interview and local control pad | [Interview template](apps/studio/interview.mjs), [control messages](apps/studio/control.mjs), [pad](apps/windows/pad.cpp) | `node --test tests/control.test.mjs`, `npm run test:studio` and [virtual routing tests](docs/virtual-testing.md) |
 | Voicemeeter XML preview, mapping and local buttons | [Import dialog](apps/studio/import.mjs), [decoder](apps/studio/voicemeeter.mjs) and [macros](apps/studio/macros.mjs) | `node --test tests/macros.test.mjs tests/studio.test.mjs` and `npm run test:studio` |
@@ -29,6 +30,7 @@ This guide applies to the whole repository. Start with [the project overview](RE
 - Keep the browser observer service on IPv4 loopback. The optional MCP reader uses local IPC. Preserve separate capabilities and the field allowlist. Never print or commit codes, launch links, raw frames, private source labels or session files.
 - Keep the control pad inside the local desktop host. It can only adjust mute and gain on assigned channels in the current run. Keep device selection, routing and start in Studio. Rehearsals must restore the previous draft and omit personal shortcuts.
 - A stale or broken connection must clear live state. Never substitute synthetic readings for missing data. Keep the distinction between a configured route and verified sound at the receiving end.
+- Keep graph nodes and parameter ranges allowlisted. Reject feedback before applying changes. Keep annotations out of DSP and remote messages. Preserve hard mutes across sends and time-based effects. Test recording only with synthetic data and disposable destinations.
 - Keep the runtime free of npm dependencies. Preserve the standalone demo's offline operation. Change shared signal behavior in one place and check both views.
 - Keep English and Simplified Chinese strings aligned. Preserve keyboard controls and reduced motion. Use the [synthetic preview commands](docs/verification.md#run-locally) only for intentional changes to screenshots.
 

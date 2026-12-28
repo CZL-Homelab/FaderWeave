@@ -73,6 +73,17 @@ constexpr wchar_t smoke[] = LR"JS(
     step=2;
     click('probe');
     await wait(() => find('[data-action="stop-engine"]') && find('[data-peak]')?.textContent.includes('dB'));
+    // Load a real parallel program through the desktop bridge. Operate only
+    // the disposable, muted probe and wait for the bus to re-prime.
+    click('workflow');
+    await wait(() => find('#wf-preset'));
+    find('#wf-preset').value='parallel';
+    find('[data-wf="preset"]').click();
+    await wait(() => find('[data-wf-node="n3"]'));
+    find('[data-wf="close"]').click();
+    await new Promise(resolve => setTimeout(resolve,300));
+    await wait(() => find('[data-action="stop-engine"]') &&
+      parseFloat(find('[data-meter="bus.A2"] i')?.style.getPropertyValue('--extent'))>0);
     step=3;
     find('.strip[data-id="in1"] .mute').click();
     click('graph');

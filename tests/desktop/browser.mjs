@@ -471,6 +471,92 @@ async function imports() {
   await plain.close();
 }
 
+async function workflow() {
+  const page=await create();
+  page.setDefaultTimeout(5000);
+  const wf=key=>page.locator('[data-wf="'+key+'"]').first().click();
+  const preset=async id=>{
+    await page.locator('#wf-preset').selectOption(id);
+    await wf('preset');
+  };
+  const nodes=()=>page.locator('[data-wf-node]').count();
+  const visible=async(width,height)=>{
+    await page.setViewportSize({width,height});
+    await page.waitForTimeout(100);
+    assert.ok(await page.evaluate(()=>{
+      const modal=document.querySelector('#workflow');
+      const close=modal.querySelector('[data-wf=close]').getBoundingClientRect();
+      return modal.scrollWidth<=modal.clientWidth+1 && close.right<=innerWidth+1 && close.width>0;
+    }),'Canvas controls at '+width);
+  };
+  await click(page,'workflow');
+  assert.equal(await nodes(),2);
+  await preset('parallel');
+  assert.equal(await nodes(),5);
+  assert.equal(await page.locator('[data-wf-link]').count(),5);
+  await wf('dry');
+  assert.equal(await page.locator('#workflow').getAttribute('data-bypass'),'true');
+  await wf('wet');
+  await wf('note');
+  const text=page.locator('#wf-text');
+  await text.fill('Cue <img src=x onerror=bad()>');
+  await text.blur();
+  assert.equal(await page.locator('#workflow img').count(),0);
+  await wf('undo');
+  await wf('redo');
+  await page.locator('#wf-search').fill('gain');
+  await page.locator('[data-wf-add=gain]').click();
+  const number=page.locator('[data-wf-number="0"]');
+  await number.fill('-8');
+  await number.blur();
+  await wf('arrange');
+  await page.locator('#wf-scope').selectOption('bus.A1');
+  await preset('headphones');
+  await page.locator('#wf-scope').selectOption('in1:A1');
+  assert.equal(await nodes(),7);
+  await wf('close');
+  await click(page,'save');
+  await page.locator('#scene-title').fill('Graph rehearsal');
+  await click(page,'save-scene');
+  const racks=await page.evaluate(()=>JSON.parse(localStorage.getItem('fw.studio.scenes.v1'))[0].racks);
+  assert.equal(racks['in1:A1'].nodes.find(n=>n.kind==='gain').values[0],-8);
+  assert.match(racks['in1:A1'].nodes.find(n=>n.kind==='note').text,/Cue/);
+  await click(page,'probe');
+  const start=await page.evaluate(()=>window.traffic.find(msg=>msg.action==='start'));
+  assert.equal(start.plan.racks.length,2);
+  assert.doesNotMatch(JSON.stringify(start),/Cue|caption|onerror|links/);
+  await click(page,'graph');
+  await page.locator('.graph-route [data-action=workflow]').click();
+  await page.locator('#wf-scope').selectOption('in1:A1');
+  await wf('dry');
+  const op=()=>page.evaluate(()=>window.traffic.filter(msg=>msg.action==='mix').at(-1)?.plan);
+  assert.equal((await op()).racks.length,1);
+  await wf('wet');
+  assert.equal((await op()).racks.length,2);
+  for(const [w,h] of [[800,560],[1024,700],[1280,720],[1440,900]]) await visible(w,h);
+  await page.keyboard.press('F8');
+  await page.locator('#workflow').waitFor({state:'hidden'});
+  await action(page,'probe').waitFor();
+  assert.equal(await count(page,'devices'),0);
+  assert.equal(await count(page,'hotkeys'),0);
+  await click(page,'rehearse');
+  for(const lang of ['zh','en']) {
+    if(lang==='en') await click(page,'lang');
+    await click(page,'workflow');
+    await preset('parallel');
+    await page.locator('[data-wf-node="n2"] .wf-pick').click();
+    await page.waitForTimeout(150);
+    await screenshot(page,'effects-'+lang);
+    if (process.argv.includes('--effects-previews')) {
+      const target=new URL('../../docs/images/effects-'+lang+'.png',import.meta.url);
+      await page.screenshot({path:fileURLToPath(target),animations:'disabled'});
+    }
+    await wf('close');
+  }
+  await click(page,'stop-engine');
+  await page.close();
+}
+
 async function pairing() {
   const page=await create();
   await page.setViewportSize({width:800,height:560});
@@ -667,11 +753,14 @@ async function previews() {
 }
 
 try {
+  await workflow();
+  if (!process.argv.includes('--effects-only')) {
   await pairing();
   await interview();
   await imports();
   await exercise();
   if (process.argv.includes('--previews')) await previews();
+  }
   assert.deepEqual(errors,[]);
   console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop and read-only Hydra.');
 } catch (error) {
