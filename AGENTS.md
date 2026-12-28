@@ -26,6 +26,7 @@ Follow the [engineering principles](docs/principles.md) · [性能优先，优�
 | Portable mixer, session, recorder and bridge | [apps/native](apps/native/) without operating system headers. Platforms implement [Backend](apps/native/audio/backend.hpp) and extend [StudioBridge](apps/native/studio_bridge.hpp) | [Portable core tests](docs/verification.md#desktop-checks) |
 | Linux window and PipeWire | [Qt host](apps/linux/desktop/) and [backend](apps/linux/audio/) | [Private PipeWire server](docs/verification.md#linux-checks). Never run a test executable against a real session |
 | Linux packages | [Metadata](apps/linux/package.cmake), [build environments](apps/linux/package/) and [script](scripts/package-linux.mjs) | [Package self-tests in containers](docs/verification.md#linux-packages) |
+| macOS audio | [Core Audio backend](apps/macos/audio/). Only [hal.mm](apps/macos/audio/hal.mm) reaches real devices | [Simulated devices](docs/verification.md#macos-checks). Never link hal.mm into a routine test |
 | Windows host and WASAPI | [apps/windows](apps/windows/) | [Device-free desktop checks](docs/verification.md#desktop-checks) |
 | Optional phone control | [Desktop approval](apps/studio/remote.mjs), [client](apps/remote/) and [v1 protocol](docs/control-api.md) | npm run test:phone and the [isolated checks](docs/verification.md#phone-control) |
 | Local server and read-only MCP | [services](services/) | `node --test tests/service.test.mjs tests/inspection.test.mjs` |

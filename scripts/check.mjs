@@ -54,7 +54,7 @@ for (const file of files) {
     continue;
   }
   for (const [reason, pattern] of patterns) must(!pattern.test(content),file,reason);
-  if (/^(?:apps\/(?:native|windows|linux)|tests\/(?:desktop|linux))\/.*\.(?:cpp|hpp)$/.test(file)) {
+  if (/^(?:apps\/(?:native|windows|linux|macos)|tests\/(?:desktop|linux|macos))\/.*\.(?:cpp|hpp|mm)$/.test(file)) {
     must(content.startsWith('// SPDX-License-Identifier: AGPL-3.0-only\n'),file,'missing native SPDX identifier');
   }
   if (file.endsWith('.mjs')) {

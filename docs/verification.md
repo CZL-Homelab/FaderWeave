@@ -80,6 +80,20 @@ ctest --test-dir .private/linux --output-on-failure
 
 The [launcher](../tests/linux/pipewire.mjs) starts separate servers in temporary folders with virtual sinks and no hardware access. The window test gets a private D-Bus daemon with a simulated shortcut portal, and the other tests get no bus. The test executable refuses to run without it. The checks compare a synthetic microphone and program with independent recordings of each sink. They cover gaps, separation, device loss, repeated runs and a stop while opening, with cycles from 128 to 2048 frames and a 44.1 kHz server. They do not cover real devices, Bluetooth or an actual suspend.
 
+### macOS checks
+
+You need the Xcode command line tools and CMake 3.24.
+
+```sh
+cmake -S apps/macos -B .private/macos -DCMAKE_BUILD_TYPE=Release
+cmake --build .private/macos
+ctest --test-dir .private/macos --output-on-failure
+```
+
+The [tests](../tests/macos/coreaudio_tests.cpp) use simulated devices and do not link the code that reaches real ones. Most run on simulated time. They cover rates from 16 to 192 kHz, clock drift, channel layouts, mute, a late worker, simulated sleep, stalled devices, format changes, device loss, repeated runs and a stop while opening.
+
+Only with explicit permission, build the target `fw_silent_check` and run it with `--check-silent-process`. [This opt-in program](../tests/macos/silent_check.cpp) is excluded from default builds and CTest. It starts a child that plays silence, records only that child and sends zeros to the default output. macOS may ask for permission to record system audio. The check proves that frames flow both ways through Core Audio. It cannot show audible routing, microphone input, Bluetooth, sleep or latency.
+
 ### Linux packages
 
 Commit the change, then run `node scripts/package-linux.mjs` with Podman. It builds the deb, rpm and AppImage from the commit without network access, installs each in clean containers and runs `faderweave --self-test` as an ordinary user. The [script](../scripts/package-linux.mjs) lists the systems. CI builds only a deb.

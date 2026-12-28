@@ -81,11 +81,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Exercise the portable mixing core
+      - name: Test the mixing core and the Core Audio backend with simulated devices
         run: |
-          cmake -S apps/native -B .private/portable -DCMAKE_BUILD_TYPE=Release
-          cmake --build .private/portable --parallel 2
-          ctest --test-dir .private/portable --output-on-failure
+          cmake -S apps/macos -B .private/macos -DCMAKE_BUILD_TYPE=Release
+          cmake --build .private/macos --parallel 2
+          ctest --test-dir .private/macos --output-on-failure
 
   desktop-linux:
     name: Desktop / Linux

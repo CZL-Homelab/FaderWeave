@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+cmake_minimum_required(VERSION 3.24)
+# Reading what other programs play needs macOS 14.2.
+set(CMAKE_OSX_DEPLOYMENT_TARGET 14.2 CACHE STRING "Oldest supported macOS")
+project(FaderWeaveMac VERSION 0.9.0 LANGUAGES CXX OBJCXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_OBJCXX_STANDARD 20)
+set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+set(CMAKE_OBJCXX_EXTENSIONS OFF)
+add_compile_options(-Wall -Wextra -Wpedantic)
+enable_testing()
+add_subdirectory(../native native)
+# Device handling without the system. The tests link only this part.
+add_library(fw_coreaudio STATIC audio/coreaudio.cpp audio/line.cpp)
+target_include_directories(fw_coreaudio PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_coreaudio PUBLIC fw_studio "-framework AudioToolbox")
+add_library(fw_macos STATIC audio/hal.mm)
+target_compile_options(fw_macos PRIVATE -fobjc-arc)
+target_link_libraries(fw_macos PUBLIC fw_coreaudio "-framework AppKit" "-framework AVFoundation" "-framework CoreAudio")
+add_executable(fw_coreaudio_tests ../../tests/macos/coreaudio_tests.cpp)
+target_link_libraries(fw_coreaudio_tests PRIVATE fw_coreaudio)
+add_test(NAME coreaudio COMMAND fw_coreaudio_tests)
+set_tests_properties(coreaudio PROPERTIES TIMEOUT 60)
+# Manual only. See docs/verification.md before running it.
+add_executable(fw_silent_check EXCLUDE_FROM_ALL ../../tests/macos/silent_check.cpp)
+target_link_libraries(fw_silent_check PRIVATE fw_macos)
