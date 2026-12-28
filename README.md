@@ -45,7 +45,7 @@ With audio stopped, choose **Interview** to rehearse a host mic, phone, tablet, 
 
 Zoom with the wheel, drag the canvas to pan and click a cable to adjust its send. **Trace selection** filters the drawing without changing the mix.
 
-**On the roadmap** · [Build your own quick panel](docs/quick-panel.md) with just the controls and readings you need. Keep a single mic mute button in view or pin a mix of widgets above other windows.
+**On the roadmap** · [Build your own quick panel](docs/quick-panel.md) with just the controls and readings you need. Keep a single mic mute button in view or pin a mix of widgets above other windows. [Switch themes](docs/themes.md) across the mixer or give the panel its own high-contrast look.
 
 #### Keep the game in focus
 
