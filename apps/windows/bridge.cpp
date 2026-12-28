@@ -3,6 +3,7 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Data.Json.h>
 #include <set>
+#include <chrono>
 
 namespace fw {
 namespace {
@@ -148,13 +149,57 @@ void Bridge::request(std::wstring_view json) noexcept {
         const auto request = JsonObject::Parse(json);
         const auto action = request.GetNamedString(L"action");
         if (action == L"stop") {
-            audio.stop();
+            stop();
+        } else if (action == L"language") {
+            zh = request.GetNamedBoolean(L"zh");
+        } else if (action == L"hotkeys") {
+            if (!running() || number(request,L"run") != runId) return;
+            const auto generation = number(request,L"epoch");
+            if (generation <= epoch) return;
+            const auto items = request.GetNamedArray(L"keys");
+            expect(items.Size() <= 12);
+            std::vector<std::wstring> labels;
+            for (unsigned i = 0; i < items.Size(); ++i) {
+                const auto label = items.GetStringAt(i);
+                labels.emplace_back(label.data(),label.size());
+            }
+            const auto target = request.GetNamedString(L"toggle");
+            std::wstring name(target.data(),target.size());
+            if (!name.empty()) expect(std::find(labels.begin(),labels.end(),name) != labels.end());
+            // No previous in-flight action can be applied to a different bank.
+            if (waiting) { stop(); return; }
+            resetKeys();
+            epoch = generation;
+            toggle = std::move(name);
+            slot = toggle.empty() ? 0 : number(request,L"slot",inputs);
+            isMuted = request.GetNamedBoolean(L"muted");
+            if (!test && window) keys.replace(window,labels);
+            requested = static_cast<unsigned>(labels.size());
+            auto reply = message(L"hotkeys");
+            put(reply,L"run",runId);
+            put(reply,L"epoch",epoch);
+            JsonArray active;
+            for (const auto& key : keys.active()) active.Append(JsonValue::CreateStringValue(hstring(key)));
+            reply.SetNamedValue(L"active",active);
+            publish(reply.Stringify().c_str());
+        } else if (action == L"keyState") {
+            if (!running() || number(request,L"run") != runId || number(request,L"epoch") != epoch) return;
+            const auto ack = request.HasKey(L"serial") ? number(request,L"serial") : 0;
+            if (ack != waiting) return;
+            if (waiting && GetTickCount64() >= deadline) { stop(); return; }
+            isMuted = request.GetNamedBoolean(L"muted");
+            waiting = 0;
+            if (held) {
+                held = false;
+                updateAudio();
+            }
         } else if (action == L"devices") {
             expect(!test && !active() && !observing);
             if (!scanning.valid()) scanning = std::async(std::launch::async, scan);
         } else if (action == L"start") {
             const auto id = number(request, L"run");
-            const bool probe = request.GetNamedBoolean(L"probe");
+            probe = request.GetNamedBoolean(L"probe");
+            zh = request.GetNamedBoolean(L"zh",true);
             expect(!active() && !observing && id > lastRun && (probe || !test));
             const auto ins = request.GetNamedArray(L"inputs"), outs = request.GetNamedArray(L"outputs");
             inputs = ins.Size();
@@ -163,15 +208,18 @@ void Bridge::request(std::wstring_view json) noexcept {
             const auto settings = decode(request.GetNamedObject(L"plan"), inputs, outputs);
             const Patch patch = probe ? Patch{} : patchFrom(devices, ins, outs);
             audio.start(patch, settings, probe);
+            current = settings;
+            stopping = false;
+            epoch = 0;
             runId = lastRun = id;
             version = 0;
             last = Phase::idle;
         } else if (action == L"mix") {
-            if (!active() || number(request,L"run") != runId) return;
+            if (!active() || stopping || number(request,L"run") != runId) return;
             const auto revision = number(request,L"revision");
             if (revision <= version) return;
-            auto next = decode(request.GetNamedObject(L"plan"), inputs, outputs);
-            audio.apply(next);
+            current = decode(request.GetNamedObject(L"plan"), inputs, outputs);
+            updateAudio();
             version = revision;
         } else if (action == L"observe") {
             expect(!test && !active() && !observing);
@@ -194,12 +242,70 @@ void Bridge::request(std::wstring_view json) noexcept {
 }
 
 void Bridge::stop() {
+    stopping = true;
+    resetKeys();
     audio.stop();
     observer.stop();
     observing = 0;
 }
 
-void Bridge::poll() {
+void Bridge::resetKeys() noexcept {
+    keys.clear();
+    requested = waiting = slot = 0;
+    held = false;
+    toggle.clear();
+}
+
+void Bridge::updateAudio() {
+    if (held && slot) {
+        auto safe = current;
+        safe.sends[slot-1] = {};
+        audio.apply(safe);
+    } else audio.apply(current);
+}
+
+void Bridge::trigger(std::wstring_view label, bool tray) {
+    if (!running() || label.empty()) return;
+    // Close a designated input immediately, before the renderer round trip.
+    // Never re-open it until the latest action and plan have been acknowledged.
+    if (label == toggle && slot) {
+        held = true;
+        updateAudio();
+    }
+    if (!waiting) deadline = GetTickCount64() + 1500;
+    if (GetTickCount64() >= deadline) { stop(); return; }
+    waiting = ++serial;
+    auto event = message(L"hotkey");
+    put(event,L"run",runId);
+    put(event,L"epoch",epoch);
+    put(event,L"serial",serial);
+    put(event,L"key",label);
+    event.SetNamedValue(L"tray",JsonValue::CreateBooleanValue(tray));
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    event.SetNamedValue(L"time",JsonValue::CreateNumberValue(
+        static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count())));
+    publish(event.Stringify().c_str());
+}
+
+void Bridge::key(WPARAM id, LPARAM packed) {
+    trigger(keys.lookup(id,packed),false);
+}
+
+void Bridge::trayToggle() {
+    if (muted() >= 0) trigger(toggle,true);
+}
+
+unsigned Bridge::timer(bool background) const noexcept {
+    if (observing || scanning.valid()) return 35;
+    if (!active()) return 0;
+    return background && running() && !waiting ? 250 : 35;
+}
+
+void Bridge::poll(bool background) {
+    if (waiting && GetTickCount64() >= deadline) {
+        stop();
+        publish(LR"({"type":"shortcutTimeout"})");
+    }
     if (scanning.valid() && scanning.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
         try {
             devices = scanning.get();
@@ -222,6 +328,7 @@ void Bridge::poll() {
         const auto status = audio.poll();
         if (status.phase != last) {
             last = status.phase;
+            if (last != Phase::running) resetKeys();
             constexpr const wchar_t* phases[] = { L"idle",L"opening",L"running",L"closing",L"stopped",L"failed" };
             constexpr const wchar_t* faults[] = { L"",L"initError",L"captureError",L"renderError",L"deviceBusy",
                 L"denied",L"lostDevice",L"processGone",L"formatError",L"streamError",L"streamStall" };
@@ -236,7 +343,7 @@ void Bridge::poll() {
             publish(out.Stringify().c_str());
             if (last == Phase::failed || last == Phase::stopped) runId = 0;
         }
-        if (last == Phase::running && status.updated) {
+        if (!background && running() && status.updated) {
             publish(levels(status.meters, inputs, outputs, runId).Stringify().c_str());
         }
     }

@@ -23,6 +23,7 @@ const files = [
   'apps/console/i18n.mjs', 'apps/console/live.mjs', 'apps/studio/studio.mjs',
   'apps/studio/studio.css', 'apps/studio/view.mjs', 'apps/studio/messages.mjs',
   'apps/studio/macros.mjs', 'apps/studio/macros.css', 'apps/studio/import.mjs',
+  'apps/studio/shortcuts.mjs',
   'apps/studio/voicemeeter.mjs', 'apps/studio/import.css',
   'packages/routes/preset-xml.mjs',
   'apps/studio/observer.mjs', 'packages/routes/mix.mjs', 'packages/routes/demo.mjs',
@@ -59,8 +60,8 @@ ${table.join(',\n')}
 `);
 resources.push('// ' + digest.digest('hex'), `
 1 VERSIONINFO
-  FILEVERSION 0,3,0,0
-  PRODUCTVERSION 0,3,0,0
+  FILEVERSION 0,4,0,0
+  PRODUCTVERSION 0,4,0,0
   FILEFLAGSMASK 0x3fL
   FILEFLAGS VS_FF_PRERELEASE
   FILEOS VOS_NT_WINDOWS32
@@ -71,12 +72,12 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "FileDescription", "FaderWeave - Windows audio mixer"
-      VALUE "FileVersion", "0.3.0-dev"
+      VALUE "FileVersion", "0.4.0-dev"
       VALUE "InternalName", "FaderWeave"
       VALUE "LegalCopyright", "FaderWeave contributors"
       VALUE "OriginalFilename", "FaderWeave.exe"
       VALUE "ProductName", "FaderWeave"
-      VALUE "ProductVersion", "0.3.0-dev"
+      VALUE "ProductVersion", "0.4.0-dev"
     END
   END
   BLOCK "VarFileInfo"

@@ -1,8 +1,49 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { configure, loadScene, saveScene, studioMix } from '../packages/routes/studio.mjs';
-import { cleanMacros, createMacro, isShortcut, macroFromRequests, macroKey, rebindMacros, runMacro } from '../apps/studio/macros.mjs';
+import { configure, loadScene, saveScene, studioMix, testMix } from '../packages/routes/studio.mjs';
+import { cleanMacros, createMacro, isGlobalKey, isShortcut, macroFromRequests, macroKey, rebindMacros, runMacro } from '../apps/studio/macros.mjs';
+
+test('Global shortcuts are a strict subset of window shortcuts', () => {
+  for (let n = 1; n <= 13; n++) {
+    assert.equal(isGlobalKey('Ctrl+F'+n),[2,3,6,7,8,9,10,11].includes(n));
+    assert.equal(isGlobalKey('F'+n),false);
+  }
+  for (const suffix of '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+    const key = 'Ctrl+Shift+' + suffix;
+    assert.equal(isGlobalKey(key),isShortcut(key));
+    assert.equal(isGlobalKey('Ctrl+' + suffix),false);
+  }
+  for (const key of [null,'','Num0','Ctrl+Shift+F6','Ctrl+Shift+Z','Alt+Shift+1','Ctrl+Shift+Q\n']) {
+    assert.equal(isGlobalKey(key),false);
+  }
+});
+
+test('Only explicit global opt-in on an eligible key survives a scene round trip', () => {
+  const mix = studioMix();
+  const request = 'Strip[0].Mute+=1;', key = 'Ctrl+Shift+M';
+  const windowOnly = createMacro(mix,{key,request});
+  assert.ok(!('global' in windowOnly));
+  for (const global of [false,1,'true',null]) {
+    assert.deepEqual(createMacro(mix,{key,request,global}),windowOnly);
+  }
+  for (const key of ['','F6','Ctrl+F12','Ctrl+M']) {
+    assert.ok(!('global' in createMacro(mix,{key,request,global:true})));
+  }
+  const imported = macroFromRequests(mix,{key,global:true,on:'Strip[0].Mute=1',off:'Strip[0].Mute=0'});
+  assert.deepEqual(imported,windowOnly);
+  mix.macros = [createMacro(mix,{key,request,global:true})];
+  const saved = saveScene(mix,'Test');
+  assert.deepEqual(loadScene(saved).macros,[{...windowOnly,global:true}]);
+  const trial = testMix(mix);
+  assert.equal(trial.macros[0].global,true);
+  runMacro(trial,trial.macros[0]);
+  assert.equal(trial.inputs[0].mute,true);
+  assert.equal(mix.inputs[0].mute,false);
+  assert.throws(()=>runMacro(mix,trial.macros[0]));
+  saved.macros[0].key = 'Ctrl+M';
+  assert.ok(!('global' in loadScene(saved).macros[0]));
+});
 
 test('Numpad navigation with Num Lock off cannot fire a macro', () => {
   assert.equal(macroKey({code:'Numpad2',key:'ArrowDown'}),'');

@@ -19,7 +19,7 @@
 
 ## Quick start
 
-### Windows desktop · 0.3.0-dev
+### Windows desktop · 0.4.0-dev
 
 Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI engine mixes up to **8 inputs × 8 outputs** at 48 kHz. Each send has its own level. Drag from an input jack to an output, use the matrix or switch sends on the mixer. The app runs without Node or Hydra after the build.
 
@@ -33,10 +33,16 @@ Start with **Silent test**. For real audio, choose **Devices**, assign an input 
 #### Bring a Voicemeeter mix into Studio
 
 1. Save your current scene and stop mixing. Choose **Import XML** and select a mixer settings file, `MacroButtonConfig.xml`, or both. Review the preview before replacing the draft or just its buttons.
-2. Try the imported mix with **Silent test**. Open **Macros** to check supported buttons and shortcuts. They work only inside Studio. Stop the test to restore the draft.
+2. Try the imported mix with **Silent test**. Open **Macros** to check supported buttons and shortcuts. Stop the test to restore the draft.
 3. Check any device matches, assign remaining devices manually and review the sends. Save the scene with <kbd>Ctrl</kbd> + <kbd>S</kbd>. Import runs locally and never starts audio or saves a scene automatically.
 
 The importer targets Potato’s 8 × 8 layout. [Check the supported settings and button actions](docs/desktop.md#import-voicemeeter-xml) before switching over. Virtual drivers, VBAN and proprietary effects stay outside Studio.
+
+#### Mix in the background
+
+Shortcuts work inside Studio by default. For a button you want to use from another app, enable **Global** in the import preview or **Macros**, then save the scene. During mixing or a silent test, check for **Active**. If another app owns the shortcut, release it there and choose **Retry**, or pick a different key.
+
+**Minimize** to keep mixing in the Windows system tray. Left-click the icon to restore Studio. Right-click to stop or exit. **Close** exits the app. Bare <kbd>F8</kbd> stops audio only while Studio has focus. [Global shortcuts and tray controls](docs/desktop.md#global-shortcuts-and-the-system-tray) affect the Studio mix only.
 
 ### Browser preview · v0.1.0
 

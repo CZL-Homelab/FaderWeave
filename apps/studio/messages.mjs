@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 export const messages = {
+  keyConflict:['全局快捷键被占用或不可用。请在「宏按钮」重试或改键。','Global shortcut unavailable. Retry or change it in Macros.'],
+  keyMissing:['请先绑定宏所需的设备。未绑定的快捷键不会全局生效。','Assign devices for your macros. Unassigned shortcuts stay local.'],
+  globalKeys:['全局键','Global keys'],
+  trayHint:['最小化到托盘继续混音，关闭窗口退出。','Minimize to the tray to keep mixing. Close to exit.'],
+  shortcutTimeout:['未及时确认快捷键，已停止混音。请核对静音状态再启动。','Shortcut confirmation timed out. Mixing stopped. Check mute before restarting.'],
   importXml: ['导入 XML','Import XML'], macros: ['宏按钮','Macros'],
   vmFirst: ['首次分配设备保留导入的发送。更换设备会清除相关发送和宏按钮。','First assignment keeps imported sends. Rebinding clears associated sends and macros.'],
   vmInput1: ['VAIO','VAIO'], vmInput2: ['AUX','AUX'], vmInput3: ['VAIO3','VAIO3'],

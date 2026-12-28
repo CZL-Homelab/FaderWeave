@@ -151,7 +151,7 @@ void Hydra::observe(unsigned id, unsigned port, std::string code) noexcept {
     const auto initialized = RoInitialize(RO_INIT_MULTITHREADED);
     try {
         ensure(SUCCEEDED(initialized));
-        Internet session(WinHttpOpen(L"FaderWeave/0.3", WINHTTP_ACCESS_TYPE_NO_PROXY,
+        Internet session(WinHttpOpen(L"FaderWeave/0.4", WINHTTP_ACCESS_TYPE_NO_PROXY,
             WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
         Internet connection(WinHttpConnect(session, L"127.0.0.1", static_cast<INTERNET_PORT>(port), 0));
         Internet request(WinHttpOpenRequest(connection, L"GET", L"/ws", nullptr, WINHTTP_NO_REFERER,

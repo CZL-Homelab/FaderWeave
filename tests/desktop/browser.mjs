@@ -58,6 +58,11 @@ async function create() {
     window.respond = data => host.dispatchEvent(new MessageEvent('message',{data}));
     host.postMessage = message => {
       const {action,run} = message;
+      if (action === 'language') { window.hostZh = message.zh; return; }
+      if (action === 'hotkeys' && !window.holdKeys) {
+        const active = message.keys.filter(key=>key !== window.busyKey);
+        queueMicrotask(()=>window.respond({type:'hotkeys',run,epoch:message.epoch,active}));
+      }
       window.traffic.push(message);
       if (action === 'devices' && !window.holdScan) queueMicrotask(()=>window.respond({type:'catalog',devices:items}));
       if (action === 'start') {
@@ -310,6 +315,7 @@ async function imports() {
   await page.waitForSelector('.vm-binding');
   assert.equal(await page.locator('.vm-binding').count(),1);
   assert.equal(await page.locator('.vm-binding kbd').innerText(),'Ctrl+F7');
+  assert.equal(await page.locator('[data-global-key]').isChecked(),false);
   assert.equal(await page.locator('#studio-panel img').count(),0);
   assert.equal(await page.evaluate(()=>window.traffic.length + localStorage.length),0);
   await screenshot(page,'vm-preview');
@@ -396,13 +402,51 @@ async function imports() {
   await click(plain,'import-vm');
   await plain.locator('#vm-buttons').setInputFiles({name:'buttons.xml',mimeType:'application/xml',buffer:Buffer.from(buttons)});
   await plain.waitForSelector('.vm-binding');
+  await plain.locator('[data-global-key]').check();
   await click(plain,'apply-import');
+  assert.equal(await count(plain,'hotkeys'),0);
+  await plain.evaluate(()=>{window.busyKey='Ctrl+F7';});
   await click(plain,'probe');
+  await plain.waitForSelector('#alerts [data-action="macros"]');
+  await click(plain,'macros');
+  await plain.waitForSelector('.macro-cell[data-global="busy"]');
+  await screenshot(plain,'hotkey-conflict');
+  await plain.evaluate(()=>{window.busyKey=null;});
+  await click(plain,'macro-retry');
+  await plain.waitForSelector('.macro-cell[data-global="active"]');
+  await screenshot(plain,'hotkey-active');
+  await click(plain,'cancel-panel');
   await strip(plain,'in1').locator('input[type="range"]').focus();
   await plain.keyboard.press('Control+F7');
+  // Windows owns the combination. DOM delivery must not double-toggle it.
+  assert.equal(await strip(plain,'in1').locator('.mute').getAttribute('aria-pressed'),'false');
+  const signal = async (serial, stale=false) => plain.evaluate(({serial,stale})=>{
+    const reg=window.traffic.filter(m=>m.action==='hotkeys').at(-1);
+    window.respond({type:'hotkey',key:'Ctrl+F7',run:reg.run,epoch:reg.epoch-(stale?1:0),serial,time:Date.now()});
+  },{serial,stale});
+  await signal(1,true);
+  assert.equal(await count(plain,'keyState'),0);
+  await signal(1);
+  await signal(1);
+  assert.equal(await count(plain,'keyState'),1);
   assert.equal(await strip(plain,'in1').locator('.mute').getAttribute('aria-pressed'),'true');
+  await click(plain,'macros');
+  await click(plain,'macro-edit');
+  await plain.locator('#macro-key').focus();
+  assert.deepEqual(await plain.evaluate(()=>window.traffic.at(-1).keys),[]);
+  await plain.locator('#macro-title').focus();
+  await plain.waitForFunction(()=>window.traffic.at(-1)?.keys?.length===1);
+  await click(plain,'macro-back');
+  await plain.waitForSelector('.macro-cell[data-global="active"]');
+  await signal(2);
+  assert.equal(await plain.locator('.macro-pad').getAttribute('aria-pressed'),'false');
+  await click(plain,'macro-global');
+  assert.deepEqual(await plain.evaluate(()=>window.traffic.at(-1).keys),[]);
+  await click(plain,'cancel-panel');
   await plain.keyboard.press('F8');
   await action(plain,'probe').waitFor();
+  await signal(3);
+  assert.equal(await strip(plain,'in1').locator('.mute').getAttribute('aria-pressed'),'false');
   await click(plain,'undo');
   await click(plain,'macros');
   assert.equal(await plain.locator('.macro-pad').count(),0);

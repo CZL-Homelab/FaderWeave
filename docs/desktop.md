@@ -13,7 +13,7 @@ Target Windows 11 x64 with the [Microsoft Edge WebView2 Runtime](https://develop
 .\.private\windows-x64\Release\FaderWeave.exe
 ```
 
-The first command builds the application, runs four device-free native tests and exercises a hidden WebView with an isolated profile and in-memory signals. The second launches the app normally. It starts stopped with no device assignments. Run it as a standard user.
+The first command builds the application, runs device-free native tests and exercises a hidden WebView with an isolated profile and in-memory signals. The second launches the app normally. It starts stopped with no device assignments. Run it as a standard user.
 
 CMake downloads the [pinned WebView2 SDK](../third_party/upstreams.json) from NuGet on the first build. For an offline build, prefill `.private/sdk-webview2/` with the exact lowercase `microsoft.web.webview2.1.0.4443.33.nupkg`. [The build](../apps/windows/desktop.cmake) checks its SHA-256 on every configure. Node packs the interface into the executable. Runtime requirements are Windows and WebView2. No Node service, npm install, Hydra installation or bundled driver is involved.
 
@@ -34,7 +34,7 @@ In a new mix, choose **Silent test**. The native engine creates four synthetic i
 ## Import Voicemeeter XML
 
 1. Save your current scene, stop the mix and choose **Import XML**. Select a mixer settings XML, a separate `MacroButtonConfig.xml`, or both. The mixer export alone does not contain your buttons.
-2. Review the layout, sends, buttons and warnings. If available, **Match devices** scans for unique, exact matches to physical device names. Review the check marks before applying. Choose **Clear** to discard all matches and assign devices yourself.
+2. Review the layout, sends, buttons and warnings. Check **Global** only for [shortcuts you want to use in other apps](#global-shortcuts-and-the-system-tray). If available, **Match devices** scans for unique, exact matches to physical device names. Review the check marks before applying. Choose **Clear** to discard all matches and assign devices yourself.
 3. Choose **Apply import**. Confirm again if prompted. A mixer import replaces the draft, including its buttons, and binds any reviewed matches. A buttons-only import checks the actions against the current layout and replaces its button set. If no usable buttons remain, Studio blocks the buttons-only import.
 4. Use **Silent test** to check the imported mixer with synthetic inputs and memory outputs. Follow sends in the matrix and try a button in **Macros**. Press **F8** to restore the draft, discarding test edits.
 5. Open **Devices** to assign unmatched and virtual slots. For instance, use a playing application for a VAIO input and the playback side of an existing virtual cable for B1. The first assignment to an imported slot keeps its sends. Changing or clearing a bound device clears its sends and removes buttons that reference it.
@@ -69,7 +69,20 @@ For the original controls and parameter names, see VB-Audio’s [Voicemeeter Pot
 | `Bus[0].Gain-=3` | Lower the first bus by 3 dB. |
 | `Strip[0].Gain=-6` | Set the first strip to −6 dB. |
 
-Click a pad or use its shortcut while Studio has focus. Shortcuts stay local and pause during text entry. **F8** alone always stops the engine. Use **Delete** in the shortcut field to clear a binding. Save the scene to keep edits. Buttons targeting applications last only for the current session.
+Click a pad or use its shortcut while Studio has focus. By default, shortcuts work inside Studio and pause during text entry. Use **Delete** in the shortcut field to clear a binding. Save the scene to keep edits. Buttons targeting applications last only for the current session.
+
+## Global shortcuts and the system tray
+
+To toggle a Studio input while another app has focus, create a button with the single request `Strip[0].Mute+=1` for the first input. Pick a free shortcut such as **Ctrl+F7**. If Voicemeeter MacroButtons already uses that combination, release it there or choose a different one.
+
+1. Enable **Global** for the button in **Macros** or check it in the **Import XML** preview. Supported combinations are **Ctrl** with **F2**, **F3** or **F6–F11**, and **Ctrl+Shift** with a digit or letter except **S**, **Y** and **Z**. If the button says **Set key**, edit its shortcut first.
+2. Save the scene with **Ctrl+S** outside a silent test. Existing buttons stay window-only until you opt in. Loading a scene restores your choices and keeps audio stopped.
+3. Start mixing or run **Silent test**. Studio asks Windows to register each enabled shortcut once all its targets have assignments. Test signals count as assignments during a silent test. **Active** means Windows accepted the shortcut. **In use** means registration failed. Studio leaves the other app’s registration alone. Free the shortcut and choose **Retry** in **Macros**, or edit the button and enable **Global** on the new key.
+4. Minimize Studio to keep mixing in the system tray. Left-click the icon to restore the window. Right-click to check status, stop or exit. Closing the window exits Studio. Stopping the engine releases the global shortcuts. **F8** alone is reserved for stopping inside the focused Studio window.
+
+If exactly one eligible global button toggles a single input’s mute, the tray shows a mint waveform when that input is unmuted and a red X when muted. The menu can toggle the same input. The icon reports the strip’s mute setting only. Other gates can block the path, and other apps can still capture the microphone. Check **Macros** for shortcut registration status.
+
+Studio uses Windows shortcut registration without a keyboard hook. Minimizing hides the WebView and pauses meter updates to reduce background work. The audio engine keeps processing the current mix.
 
 ## Connect real devices
 
@@ -94,6 +107,9 @@ When Studio is stopped, choose **Hydra** to observe a separately running local m
 
 | Symptom | Check |
 | --- | --- |
+| Shortcut works only in Studio | Check **Global**, assign every target and start the engine. Look for **Active** on the button. Resolve conflicts and select **Retry**. |
+| No mute control in the tray | Verify exactly one assigned global button has a single input mute toggle. A bus mute, a fixed on/off value or a group of requests cannot identify that toggle. |
+| Shortcut confirmation timed out | Studio stops if it cannot confirm a change in time. Check the input mute state and sends before starting again. |
 | Application missing | Start playback and rescan. Select the audio-producing process. Elevated or protected streams may be unavailable. |
 | Input meter moves, bus is quiet | Check assignments, strip mute, other solos, send level, bus fader and bus mute. The input meter precedes mute. |
 | Device missing or busy | Stop, rescan and reassign. Check Windows microphone permissions, shared mode and support for stereo conversion. A failed stream stops the mix without selecting another device. |

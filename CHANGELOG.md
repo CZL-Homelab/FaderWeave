@@ -2,7 +2,13 @@
 
 User-visible changes are grouped by version. Preview builds can change before the first stable release.
 
-## Unreleased · 0.3.0-dev
+## Unreleased · 0.4.0-dev
+
+- Enable [global shortcuts](docs/desktop.md#global-shortcuts-and-the-system-tray) per button in the XML preview or **Macros**. Window shortcuts remain the default. Studio reports conflicts, supports manual retry and releases registrations when mixing or a silent test stops.
+- Minimize to the Windows system tray to keep mixing. Restore Studio, stop the engine or exit from the icon. A single eligible input mute toggle adds a status icon and menu control for that Studio input.
+- Reduce background meter updates and idle timer activity. Compare the mixer’s synthetic workloads with the [optional benchmark](docs/verification.md#optional-mixer-benchmark).
+
+## Previous development build · 0.3.0-dev
 
 - [Import Voicemeeter XML](docs/desktop.md#import-voicemeeter-xml) into a stopped Studio draft. Preview mixer settings and MacroButtons separately or together. Keep imported sends through the first manual device assignment.
 - Mix up to eight inputs to eight buses. Check imported routes, mono, channel swaps and approximate noise gate settings with synthetic signals in **Silent test**.

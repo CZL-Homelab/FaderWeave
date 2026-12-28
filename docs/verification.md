@@ -25,7 +25,7 @@ The console uses only Node built-ins. Browser tests use the pinned `playwright-c
 | [Browser](../tests/browser.mjs) | Fader and keyboard edits, scenes, graph movement, matrix, bilingual UI, read-only controls, inert names, loss of signal, 256 sends and the offline HTML. |
 | [Studio model](../tests/studio.test.mjs) | Gate combinations, stereo coefficients, device assignment, feedback prevention, scene validation and privacy. |
 | [Preset reader](../tests/preset-xml.test.mjs) | Plain XML records, syntax and size limits, malformed data, three mixer layouts, macro filtering and shortcut conflicts. |
-| [Macro buttons](../tests/macros.test.mjs) | Opposite switch assignments, grouped requests, shortcut handling, reserved F8, invalid actions, device changes and local scene filtering. |
+| [Macro buttons](../tests/macros.test.mjs) | Opposite switch assignments, grouped requests, global opt-in, reserved F8, invalid actions, device changes and local scene filtering. |
 | [Desktop browser tests](../tests/desktop/browser.mjs) | Embedded resources with a synthetic catalog, bilingual sizing, patch gestures, review, scene recall, stale messages, stop and observer isolation. |
 | [Optional upstream tests](../tests/native/README.md) | Actual upstream DSP and Remote server in a test build, compared with the observer, browser and official MCP client. |
 
@@ -40,7 +40,7 @@ Build with [the Windows prerequisites](desktop.md#build-and-launch). These comma
 .\.private\windows-x64\Release\fw_mixer_tests.exe --extended
 ```
 
-CTest exercises stereo mixing, filters, mute, limiter, stream lifecycle, native message validation and the read-only observer against a synthetic loopback peer. The hidden app test opens a separate profile and verifies meters, mute, the graph and shutdown. Its native bridge rejects device access and external connections.
+CTest exercises stereo mixing, filters, mute, limiter, stream lifecycle, native message validation and the read-only observer against a synthetic loopback peer. The [Windows shortcut tests](../tests/desktop/hotkey_tests.cpp) simulate registration, conflicts, stale events and cleanup. The hidden app test opens a separate profile and verifies meters, mute, the graph and shutdown. Its native bridge blocks device access, external connections and Windows shortcut registration.
 
 The optional extended test advances 4,492,800,000 synthetic frames at 48 kHz, with two clocks at ±200 ppm. It crosses the 32-bit boundary and requires zero drift resyncs. This simulates 26 hours of clock arithmetic. Actual sustained playback and device reliability require a separate test.
 
@@ -59,6 +59,17 @@ Run `node --test tests/preset-xml.test.mjs tests/macros.test.mjs tests/studio.te
 - Preview an 8 × 8 mixer with different strip and layer levels. Cancel and verify the original draft. Apply and check the resulting send trim and stopped transport.
 - Check an opposite mute pair after a manual change. Reject a mixed or unsupported action without a partial edit. Check that a conflicting shortcut still leaves a clickable button. Leave F8 available to stop.
 - In **Silent test**, change a send and close the test. Confirm that the draft returns unchanged. Use the simulated catalog to check duplicate device names, first assignment and replacement of an already bound endpoint.
+
+### Optional mixer benchmark
+
+The [synthetic mixer benchmark](../tests/desktop/mixer_bench.cpp) is excluded from default builds and CTest. After configuring the Windows build above, run these commands from the repository root with CMake on PATH.
+
+```powershell
+cmake --build .private/windows-x64 --config Release --target fw_mixer_bench
+.\.private\windows-x64\Release\fw_mixer_bench.exe
+```
+
+The benchmark warms up the mixer with generated stereo samples. It times repeated blocks with muted, sparse and full routing, then exercises signal processing and simulated clock drift. It checks sample and meter checksums across repetitions and flags unexpected resynchronization. Compare median time per block and output throughput on the same hardware with the same build settings. The benchmark excludes WebView2, WASAPI and real devices. It cannot measure desktop power use, end-to-end latency or call quality.
 
 ### Optional silent endpoint check
 
