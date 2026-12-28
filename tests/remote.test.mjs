@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { get } from 'node:http';
 import { createCompanion, privateV4, remoteAddress } from '../services/remote.mjs';
-import { setup, configuration } from '../services/start-remote.mjs';
+import { setup, SetupCancelled, configuration } from '../services/remote-launcher.mjs';
 
 const bind='127.0.0.1', local={bind,port:8765};
 const run=54, epoch=1;
@@ -80,7 +80,7 @@ test('only a named private adapter and matching TLS can leave loopback',async()=
     assert.throws(()=>remoteAddress({...local,...config}));
   }
   assert.deepEqual(await setup(async()=>'',{}),['--local']);
-  assert.equal(await setup(async()=>'q',{}),null);
+  await assert.rejects(setup(async()=>'q',{}),SetupCancelled);
   const answers=['2','1','','"a b.pem"','key.pem'];
   assert.deepEqual(await setup(async()=>answers.shift(),{virtual:[{address:bind,internal:true},{address:sample}]}),
     ['--bind',sample,'--host',sample,'--cert','a b.pem','--key','key.pem']);

@@ -164,9 +164,15 @@ test('wire records match the contract for a reader and a single-channel controll
   const edit={run:1,revision:1,seq:1,id:input.id,field:'mute',value:true};
   for (const writable of [false,true]) {
     if (writable) send({type:'invite'});
-    assert.ok(new RegExp(request('pair').properties.invite.pattern).test(invite));
+    const invitation=/^[A-Za-z0-9_-]{32}$/;
+    assert.equal(request('pair').properties.invite.pattern,invitation.source);
+    assert.ok(invitation.test(invite));
     const pair=await call('pair',201,null,{invite,name:'Test controller'});
-    for (const key of ['token','code']) assert.ok(new RegExp(schemas.PairResult.properties[key].pattern).test(pair[key]));
+    const formats={token:/^[A-Za-z0-9_-]{43}$/,code:/^[0-9]{6}$/};
+    for (const [key,format] of Object.entries(formats)) {
+      assert.equal(schemas.PairResult.properties[key].pattern,format.source);
+      assert.ok(format.test(pair[key]));
+    }
     const frames=await call('events',200,pair.token);
     assert.equal(frames[0].type,'pending');
     await call('control',403,pair.token,edit);

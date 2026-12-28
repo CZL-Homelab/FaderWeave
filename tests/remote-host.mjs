@@ -18,7 +18,7 @@ try {
   const packaged=process.env.FW_TEST_PACKAGE;
   if (packaged && !/^FaderWeave-[\d.]+-dev-x64-[a-f0-9]{8}$/.test(packaged)) throw Error();
   const base=packaged?'../dist/desktop/'+packaged+'/':'../';
-  const {launch}=await import(base+'services/start-remote.mjs');
+  const {launch}=await import(base+'services/remote-launcher.mjs');
   const probe=createServer().listen(0,bind);
   await once(probe,'listening');
   const {port}=probe.address();
