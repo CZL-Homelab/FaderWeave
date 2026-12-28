@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 
+#include "effects.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -9,19 +10,7 @@
 
 namespace fw {
 
-inline constexpr unsigned rate = 48000;
-inline constexpr unsigned maxInputs = 8, maxOutputs = 8;
 inline constexpr unsigned period = 480; // 10 ms at the internal sample rate.
-
-struct Frame {
-    float l = 0, r = 0;
-    void add(Frame s, Frame gain) noexcept {
-        l += s.l * gain.l;
-        r += s.r * gain.r;
-    }
-    void fold() noexcept { l = r = (l + r) * 0.5f; }
-};
-static_assert(sizeof(Frame) == sizeof(float) * 2);
 
 // Convert imported dB and millisecond values once on the control thread.
 // The original Studio gate uses a smoothed detector and full attenuation.
@@ -51,6 +40,7 @@ struct Matrix {
     std::array<std::array<Frame, maxOutputs>, maxInputs> sends{};
     std::array<Processing, maxInputs> processing{};
     std::array<BusMode, maxOutputs> modes{};
+    fx::Plan effects{};
     // Preserve a closed gate even when a later update reopens it before the
     // audio thread has consumed the first one.
     std::array<std::array<bool, maxOutputs>, maxInputs> restart{};
@@ -78,6 +68,7 @@ class Channel {
     unsigned hold = 0;
 public:
     void configure(Processing next) noexcept;
+    void clearAudio() noexcept { previous = high = {}; }
     Frame process(Frame sample) noexcept;
 };
 
@@ -110,6 +101,8 @@ class Mixer {
     std::array<Channel, maxInputs> filters{};
     std::array<std::array<Path, maxOutputs>, maxInputs> paths{};
     std::array<float, maxOutputs> limiter{};
+    fx::Engine effects;
+    std::array<Frame, Timeline::capacity> scratch{};
     Matrix mix{};
     Meters meters{};
 public:
@@ -130,6 +123,7 @@ class Probe {
     std::array<double, maxInputs> phase{};
     std::uint64_t clock = 0;
 public:
-    void tick(Mixer& mixer, unsigned inputs, unsigned outputs) noexcept;
+    void tick(Mixer& mixer, unsigned inputs, unsigned outputs, unsigned selected = maxOutputs,
+              std::span<Frame> tap = {}) noexcept;
 };
 } // namespace fw

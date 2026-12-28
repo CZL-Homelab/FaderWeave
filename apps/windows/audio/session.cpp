@@ -161,7 +161,7 @@ struct Stream {
         }
     }
 
-    void write(Mixer& mixer, unsigned index, std::span<Frame> scratch) {
+    void write(Mixer& mixer, unsigned index, std::span<Frame> scratch, Recorder& recorder) {
         if (!render) return;
         UINT32 padding = 0;
         require(client->GetCurrentPadding(&padding));
@@ -173,7 +173,9 @@ struct Stream {
         BYTE* data = nullptr;
         require(render->GetBuffer(size, &data));
         auto output = scratch.first(size);
+        const auto take = recorder.ticket();
         mixer.render(index, output);
+        recorder.push(take, index, output);
         std::memcpy(data, output.data(), output.size_bytes());
         require(render->ReleaseBuffer(size, 0));
         frames += size;
@@ -208,15 +210,19 @@ Session::Session() {
     if (!quit) throw std::runtime_error("Audio stop event");
 }
 Session::~Session() {
+    recorder.stop();
     SetEvent(quit);
     if (worker.joinable()) worker.join();
     CloseHandle(quit);
 }
 
 void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
-    if (worker.joinable() || !matrix.inputs || matrix.inputs > maxInputs ||
+    if (worker.joinable() || recorder.pending() || !matrix.inputs || matrix.inputs > maxInputs ||
         !matrix.outputs || matrix.outputs > maxOutputs) throw std::logic_error("Audio session state");
     ResetEvent(quit);
+    recordable = 0;
+    for (unsigned j = 0; j < matrix.outputs; ++j)
+        if (probe || patch.outputs[j].kind == Kind::output) recordable |= 1u << j;
     report = {Phase::opening};
     changed = false;
     pending = matrix;
@@ -228,7 +234,13 @@ void Session::apply(const Matrix& matrix) {
     pending.replace(matrix);
     changed = true;
 }
+bool Session::startRecording(unsigned slot, std::unique_ptr<RecordSink> sink) {
+    std::lock_guard lock(mutex);
+    return report.phase == Phase::running && slot < maxOutputs && (recordable & (1u << slot)) &&
+        recorder.start(slot, std::move(sink));
+}
 void Session::stop() {
+    recorder.stop();
     SetEvent(quit);
     std::lock_guard lock(mutex);
     if (report.phase == Phase::opening || report.phase == Phase::running) report.phase = Phase::closing;
@@ -293,12 +305,12 @@ void Session::run(Patch patch, bool probe) noexcept {
             report.buffer = probe ? period : buffer;
         }
         Priority priority;
+        Matrix next; // Reuse fixed graph storage between control updates.
         auto lastPublication = GetTickCount64();
         for (;;) {
             const auto event = WaitForMultipleObjects(count, wake.data(), FALSE, probe ? 10 : 50);
             if (event == WAIT_OBJECT_0) break;
             if (event == WAIT_FAILED) throw Fault::stream;
-            Matrix next;
             bool update = false;
             {
                 std::unique_lock lock(mutex, std::try_to_lock);
@@ -311,12 +323,15 @@ void Session::run(Patch patch, bool probe) noexcept {
             }
             if (update) mixer->apply(next);
             if (probe) {
-                source.tick(*mixer, setup.inputs, setup.outputs);
+                const auto take = recorder.ticket();
+                auto output = std::span(scratch).first(period);
+                source.tick(*mixer, setup.inputs, setup.outputs, take.slot, output);
+                if (take.slot < setup.outputs) recorder.push(take, take.slot, output);
             } else {
                 writing = false;
                 for (slot = 0; slot < setup.inputs; ++slot) ins[slot].read(*mixer, slot, scratch);
                 writing = true;
-                for (slot = 0; slot < setup.outputs; ++slot) outs[slot].write(*mixer, slot, scratch);
+                for (slot = 0; slot < setup.outputs; ++slot) outs[slot].write(*mixer, slot, scratch, recorder);
             }
             const auto now = GetTickCount64();
             if (now - lastPublication >= 35) {
@@ -336,6 +351,7 @@ void Session::run(Patch patch, bool probe) noexcept {
       catch (...) { error = Fault::init; }
     if (WaitForSingleObject(quit, 0) == WAIT_OBJECT_0) error = Fault::none;
     std::lock_guard lock(mutex);
+    recorder.stop(error == Fault::none ? RecordError::none : RecordError::interrupted);
     report = {error == Fault::none ? Phase::stopped : Phase::failed, error};
     report.slot = slot;
     report.output = writing;

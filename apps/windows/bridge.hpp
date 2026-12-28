@@ -17,6 +17,11 @@ public:
     void attach(HWND target) noexcept { window = target; }
     void key(WPARAM id, LPARAM packed);
     void trayToggle();
+    bool recording() const noexcept { return takeRun && take.phase != RecordPhase::selecting; }
+    unsigned recordingSlot() const noexcept { return takeSlot; }
+    unsigned recordedFrames() const noexcept { return take.frames; }
+    RecordError lastRecordError() const noexcept { return take.reason; }
+    void stopRecording() noexcept;
     unsigned timer(bool background) const noexcept;
     bool active() const noexcept { return runId != 0; }
     bool running() const noexcept { return active() && last == Phase::running && !stopping; }
@@ -40,6 +45,11 @@ private:
     Sender publish;
     bool test = false;
     Session audio;
+    void publishRecording(RecordStatus state);
+    void pollRecording();
+    RecordStatus take{};
+    unsigned takeSlot = 0, takeRun = 0, assignedOutputs = 0;
+    bool cancelReview = false, inReview = false;
     Hydra observer;
     std::future<Catalog> scanning;
     Catalog devices;

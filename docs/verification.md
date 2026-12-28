@@ -33,6 +33,8 @@ The browser suite covers both views at 320, 390, 768, 1024, 1280 and 1440 pixels
 
 ## Desktop checks
 
+After a Release build, run `cmake --build .private/windows-x64 --config Release --target fw_effects_bench` and `.private/windows-x64/Release/fw_effects_bench.exe` to time the synthetic mixer. Compare percentiles and checksums on the same machine. The benchmark excludes driver and endpoint latency.
+
 Build with [the Windows prerequisites](desktop.md#build-and-launch). These commands never enumerate or open audio devices.
 
 ```powershell
@@ -53,6 +55,10 @@ cmake -S apps/windows -B .private/portable -DFW_DESKTOP=OFF -DCMAKE_BUILD_TYPE=R
 cmake --build .private/portable
 ctest --test-dir .private/portable --output-on-failure
 ```
+
+### Effect graphs and recorder
+
+Run `node tests/desktop/browser.mjs --effects-only` for both the editor and a synthetic recorder lifecycle. Use `--record-only` for the transport alone. The optional `--effects-previews` and `--record-previews` flags regenerate the respective bilingual images from synthetic inputs. The native recorder tests use memory sinks, simulated faults, stale block tickets and the device-free session. They must never open a save dialog or select a real endpoint.
 
 ### Phone control
 

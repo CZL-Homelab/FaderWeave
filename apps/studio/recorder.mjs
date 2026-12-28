@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// This transport never enters the mix, scene, undo stack or remote controller.
+const phases={
+  idle:['就绪','Ready'], selecting:['选择新文件','Choosing a file'], opening:['正在打开','Opening'],
+  recording:['录音中','Recording'], finishing:['正在收尾','Finishing'], saved:['已保存','Saved'],
+  cancelled:['已取消','Cancelled'], failed:['录音未完成','Recording failed']
+};
+const failures={
+  unavailable:['录音不可用，请检查总线状态。','Check the output bus and try again.'],
+  exists:['该文件已存在，请换用新的文件名。','Choose a new filename. This file already exists.'],
+  destination:['请选择可写的本地 WAV 文件。','Choose a writable local WAV destination.'],
+  write:['写入失败。请检查磁盘空间，文件可能不完整。','Write failed. Check free space. The file may be incomplete.'],
+  overflow:['写盘速度不够，录音提前结束。','The writer fell behind. The take ended early.'],
+  limit:['达到 WAV 大小上限，请新开一段。','WAV size limit reached. Start another take.'],
+  interrupted:['录音中断，请检查文件。','Recording interrupted. Check the file.'],
+  empty:['未录到任何音频帧。','No audio frames were recorded.']
+};
+const elapsed=frames=>{
+  const seconds=Math.floor(frames/48000);
+  return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(v=>String(v).padStart(2,'0')).join(':');
+};
+const hasTap=graph=>!!graph?.nodes.some(n=>n.id==='rec');
+const terminal=new Set(['saved','cancelled','failed']);
+const put=(el,s)=>{if (el.textContent!==s) el.textContent=s;};
+function banner() {
+  const el=document.createElement('div');
+  el.className='take-status';
+  el.hidden=true;
+  el.innerHTML='<strong role="status"></strong><time></time><span></span><button type="button"></button>';
+  return el;
+}
+export function recorderTransport({model,state,post}) {
+  const strip=banner(), badge=banner();
+  document.querySelector('#alerts').before(strip);
+  let take,root;
+  const busy=()=>!!take && !terminal.has(take.phase);
+  const tr=pair=>pair[model.lang==='zh'?0:1];
+  function status(id) {
+    const own=take?.id===id;
+    const active=own && busy();
+    const bus=model.mix?.buses.find(item=>item.id===id);
+    const phase=own?take.phase:'idle';
+    const online=model.inUse && state.phase==='running' && bus?.target && !model.live;
+    const canStart=!!online && !busy() && hasTap(model.mix.racks?.[id]);
+    const canStop=active && (phase==='recording' || phase==='opening') && state.phase==='running';
+    const message=phase==='failed'?tr(failures[take.reason]??failures.interrupted):
+      !own && busy()?tr(['另一条总线正在录音或收尾。','Another take is in progress.']):
+      !active && !online?tr(['请先分配输出并启动混音，或使用采访演练。','Assign an output and start the mix, or use Interview.']):
+      model.mix?.probe?tr(['演练仅写入合成信号。','Rehearsal writes synthetic signals only.']):
+      tr(['仅录制此总线限幅后的立体声，需确认新文件。','Records this stereo bus after limiting. Choose a new file to confirm.']);
+    return {phase,time:elapsed(own?take.frames:0),active,canStart,canStop,label:tr(phases[phase]),message};
+  }
+  function paint() {
+    for (const el of [strip,badge]) {
+      el.hidden=!take;
+      if (!take) continue;
+      const {phase,time,label,message,canStop}=status(take.id);
+      const [title,clock,detail,button]=el.children;
+      if (el.dataset.phase!==phase) el.dataset.phase=phase;
+      put(title,take.code+' · '+label);
+      put(clock,time);
+      put(detail,phase==='failed'?message:'');
+      el.title=phase==='failed'?message:label;
+      button.hidden=busy() && !canStop;
+      put(button,busy()?tr(['停止录音','Stop WAV']):tr(['关闭','Dismiss']));
+    }
+    if (root?.open) root.dispatchEvent(new Event('recordchange'));
+  }
+  function start(id) {
+    if (!status(id).canStart) return;
+    const slot=model.mix.buses.findIndex(item=>item.id===id);
+    take={id,code:model.mix.buses[slot].code,run:state.run,slot,phase:'selecting',frames:0};
+    paint();
+    post({action:'record',op:'start',run:take.run,slot});
+  }
+  function stop(id) {
+    if (!take || id!==take.id || !status(id).canStop) return;
+    take.phase='finishing';
+    paint();
+    post({action:'record',op:'stop',run:take.run,slot:take.slot});
+  }
+  for (const el of [strip,badge]) el.lastChild.onclick=()=>{
+    if (!take) return;
+    if (busy()) stop(take.id);
+    else { take=null; paint(); }
+  };
+  function receive(data) {
+    if (!busy() || data.run!==take.run || data.slot!==take.slot || data.phase==='idle' ||
+        !Object.hasOwn(phases,data.phase) || !Number.isSafeInteger(data.frames) || data.frames<0) return;
+    if (take.phase==='finishing' && !terminal.has(data.phase) && data.phase!=='finishing') return;
+    take.acknowledged=true;
+    take.phase=data.phase;
+    take.frames=Math.max(take.frames,data.frames);
+    take.reason=Object.hasOwn(failures,data.reason)?data.reason:'interrupted';
+    paint();
+  }
+  const allowed=(id,graph)=>!busy() || id!==take.id || hasTap(graph);
+  return {status,start,stop,receive,allowed,busy,
+    canTravel:mix=>!busy() || allowed(take.id,mix.racks?.[take.id]),
+    mount(dialog) {
+      root=dialog;
+      dialog.querySelector('.wf-foot').append(badge);
+      paint();
+    },
+    refresh() { if (take || root?.open) paint(); },
+    ending() {
+      if (!busy()) return;
+      // A stop can beat the start request to the host. In that case there
+      // is no native take to drain and no later transport event to await.
+      if (take.acknowledged) take.phase='finishing';
+      else Object.assign(take,{phase:'failed',reason:'interrupted'});
+      paint();
+    }
+  };
+}

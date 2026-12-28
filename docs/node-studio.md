@@ -2,7 +2,36 @@
 
 [简体中文](node-studio.zh-CN.md) · [Architecture](architecture.md) · [Interview routing](multi-device.md)
 
-**0.6.5 design proposal, between 0.6 and 0.7.** The goal is to edit an audio chain as directly as a [ComfyUI workflow](https://docs.comfy.org/basic-concepts/workflow). The desktop baseline has an [8 × 8 stereo routing graph](../apps/console/graph.mjs), a matrix, fixed input processing and a [48 kHz mixer](../apps/windows/audio/mixer.cpp). Free placement of effects, notes, shared effects racks and recorder nodes are proposed work.
+**0.7 supports stereo graph editing.** Open FX canvas and select a send or output bus. You can also select a cable in Routing and click FX. Each send has its own graph. Each bus processes the sum before the final safety limiter. The routing matrix remains authoritative.
+
+1. Search the palette. Choose a cable and add an effect to insert it. Drag ports, click two ports in turn or select the input in the inspector. Moving a card only changes its position.
+2. Use Earlier and Later to reorder processors. Combine dry and processed branches at a two-input mixer and trim A and B. Bypassing a mixer passes A. An unplugged input contributes silence. A dry comparison restores the original gated path, including when the graph output is unplugged. Mutes always take precedence.
+3. Store a note with your scene. Its text and coordinates stay local. Interview and Silent test discard their edits on stop. Save changes in the normal mixer. Device rebinding removes affected graphs.
+4. Allow up to 16 processors and 12 notes per graph. The mix supports up to 16 graphs and 64 processors. One cable per input, multiple branches per output, no feedback cycles. Unplugging the output silences the path. Fixed channel processing and the final limiter remain in place.
+
+## 0.8 · Shape and monitor sound
+
+Start from one of eleven effect templates. In the six-band EQ, select a band and drag horizontally for frequency or vertically for gain. Enter Q separately. The response plot models the EQ stages in series. Parallel room reverb sends the direct signal to A. Adjust the return on B. The XY pad controls size and damping independently of the wet level. Copy and paste work within one editing session. The footer shows the post-limiter peak of the entire destination bus.
+
+- Basic processing includes gain, pan, width, mono, swap, invert, A/B mix and soft clipping.
+- Filters and dynamics include high-pass, low-pass, parametric EQ, low and high shelves, gate, compressor, peak limiter, de-esser and three-band noise reduction.
+- Time and modulation include delay, reverb, chorus, flanger, phaser and tremolo. Up to eight nodes can use delay buffers across the mix. Muting and patching clear affected sample history and can cut a shared reverb tail short.
+
+The processors are independent implementations. Review settings on import. Proprietary effect settings have no automatic conversion.
+
+## 0.9 · Record a bus
+
+1. Choose **Interview → FX canvas**. Select the **A2 · To OBS** bus, then click **Recorder**. Move the card anywhere. Its tap is fixed after the final limiter and is available on buses only.
+2. With permission to record, choose **Start recording** and confirm a new WAV file in the foreground Windows dialog. Interview records synthetic signals only. For a real mix, first review assignments and start the mixer. The file captures Studio output and cannot verify delivery to another application.
+3. Use **Stop recording** to keep mixing. The canvas footer, mixer and tray can stop a take. F8 also stops the mix. Wait for **Saved** before quitting. Finalization blocks the next run. Slow storage may delay shutdown. If a take fails, check the message and file.
+
+![Output recorder and elapsed time in a simulated rehearsal](images/recording-en.png)
+
+One 48 kHz, 24-bit stereo PCM take uses about 1.04 GB per hour and stops near 4 GiB. Use a fresh local name. Network destinations, directory links and overwrites are rejected. A sync client can upload files in its own folders. Choose a local folder outside sync. There is no pre-roll. Scenes persist the node only. File paths and recording state stay out of scenes. Phone, macro and pad controls cannot start recording. Authorized changes to the mix can affect what gets recorded.
+
+## Further design
+
+The proposals below include future capabilities such as network microphones, shared auxiliary returns, multitrack capture, latency compensation and external hardware. See the three sections above and the import compatibility table for current behavior.
 
 ## Build an interview mix
 
@@ -28,7 +57,7 @@ Keep the existing mixer, matrix and canvas on one model. Make each strip and bus
 
 ## What to reuse from ComfyUI
 
-These are fixed source revisions reviewed for design. No upstream code, assets or runtime dependencies are included by this proposal.
+These are fixed source revisions reviewed for design. The [topological sort and arrangement routines](../third_party/litegraph/order.js) adapt the MIT-licensed LiteGraph subtree in the ComfyUI frontend. See [notices](../THIRD_PARTY_NOTICES.md#litegraph-in-comfyui).
 
 | Source | Candidate for FaderWeave |
 | --- | --- |

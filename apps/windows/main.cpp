@@ -73,6 +73,30 @@ constexpr wchar_t smoke[] = LR"JS(
     step=2;
     click('probe');
     await wait(() => find('[data-action="stop-engine"]') && find('[data-peak]')?.textContent.includes('dB'));
+    // Load a real parallel program through the desktop bridge. Operate only
+    // the disposable, muted probe and wait for the bus to re-prime.
+    click('workflow');
+    await wait(() => find('#wf-preset'));
+    for (const id of ['podcast','sixband','stage','echo','room']) {
+      find('#wf-preset').value=id;
+      find('[data-wf="preset"]').click();
+      await new Promise(resolve => setTimeout(resolve,60));
+      if (!find('#workflow[open]') || !find('[data-wf-node="n2"]')) throw Error();
+    }
+    find('#wf-preset').value='parallel';
+    find('[data-wf="preset"]').click();
+    await wait(() => find('[data-wf-node="n3"]'));
+    // An isolated host denies the recorder before showing a save dialog.
+    find('#wf-scope').value='bus.A1';
+    find('#wf-scope').dispatchEvent(new Event('change',{bubbles:true}));
+    find('[data-wf=recorder]').click();
+    find('[data-wf=rec-start]').click();
+    await wait(() => find('.take-status[data-phase=failed]'));
+    find('.wf-foot .take-status button').click();
+    find('[data-wf="close"]').click();
+    await new Promise(resolve => setTimeout(resolve,300));
+    await wait(() => find('[data-action="stop-engine"]') &&
+      parseFloat(find('[data-meter="bus.A2"] i')?.style.getPropertyValue('--extent'))>0);
     step=3;
     find('.strip[data-id="in1"] .mute').click();
     click('graph');
@@ -202,7 +226,7 @@ class Desktop {
             reduced = trim;
         }
         tray.update(bridge.running(),bridge.probing(),bridge.chinese(),bridge.registered(),
-            bridge.conflicts(),bridge.muted());
+            bridge.conflicts(),bridge.muted(),bridge.recording());
         auto next = bridge.timer(hidden);
         if (next == 250 && (pad.visible() || watching)) next = 125;
         if (next == interval) return;
@@ -558,6 +582,7 @@ public:
         if (closing || test) return;
         switch (tray.event(w,l)) {
         case Tray::Command::restore: restore(true); break;
+        case Tray::Command::stopRecording: bridge.stopRecording(); refresh(); break;
         case Tray::Command::stop: stop(); break;
         case Tray::Command::exit: finish(0); break;
         case Tray::Command::toggle:

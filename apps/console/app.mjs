@@ -114,7 +114,7 @@ function refreshMeters() {
 }
 
 function scheduleMeters() {
-  if (framePending || document.hidden) return;
+  if (framePending || document.hidden || (studio && document.getElementById('workflow')?.open)) return;
   framePending = true;
   requestAnimationFrame(refreshMeters);
 }
@@ -242,11 +242,16 @@ function remember(previous) {
   model.future.length = 0;
 }
 
-function apply(action) {
+function apply(action, deferCanvas = false) {
   if (live) return;
   const previous = structuredClone(model.mix);
   action();
   if (JSON.stringify(previous) !== JSON.stringify(model.mix)) remember(previous);
+  if (deferCanvas && studio) {
+    model.dirty = studio.commit();
+    studio.syncDeck();
+    return;
+  }
   finish();
 }
 
@@ -256,7 +261,7 @@ function finish() {
 }
 
 function travel(from, to) {
-  if (live || !from.length) return;
+  if (live || !from.length || (studio && !studio.canTravel(from.at(-1)))) return;
   to.push(model.mix);
   model.mix = from.pop();
   finish();

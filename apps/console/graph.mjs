@@ -31,6 +31,7 @@ function routeEditor({mix,t,lang}, state) {
     <select id="graph-bus" aria-label="${t('buses')}">${options(mix.buses,path.bus)}</select>
     <button id="graph-link" data-status="${path.reason}" aria-pressed="${path.enabled}" title="${action}" aria-label="${action} · ${t(path.reason)}">
       <i aria-hidden="true"></i>${t(path.reason)}</button>
+    <button type="button" data-action="workflow" data-id="${path.id}" class="rack-edit" title="${t('workflowTitle')}">${icon('graph',15)} FX${mix.racks?.[path.id]?' •':''}</button>
     <div class="level-line">
       <input type="range" id="graph-send" min="-60" max="12" step="0.5" value="${path.gain}"
         data-field="send" data-id="${path.id}" aria-label="${t('adjust')}" ${path.enabled ? '' : 'disabled'}>

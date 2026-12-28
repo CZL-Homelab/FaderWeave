@@ -1,4 +1,4 @@
-织声台 FaderWeave    |    Windows 11 x64    |    本地开发版 0.6.0-dev
+织声台 FaderWeave    |    Windows 11 x64    |    本地开发版 0.9.0-dev
 
 解压后双击 FaderWeave.exe。需要 Microsoft Edge WebView2 运行时。
 独立混音无需安装 Node、Hydra 或驱动。程序没有签名，请仅运行自己信任的构建。
@@ -15,6 +15,13 @@
   点「副屏控制」打开本机窗口。输入和输出旁的星号可以将通道加入本次混音的「常用」。
   每次加减 1 dB。锁定后仍可看电平。在任一窗口按 F8 停止，演练会恢复原稿。
   最小化主窗口后，副屏仍可调音。关闭副屏继续混音，关闭主窗口退出。
+
+效果图和总线录音
+  在「采访演练」点「效果图」。选中连线后添加效果，或套用六段均衡、并行混响等模板。
+  在画布左上选「A2 · 送往 OBS」总线。点「录音机」加到输出末端。添加节点不会开始录音。
+  确认有权录制后，点「开始录音」，在本机新建 WAV。演练仅写合成信号。
+  单次录一条总线，48 kHz 立体声 24 位，约 1 GB/小时。请避开同步文件夹。
+  点「停止录音」或使用托盘菜单，仅结束录音。等「已保存」再退出。F8 会同时停混音。
 
 用手机控制
   若要遥控，先保存工作并退出已有窗口。用 Node.js 24 运行 Start-Remote.cmd。
@@ -84,7 +91,7 @@
   本机混音停止后可点「Hydra」，用本机访问码只读观察。返回混音即可断开。
   本版不会安装虚拟麦克风、替其他软件切换输出、改变系统默认设备或开机自启。
 
-FaderWeave Studio    |    Windows 11 x64    |    Unsigned local build 0.6.0-dev
+FaderWeave Studio    |    Windows 11 x64    |    Unsigned local build 0.9.0-dev
 
 Extract the ZIP and run FaderWeave.exe with the Microsoft Edge WebView2 Runtime installed.
 Choose EN for English. Silent test mixes synthetic inputs in memory with all devices closed.
@@ -98,6 +105,13 @@ Open Control pad on the same PC. Star inputs and outputs to group them under Fav
 for this run. Mute a channel or change gain by 1 dB. Lock prevents accidental pad edits.
 Minimizing Studio leaves the pad available. Close the pad to keep mixing, or press F8
 in either window to stop. Closing Studio exits both.
+
+Effects and bus recording
+Choose Interview and FX canvas. Select a cable and add a processor, or apply an
+EQ or reverb template. Choose bus A2 and add Recorder. When authorized, start
+recording and confirm a new local WAV file. Allow about 1 GB per hour. Avoid
+synced folders. Rehearsal records synthetic signals only. Stop the take from
+Studio or the tray and wait for Saved before exiting. F8 also stops the mix.
 
 Phone control
 Save and quit first. Run Start-Remote.cmd with Node.js 24. Enter rehearses on this PC.

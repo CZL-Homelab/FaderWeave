@@ -2,7 +2,25 @@
 
 User-visible changes are grouped by version. Preview builds can change before the first stable release.
 
-## Unreleased · 0.6.0-dev
+## Unreleased · 0.9.0-dev
+
+- Add a recorder to an output bus. Explicitly confirm a new local WAV file to capture one post-limiter stereo mix at 48 kHz and 24 bits. A scene retains only the node.
+- Monitor elapsed time in Studio. Stop recording without stopping playback from the canvas, mixer or tray.
+- Keep disk writes on a separate worker and report short writes, queue overflow, size limits and interrupted takes. Prevent a previous block from entering a new take.
+
+## 0.8.0-dev
+
+- Expand the library to 24 processors and 11 effect templates. Shape a six-band EQ directly on its response curve or adjust two parameters together on the XY pad.
+- Copy a graph between sends and buses, monitor the bus output while editing and avoid painting hidden meters.
+- Reset effect memory on rapid mute and reopen. Add a repeatable, device-free benchmark for the native render loop.
+
+## 0.7.0-dev
+
+- Build an effect graph on a send or a bus. Add notes, branch and sum stereo signals, rearrange nodes, compare dry and processed sound, and save graphs with local scenes.
+- Run ten processor types in bounded native programs. Preserve mute priority and exclude presentation data from DSP and remote messages.
+- Adapt LiteGraph ordering and node placement from the ComfyUI frontend under MIT.
+
+## 0.6.0-dev
 
 - Pair a [phone browser](docs/remote.md) with a short-lived QR and desktop approval. Use a trusted HTTPS certificate for LAN access or rehearse on loopback.
 - Authorize channels per device, star controls, lock touches and monitor up to 16 rows. Stop sharing independently of playback. No phone audio is captured.

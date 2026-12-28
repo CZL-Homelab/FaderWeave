@@ -35,6 +35,10 @@ In a new mix, choose **Silent test**. The native engine creates four synthetic i
 | **Ctrl+S** | Save a scene, including while mixing. |
 | **F8** | Stop the audio engine while the app has focus. Closing the window also stops it. |
 
+## Effects and recording
+
+Use the [canvas guide](node-studio.md) to insert effects on sends or master buses, compare dry and processed signals and record one post-limiter bus. An interview rehearsal can write a synthetic WAV only after you explicitly start recording and choose a new file. No graph, preset, macro, phone or scene can authorize a take.
+
 ## Interview rehearsal
 
 While stopped, choose **Interview**. The app uses five synthetic inputs, without importing any current shortcut or scanning devices. A1 monitors all five. A2 sends the host, guests and player to a simulated OBS destination. The OBS return only feeds A1. A3 and A4 feed the phone and tablet respectively. Each guest hears the other sources without their own voice. The [routing table](multi-device.md#five-sources-one-interview) shows every assignment.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { channels, trace } from './mix.mjs';
+import { assignRacks, rackPlan } from './workflow.mjs';
 import { cleanMacros, createMacro, rebindMacros } from '../../apps/studio/macros.mjs';
 
 export const limits = { inputs: 8, outputs: 8, scenes: 24 };
@@ -49,13 +50,17 @@ export function studioMix(n = 4, m = 2, probe = false, layout = '') {
 // Run the imported topology against test signals without passing a device
 // identifier, application reference or macro to the audio bridge.
 export function testMix(mix) {
-  if (!mix.layout && !mix.macros?.length) return studioMix(4,2,true);
+  if (!mix.layout && !mix.macros?.length && !mix.racks) return studioMix(4,2,true);
   const trial = structuredClone(mix);
   trial.probe = true;
   const simulated = channels(studioMix(mix.inputs.length,mix.buses.length,true,mix.layout));
   channels(trial).forEach((item,i) => Object.assign(item, {
     src:'', target:simulated[i].target, probeKey:simulated[i].probeKey
   }));
+  if (!mix.layout && mix.racks && !mix.edges.some(e=>e.enabled)) {
+    // An unassigned draft with effects can still exercise the in-memory path.
+    for (const edge of trial.edges) edge.enabled=Boolean(mix.racks[edge.id] || mix.racks[edge.destinationNode]);
+  }
   if (mix.macros) trial.macros = cleanMacros(mix).map(button => createMacro(trial,button));
   return trial;
 }
@@ -82,6 +87,14 @@ export function configure(mix, inputs, buses) {
   const edges = new Map(mix.edges.map(edge => [edge.id, edge]));
   for (const edge of next.edges) {
     if (!altered.has(edge.sourceNode) && !altered.has(edge.destinationNode)) Object.assign(edge, edges.get(edge.id));
+  }
+  if (mix.racks) {
+    const retained={};
+    const rebound=id=>altered.has(id) && old.get(id)?.target;
+    for (const bus of next.buses) if (!rebound(bus.id) && mix.racks[bus.id]) retained[bus.id]=mix.racks[bus.id];
+    for (const e of next.edges) if (!rebound(e.sourceNode) && !rebound(e.destinationNode) && mix.racks[e.id])
+      retained[e.id]=mix.racks[e.id];
+    assignRacks(next,retained);
   }
   if (mix.macros?.length) next.macros = rebindMacros(mix,next);
   return next;
@@ -118,7 +131,9 @@ export function plan(mix) {
     if (input.gateParams) row.push(input.gateParams);
     return row;
   });
-  return { sends, processing, busMono:mix.buses.map(bus => bus.mono), busSwap:mix.buses.map(bus => bus.swap) };
+  const racks=rackPlan(mix);
+  return { sends, processing, ...(racks.length?{racks}:{}),
+    busMono:mix.buses.map(bus => bus.mono), busSwap:mix.buses.map(bus => bus.swap) };
 }
 
 export const targets = mix => ({
@@ -146,8 +161,12 @@ export function saveScene(mix, title) {
     mono:item.mono, ...(item.swap ? {swap:true} : {}), ...(item.pending && !item.target ? {pending:true} : {}),
     ...(item.gateParams ? {gateParams:validatedGate(item.gateParams)} : {})
   });
+  const racks=mix.racks && Object.fromEntries(Object.entries(mix.racks).filter(([id])=>
+    !transient.has(id.split(':')[0])));
+  if (racks) rackPlan({...mix,racks});
   return {
     v: 1, title: cleanName(title), layout:mix.layout,
+    ...(racks && Object.keys(racks).length ? {racks:structuredClone(racks)} : {}),
     ...(mix.macros?.length ? {macros:cleanMacros(mix,{forSave:true})} : {}),
     inputs: mix.inputs.map(item => ({ ...strip(item), pan: item.pan, solo: transient.has(item.id) ? false : item.solo,
       highPass: item.highPass, gate: item.gate, compressor: item.compressor })),
@@ -192,6 +211,10 @@ export function loadScene(data) {
   }
   for (const [i, edge] of mix.edges.entries()) fields(edge, sends[i], ['enabled']);
   guard(!['duplicateDevice','feedbackLoop'].includes(routingIssue(mix)));
+  if (data.racks!==undefined) {
+    guard(data.racks && typeof data.racks==='object' && !Array.isArray(data.racks));
+    assignRacks(mix,data.racks);
+  }
   if (data.macros?.length) mix.macros = cleanMacros({...mix,macros:data.macros});
   return mix;
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 export const messages = {
+  fxClosed:['效果链未通','FX closed'], workflows:['效果图','FX canvas'], workflowTitle:['效果节点 · 发送与总线','Effect nodes · Sends and buses'],
   phone:['手机','Phone'], phoneTitle:['手机遥控','Phone control'],
   rehearse:['采访演练','Interview'],
   demoInterview:['用五路合成输入练习采访接线，不连接任何设备','Rehearse with five synthetic inputs and no devices'],

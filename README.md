@@ -19,7 +19,7 @@
 
 ## Quick start
 
-### Windows desktop · 0.6.0-dev
+### Windows desktop · 0.9.0-dev
 
 Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI engine mixes up to **8 inputs × 8 outputs** at 48 kHz. Each send has its own level. Drag from an input jack to an output, use the matrix or switch sends on the mixer. The standalone mixer runs without Node or Hydra after the build.
 
@@ -29,6 +29,14 @@ Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI
 ```
 
 Start with **Silent test**. For real audio, choose **Devices**, assign an input and a playback device, enable **A1**, then review **Start mix**. Press <kbd>F8</kbd> in the app to stop. App capture keeps the original playback. A chat app needs an existing virtual cable or another suitable recording endpoint. [Setup, signal paths and troubleshooting](docs/desktop.md).
+
+#### Insert effects on a cable
+
+Choose **Interview → FX canvas**, select a send and apply **Parallel · Warmth**. Select a cable before adding an effect or drag between ports. Use the inspector to reorder nodes, edit parameters or bypass one effect. Compare **A Dry / B Wet**. Stopping Interview restores your draft. To keep changes, edit outside rehearsal and save a scene. Explore 24 processors and 11 effect templates with a six-band EQ and XY controls. [Canvas guide and limits](docs/node-studio.md)
+
+![Parallel room reverb on one send with the XY inspector](docs/images/effects-en.png)
+
+To record one bus, select **A2 → Recorder**. Confirm a new file locally. [Recording controls and limits](docs/node-studio.md)
 
 #### Run an interview from a second display
 
@@ -47,7 +55,7 @@ Run **Start-Remote.cmd** with Node 24, then choose **Interview → Phone → Cre
 Scan once, compare the six digits and select exactly which channels the device may edit. Pin frequently used inputs and outputs together. Monitor levels, mute a mic or trim a channel in 1 dB steps. All grants end with the mix. The optional listener stays off until you create an invitation.
 
 - [Web and Android control API](docs/control-api.md) · [OpenAPI 3.1](docs/control-api.openapi.json)
-- [0.6.5 proposal](docs/node-studio.md) for ComfyUI-inspired effect chains, buses, notes and recorder taps
+- [Audio node workflows](docs/node-studio.md) with independent effects, mixers and notes on sends and output buses
 - [Multi-device roadmap](docs/multi-device.md) for Android and network microphones
 
 <br clear="right">

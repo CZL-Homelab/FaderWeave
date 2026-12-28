@@ -61,9 +61,31 @@ subject to the following conditions:
   Software.
 ```
 
-## Node workflow references
+## LiteGraph in ComfyUI
 
-The [node design](docs/node-studio.md) links the reviewed revisions of ComfyUI, its frontend and LiteGraph. The 2026-12-28 review informed the roadmap. No code, assets or audio algorithms from these projects or Voicemeeter were included in the build.
+On 2026-12-28 FaderWeave contributors adapted computeExecutionOrder and arrange in [LGraph.ts](https://github.com/Comfy-Org/ComfyUI_frontend/blob/d78282455512ed8331c5101c9c2a5bda05366f83/src/lib/litegraph/src/LGraph.ts#L978-L1137) from the [MIT-licensed LiteGraph subtree](https://github.com/Comfy-Org/ComfyUI_frontend/blob/d78282455512ed8331c5101c9c2a5bda05366f83/src/lib/litegraph/LICENSE) into [order.js](third_party/litegraph/order.js). The adaptation uses validated link lists, rejects cycles, omits annotations and positions fixed-size cards. The graph editor and DSP are original code. The [design references](docs/node-studio.md) identify the additional ComfyUI and Voicemeeter material consulted.
+
+```text
+Copyright (C) 2013 by Javi Agenjo
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
 
 ## Development dependencies
 
