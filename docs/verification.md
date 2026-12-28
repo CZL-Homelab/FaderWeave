@@ -80,6 +80,12 @@ ctest --test-dir .private/linux --output-on-failure
 
 The [launcher](../tests/linux/pipewire.mjs) starts separate servers in temporary folders with virtual sinks and no hardware access. The window test gets a private D-Bus daemon with a simulated shortcut portal, and the other tests get no bus. The test executable refuses to run without it. The checks compare a synthetic microphone and program with independent recordings of each sink. They cover gaps, separation, device loss, repeated runs and a stop while opening, with cycles from 128 to 2048 frames and a 44.1 kHz server. They do not cover real devices, Bluetooth or an actual suspend.
 
+### Linux packages
+
+Commit the change, then run `node scripts/package-linux.mjs` with Podman. It builds the deb, rpm and AppImage from the commit without network access, installs each in clean containers and runs `faderweave --self-test` as an ordinary user. The [script](../scripts/package-linux.mjs) lists the systems. CI builds only a deb.
+
+Containers have no desktop. Before a release, also open each package in a virtual machine or on a computer with GNOME and one with KDE. Check the launcher entry, a native Wayland window, the recording dialog, the tray and a system shortcut.
+
 The window tests run offscreen. One repeats the hidden self-test with synthetic sound. The other uses the real window with the private servers to assign devices, mix, mute from the control pad and stop with F8. It also covers shortcut approval, refusal, late changes, repeated keys, a lost portal and release on stop. It checks saved scenes, refused addresses and recording files in a temporary folder. The save dialog, tray icon, real key presses and a real desktop session need a manual check.
 
 ### Effect graphs and recorder

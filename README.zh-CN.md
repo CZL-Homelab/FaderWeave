@@ -29,7 +29,7 @@
 
 启动时音频保持关闭。建议先点 **静音试运行**。要使用真实声音，进入 **音频设备** 手动分配输入和播放设备，接通 **A1**，点 **启动混音** 核对后确认。窗口内按 <kbd>F8</kbd> 停止。应用捕获会保留原来的播放，通话软件接收混音需要已有的虚拟线缆或其他录音端点。[中文快速上手](docs/desktop-quickstart.txt)。
 
-**使用 Linux？** 可以[从源码构建早期的 PipeWire 版](docs/linux.zh-CN.md)。
+**使用 Linux？** 可以[试用早期的 PipeWire 版](docs/linux.zh-CN.md)，从源码构建，或打成 deb、rpm、AppImage。
 
 #### 在连线上插入效果
 
