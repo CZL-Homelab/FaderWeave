@@ -18,6 +18,8 @@ The [v0.9.0-dev release](https://github.com/CZL-Homelab/FaderWeave/releases/tag/
 
 Review signing status, source correspondence and hardware coverage before publishing any desktop build. Document the unsigned status and the [manual device setup](desktop.md#download-and-verify) in the release notes.
 
+For changes affecting continuous use, summarize [performance and reliability evidence](verification.md#continuous-use-and-foreground-performance). Record the longest uninterrupted run, competing workload, resource changes, recovery results and coverage gaps. Keep simulated duration separate. Limit claims to tested configurations and include a rollback path for known regressions.
+
 ## Prepare a browser candidate
 
 1. Update the version in `package.json`, `package-lock.json`, the MCP handshake, both READMEs, their download links and the changelog. Review the [upstream notices](../THIRD_PARTY_NOTICES.md).

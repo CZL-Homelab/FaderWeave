@@ -15,6 +15,8 @@
 
 **FaderWeave** is a Windows mixer with two synchronized views. Mix a microphone and a player on separate strips, send one to headphones and both to a chat mix, then trace each path in the routing graph.
 
+**[Engineering principles](docs/principles.md) · Put performance first. Optimize end to end. Stay reliable. Deliver complete workflows.** Design for 24/7 use while leaving resources for games and work. Keep sound and controls responsive under load.
+
 ![Desktop Studio in Silent test with four synthetic signals, two memory buses and input processing](docs/images/studio-en.png)
 
 ## Quick start
