@@ -56,6 +56,10 @@ cmake --build .private/portable
 ctest --test-dir .private/portable --output-on-failure
 ```
 
+### Effect graphs and recorder
+
+Run `node tests/desktop/browser.mjs --effects-only` for both the editor and a synthetic recorder lifecycle. Use `--record-only` for the transport alone. The optional `--effects-previews` and `--record-previews` flags regenerate the respective bilingual images from synthetic inputs. The native recorder tests use memory sinks, simulated faults, stale block tickets and the device-free session. They must never open a save dialog or select a real endpoint.
+
 ### Phone control
 
 Use Node 24 and npm ci --ignore-scripts. Run these checks with synthetic sources only.

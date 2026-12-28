@@ -18,7 +18,7 @@ NOTIFYICONDATAW identity(HWND hwnd) noexcept {
 
 // A waveform and an X remain distinguishable without color. Each 32-bit icon
 // resource holds a bottom-up color bitmap followed by its monochrome AND mask.
-HICON inputIcon(bool muted) noexcept {
+HICON inputIcon(bool muted, bool recording) noexcept {
     constexpr int n = 32;
     struct {
         BITMAPINFOHEADER header;
@@ -35,6 +35,11 @@ HICON inputIcon(bool muted) noexcept {
         for (int x = 0; x < n; ++x) {
             const int dx = x < 16 ? 15 - x : x - 16;
             const int dy = y < 16 ? 15 - y : y - 16;
+            // Keep the mute glyph visible while marking an active take.
+            if (recording && (x-25)*(x-25) + (y-25)*(y-25) <= 30) {
+                image.pixels[y*n+x] = (x-25)*(x-25) + (y-25)*(y-25) <= 16 ? 0xffff4158 : 0xff15191f;
+                continue;
+            }
             if (dx + dy > 26) continue;
             const bool cross = dx < 10 && dy < 10 && dx - dy <= 2 && dy - dx <= 2;
             const bool wave = (dx < 2 && dy < 11) || (dx >= 6 && dx < 10 && dy < 6);
@@ -65,8 +70,9 @@ bool Tray::publish(HWND hwnd, DWORD operation) const noexcept {
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     data.uCallbackMessage = callback;
     const Labels labels(state.running, state.probe, state.zh, state.registered, state.conflicts, state.mute);
-    std::swprintf(data.szTip, std::size(data.szTip), L"%ls\n%ls", labels.status, labels.keys);
-    const auto icon = state.running && state.mute >= 0 ? inputIcon(state.mute != 0) : nullptr;
+    std::swprintf(data.szTip, std::size(data.szTip), L"%ls%ls\n%ls", state.recording ? L"REC | " : L"", labels.status, labels.keys);
+    const auto icon = state.recording || (state.running && state.mute >= 0)
+        ? inputIcon(state.mute == 1, state.recording) : nullptr;
     data.hIcon = icon ? icon : LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
     const bool added = data.hIcon && Shell_NotifyIconW(operation, &data);
     if (icon) DestroyIcon(icon);
@@ -106,8 +112,8 @@ bool Tray::restart() noexcept {
     return show(hwnd);
 }
 
-void Tray::update(bool running, bool probe, bool zh, unsigned registered, unsigned conflicts, int mute) noexcept {
-    const State next{running, probe, zh, registered, conflicts, mute == 0 || mute == 1 ? mute : -1};
+void Tray::update(bool running, bool probe, bool zh, unsigned registered, unsigned conflicts, int mute, bool recording) noexcept {
+    const State next{running, probe, zh, registered, conflicts, mute == 0 || mute == 1 ? mute : -1, recording};
     if (next == state) return;
     state = next;
     if (visible()) publish(owner, NIM_MODIFY);
@@ -150,6 +156,7 @@ Tray::Command Tray::event(WPARAM, LPARAM l) noexcept {
     SetMenuDefaultItem(menu, static_cast<UINT>(Command::restore), FALSE);
     add(Command::toggle, before.mute == 1 ? (zh ? L"取消输入静音(&M)" : L"Un&mute Studio input") :
         (zh ? L"静音输入(&M)" : L"&Mute Studio input"), before.running && before.mute >= 0);
+    if (before.recording) add(Command::stopRecording, zh ? L"停止录音(&R)" : L"Stop &recording");
     add(Command::stop, before.probe ? (zh ? L"结束试运行(&S)" : L"&Stop test") :
         (zh ? L"停止混音(&S)" : L"&Stop mix"), before.running);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -172,6 +179,7 @@ Tray::Command Tray::event(WPARAM, LPARAM l) noexcept {
         Shell_NotifyIconW(NIM_SETFOCUS, &data);
     }
     if (command == Command::toggle && (!state.running || state.mute < 0 || state != before)) return Command::none;
+    if (command == Command::stopRecording && !state.recording) return Command::none;
     if (command == Command::stop && !state.running) return Command::none;
     return command;
 }

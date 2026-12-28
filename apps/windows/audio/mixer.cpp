@@ -281,7 +281,8 @@ void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
     }
 }
 
-void Probe::tick(Mixer& mixer, unsigned inputs, unsigned outputs) noexcept {
+void Probe::tick(Mixer& mixer, unsigned inputs, unsigned outputs, unsigned selected,
+                 std::span<Frame> tap) noexcept {
     std::array<Frame, period> block;
     for (unsigned i = 0; i < inputs; ++i) {
         const double step = (213 + 83 * i) * 2 * std::numbers::pi / rate;
@@ -294,7 +295,9 @@ void Probe::tick(Mixer& mixer, unsigned inputs, unsigned outputs) noexcept {
         }
         mixer.capture(i, block);
     }
-    for (unsigned j = 0; j < outputs; ++j) mixer.render(j, block);
+    for (unsigned j = 0; j < outputs; ++j) {
+        mixer.render(j, j == selected && tap.size() == period ? tap : std::span<Frame>(block));
+    }
     clock += period;
 }
 } // namespace fw

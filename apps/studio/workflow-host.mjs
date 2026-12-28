@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { tag } from '../console/ui.mjs';
-import { emptyGraph, assignRacks } from '../../packages/routes/workflow.mjs';
-import { mountWorkflow } from './workflow.mjs';
+import { emptyGraph, assignRacks, withoutRecorder } from '../../packages/routes/workflow.mjs';
+import { mountWorkflow, positionRecorder } from './workflow.mjs';
 
-export function workflowHost({model,apply,render}) {
+export function workflowHost({model,apply,render,recorder}) {
   const root=document.createElement('dialog');
   root.id='workflow';
   document.body.append(root);
@@ -34,7 +34,9 @@ export function workflowHost({model,apply,render}) {
   }
   function travel(from,to) {
     if (!root.open || !from.length) return;
-    const old=from.pop();
+    const old=from.at(-1);
+    if (!recorder.allowed(old.scope,old.graph)) return;
+    from.pop();
     scope=old.scope;
     to.push({scope,graph:current()});
     replace(old.graph);
@@ -44,6 +46,7 @@ export function workflowHost({model,apply,render}) {
     dispose?.();
     root.replaceChildren();
     api={lang:model.lang,scopes:scopes(),scope,graph:structuredClone(current()),close,
+      record:()=>recorder.status(scope), startRecord:()=>recorder.start(scope), stopRecord:()=>recorder.stop(scope),
       canUndo:!!past.length,canRedo:!!future.length,
       select(id) {
         if (!root.open || !api.scopes.some(row=>row.id===id)) return;
@@ -51,7 +54,7 @@ export function workflowHost({model,apply,render}) {
         mount();
       },
       save(graph,id=scope) {
-        if (!root.open || id!==scope || model.live) return false;
+        if (!root.open || id!==scope || model.live || !recorder.allowed(scope,graph)) return false;
         const before=current();
         if (JSON.stringify(before)===JSON.stringify(graph)) return true;
         try { replace(graph); } catch { return false; }
@@ -78,13 +81,14 @@ export function workflowHost({model,apply,render}) {
     paste.title=zh?'替换此图，可撤销':'Replace this graph. Undo available.';
     paste.disabled=!copied;
     copy.onclick=()=>{
-      copied=structuredClone(current());
+      copied=withoutRecorder(current());
       paste.disabled=false;
       copy.textContent=zh?'已复制':'Copied';
     };
     paste.onclick=()=>{
       if (!copied) return;
-      if (api.save(copied,scope)) mount();
+      const rec=current().nodes.find(n=>n.id==='rec');
+      if (api.save(rec?positionRecorder(copied,rec):copied,scope)) mount();
       else paste.textContent=zh?'容量已满':'Limit reached';
     };
     tools.append(copy,paste);
@@ -102,6 +106,7 @@ export function workflowHost({model,apply,render}) {
       meter.setAttribute('aria-label',title);
       frameTime=0;
     }
+    recorder.mount(root);
   }
   // Actual post-limiter bus peak, including all other sends on that bus.
   function levels(data) {
@@ -139,5 +144,16 @@ export function workflowHost({model,apply,render}) {
     document.querySelector('#bar [data-action=workflow]')?.focus({preventScroll:true});
   }
   root.addEventListener('cancel',event=>{event.preventDefault();close();});
-  return {open,close,levels};
+  // An authorized shortcut can patch a send while a parameter is being
+  // edited. Refresh the label without rebuilding the inspector or history.
+  function refresh() {
+    if (!root.open || !api) return;
+    const row=api.scopes.find(item=>item.id===scope);
+    if (row.kind!=='send') return;
+    const active=!!model.mix.edges.find(edge=>edge.id===scope)?.enabled;
+    if (active===row.active) return;
+    row.active=active;
+    root.dispatchEvent(new Event('routechange'));
+  }
+  return {open,close,levels,refresh};
 }

@@ -77,6 +77,7 @@
 #workflow [data-tone=dynamics] { --wf-tint:#f39db0 }
 #workflow [data-tone=output],#workflow [data-tone=mix] { --wf-tint:var(--wf-lav) }
 #workflow [data-tone=note] { --wf-tint:var(--wf-warn) }
+#workflow [data-tone=recorder] { --wf-tint:#ff9ea9 }
 #workflow .wf-choice button,#workflow .wf-index button { display:flex; width:100%; justify-content:flex-start; gap:10px; padding:5px 7px; color:#e0e5ed; font-weight:500 }
 #workflow .wf-choice button i {
   width:27px; height:27px; border-radius:7px; display:grid; flex-shrink:0; place-items:center;
@@ -194,6 +195,43 @@
   display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; font-size:14px;
   color:var(--ink); white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; overflow:hidden;
 }
+
+/* Fixed post-limiter recording tap. Keep time legible even at small graph scales. */
+#workflow .wf-tools [data-wf=recorder] { color:#ffacb5; border-color:#69434b }
+#workflow .wf-rec-wire { stroke:#e68998; stroke-width:3; stroke-dasharray:6 6; pointer-events:none }
+#workflow .wf-rec-jack {
+  position:absolute; top:75px; left:-7px; height:12px; width:12px; border-radius:3px;
+  background:#f6a2ae; box-shadow:0 0 0 3px #16191d; pointer-events:none;
+}
+#workflow [data-kind=output] .wf-rec-jack { left:193px }
+#workflow .wf-card[data-kind=recorder] { border-color:#9a626d; background:#251f25 }
+#workflow .wf-body .wf-rec-time { font:600 23px/1.1 var(--mono); letter-spacing:1px }
+#workflow .wf-rec-label { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#workflow .wf-rec-panel {
+  display:flex; flex-direction:column; align-items:center; gap:6px; padding:18px 12px 12px;
+  border:1px solid #493842; background:linear-gradient(#241e25,#17191d); border-radius:10px;
+}
+#workflow .wf-rec-panel .wf-rec-time { font:600 clamp(26px,2.3vw,34px) var(--mono) }
+#workflow .wf-rec-panel span { color:var(--wf-sub); font:12px var(--mono) }
+#workflow .wf-rec-panel button {
+  width:100%; margin-top:10px; min-height:38px; background:#482a32; border:1px solid #87505a; color:#ffb6bd;
+}
+#workflow button[data-wf=rec-toggle] { padding:0; border-radius:50%; background:#281d23; border-color:#95616c }
+#workflow .wf-rec-panel button::before,#workflow [data-wf=rec-toggle]::before {
+  content:""; height:12px; width:12px; border-radius:50%; background:#ff778a;
+}
+#workflow .wf-rec-panel button[data-wf=rec-stop]::before,#workflow [data-wf=rec-toggle].wf-stop::before {
+  border-radius:2px; background:#ffe4e7;
+}
+#workflow .wf-rec-panel button:enabled:hover,#workflow button[data-wf=rec-toggle]:enabled:hover { background:#743944 }
+#workflow .wf-rec-source { display:grid; gap:4px; overflow-wrap:anywhere }
+#workflow[data-rec-phase=recording] .wf-rec-wire { stroke:#ff7988; stroke-dasharray:none }
+#workflow[data-rec-phase=recording] .wf-rec-label,#workflow[data-rec-phase=failed] .wf-rec-message { color:#ff9aa7 }
+#workflow[data-rec-phase=recording] .wf-rec-label::before { content:"● "; color:#ff667c }
+#workflow[data-rec-phase=recording] :is([data-wf=recorder],[data-wf=rec-toggle],[data-wf=rec-stop]) {
+  background:#852e40; border-color:#c35365; color:white;
+}
+#workflow[data-rec-phase=saved] .wf-rec-label { color:var(--wf-mint) }
 
 /* Parameters */
 #workflow .wf-index { display:grid; gap:3px; padding-top:9px; border-top:1px solid var(--wf-line) }

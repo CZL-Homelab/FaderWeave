@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assignRacks, catalog, compileGraph, createNode, emptyGraph, makePreset, presets, validateGraph, arrange } from '../packages/routes/workflow.mjs';
+import { assignRacks, catalog, compileGraph, createNode, emptyGraph, makePreset, presets, validateGraph, withRecorder, withoutRecorder, arrange } from '../packages/routes/workflow.mjs';
 import { configure, loadScene, plan, readScenes, saveScene, studioMix, testMix } from '../packages/routes/studio.mjs';
 import { trace } from '../packages/routes/mix.mjs';
 
@@ -149,4 +149,28 @@ test('scene and silent probe retain FX and notes, bound sends expire on device c
   first.inputs[0].target='a:100:200';
   assert.deepEqual(Object.keys(saveScene(first,'app').racks),['bus.A1']);
   assert.equal(loadScene(saveScene(studioMix(),'old')).racks,undefined);
+});
+
+test('post-limiter recorder persists only a bus tap and cannot change a signal plan',()=>{
+  const g=makePreset('room'), tapped=withRecorder(g);
+  const mix=studioMix(4,2);
+  assert.deepEqual(withRecorder(tapped),tapped);
+  assert.deepEqual(withoutRecorder(tapped),g);
+  assert.deepEqual(compileGraph(arrange(tapped)),compileGraph(g));
+  assert.throws(()=>assignRacks(mix,{'in2:A1':tapped}));
+  for (const change of [
+    x=>x.links.pop(), x=>x.links.at(-1).from='src',
+    x=>x.links.at(-1).port=1, x=>x.links[0].from='rec',
+    x=>x.nodes.at(-1).path='private.wav', x=>x.nodes.at(-1).armed=true,
+    x=>x.nodes.push({...x.nodes.at(-1),id:'n98'})
+  ]) {
+    const bad=structuredClone(tapped);
+    change(bad);
+    assert.throws(()=>assignRacks(mix,{'bus.A1':bad}));
+  }
+  assignRacks(mix,{'bus.A1':g});
+  const previous=plan(mix);
+  assignRacks(mix,{'bus.A1':tapped});
+  assert.deepEqual(plan(mix),previous);
+  assert.deepEqual(loadScene(saveScene(mix,'take')).racks['bus.A1'],tapped);
 });

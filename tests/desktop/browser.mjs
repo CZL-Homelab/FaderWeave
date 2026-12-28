@@ -469,6 +469,118 @@ async function imports() {
   await click(plain,'macros');
   assert.equal(await plain.locator('.macro-pad').count(),0);
   await plain.close();
+
+  // A host event can arrive while an FX graph is open. Update only the
+  // connection status, keeping the active editor and its undo scope intact.
+  const patch=await create();
+  await click(patch,'import-vm');
+  await patch.locator('#vm-buttons').setInputFiles({name:'route.xml',mimeType:'application/xml',
+    buffer:Buffer.from(buttons.replaceAll('Strip[0].Mute','Strip[0].A1'))});
+  await patch.waitForSelector('.vm-binding');
+  await patch.locator('[data-global-key]').check();
+  await click(patch,'apply-import');
+  await click(patch,'probe');
+  await patch.waitForFunction(()=>window.traffic.some(m=>m.action==='hotkeys'&&m.keys.length));
+  await click(patch,'workflow');
+  await patch.locator('#wf-scope').selectOption('in1:A1');
+  await patch.locator('[data-wf=note]').click();
+  await patch.locator('#wf-text').fill('Guest');
+  await patch.evaluate(()=>{
+    const reg=window.traffic.filter(m=>m.action==='hotkeys').at(-1);
+    window.respond({type:'hotkey',key:'Ctrl+F7',run:reg.run,epoch:reg.epoch,serial:1,time:Date.now()});
+  });
+  await patch.waitForSelector('.wf-status:not(.wf-warning)',{timeout:3000});
+  assert.equal(await patch.locator('#wf-text').inputValue(),'Guest');
+  await patch.locator('[data-wf=undo]').click();
+  await patch.waitForSelector('.wf-status:not(.wf-warning)',{timeout:3000});
+  await patch.close();
+}
+
+async function recording() {
+  const page=await create();
+  page.setDefaultTimeout(4500);
+  const button=key=>page.locator('[data-wf="'+key+'"]').first();
+  const wf=key=>button(key).click();
+  const scope=id=>page.locator('#wf-scope').selectOption(id);
+  const status=page.locator('main > .take-status');
+  const tap=page.locator('[data-wf-node=rec]');
+  const last=()=>page.evaluate(()=>window.traffic.filter(m=>m.action==='record').at(-1));
+  const reply=(phase,frames=0,reason='none',slot=0,run=1)=>page.evaluate(data=>window.respond(data),
+    {type:'record',run,slot,phase,frames,reason});
+  await click(page,'workflow');
+  await scope('bus.A1');
+  await wf('recorder');
+  assert.ok(await button('rec-start').isDisabled());
+  await wf('close');
+  await click(page,'probe');
+  await click(page,'workflow');
+  await scope('bus.A1');
+  await wf('recorder');
+  assert.equal(await tap.count(),1);
+  assert.equal(await count(page,'record'),0);
+  await wf('rec-start');
+  assert.deepEqual(await last(),{action:'record',op:'start',run:1,slot:0});
+  await reply('failed',0,'unavailable',1);
+  await reply('failed',0,'unavailable',0,9);
+  assert.equal(await status.getAttribute('data-phase'),'selecting');
+  await reply('cancelled');
+  await wf('rec-start');
+  await reply('opening');
+  await reply('recording',48000*73);
+  assert.equal(await tap.locator('.wf-rec-time').textContent(),'00:01:13');
+  assert.ok(await button('delete').isDisabled());
+  await page.locator('#wf-preset').selectOption('stream');
+  await wf('preset');
+  assert.equal(await tap.count(),1);
+  await scope('bus.A2');
+  await wf('recorder');
+  assert.ok(await button('rec-start').isDisabled());
+  await page.setViewportSize({width:800,height:560});
+  const badge=page.locator('#workflow .take-status button');
+  const rect=await badge.boundingBox();
+  assert.ok(rect && rect.x+rect.width<=800 && rect.y+rect.height<=560);
+  await badge.click();
+  assert.deepEqual(await last(),{action:'record',op:'stop',run:1,slot:0});
+  await reply('recording',48000*74);
+  assert.equal(await status.getAttribute('data-phase'),'finishing');
+  await reply('saved',48000*75);
+  await scope('bus.A1');
+  await wf('recorder');
+  await wf('rec-start');
+  await reply('recording',1);
+  await wf('close');
+  await status.locator('button').click();
+  assert.equal(await count(page,'stop'),0);
+  await reply('failed',48000,'overflow');
+  assert.equal(await status.getAttribute('data-phase'),'failed');
+  await status.locator('button').click();
+  await click(page,'workflow');
+  await scope('bus.A1');
+  await wf('recorder');
+  await wf('rec-start');
+  await reply('recording',100);
+  await page.keyboard.press('F8');
+  await page.locator('#workflow').waitFor({state:'hidden'});
+  await click(page,'probe');
+  assert.equal(await count(page,'start'),1);
+  await reply('saved',3200);
+  await click(page,'probe');
+  assert.equal(await count(page,'start'),2);
+  assert.equal(await count(page,'devices'),0);
+  assert.equal(await count(page,'hotkeys'),0);
+  assert.equal(await count(page,'record'),6);
+  await click(page,'workflow');
+  await scope('bus.A1');
+  await wf('recorder');
+  await wf('rec-start');
+  // The mix shut down before the native side saw the start request.
+  await page.keyboard.press('F8');
+  await page.locator('#workflow').waitFor({state:'hidden'});
+  assert.equal(await status.getAttribute('data-phase'),'failed');
+  await click(page,'probe');
+  assert.equal(await count(page,'start'),3);
+  await click(page,'stop-engine');
+  await page.close();
 }
 
 async function workflow() {
@@ -581,7 +693,25 @@ async function workflow() {
       const target=new URL('../../docs/images/effects-'+lang+'.png',import.meta.url);
       await page.screenshot({path:fileURLToPath(target),animations:'disabled'});
     }
+    await page.locator('#wf-scope').selectOption('bus.A2');
+    await preset('headphones');
+    await wf('recorder');
+    await wf('rec-start');
+    const frame=(phase,frames)=>page.evaluate(({phase,frames})=>{
+      window.respond({type:'record',run:window.activeRun,slot:1,phase,frames,reason:'none'});
+    },{phase,frames});
+    await frame('recording',48000*93);
+    await wf('fit');
+    await page.waitForTimeout(180);
+    await screenshot(page,'recording-'+lang);
+    if (process.argv.includes('--record-previews')) {
+      const target=new URL('../../docs/images/recording-'+lang+'.png',import.meta.url);
+      await page.screenshot({path:fileURLToPath(target),animations:'disabled'});
+    }
+    await wf('rec-stop');
+    await frame('saved',48000*94);
     await wf('close');
+    await page.locator('main > .take-status button').click();
   }
   await click(page,'stop-engine');
   await page.close();
@@ -783,8 +913,9 @@ async function previews() {
 }
 
 try {
-  await workflow();
-  if (!process.argv.includes('--effects-only')) {
+  if (!process.argv.includes('--record-only')) await workflow();
+  await recording();
+  if (!process.argv.includes('--effects-only') && !process.argv.includes('--record-only')) {
   await pairing();
   await interview();
   await imports();

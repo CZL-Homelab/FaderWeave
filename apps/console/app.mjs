@@ -261,7 +261,7 @@ function finish() {
 }
 
 function travel(from, to) {
-  if (live || !from.length) return;
+  if (live || !from.length || (studio && !studio.canTravel(from.at(-1)))) return;
   to.push(model.mix);
   model.mix = from.pop();
   finish();

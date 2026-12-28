@@ -10,6 +10,7 @@ import { messages } from './messages.mjs';
 import { controlLink } from './control.mjs';
 import { interviewMix } from './interview.mjs';
 import { mountRemote } from './remote.mjs';
+import { recorderTransport } from './recorder.mjs';
 import { workflowHost } from './workflow-host.mjs';
 import * as ui from './view.mjs';
 
@@ -79,7 +80,8 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   const globals = globalShortcuts({model,state,post,fire:button=>macros.fireGlobal(button),
     refresh() { macros.refresh(); render(); }});
   const macros = mountMacros({model,panel,apply,show,globals});
-  const editor = workflowHost({model,apply,render});
+  const recorder = recorderTransport({model,state,post});
+  const editor = workflowHost({model,apply,render,recorder});
   const remote = mountRemote({model,panel,apply,show,post,state,render,editing});
   const importer = mountImport({model,panel,show,scan,accept(next,preset) {
     if (!preset) {
@@ -213,6 +215,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     previous = null;
   }
   function begin(probe,interview = false) {
+    if (recorder.busy()) return;
     if (model.inUse || model.live) return;
     if (!probe && (panel.dataset.form !== 'confirm' || !panel.open || routingIssue(model.mix, available()))) return;
     close();
@@ -249,6 +252,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     cancelAnimationFrame(queued);
     queued = null;
     clearTimeout(stale);
+    recorder.ending();
     editor.close();
     model.inUse = false;
     globals.reset();
@@ -468,6 +472,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       case 'engine': advance(data); break;
       case 'hotkeys': case 'hotkey': globals.receive(data); break;
       case 'shortcutTimeout': state.timeout = true; break;
+      case 'record': recorder.receive(data); break;
       case 'levels': meters(data); break;
       case 'wire': if (model.live) observer.accept(data); break;
       case 'rejected':
@@ -496,7 +501,8 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     }
   });
   return {
-    messages, action, update, syncDeck() { deck.sync(); remote.sync(); },
+    messages, action, update, canTravel:recorder.canTravel,
+    syncDeck() { deck.sync(); remote.sync(); editor.refresh(); recorder.refresh(); },
     commit() { sendMix(); globals.sync(); return baseline !== serialize(model.mix); },
     notice:() => ui.notice(model,state), tools:() => ui.tools(model,state),
     toolbar:() => ui.toolbar(model,state), footer:() => ui.footer(model,state)

@@ -48,7 +48,26 @@ function requireValue(ok) { if (!ok) throw Error('Invalid effect graph'); }
 const finite=(x,min,max)=>Number.isFinite(x) && min<=x && x<=max;
 const fields=(obj,allowed)=>obj && typeof obj==='object' && !Array.isArray(obj)
   && Object.keys(obj).every(key=>allowed.includes(key));
-const terminal=kind=>kind==='source'||kind==='output';
+const terminal=kind=>kind==='source'||kind==='output'||kind==='recorder';
+
+// A recorder is a post-limiter observation point. It owns no DSP slot,
+// filename or transport state. Only a local action can start a take.
+export function withRecorder(graph,position) {
+  const next=structuredClone(graph);
+  if (next.nodes.some(n=>n.id==='rec')) return next;
+  const output=next.nodes.find(n=>n.id==='out');
+  next.nodes.push({id:'rec',kind:'recorder',x:position?.x??Math.min(8192,output.x+300),y:position?.y??output.y});
+  next.links.push({from:'out',to:'rec',port:0});
+  check(next);
+  return next;
+}
+export function withoutRecorder(graph) {
+  const next=structuredClone(graph);
+  next.nodes=next.nodes.filter(n=>n.id!=='rec');
+  next.links=next.links.filter(l=>l.to!=='rec');
+  return next;
+}
+
 export function createNode(graph,kind,x,y) {
   requireValue(Object.hasOwn(catalog,kind));
   let num=1;
@@ -57,14 +76,14 @@ export function createNode(graph,kind,x,y) {
 }
 function check(graph) {
   requireValue(fields(graph,['nodes','links','bypass']) && typeof graph.bypass==='boolean'
-    && Array.isArray(graph.nodes) && graph.nodes.length<=30 && Array.isArray(graph.links) && graph.links.length<=33);
+    && Array.isArray(graph.nodes) && graph.nodes.length<=31 && Array.isArray(graph.links) && graph.links.length<=34);
   const ids=new Map(), incoming=new Map();
   let notes=0, count=0;
   for (const n of graph.nodes) {
     requireValue(fields(n,['id','kind','x','y','values','bypass','text','color']) && typeof n.id==='string' &&
       !ids.has(n.id) && finite(n.x,-4096,8192) && finite(n.y,-4096,8192) && typeof n.kind==='string');
     if (terminal(n.kind)) {
-      requireValue(n.id===(n.kind==='source'?'src':'out') && fields(n,['id','kind','x','y']));
+      requireValue(n.id===({source:'src',output:'out',recorder:'rec'})[n.kind] && fields(n,['id','kind','x','y']));
     } else {
       requireValue(/^n[1-9]\d{0,5}$/.test(n.id) && Object.hasOwn(catalog,n.kind) && typeof n.bypass==='boolean');
       const {params}=catalog[n.kind];
@@ -83,11 +102,12 @@ function check(graph) {
   for (const edge of graph.links) {
     requireValue(fields(edge,['from','to','port']));
     const {from,to,port}=edge;
-    requireValue(ids.has(from) && ids.has(to) && from!==to && from!=='out' && to!=='src' &&
+    requireValue(ids.has(from) && ids.has(to) && from!==to && from!=='rec' && to!=='src' && (from==='out')===(to==='rec') &&
       ids.get(from).kind!=='note' && ids.get(to).kind!=='note' &&
       (port===0 || (port===1 && ids.get(to).kind==='mix')) && !incoming.get(to)[port]);
     incoming.get(to)[port]=from;
   }
+  if (ids.has('rec')) requireValue(incoming.get('rec')[0]==='out');
   const audio=graph.nodes.filter(n=>n.kind!=='note');
   const {ordered}=executionOrder(audio,graph.links);
   return {ids,incoming,audio,ordered};
@@ -153,6 +173,7 @@ export function rackPlan(mix) {
     requireValue(possible.has(id));
     const ops=compileGraph(graph);
     for (const n of graph.nodes) {
+      if (n.kind==='recorder') requireValue(mix.buses.some(bus=>bus.id===id));
       if (!terminal(n.kind) && n.kind!=='note') count++;
       if (['delay','reverb','chorus','flanger'].includes(n.kind)) delays++;
     }

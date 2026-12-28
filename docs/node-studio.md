@@ -19,7 +19,19 @@ Start from one of eleven effect templates. In the six-band EQ, select a band and
 
 The processors are independent implementations. Review settings on import. Proprietary effect settings have no automatic conversion.
 
-The interview below illustrates the broader design. The node library spans versions 0.7 to 0.9. Network audio and external hardware require separate validation.
+## 0.9 · Record a bus
+
+1. Choose **Interview → FX canvas**. Select the **A2 · To OBS** bus, then click **Recorder**. Move the card anywhere. Its tap is fixed after the final limiter and is available on buses only.
+2. With permission to record, choose **Start recording** and confirm a new WAV file in the foreground Windows dialog. Interview records synthetic signals only. For a real mix, first review assignments and start the mixer. The file captures Studio output and cannot verify delivery to another application.
+3. Use **Stop recording** to keep mixing. The canvas footer, mixer and tray can stop a take. F8 also stops the mix. Wait for **Saved** before quitting. Finalization blocks the next run. Slow storage may delay shutdown. If a take fails, check the message and file.
+
+![Output recorder and elapsed time in a simulated rehearsal](images/recording-en.png)
+
+One 48 kHz, 24-bit stereo PCM take uses about 1.04 GB per hour and stops near 4 GiB. Use a fresh local name. Network destinations, directory links and overwrites are rejected. A sync client can upload files in its own folders. Choose a local folder outside sync. There is no pre-roll. Scenes persist the node only. File paths and recording state stay out of scenes. Phone, macro and pad controls cannot start recording. Authorized changes to the mix can affect what gets recorded.
+
+## Further design
+
+The proposals below include future capabilities such as network microphones, shared auxiliary returns, multitrack capture, latency compensation and external hardware. See the three sections above and the import compatibility table for current behavior.
 
 ## Build an interview mix
 

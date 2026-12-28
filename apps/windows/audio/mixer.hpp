@@ -123,6 +123,7 @@ class Probe {
     std::array<double, maxInputs> phase{};
     std::uint64_t clock = 0;
 public:
-    void tick(Mixer& mixer, unsigned inputs, unsigned outputs) noexcept;
+    void tick(Mixer& mixer, unsigned inputs, unsigned outputs, unsigned selected = maxOutputs,
+              std::span<Frame> tap = {}) noexcept;
 };
 } // namespace fw

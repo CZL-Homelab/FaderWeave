@@ -31,6 +31,7 @@ This guide applies to the whole repository. Start with [the project overview](RE
 - Keep the control pad inside the local desktop host. It can only adjust mute and gain on assigned channels in the current run. Keep device selection, routing and start in Studio. Rehearsals must restore the previous draft and omit personal shortcuts.
 - A stale or broken connection must clear live state. Never substitute synthetic readings for missing data. Keep the distinction between a configured route and verified sound at the receiving end.
 - Keep graph nodes and parameter ranges allowlisted. Reject feedback before applying changes. Keep annotations out of DSP and remote messages. Preserve hard mutes across sends and time-based effects. Test recording only with synthetic data and disposable destinations.
+- Record one post-limiter bus at a time. Only local foreground approval can create a new WAV. Keep paths and transport state out of scenes. Do not add recording commands to remote or macro controls.
 - Keep the runtime free of npm dependencies. Preserve the standalone demo's offline operation. Change shared signal behavior in one place and check both views.
 - Keep English and Simplified Chinese strings aligned. Preserve keyboard controls and reduced motion. Use the [synthetic preview commands](docs/verification.md#run-locally) only for intentional changes to screenshots.
 

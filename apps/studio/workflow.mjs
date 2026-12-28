@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { esc, icon } from '../console/ui.mjs';
-import { catalog, createNode, validateGraph, compileGraph, presets, makePreset, arrange } from '../../packages/routes/workflow.mjs';
+import { catalog, createNode, validateGraph, compileGraph, presets, makePreset, arrange,
+  withRecorder, withoutRecorder } from '../../packages/routes/workflow.mjs';
 import { isBand, padMarkup, paintPad, padPoint } from './curves.mjs';
 
 const W = 200, H = 128;
 const clamp = (n,min,max)=>Math.max(min,Math.min(max,n));
 const coordinate = n=>clamp(Math.round(n),-4096,8192);
-const ordinary = node=>node && !['source','output','note','mix'].includes(node.kind);
-const ports = node=>node.kind === 'mix' ? [0,1] : ['source','note'].includes(node.kind) ? [] : [0];
+const ordinary = node=>node && !['source','output','note','mix','recorder'].includes(node.kind);
+const ports = node=>node.kind === 'mix' ? [0,1] : ['source','note','recorder'].includes(node.kind) ? [] : [0];
 const linkId = link=>link.to+':'+link.port;
 const nodeIn = (graph,id)=>graph.nodes.find(n=>n.id===id);
 const inputOf = (graph,id,port=0)=>graph.links.find(l=>l.to===id && l.port===port);
@@ -22,6 +23,7 @@ const curves = {
   dynamics:'M3 20 13 9l8-3M4 5h6m-3-3v6', space:'M3 8v8m5-13v18m5-15v12m5-10v8m4-6v4',
   utility:'M3 12h5l4-8 4 16 3-8h3', mix:'M3 5h3c7 0 5 7 12 7h3M3 19h3c7 0 5-7 12-7',
   note:'M4 3h16v12l-6 6H4zM14 21v-6h6M8 8h8m-8 4h4',
+  recorder:'M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8',
   power:'M12 3v9m-5-6a8.5 8.5 0 1 0 10 0', search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0zm-2 5 6 6',
   panel:'M3 4h18v16H3zM14 4v16', left:'M20 12H4m6-6-6 6 6 6', right:'M4 12h16m-6-6 6 6-6 6'
 };
@@ -44,6 +46,11 @@ function place(graph,pos) {
     if (graph.nodes.every(n=>Math.abs(n.x-x)>=W+14 || Math.abs(n.y-y)>=H+14)) return {x,y};
   }
   return {x,y:coordinate(pos.y)};
+}
+export function positionRecorder(next,prior) {
+  const output=nodeIn(next,'out');
+  const position=prior && prior.x>=output.x+W+24 ? prior : {x:output.x+280,y:output.y};
+  return withRecorder(next,place(next,position));
 }
 function between(graph,edge) {
   const a = nodeIn(graph,edge.from), b = nodeIn(graph,edge.to);
@@ -79,7 +86,11 @@ export function mountWorkflow(root,api) {
   const title = tr('效果工作流','FX workflow');
   const noteTitle = tr('便签','Note');
   const source = tr('输入','Source'), output = tr('输出','Output');
-  const name = node=>node.kind==='source' ? source : node.kind==='output' ? output : local(catalog[node.kind].label);
+  const bus = scope.kind==='bus';
+  const recorder = tr('录音机','Recorder');
+  const start = tr('开始录音','Start recording'), stop = tr('停止录音','Stop recording');
+  const name = node=>node.kind==='source' ? source : node.kind==='output' ? output :
+    node.kind==='recorder' ? recorder : local(catalog[node.kind].label);
   const group = node=>node.kind==='note' ? 'note' : catalog[node.kind]?.group || node.kind;
   const byId = id=>nodeIn(graph,id);
   const selectedEdge = ()=>graph.links.find(l=>linkId(l)===edgeId);
@@ -95,6 +106,7 @@ export function mountWorkflow(root,api) {
   const bypass = tr('旁路','Bypass');
   const hint = tr('滚轮缩放 · 拖动空白平移 · 点击连线插入','Wheel to zoom · Drag to pan · Click a cable to insert');
   root.setAttribute('aria-labelledby','wf-title');
+  root.dataset.recPhase = 'idle';
   root.innerHTML = `
     <div class="wf-head">
       <h2 id="wf-title">${icon('graph',21)}${title}</h2>
@@ -129,6 +141,7 @@ export function mountWorkflow(root,api) {
         <div class="wf-tools">
           ${control('library',tr('效果库','Effects'),'layers','aria-controls="wf-library"',true)}
           ${control('arrange',tr('自动布局','Arrange'),'arrange')}
+          ${bus ? control('recorder',recorder,'recorder','',true) : ''}
           ${control('inspect',tr('参数','Inspector'),'panel','aria-controls="wf-inspector"',true)}
         </div>
         <div class="wf-zoom">${control('out',tr('缩小','Zoom out'),'minus')}
@@ -143,6 +156,44 @@ export function mountWorkflow(root,api) {
   const inspector = $('#wf-inspector'), library = $('#wf-library'), search = $('#wf-search');
   const small = ()=>root.clientWidth<=1020;
   const floating = ()=>root.clientWidth<=900;
+  // Recording transport lives in the host. The graph only contains an immutable
+  // post-limiter connection. A clock tick must never replace a focused control.
+  const transport = ()=>bus && api.record?.() || {};
+  const busy = state=>state.active || ['selecting','opening','recording','finishing'].includes(state.phase);
+  function refreshRecorder() {
+    if (!bus) return;
+    const present = !!byId('rec');
+    const tool = $('[data-wf=recorder]');
+    tool.title = present ? tr('定位录音机','Show recorder') : tr('添加录音机','Add recorder');
+    const state = present ? transport() : {};
+    root.dataset.recPhase = state.phase || 'idle';
+    if (!present) return;
+    const recording = !!state.canStop || !!busy(state);
+    const label = state.label || tr('待机','Idle');
+    for (const el of root.querySelectorAll('.wf-rec-time')) {
+      if (el.textContent !== state.time) el.textContent = state.time || '00:00:00';
+    }
+    for (const el of root.querySelectorAll('.wf-rec-label')) {
+      if (el.textContent!==label) el.textContent = label;
+      el.title = label;
+    }
+    const toggle = $('[data-wf=rec-toggle]');
+    toggle.disabled = recording ? !state.canStop : !state.canStart;
+    toggle.title = recording ? stop : start;
+    toggle.setAttribute('aria-label',toggle.title);
+    toggle.classList.toggle('wf-stop',recording);
+    const begin = $('[data-wf=rec-start]'), end = $('[data-wf=rec-stop]');
+    if (!begin) return;
+    begin.hidden = recording;
+    begin.disabled = recording || !state.canStart;
+    end.hidden = !recording;
+    end.disabled = !state.canStop;
+    $('[data-wf=delete]').disabled = recording;
+    const message = $('.wf-rec-message');
+    if (message.textContent!==(state.message||'')) message.textContent = state.message||'';
+    message.hidden = !state.message;
+  }
+  on(root,'recordchange',refreshRecorder);
   function side(panel,visible) {
     if (visible && floating()) {
       if (panel===library) inspector.hidden = true;
@@ -217,6 +268,7 @@ export function mountWorkflow(root,api) {
     return Number(value.toFixed(5)) + (param.unit ? ' '+param.unit : '');
   }
   function nodeSummary(node) {
+    if (node.kind==='recorder') return '<strong class="wf-rec-time"></strong><small class="wf-rec-label"></small>';
     if (node.kind==='source' || node.kind==='output') {
       const label = node.kind==='source' ? scope.source : scope.output;
       return `<strong dir="auto" title="${esc(label)}">${esc(label)}</strong><small>${tr('立体声','Stereo')} · L / R</small>`;
@@ -240,16 +292,19 @@ export function mountWorkflow(root,api) {
   }
   function card(node) {
     const effect = ordinary(node) || node.kind==='mix';
+    const sink = node.id==='rec';
     const mark = node.kind==='source' ? 'input' : node.kind==='output' ? 'monitor' : group(node);
     return `<article class="wf-card" data-wf-node="${node.id}" data-kind="${node.kind}" data-tone="${group(node)}"
       data-color="${esc(node.color||'amber')}" data-bypass="${!!node.bypass}">
       <div class="wf-node-top"><button class="wf-pick" type="button" title="${esc(name(node))}">${glyph(mark,19)}
         <strong>${esc(name(node))}</strong></button>
         ${effect ? control('node-power',bypass,'power',`aria-pressed="${!!node.bypass}"`) : ''}
+        ${sink ? `<button type="button" data-wf="rec-toggle" aria-label="${start}" disabled></button>` : ''}
       </div>
       <div class="wf-body">${nodeSummary(node)}</div>
       ${ports(node).map(id=>port(node,id)).join('')}
-      ${['note','output'].includes(node.kind)?'':port(node,'out')}
+      ${['note','output','recorder'].includes(node.kind)?'':port(node,'out')}
+      ${sink || (node.id==='out' && byId('rec')) ? '<i class="wf-rec-jack" aria-hidden="true"></i>' : ''}
     </article>`;
   }
   function drawLinks() {
@@ -260,6 +315,7 @@ export function mountWorkflow(root,api) {
       const from = byId(link.from), to = byId(link.to);
       const a = point(from,'out'), b = point(to,link.port), id = linkId(link);
       const d = path(a,b);
+      if (to.id==='rec') return `<path d="${d}" class="wf-rec-wire" aria-hidden="true"/>`;
       const off = !seen.has(from.id) || (to.bypass && link.port===1);
       const plus = Math.abs(a.x-b.x)>50 || Math.abs(a.y-b.y)>64;
       return `<g data-wf-link="${id}" data-tone="${group(from)}" class="${off?'wf-silent':''}">
@@ -294,18 +350,23 @@ export function mountWorkflow(root,api) {
     nodes.innerHTML = graph.nodes.map(card).join('');
     graph.nodes.forEach((node,i)=>move(nodes.children[i],node));
     drawLinks();
+    paintRoute();
+    $('.wf-count').textContent = count() + ' / 16 ' + tr('效果','FX') + '　·　' + graph.links.length + tr(' 条连线',' cables');
+    if (!keepInspector) inspect();
+    else refreshRecorder();
+  }
+  on(root,'routechange',paintRoute);
+  function paintRoute() {
     const connected = compileGraph(graph)[0]?.[0]!=='silence';
     const status = $('.wf-status');
     status.classList.toggle('wf-warning',!scope.active || (!connected && !graph.bypass));
     status.textContent = !scope.active ? tr('路由未接通','Route closed') : graph.bypass ? tr('原声直通','Dry path') :
       connected ? tr('输出已连接','Output connected') : tr('未连通，输出静音','No path · Output silent');
-    $('.wf-count').textContent = count() + ' / 16 ' + tr('效果','FX') + '　·　' + graph.links.length + tr(' 条连线',' cables');
-    if (!keepInspector) inspect();
   }
 
   function inlet(node,port) {
     const current = inputOf(graph,node.id,port)?.from;
-    const options = graph.nodes.filter(n=>n.id!==node.id && !['note','output'].includes(n.kind));
+    const options = graph.nodes.filter(n=>n.id!==node.id && !['note','output','recorder'].includes(n.kind));
     const label = tr('信号来源','Signal from') + (node.kind==='mix' ? (port===0?' A':' B') : '');
     return `<label class="wf-field">${label}<select data-wf-input="${port}">
       <option value="">${tr('未连接','Disconnected')}</option>
@@ -350,6 +411,20 @@ export function mountWorkflow(root,api) {
           ${glyph(n.kind==='source'?'input':n.kind==='output'?'monitor':group(n))}<span>${esc(name(n))}</span><small>${n.id}</small></button>`).join('')}</div>
         <p>${tr('拖动接口或依次点击两个接口来连线。一个输出可同时送往多个节点。',
           'Drag between ports or click them in turn. An output can feed several nodes.')}</p>`;
+    } else if (node.kind==='recorder') {
+      inspector.innerHTML = heading(recorder)+`
+        <div class="wf-rec-panel">
+          <small class="wf-rec-label" role="status"></small>
+          <strong class="wf-rec-time"></strong>
+          <span>${tr('立体声 WAV','Stereo WAV')}</span>
+          ${control('rec-start',start,'','disabled')}
+          ${control('rec-stop',stop,'','disabled hidden')}
+        </div>
+        <p class="wf-rec-message" role="status"></p>
+        <div class="wf-rec-source"><small>${tr('总线输出 · 限幅后','Bus output · Post-limiter')}</small>
+          <strong dir="auto">${esc(scope.output)}</strong></div>
+        <p>${tr('固定连接到此总线。添加节点或载入模板不会自动录音。',
+          'Fixed to this bus. Adding the node or loading a template never starts recording.')}</p>`+remove;
     } else if (node.kind==='note') {
       inspector.innerHTML = heading(noteTitle)+`<textarea id="wf-text" aria-label="${noteTitle}" maxlength="640" rows="8"
           dir="auto" placeholder="${tr('记录这段处理的用途…','Describe this patch…')}">${esc(node.text)}</textarea>
@@ -371,6 +446,7 @@ export function mountWorkflow(root,api) {
       paintPad($('.wf-pad'),graph,node);
     }
     inspector.scrollTop = 0;
+    refreshRecorder();
   }
   function colorRange(input) {
     const amount = (Number(input.value)-Number(input.min))/(Number(input.max)-Number(input.min));
@@ -416,9 +492,10 @@ export function mountWorkflow(root,api) {
     const next = structuredClone(graph);
     const note = kind==='note';
     const anchor = byId(selected);
-    const right = outputsOf(graph,selected);
+    const right = outputsOf(graph,selected).filter(edge=>edge.to!=='rec');
+    const canSend = anchor && !['output','recorder','note'].includes(anchor.kind);
     const splice = note ? null : selectedEdge() ||
-      (right.length===1 ? right[0] : anchor && anchor.id!=='out' && anchor.kind!=='note' ? null : inputOf(graph,'out'));
+      (right.length===1 ? right[0] : canSend ? null : inputOf(graph,'out'));
     const mid = logical({x:canvas.clientWidth/2,y:canvas.clientHeight/2});
     const pos = splice ? between(next,splice) : place(next,{x:mid.x-W/2,y:mid.y-H/2});
     const node = createNode(next,kind,pos.x,pos.y);
@@ -427,7 +504,7 @@ export function mountWorkflow(root,api) {
       const cable = inputOf(next,splice.to,splice.port);
       next.links.push({from:cable.from,to:node.id,port:0});
       cable.from = node.id;
-    } else if (!note && anchor && anchor.kind!=='note' && anchor.id!=='out') {
+    } else if (!note && canSend) {
       next.links.push({from:anchor.id,to:node.id,port:0});
     }
     if (!commit(next,node.id)) return;
@@ -438,6 +515,11 @@ export function mountWorkflow(root,api) {
   }
   function remove() {
     const node = byId(selected), edge = selectedEdge();
+    if (node?.id==='rec') {
+      const state = transport();
+      if (bus && !busy(state) && !state.canStop && commit(withoutRecorder(graph),'')) fit();
+      return;
+    }
     const next = structuredClone(graph);
     if (edge) next.links = next.links.filter(link=>linkId(link)!==edgeId);
     else if (node && catalog[node.kind]) {
@@ -482,6 +564,7 @@ export function mountWorkflow(root,api) {
     commit(next);
   }
   function connect(from,to,port) {
+    if (to==='rec' || from==='out' || from==='rec') return;
     const next = structuredClone(graph);
     next.links = next.links.filter(l=>l.to!==to || l.port!==port);
     if (from) next.links.push({from,to,port});
@@ -577,12 +660,29 @@ export function mountWorkflow(root,api) {
       if (locate) center(byId(id));
     }
   }
+  const attachRecorder=next=>positionRecorder(next,byId('rec'));
+  function recordControl(key) {
+    if (!bus) return;
+    if (key==='recorder') {
+      const exists = !!byId('rec');
+      if (!exists && !commit(attachRecorder(graph),'rec')) return;
+      if (small()) side(library,false);
+      chooseNode('rec',exists || floating());
+      if (!exists && !floating()) fit();
+      return;
+    }
+    if (!byId('rec')) return;
+    const state = transport();
+    if (key!=='rec-start' && state.canStop) api.stopRecord();
+    else if (key!=='rec-stop' && state.canStart && !busy(state)) api.startRecord();
+  }
   function command(key) {
     const node = byId(selected);
     switch (key) {
       case 'undo': if (!$('[data-wf=undo]').disabled) api.undo(); break;
       case 'redo': if (!$('[data-wf=redo]').disabled) api.redo(); break;
       case 'close': api.close(); break;
+      case 'recorder': case 'rec-start': case 'rec-stop': case 'rec-toggle': recordControl(key); break;
       case 'dry': case 'wet': commit({...graph,bypass:key==='dry'}); break;
       case 'library': side(library,library.hidden); break;
       case 'inspect': side(inspector,inspector.hidden); break;
@@ -592,14 +692,16 @@ export function mountWorkflow(root,api) {
       case 'out': zoom(scale/1.18); break;
       case 'reset': zoom(1); break;
       case 'arrange': if (commit(arrange(graph))) fit(); break;
-      case 'preset':
-        if (commit(makePreset($('#wf-preset').value),'')) {
+      case 'preset': {
+        const next = makePreset($('#wf-preset').value);
+        if (commit(bus && byId('rec') ? attachRecorder(next) : next,'')) {
           const bands = graph.nodes.filter(isBand);
           chooseNode(bands.length>=3 ? bands[Math.floor((bands.length-1)/2)].id : '');
           if (small()) side(library,false);
           fit();
         }
         break;
+      }
       case 'note': add('note'); break;
       case 'bypass': if (node && catalog[node.kind] && node.kind!=='note') editNode(selected,n=>{ n.bypass=!n.bypass; }); break;
       case 'deselect': select(); break;

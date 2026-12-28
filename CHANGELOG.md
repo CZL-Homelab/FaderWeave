@@ -2,7 +2,13 @@
 
 User-visible changes are grouped by version. Preview builds can change before the first stable release.
 
-## Unreleased · 0.8.0-dev
+## Unreleased · 0.9.0-dev
+
+- Add a recorder to an output bus. Explicitly confirm a new local WAV file to capture one post-limiter stereo mix at 48 kHz and 24 bits. A scene retains only the node.
+- Monitor elapsed time in Studio. Stop recording without stopping playback from the canvas, mixer or tray.
+- Keep disk writes on a separate worker and report short writes, queue overflow, size limits and interrupted takes. Prevent a previous block from entering a new take.
+
+## 0.8.0-dev
 
 - Expand the library to 24 processors and 11 effect templates. Shape a six-band EQ directly on its response curve or adjust two parameters together on the XY pad.
 - Copy a graph between sends and buses, monitor the bus output while editing and avoid painting hidden meters.

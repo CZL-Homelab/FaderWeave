@@ -19,7 +19,7 @@
 
 ## Quick start
 
-### Windows desktop · 0.8.0-dev
+### Windows desktop · 0.9.0-dev
 
 Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI engine mixes up to **8 inputs × 8 outputs** at 48 kHz. Each send has its own level. Drag from an input jack to an output, use the matrix or switch sends on the mixer. The standalone mixer runs without Node or Hydra after the build.
 
@@ -35,6 +35,8 @@ Start with **Silent test**. For real audio, choose **Devices**, assign an input 
 Choose **Interview → FX canvas**, select a send and apply **Parallel · Warmth**. Select a cable before adding an effect or drag between ports. Use the inspector to reorder nodes, edit parameters or bypass one effect. Compare **A Dry / B Wet**. Stopping Interview restores your draft. To keep changes, edit outside rehearsal and save a scene. Explore 24 processors and 11 effect templates with a six-band EQ and XY controls. [Canvas guide and limits](docs/node-studio.md)
 
 ![Parallel room reverb on one send with the XY inspector](docs/images/effects-en.png)
+
+To record one bus, select **A2 → Recorder**. Confirm a new file locally. [Recording controls and limits](docs/node-studio.md)
 
 #### Run an interview from a second display
 

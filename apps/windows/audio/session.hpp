@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "mixer.hpp"
+#include "recorder.hpp"
 #include <windows.h>
 #include <atomic>
 #include <mutex>
@@ -48,6 +49,8 @@ class Session {
     std::mutex mutex;
     Matrix pending{};
     Status report{};
+    Recorder recorder;
+    unsigned recordable = 0;
     bool changed = false;
 
     void run(Patch patch, bool probe) noexcept;
@@ -60,5 +63,8 @@ public:
     void apply(const Matrix& matrix);
     void stop();
     Status poll();
+    bool startRecording(unsigned slot, std::unique_ptr<RecordSink> sink);
+    void stopRecording() noexcept { recorder.stop(); }
+    RecordStatus recordingStatus() noexcept { return recorder.poll(); }
 };
 } // namespace fw

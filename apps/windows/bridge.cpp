@@ -175,6 +175,24 @@ void Bridge::request(std::wstring_view json) noexcept {
         const auto action = request.GetNamedString(L"action");
         if (action == L"stop") {
             stop();
+        } else if (action == L"record") {
+            // Only the main Studio page reaches this entry point. No raw path,
+            // user text, confirmation flag or request from a control pad.
+            if (request.Size() != 4 || !running() || request.GetNamedNumber(L"run", 0) != runId) return;
+            const auto index = request.GetNamedNumber(L"slot", -1);
+            if (!(index >= 0 && index < outputs && index == std::floor(index))) return;
+            const auto bus = static_cast<unsigned>(index);
+            const auto op = request.GetNamedString(L"op", L"");
+            if (op == L"stop") {
+                if (takeRun == runId && takeSlot == bus) stopRecording();
+            } else if (op == L"start" && !takeRun) {
+                takeRun = runId;
+                takeSlot = bus;
+                cancelReview = false;
+                if (test || !window || !(assignedOutputs & (1u << bus)))
+                    publishRecording({RecordPhase::failed, RecordError::unavailable});
+                else publishRecording({RecordPhase::selecting});
+            }
         } else if (action == L"language") {
             zh = request.GetNamedBoolean(L"zh");
         } else if (action == L"hotkeys") {
@@ -222,6 +240,8 @@ void Bridge::request(std::wstring_view json) noexcept {
             expect(!test && !active() && !observing);
             if (!scanning.valid()) scanning = std::async(std::launch::async, scan);
         } else if (action == L"start") {
+            // Let the previous run publish its final file status first.
+            expect(!takeRun);
             const auto id = number(request, L"run");
             probe = request.GetNamedBoolean(L"probe");
             zh = request.GetNamedBoolean(L"zh",true);
@@ -232,6 +252,9 @@ void Bridge::request(std::wstring_view json) noexcept {
             expect(inputs && inputs <= maxInputs && outputs && outputs <= maxOutputs);
             const auto settings = decode(request.GetNamedObject(L"plan"), inputs, outputs);
             const Patch patch = probe ? Patch{} : patchFrom(devices, ins, outs);
+            assignedOutputs = 0;
+            for (unsigned j = 0; j < outputs; ++j)
+                if (probe || patch.outputs[j].kind == Kind::output) assignedOutputs |= 1u << j;
             audio.start(patch, settings, probe);
             current = settings;
             stopping = false;
@@ -266,7 +289,64 @@ void Bridge::request(std::wstring_view json) noexcept {
     }
 }
 
+void Bridge::publishRecording(RecordStatus state) {
+    constexpr const wchar_t* phases[] = {L"idle", L"selecting", L"opening", L"recording",
+        L"finishing", L"saved", L"cancelled", L"failed"};
+    constexpr const wchar_t* reasons[] = {L"none", L"unavailable", L"exists", L"destination",
+        L"write", L"overflow", L"limit", L"interrupted", L"empty"};
+    auto out = message(L"record");
+    put(out, L"run", takeRun);
+    put(out, L"slot", takeSlot);
+    put(out, L"phase", phases[static_cast<unsigned>(state.phase)]);
+    put(out, L"reason", reasons[static_cast<unsigned>(state.reason)]);
+    put(out, L"frames", state.frames);
+    take = state;
+    if (state.phase == RecordPhase::saved || state.phase == RecordPhase::cancelled ||
+        state.phase == RecordPhase::failed) takeRun = 0;
+    publish(out.Stringify().c_str());
+}
+
+void Bridge::stopRecording() noexcept {
+    if (!takeRun) return;
+    if (take.phase == RecordPhase::selecting) cancelReview = true;
+    else audio.stopRecording();
+}
+
+void Bridge::pollRecording() {
+    if (!takeRun || inReview) return;
+    if (take.phase == RecordPhase::selecting) {
+        if (cancelReview || !running() || runId != takeRun) {
+            publishRecording({RecordPhase::cancelled});
+            return;
+        }
+        if (test || !window || !(assignedOutputs & (1u << takeSlot))) {
+            publishRecording({RecordPhase::failed, RecordError::unavailable});
+            return;
+        }
+        // Open on the owner's timer, never from a WebView event. Modal message
+        // dispatch can stop or replace the run, so check all gates again.
+        inReview = true;
+        auto choice = reviewRecording(window, takeSlot, probe, zh);
+        inReview = false;
+        if (cancelReview || !running() || runId != takeRun ||
+            (!choice.sink && choice.error == RecordError::none)) {
+            publishRecording({RecordPhase::cancelled});
+        } else if (!choice.sink) {
+            publishRecording({RecordPhase::failed, choice.error});
+        } else if (audio.startRecording(takeSlot, std::move(choice.sink))) {
+            publishRecording({RecordPhase::opening});
+        } else {
+            publishRecording({RecordPhase::failed, RecordError::unavailable});
+        }
+        return;
+    }
+    const auto next = audio.recordingStatus();
+    if (next.phase != take.phase || next.reason != take.reason || next.frames >= take.frames + rate/4)
+        publishRecording(next);
+}
+
 void Bridge::stop() {
+    stopRecording();
     stopping = true;
     resetKeys();
     audio.stop();
@@ -322,7 +402,7 @@ void Bridge::trayToggle() {
 
 unsigned Bridge::timer(bool background) const noexcept {
     if (observing || scanning.valid()) return 35;
-    if (!active()) return 0;
+    if (!active()) return takeRun ? 35 : 0;
     return background && running() && !waiting ? 250 : 35;
 }
 
@@ -372,6 +452,7 @@ void Bridge::poll(bool background) {
             publish(levels(status.meters, inputs, outputs, runId).Stringify().c_str());
         }
     }
+    pollRecording();
     if (observing) {
         for (const auto& packet : observer.take()) {
             if (packet.id == observing) publish(wire(packet).Stringify().c_str());
