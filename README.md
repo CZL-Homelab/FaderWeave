@@ -45,6 +45,8 @@ With audio stopped, choose **Interview** to rehearse a host mic, phone, tablet, 
 
 Zoom with the wheel, drag the canvas to pan and click a cable to adjust its send. **Trace selection** filters the drawing without changing the mix.
 
+**On the roadmap** · [Build your own quick panel](docs/quick-panel.md) with just the controls and readings you need. Keep a single mic mute button in view or pin a mix of widgets above other windows.
+
 #### Keep the game in focus
 
 <img src="docs/images/phone-en.png" width="270" align="right" alt="Phone controls for synthetic sources with a read-only guest channel and muted music">
