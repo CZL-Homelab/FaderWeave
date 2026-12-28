@@ -6,10 +6,11 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const command = process.argv[2];
-if (!command) throw Error('Give the test executable');
+// CMake places this file next to the only executable it may start.
+const command = fileURLToPath(new URL('fw_pipewire_tests',import.meta.url));
 // Full checks once, then sound at the cycle lengths and rates of other setups.
 const setups = [{quantum:512,rate:48000,args:[]},{quantum:128,rate:48000,args:['mixing']},
   {quantum:2048,rate:48000,args:['mixing']},{quantum:1024,rate:44100,args:['mixing']}];
