@@ -35,7 +35,7 @@ struct Simulated {
 
     void tick(bool output) {
         const auto width = layout.channels, frames = layout.cycle;
-        std::vector<float> samples(width * frames, output ? 9.f : 0.f);
+        std::vector<float> samples(std::size_t{width} * frames, output ? 9.f : 0.f);
         const auto at = [&](unsigned channel, unsigned frame) -> float& {
             return samples[interleaved ? frame * width + channel : channel * frames + frame];
         };
