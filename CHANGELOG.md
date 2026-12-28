@@ -2,7 +2,14 @@
 
 User-visible changes are grouped by version. Preview builds can change before the first stable release.
 
-## Unreleased · 0.5.0-dev
+## Unreleased · 0.6.0-dev
+
+- Pair a [phone browser](docs/remote.md) with a short-lived QR and desktop approval. Use a trusted HTTPS certificate for LAN access or rehearse on loopback.
+- Authorize channels per device, star controls, lock touches and monitor up to 16 rows. Stop sharing independently of playback. No phone audio is captured.
+- Publish the [v1 control API](docs/control-api.md) and [OpenAPI schema](docs/control-api.openapi.json). Limit background meter traffic and test the full loop with a hidden Windows host.
+- Plan [effects, recorder taps and notes](docs/node-studio.md) for the 0.6.5 stage before Android.
+
+## 0.5.0-dev
 
 - Open a [second window](docs/desktop.md#control-pad) on the same PC. Pin inputs and buses together, monitor levels, lock touch controls, mute and adjust gain in 1 dB steps.
 - Rehearse an [interview](docs/desktop.md#interview-rehearsal) with independent synthetic sources, two guest returns, monitoring and a program feed. Stop to restore the draft.

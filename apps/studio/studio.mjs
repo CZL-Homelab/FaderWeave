@@ -9,6 +9,7 @@ import { desktopObserver } from './observer.mjs';
 import { messages } from './messages.mjs';
 import { controlLink } from './control.mjs';
 import { interviewMix } from './interview.mjs';
+import { mountRemote } from './remote.mjs';
 import * as ui from './view.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -77,6 +78,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   const globals = globalShortcuts({model,state,post,fire:button=>macros.fireGlobal(button),
     refresh() { macros.refresh(); render(); }});
   const macros = mountMacros({model,panel,apply,show,globals});
+  const remote = mountRemote({model,panel,apply,show,post,state,render,editing});
   const importer = mountImport({model,panel,show,scan,accept(next,preset) {
     if (!preset) {
       close();
@@ -286,8 +288,9 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     if (state.sync && (data.resyncs || !sync.textContent)) sync.textContent = model.t('sync') + ' ' + state.sync;
     receive({type:'meters',levels});
     deck.meters(levels);
+    remote.meters(levels);
     clearTimeout(stale);
-    stale = setTimeout(() => { receive({type:'meters', levels:null}); deck.meters(null); }, 1200);
+    stale = setTimeout(() => { receive({type:'meters', levels:null}); deck.meters(null); remote.meters(null); }, 1200);
   }
   function disconnect() {
     observer.disconnect();
@@ -348,7 +351,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
 
   function action(key, id, button) {
     const { t, mix, inUse, live } = model;
-    if (importer.handle(key,id) || macros.handle(key,id,button)) return true;
+    if (remote.handle(key,id) || importer.handle(key,id) || macros.handle(key,id,button)) return true;
     switch (key) {
       case 'lang': post({action:'language',zh:model.lang !== 'zh'}); return false;
       case 'jump-bank': {
@@ -431,6 +434,10 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     return true;
   }
   host.addEventListener('message', ({data}) => {
+    if (typeof data === 'string' && data.startsWith('remote:')) {
+      remote.receive(data.slice(7));
+      return;
+    }
     if (typeof data === 'string' && data.startsWith('control:')) {
       deck.receive(data.slice(8));
       return;
@@ -456,6 +463,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
         break;
     }
   });
+  post('remote-listening');
   window.addEventListener('pagehide', () => {
     if (model.inUse) post({action:'stop'});
     observer.disconnect();
@@ -474,7 +482,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     }
   });
   return {
-    messages, action, update, syncDeck:deck.sync,
+    messages, action, update, syncDeck() { deck.sync(); remote.sync(); },
     commit() { sendMix(); globals.sync(); return baseline !== serialize(model.mix); },
     notice:() => ui.notice(model,state), tools:() => ui.tools(model,state),
     toolbar:() => ui.toolbar(model,state), footer:() => ui.footer(model,state)

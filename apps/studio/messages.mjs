@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 export const messages = {
+  phone:['手机','Phone'], phoneTitle:['手机遥控','Phone control'],
   rehearse:['采访演练','Interview'],
   demoInterview:['用五路合成输入练习采访接线，不连接任何设备','Rehearse with five synthetic inputs and no devices'],
   hostMic:['主持人主麦','Host mic'], phoneMic:['嘉宾手机','Guest phone'], tabletMic:['现场平板','Field tablet'],

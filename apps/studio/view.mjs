@@ -15,7 +15,9 @@ export function tools({ t, lang, live, inUse, mix }, state) {
   const imports = !inUse && !live ? btn('import-vm','import','Voicemeeter · '+t('importXml'),t('importXml')) : '';
   const deck = !live ? btn('deck','deck',t('deckTip'),t('deck')) : '';
   const interview = !live && !inUse ? btn('rehearse','mic',t('demoInterview'),t('rehearse')) : '';
-  return interview + deck + imports + mode + `<button class="lang" data-action="lang" title="${lang === 'zh' ? 'English' : '简体中文'}">${lang === 'zh' ? 'EN' : '中'}</button>`
+  const remote = live ? '' : btn('remote','phone',t('phoneTitle'),state.remoteLabel || t('phone'),
+    `data-enabled="${Boolean(state.remoteLabel)}"`);
+  return interview + remote + deck + imports + mode + `<button class="lang" data-action="lang" title="${lang === 'zh' ? 'English' : '简体中文'}">${lang === 'zh' ? 'EN' : '中'}</button>`
     + btn('help','help',t('help'));
 }
 
@@ -174,7 +176,7 @@ export function hydraPanel(t) {
 }
 
 export function helpPanel({t,live}) {
-  return panel('FaderWeave　·　0.5.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
+  return panel('FaderWeave　·　0.6.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
     <p>${t(live ? 'monitorHint' : 'desktopMute')}</p><p>${t(live ? 'helpGraph' : 'wiring')}</p>
     ${live ? '' : `<p>${t('deckHelp')}</p><p>${t('trayHint')} ${t('emergency')}</p>`}
     <h3>${t('setup')}</h3><p>${t('hydraHint')}</p><p>${t('hydraPrivacy')}</p>

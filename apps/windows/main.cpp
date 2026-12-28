@@ -2,6 +2,7 @@
 #include "bridge.hpp"
 #include "tray.hpp"
 #include "pad.hpp"
+#include "remote.hpp"
 #include "assets.hpp"
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -136,6 +137,44 @@ constexpr wchar_t smoke[] = LR"JS(
 })();
 )JS";
 
+// Only --self-test-remote-stdio runs these actions, in an isolated profile
+// with the probe as the sole permitted audio source.
+constexpr wchar_t remoteSmoke[] = LR"JS(
+(async () => {
+  const find = selector => document.querySelector(selector);
+  const wait = async (condition, timeout = 8000) => {
+    const end = performance.now() + timeout;
+    while (!condition()) {
+      if (performance.now() > end) throw Error();
+      await new Promise(resolve => setTimeout(resolve,50));
+    }
+  };
+  const action = name => find('[data-action="' + name + '"]:enabled');
+  let step = 1;
+  try {
+    await wait(() => action('rehearse'));
+    action('rehearse').click();
+    step = 2;
+    await wait(() => document.querySelectorAll('.node').length === 9 && find('#alerts .trial') && action('remote'));
+    action('remote').click();
+    step = 3;
+    await wait(() => action('remote-start'));
+    action('remote-start').click();
+    step = 4;
+    await wait(() => find('[data-grant="in2"]:enabled'));
+    find('[data-grant="in2"]').click();
+    step = 5;
+    await wait(() => action('remote-approve'));
+    action('remote-approve').click();
+    step = 6;
+    await wait(() => find('[data-node="in2"] .node-flag'),28000);
+    window.chrome.webview.postMessage('self-test-0');
+  } catch {
+    window.chrome.webview.postMessage('self-test-' + step);
+  }
+})();
+)JS";
+
 class Desktop {
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ICoreWebView2Controller> controller;
@@ -143,6 +182,9 @@ class Desktop {
     fw::Bridge bridge;
     Tray tray;
     Pad pad;
+    Remote remote;
+    const bool companion;
+    bool listening = false, connected = false, watching = false;
     UINT interval = 0;
     bool hidden = false, reduced = false;
     bool testingPad = false;
@@ -162,7 +204,7 @@ class Desktop {
         tray.update(bridge.running(),bridge.probing(),bridge.chinese(),bridge.registered(),
             bridge.conflicts(),bridge.muted());
         auto next = bridge.timer(hidden);
-        if (next == 250 && pad.visible()) next = 125;
+        if (next == 250 && (pad.visible() || watching)) next = 125;
         if (next == interval) return;
         if (interval) KillTimer(hwnd,1);
         interval = next;
@@ -320,6 +362,18 @@ class Desktop {
         });
     }
 
+    // Dynamic module loading and navigation completion can finish in either
+    // order. Start once, after the main page has installed its listener.
+    void connectRemote() {
+        connected = remote.start(hwnd);
+        if (!connected || FAILED(web->PostWebMessageAsString(L"remote:attached"))) {
+            detach();
+            if (test) fail(30);
+            return;
+        }
+        if (test && FAILED(web->ExecuteScript(remoteSmoke,nullptr))) fail(31);
+    }
+
     void attach() {
         require(controller->get_CoreWebView2(&web));
         prepare(controller,web,false);
@@ -338,6 +392,24 @@ class Desktop {
                 if (closing || FAILED(args->get_Source(&url.value)) || url.view() != home) return S_OK;
                 if (SUCCEEDED(args->TryGetWebMessageAsString(&data.value))) {
                     const auto tag = data.view();
+                    if (tag == L"remote-listening") {
+                        if (companion && !listening) {
+                            listening = true;
+                            if (loaded) connectRemote();
+                        }
+                        return S_OK;
+                    }
+                    if (tag.starts_with(L"remote:")) {
+                        if (connected) remote.send(tag.substr(7));
+                        return S_OK;
+                    }
+                    if (tag == L"remote-watch:on" || tag == L"remote-watch:off") {
+                        watching = connected && tag == L"remote-watch:on";
+                        // Exercise background metering only in the isolated remote test.
+                        if (test && companion && watching && bridge.probing()) background(true);
+                        else refresh();
+                        return S_OK;
+                    }
                     if (tag == L"open-deck") {
                         try { showPad(); } catch (...) { pad.dismiss(); }
                         return S_OK;
@@ -376,7 +448,8 @@ class Desktop {
                 BOOL ok = FALSE;
                 if (FAILED(args->get_IsSuccess(&ok)) || !ok) { fail(13); return S_OK; }
                 loaded = true;
-                if (test) return web->ExecuteScript(smoke, nullptr);
+                if (companion && listening) connectRemote();
+                if (test) return companion ? S_OK : web->ExecuteScript(smoke, nullptr);
                 KillTimer(hwnd,2);
                 return S_OK;
             }).Get(), &token));
@@ -392,13 +465,33 @@ public:
     HWND hwnd{};
     const bool test;
     int exitCode = 0;
-    explicit Desktop(bool isolated) : bridge([this](const wchar_t* message) {
+    Desktop(bool isolated, bool useRemote) : bridge([this](const wchar_t* message) {
         if (web && !closing && FAILED(web->PostWebMessageAsJson(message))) fail(15);
-    }, isolated), test(isolated) {}
+    }, isolated), companion(useRemote), test(isolated) {}
+
+    bool prepareRemote() noexcept { return remote.prepare(); }
+    void detach() {
+        remote.close();
+        connected = watching = false;
+        if (web && !closing) web->PostWebMessageAsString(L"remote:detached");
+        refresh();
+    }
+    void receiveRemote() {
+        if (closing || !connected || !web) return;
+        try {
+            Remote::Messages batch;
+            if (!remote.take(batch)) { detach(); return; }
+            // Pipe messages go only to the fixed main page as strings.
+            // They can never enter the native object request dispatcher.
+            for (const auto& message : batch) {
+                if (FAILED(web->PostWebMessageAsString(message.c_str()))) { detach(); return; }
+            }
+        } catch (...) { detach(); }
+    }
 
     void begin() {
         bridge.attach(hwnd);
-        if (!SetTimer(hwnd,2,35000,nullptr)) throw E_FAIL;
+        if (!SetTimer(hwnd,2,test && companion ? 65000 : 35000,nullptr)) throw E_FAIL;
         profile = storage(test);
         require(CreateCoreWebView2EnvironmentWithOptions(nullptr, profile.c_str(), nullptr,
             Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
@@ -427,7 +520,7 @@ public:
     }
     void poll() {
         if (closing) return;
-        try { bridge.poll(hidden && !pad.visible()); refresh(); } catch (...) { fail(15); }
+        try { bridge.poll(hidden && !pad.visible() && !watching); refresh(); } catch (...) { fail(15); }
     }
     void stop() { bridge.stop(); refresh(); }
     void background(bool value) {
@@ -487,6 +580,7 @@ public:
     void destroy() {
         closing = true;
         bridge.stop();
+        remote.close();
         KillTimer(hwnd, 1);
         KillTimer(hwnd, 2);
         tray.hide();
@@ -515,6 +609,7 @@ LRESULT CALLBACK window(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_SIZE: app->size(w); return 0;
     case WM_APP+71: app->restore(true); return 0;
+    case Remote::wake: app->receiveRemote(); return 0;
     case Tray::callback: app->trayEvent(w,l); return 0;
     case WM_HOTKEY: app->hotkey(w,l); return 0;
     case WM_SETFOCUS: app->focus(); return 0;
@@ -542,12 +637,13 @@ LRESULT CALLBACK window(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     return DefWindowProcW(hwnd, msg, w, l);
 }
 
-int run(HINSTANCE instance, bool test, int show) {
+int run(HINSTANCE instance, bool test, bool companion, int show) {
     fw::Handle unique;
     if (!test) {
         unique = fw::Handle(CreateMutexW(nullptr, FALSE, L"Local\\FaderWeave.Windows.Studio.1"));
         if (!unique.get()) return 3;
         if (GetLastError() == ERROR_ALREADY_EXISTS) {
+            if (companion) return 6;
             if (HWND other = FindWindowW(className, title)) {
                 DWORD process{};
                 GetWindowThreadProcessId(other,&process);
@@ -557,7 +653,8 @@ int run(HINSTANCE instance, bool test, int show) {
             return 0;
         }
     }
-    Desktop app(test);
+    Desktop app(test,companion);
+    if (companion && !app.prepareRemote()) return 7;
     WNDCLASSW wc{};
     wc.hInstance = instance;
     wc.lpfnWndProc = window;
@@ -591,10 +688,13 @@ int run(HINSTANCE instance, bool test, int show) {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR arguments, int show) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    const bool test = std::wstring_view(arguments) == L"--self-test";
+    const std::wstring_view option(arguments);
+    const bool remoteTest = option == L"--self-test-remote-stdio";
+    const bool test = remoteTest || option == L"--self-test";
+    const bool companion = remoteTest || option == L"--remote-stdio";
     try {
         winrt::init_apartment(winrt::apartment_type::single_threaded);
-        const auto result = fw::desktop::run(instance, test, show);
+        const auto result = fw::desktop::run(instance, test, companion, show);
         winrt::uninit_apartment();
         return result;
     } catch (...) { return 1; }

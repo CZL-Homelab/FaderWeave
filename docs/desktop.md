@@ -4,6 +4,10 @@
 
 Studio is the desktop app under development on `main`. It uses an independent stereo mixer and the Windows Audio Session API (WASAPI). The [v0.1.0 preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0) contains the browser tools only.
 
+## Phone control
+
+Start the [optional companion](remote.md) with `Start-Remote.cmd` and Node 24. Enter selects local rehearsal, while option 2 selects a private LAN adapter and requires a server certificate trusted by the browser. Generate an invite from a running mix or Interview. The phone starts read-only after approval. Choose the channels it can mute, unmute and trim. A normal launch keeps networking for phone control off. See the [control contract](control-api.md).
+
 ## Build and launch
 
 Target Windows 11 x64 with the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). To build from a source checkout, use PowerShell 7, Node 24, Visual Studio 2022 or later with the Desktop development with C++ workload, Windows SDK 10.0.22621 or later and CMake 3.24 or later. Use the default Visual Studio generator. The build script looks for CMake on PATH and in Visual Studio. It runs from the repository root.

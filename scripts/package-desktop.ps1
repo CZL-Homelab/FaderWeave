@@ -50,13 +50,23 @@ try {
     if ((Get-CleanRevision) -ne $revision) { throw 'Checkout changed during build' }
 
     $notices = @('LICENSE','LICENSES/GPL-3.0-only.txt','LICENSES/WebView2.txt','THIRD_PARTY_NOTICES.md')
-    $files = @('FaderWeave.exe','START-HERE.txt','Source.zip','BUILD.txt') + $notices
+    $companion = @('Start-Remote.cmd','services/remote.mjs','services/remote-launcher.mjs','services/start-remote.mjs',
+        'apps/remote/index.html','apps/remote/phone.css','apps/remote/phone.mjs','apps/console/mark.svg',
+        'docs/remote.md','docs/remote.zh-CN.md','docs/control-api.md','docs/control-api.openapi.json')
+    $files = @('FaderWeave.exe','START-HERE.txt','Source.zip','BUILD.txt') + $notices + $companion
     New-Item -ItemType Directory -Path (Join-Path $dir 'LICENSES') | Out-Null
     Copy-Item -LiteralPath '.private\windows-x64\Release\FaderWeave.exe' -Destination $dir
     Copy-Item -LiteralPath 'docs\desktop-quickstart.txt' -Destination (Join-Path $dir 'START-HERE.txt')
-    foreach ($file in $notices) {
+    foreach ($file in ($notices + $companion)) {
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent (Join-Path $dir $file)))
         Copy-Item -LiteralPath $file -Destination (Join-Path $dir $file)
     }
+    # The remote source offer follows this package even after main advances.
+    $phone = Join-Path $dir 'apps/remote/index.html'
+    $repo = 'https://github.com/CZL-Homelab/FaderWeave'
+    $html = [IO.File]::ReadAllText($phone)
+    if (!$html.Contains('href="' + $repo + '"')) { throw 'Remote source link missing' }
+    [IO.File]::WriteAllText($phone, $html.Replace('href="' + $repo + '"', 'href="' + $repo + '/tree/' + $revision + '"'))
     $source = Join-Path $dir 'Source.zip'
     Invoke-CheckoutGit archive --format=zip --prefix=FaderWeave/ "--output=$source" $revision
     $expected = Invoke-CheckoutGit ls-tree -r --name-only $revision | ForEach-Object { "FaderWeave/$_" }

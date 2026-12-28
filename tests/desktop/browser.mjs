@@ -63,6 +63,9 @@ async function create(padOwner) {
     window.respond = data => host.dispatchEvent(new MessageEvent('message',{data}));
     host.postMessage = message => {
       if (typeof message === 'string') {
+        if (message==='remote-listening') { window.remote=[]; return; }
+        if (message.startsWith('remote:')) return window.remote.push(JSON.parse(message.slice(7)));
+        if (message.startsWith('remote-watch:')) { window.watching=message.endsWith(':on'); return; }
         if (window.control) return window.control(message);
         if (message.startsWith('deck:')) return window.sendToPad(message.slice(5));
         if (message === 'open-deck') { window.padRequested = true; return; }
@@ -468,6 +471,57 @@ async function imports() {
   await plain.close();
 }
 
+async function pairing() {
+  const page=await create();
+  await page.setViewportSize({width:800,height:560});
+  const send=data=>page.evaluate(data=>window.respond('remote:'+JSON.stringify(data)),data);
+  const last=type=>page.evaluate(type=>window.remote.findLast(m=>m.type===type),type);
+  await click(page,'remote');
+  assert.equal(await action(page,'remote-start').count(),0);
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>window.respond('remote:attached'));
+  assert.equal((await last('ready')).type,'ready');
+  const origin='https://desk.example.invalid:8765';
+  await send({type:'configured',origin});
+  await click(page,'rehearse');
+  await page.waitForSelector('.node');
+  await click(page,'remote');
+  await click(page,'remote-start');
+  const {run,epoch}=await last('start');
+  const view=await last('view');
+  assert.ok(run && epoch && view.mode==='probe' && view.rows.length===9);
+  const expires=Date.now()+85000, device='x'.repeat(16);
+  await send({type:'invitation',epoch,url:origin+'/#'+'x'.repeat(32),expires});
+  await page.waitForSelector('canvas[data-painted=true]');
+  await send({type:'pending',epoch,device,name:'<img onerror=bad()>',code:'0'.repeat(6),expires});
+  assert.equal(await page.locator('[data-grant]').count(),9);
+  assert.equal(await page.locator('[data-grant]:checked,.remote-verify img').count(),0);
+  await page.locator('[data-grant=in2]').check();
+  await click(page,'remote-approve');
+  assert.deepEqual((await last('approve')).ids,['in2']);
+  assert.equal(await page.evaluate(()=>window.watching),true);
+  const edit={type:'edit',device,epoch,run,revision:view.revision,field:'mute',value:true};
+  for (const [seq,id,ok] of [[1,'in1',false],[2,'in2',true],[2,'in2',false]]) {
+    await send({...edit,seq,id,time:Date.now()});
+    assert.equal((await last('ack')).ok,ok);
+  }
+  await page.waitForSelector('[data-node=in2] .node-flag');
+  await click(page,'remote-revoke');
+  assert.equal((await last('revoke')).device,device);
+  assert.equal(await page.evaluate(()=>window.watching),false);
+  await click(page,'remote-stop');
+  await click(page,'remote-start');
+  await send({type:'stopped',epoch});
+  assert.ok((await last('start')).epoch>epoch);
+  assert.equal(await action(page,'remote-stop').count(),1);
+  await page.keyboard.press('Escape');
+  await click(page,'stop-engine');
+  assert.ok((await last('stop')).epoch>epoch);
+  assert.equal(await count(page,'devices'),0);
+  assert.equal(await count(page,'hotkeys'),0);
+  await page.close();
+}
+
 async function interview() {
   const page = await create();
   await click(page,'deck');
@@ -613,6 +667,7 @@ async function previews() {
 }
 
 try {
+  await pairing();
   await interview();
   await imports();
   await exercise();

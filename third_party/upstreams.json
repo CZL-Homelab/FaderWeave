@@ -1,5 +1,13 @@
 {
-  "reviewed": "2026-12-27",
+  "reviewed": "2026-12-28",
+  "qrCode": {
+    "url": "https://github.com/nayuki/QR-Code-generator",
+    "revision": "720f62bddb7226106071d4728c292cb1df519ceb",
+    "tag": "v1.8.0",
+    "license": "MIT",
+    "sourceBlobs": {"typescript-javascript/qrcodegen.ts":"4a2d0acce5a24760245d43c1644a4e1993d70834"},
+    "integration": "Standalone ES module for local pairing QR codes"
+  },
   "webView2": {
     "url": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4443.33",
     "version": "1.0.4443.33",

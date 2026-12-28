@@ -19,7 +19,7 @@ export function projection(model,state) {
   return {lang,mode:mix.probe ? 'probe' : 'mix',run:state.run,rows};
 }
 
-export function controlLink({model,state,post,apply,editing}) {
+export function controlLink({model,state,post,apply,editing,send = data=>post('deck:' + JSON.stringify(data))}) {
   let attached = false, revision = 0, published = '', lastMeter = -Infinity, rows = [];
   function sync(force = false) {
     if (!attached) return;
@@ -29,7 +29,7 @@ export function controlLink({model,state,post,apply,editing}) {
     if (fingerprint !== published) revision++;
     published = fingerprint;
     rows = view.rows;
-    post('deck:' + JSON.stringify({type:'view',revision,...view}));
+    send({type:'view',revision,...view});
   }
   function receive(message) {
     if (message === 'off') {
@@ -60,6 +60,7 @@ export function controlLink({model,state,post,apply,editing}) {
     if (!mute && !gain) return sync(true);
     apply(()=>{ if (mute) item.mute = value; else item.gain = value; });
     sync();
+    return true;
   }
   function meters(levels) {
     if (!attached || !rows.length) return;
@@ -70,7 +71,7 @@ export function controlLink({model,state,post,apply,editing}) {
       const pair = levels?.[id];
       return pair ? Math.max(pair.l,pair.r) : null;
     });
-    post('deck:' + JSON.stringify({type:'meters',revision,peaks}));
+    send({type:'meters',revision,peaks});
   }
   return {sync,receive,meters};
 }

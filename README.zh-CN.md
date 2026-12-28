@@ -19,9 +19,9 @@
 
 ## 快速上手
 
-### Windows 桌面版 · 0.5.0-dev
+### Windows 桌面版 · 0.6.0-dev
 
-在 Windows 11 x64 上[从源码构建桌面版](docs/desktop.md)。独立 WASAPI 引擎支持 **8 路输入 × 8 路输出**、48 kHz 立体声和每条发送的独立音量。在节点图上从输入端口拖到输出节点，或用矩阵、调音台接线。构建完成后无需 Node 和 Hydra 即可运行。
+在 Windows 11 x64 上[从源码构建桌面版](docs/desktop.md)。独立 WASAPI 引擎支持 **8 路输入 × 8 路输出**、48 kHz 立体声和每条发送的独立音量。在节点图上从输入端口拖到输出节点，或用矩阵、调音台接线。桌面混音器无需 Node 和 Hydra 即可运行。
 
 ```powershell
 .\scripts\build-desktop.ps1 -SelfTest
@@ -36,7 +36,21 @@
 
 ![采访演练中单独静音嘉宾手机，节点图显示受影响的三条发送](docs/images/interview-zh.png)
 
-滚轮缩放，拖动空白处平移，点选连线可调发送电平。**仅看所选** 只筛选显示。副屏控制窗和混音引擎运行在同一台电脑上。[手机配对、Android 客户端和网络麦克风路线图](docs/multi-device.zh-CN.md)列出了后续阶段及验收条件。
+滚轮缩放，拖动空白处平移，点选连线可调发送电平。**仅看所选** 只筛选显示。副屏控制窗和混音引擎运行在同一台电脑上。
+
+#### 全屏游戏时，用手机控制混音
+
+<img src="docs/images/phone-zh.png" width="270" align="right" alt="手机上的合成通道，电话连线只读，片头音乐已静音">
+
+用 Node 24 运行 **Start-Remote.cmd**。直接回车只在本机演练。选 **2** 进入局域网模式，选择私有 IPv4 网卡，提供手机信任的 HTTPS 证书和对应私钥路径。[手机配对指南](docs/remote.zh-CN.md)
+
+在电脑上点 **采访演练 → 手机 → 生成配对码**，用手机扫码，核对两端的六位数字，逐路勾选允许调节的通道。把主麦、游戏和节目总线固定到「常用」，就能看电平、切换静音或按 1 dB 步进调音。仅在生成邀请后才开始监听，停止混音即撤销全部权限。
+
+- [Web 与 Android 控制 API](docs/control-api.md) · [OpenAPI 3.1](docs/control-api.openapi.json)
+- [0.6.5 节点工作流设计](docs/node-studio.zh-CN.md)参考 ComfyUI，规划效果链、混音器、便签和录音分支
+- [多设备路线图](docs/multi-device.zh-CN.md)涵盖 Android 和网络麦克风
+
+<br clear="right">
 
 #### 迁移 Voicemeeter 预设
 

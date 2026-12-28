@@ -8,7 +8,9 @@
 | --- | --- |
 | 0.4 desktop baseline | Local Windows inputs, application capture, up to 8 × 8 stereo routing, graph, matrix, macros and tray controls. Hydra stays read-only. |
 | 0.5 development build | **Interview** uses synthetic signals. **Control pad** opens a second window on the same PC for mute and gain. No real phone, OBS session or microphone is needed to rehearse. |
-| Later proposals | LAN pairing, a reusable control API, web and native Android clients, network microphones, return audio and isolated recording tracks. These are **not available** in the local rehearsal. |
+| 0.6 development build | [Pair a browser](remote.md) on a trusted LAN with per-channel grants. Isolated testing precedes the real-device pilot. |
+| 0.6.5 proposal | [Node studio](node-studio.md) for effect chains, shared reverb, recording and notes. |
+| 0.7 and later | Reuse the contract in Android. Treat mobile microphones and return audio as separate permissions and test stages. |
 
 ## A controller beside the game
 
@@ -30,7 +32,7 @@ Use one column in portrait and several strips on a tablet. Aim for [44 × 44 CSS
 
 ### One control API for web and Android
 
-Reuse the [local control pad’s](../apps/studio/control.mjs) limited view and revision checks. Publish a versioned schema and synthetic fixtures before building a network client. Use HTTPS for pairing and an authenticated WebSocket over TLS for snapshots, changes and acknowledgements. Validate the browser origin, message size, rate and each granted action on the PC. Follow the [OWASP WebSocket guidance](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html).
+Version 0.6 reuses the [local control pad](../apps/studio/control.mjs) projection and revision checks. The [v1 API](control-api.md) uses HTTPS pairing, an authenticated newline-delimited JSON stream and acknowledged POST requests. The [OpenAPI contract](control-api.openapi.json) is shared with future Android clients. Browser sessions require fresh pairing after disconnection.
 
 - Give each request an ID, session, stable target ID, expected revision and absolute value such as **set muted to true**. Deduplicate retries. Reject stale or rebound targets and resync after a disconnect. Never replay queued gestures.
 - Return the accepted value and new revision to authorized viewers. Coalesce fader motion and drop stale meter frames first. Keep network work off the audio thread. Exclude scripts, raw macros, device paths, engine start and Hydra writes.

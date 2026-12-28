@@ -1,0 +1,67 @@
+# Audio workflows on the canvas
+
+[简体中文](node-studio.zh-CN.md) · [Architecture](architecture.md) · [Interview routing](multi-device.md)
+
+**0.6.5 design proposal, between 0.6 and 0.7.** The goal is to edit an audio chain as directly as a [ComfyUI workflow](https://docs.comfy.org/basic-concepts/workflow). The desktop baseline has an [8 × 8 stereo routing graph](../apps/console/graph.mjs), a matrix, fixed input processing and a [48 kHz mixer](../apps/windows/audio/mixer.cpp). Free placement of effects, notes, shared effects racks and recorder nodes are proposed work.
+
+## Build an interview mix
+
+Select a cable, search for an effect and insert it. Drag a second effect ahead of the first to compare the order. Split a signal to create a parallel path. Combine paths at a mixer with a gain and mute for each input.
+
+```text
+Host mic → Gate → EQ → Compressor → Host strip ────────┐
+                                     └─ Send → Reverb ─┤
+Guest mic → High-pass → Guest strip ───────────────────┤
+Player → Music strip ──────────────────────────────────┤
+                                                       ↓
+                                                Program mixer
+                                                       ↓
+                                            Bus EQ → Output limiter
+                                                       ↓
+                                                Program output ──→ OBS endpoint
+                                                       └─ Tap ───→ Recorder
+```
+
+**Program output** is the final digital signal inside Studio. Its tap copies the same muted and limited samples before the device. Recording needs no loopback and consumes no extra playback bus. A separate guest return excludes the guest’s dry signal **and every effect containing it**. A shared reverb containing the guest must be excluded or rebuilt from the remaining inputs. Check the result at the receiver.
+
+Keep the existing mixer, matrix and canvas on one model. Make each strip and bus a stable node with expandable effects. A matrix cell controls its direct send. Show indirect paths as inspectable summaries. Removing a direct cable must leave other branches visible. Moving a node, bending a cable or editing a plain-text sticky note changes layout only. Offer searchable insertion, keyboard reordering, undo and a preview of affected outputs before applying a change.
+
+## What to reuse from ComfyUI
+
+These are fixed source revisions reviewed for design. No upstream code, assets or runtime dependencies are included by this proposal.
+
+| Source | Candidate for FaderWeave |
+| --- | --- |
+| ComfyUI core · [cycle diagnostics](https://github.com/Comfy-Org/ComfyUI/blob/b893c8950700d42762c6ce08dbd7acf659a384be/execution.py#L960-L982), [type checks](https://github.com/Comfy-Org/ComfyUI/blob/b893c8950700d42762c6ce08dbd7acf659a384be/execution.py#L1056-L1074), [output discovery](https://github.com/Comfy-Org/ComfyUI/blob/b893c8950700d42762c6ce08dbd7acf659a384be/execution.py#L1293-L1304) | Report the exact failing cable and cycle. Walk backward from active outputs and meters to identify required processing. Keep batch execution and result caching out of the audio callback. |
+| ComfyUI frontend · [virtual notes](https://github.com/Comfy-Org/ComfyUI_frontend/blob/d78282455512ed8331c5101c9c2a5bda05366f83/src/extensions/core/noteNode.ts#L12-L38), [reroutes](https://github.com/Comfy-Org/ComfyUI_frontend/blob/d78282455512ed8331c5101c9c2a5bda05366f83/src/lib/litegraph/src/LGraph.ts#L1912-L1944), [workflow serialization](https://github.com/Comfy-Org/ComfyUI_frontend/blob/d78282455512ed8331c5101c9c2a5bda05366f83/src/lib/litegraph/src/LGraph.ts#L2821-L2843) | Persist annotations and cable geometry in the scene. Strip them from executable plans. Preserve node identity through save, undo and reload. |
+| Original LiteGraph · [typed outputs](https://github.com/jagenjo/litegraph.js/blob/422723baa74e6423fcb4a893ce60931edcad116a/src/litegraph.js#L3477-L3488), [inputs](https://github.com/jagenjo/litegraph.js/blob/422723baa74e6423fcb4a893ce60931edcad116a/src/litegraph.js#L3567-L3580), [connection checks](https://github.com/jagenjo/litegraph.js/blob/422723baa74e6423fcb4a893ce60931edcad116a/src/litegraph.js#L4382-L4398) | First candidate for a small source adaptation. Test its one-input, many-output link model against Studio’s existing patch gestures. Require explicit mixer inputs for summing and separate audio, sidechain and meter ports. |
+
+The [core license](https://github.com/Comfy-Org/ComfyUI/blob/b893c8950700d42762c6ce08dbd7acf659a384be/LICENSE#L1-L4) is GPL v3. The [frontend package](https://github.com/Comfy-Org/ComfyUI_frontend/blob/d78282455512ed8331c5101c9c2a5bda05366f83/package.json#L1-L8) declares GPL-3.0-only. Its [LiteGraph subtree](https://github.com/Comfy-Org/ComfyUI_frontend/blob/d78282455512ed8331c5101c9c2a5bda05366f83/src/lib/litegraph/LICENSE#L1-L19) carries an MIT notice, as does [original LiteGraph](https://github.com/jagenjo/litegraph.js/blob/422723baa74e6423fcb4a893ce60931edcad116a/LICENSE#L1-L19). Check provenance per file before adapting anything. Pin the revision and paths, retain notices, document dated changes and follow the [distribution checklist](../THIRD_PARTY_NOTICES.md#future-imports-and-distribution). Keep Studio’s own modules under AGPL-3.0-only.
+
+## Effects library
+
+The [Potato manual](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf) and [Remote API](https://download.vb-audio.com/Download_CABLE/VoicemeeterRemoteAPI.pdf) document familiar controls. A read-only static check of Potato 3.1.2.2 also found labels such as `StripComp`, `StripGate`, `BusMode` and `RecordMode`. Names help identify controls. They cannot establish DSP algorithms, exact sound or safe parameter conversions. Preserve the [current XML compatibility limits](desktop.md#compatibility) until each mapping has tests.
+
+| Stage | Nodes and behavior |
+| --- | --- |
+| 1 · Basic chain | Expose existing high-pass, gate, linked compressor, mono, trim, pan, meter and output safety limiter. Add an explicit mixer and a stereo output with mute and channel swap. Preserve old scene sound and existing macro targets. |
+| 2 · Voice | Expand [compressor and gate controls](https://download.vb-audio.com/Download_CABLE/VoicemeeterRemoteAPI.pdf#page=12) with threshold, timing, ratio and knee for compression, hold and attenuation for gating. Treat [noise reduction](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=23) as a separate optional processor with learn, strength and bypass. Keep learned profiles in memory. |
+| 2 · Tone | Offer an [INTELLIPAN-inspired XY pad](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=19) for tone, stereo placement or modulation, with numeric controls and reset. Add [parametric EQ](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=29) on strips and buses with six cells, filter type, frequency, gain, Q and A/B comparison. |
+| 3 · Parallel effects | Add pre/post-fader sends, [stereo reverb and multi-tap delay](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=35) with wet-only returns and independent bus levels. Keep pre-fader sends behind mute. Bound delay feedback inside the effect. |
+| 4 · Record | Begin with a stereo program tap. Add synchronized individual strip taps after verifying mute, alignment and storage failure handling. |
+| Later · Hardware and formats | Model [external FX1/FX2](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=39) as reviewed send/return endpoint pairs. Potato’s external routing uses ASIO. Studio currently uses WASAPI. Defer [multichannel bus modes](https://download.vb-audio.com/Download_CABLE/VoicemeeterRemoteAPI.pdf#page=14) including composite, upmix and channel extraction until channel layouts and conversion rules are explicit. |
+
+## Runtime and recording rules
+
+- **Compile before applying.** Store versioned nodes, typed ports, cables and layout separately from live bindings. Validate known types, finite ranges, channel counts and memory and latency budgets. Reject cycles, including sidechains and known device loops. External acoustic paths need manual review. An invalid edit leaves the previous plan running. Scene recall stays stopped.
+- **Respect the clocks.** Build a topological plan and allocate buffers off the audio thread. Process a shared branch once per clock domain. Use bounded queues and drift correction across independent devices. Align parallel branches by declared latency. Swap plans at a block boundary and retire old state off-thread. Keep locks, allocation, file I/O and UI traffic out of rendering.
+- **Bypass and mute differ.** Bypass an insert by crossfading to latency-matched dry audio. Bypassing an auxiliary return should silence the wet path. Mute cuts every affected send and recording tap, including pre-fader sends. Clear buffered contributions and effect tails before reopening. Reset an entire shared return if the muted source cannot be removed independently. Samples already delivered downstream remain outside Studio’s control.
+- **Recording needs a local action.** [Potato’s pre-fader recording option](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=42) can ignore mute. Studio’s proposed taps always honor source and selected bus mutes. Require consent, a local destination, explicit track arming and a separate start. Show active tracks, elapsed time and stop while minimized. Never restore arming, file paths or recording from a scene, macro, remote command or reconnect.
+- **Protect playback.** Send time-stamped samples to a bounded writer queue. On overflow, disk failure or device change, stop recording, flag the incomplete take and finalize recoverable data. Keep unaffected playback running. No pre-roll or silent overwrite.
+
+## Acceptance before real recordings
+
+1. In the [virtual test harness](virtual-testing.md), compare legacy scenes to the fixed mixer. Verify insert, reorder, bypass, undo and note round trips. Reject mismatched ports, loops and excessive plans without changing sound.
+2. Feed impulses and distinct synthetic tones through dry and wet branches. Check delay alignment, limiter ceiling, mute during a long tail, rapid reopen and guest isolation at every return and tap.
+3. Use a memory writer and simulated slow disk, full disk and disconnects. Verify equal track lengths, visible failure, no audio-thread stalls and zero recording after recall. Measure worst block time, queue depth and resyncs against the same fixed-chain workload.
+4. Only after these checks, use a disposable setup with explicit permission. Validate the destination, external loop latency, receiver mute and recorded files separately. Keep personal audio, presets and screenshots out of public fixtures.
