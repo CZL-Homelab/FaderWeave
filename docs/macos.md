@@ -6,7 +6,7 @@ An early version of Studio with Core Audio and a native window. It mixes up to 8
 
 ## Build
 
-There is no download yet. You need macOS 14.2 or later, the Xcode command line tools, CMake 3.24 and Node 24. Node is a build tool only.
+The macOS version is available as source only. You need macOS 14.2 or later, the Xcode command line tools, CMake 3.24 and Node 24. Node is a build tool only.
 
 ```sh
 xcode-select --install
@@ -37,4 +37,4 @@ Studio opens only the devices you review. If one disappears, the mix stops. It n
 
 ## Not available yet
 
-Phone control, the Hydra observer and a packaged download.
+Phone control and the Hydra observer.

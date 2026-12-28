@@ -6,7 +6,7 @@
 
 ## 构建
 
-目前没有可下载的版本。需要 macOS 14.2 以上、Xcode 命令行工具、CMake 3.24 和 Node 24。Node 只在构建时使用。
+macOS 版只提供源码，需自行构建。需要 macOS 14.2 以上、Xcode 命令行工具、CMake 3.24 和 Node 24。Node 只在构建时使用。
 
 ```sh
 xcode-select --install
@@ -37,4 +37,4 @@ open .private/macos/FaderWeave.app
 
 ## 暂不支持
 
-手机遥控、Hydra 只读接入和现成的安装包。
+手机遥控和 Hydra 只读接入。

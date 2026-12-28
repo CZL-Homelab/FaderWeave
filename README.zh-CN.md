@@ -31,7 +31,7 @@
 
 **使用 Linux？** 可以[试用早期的 PipeWire 版](docs/linux.zh-CN.md)，从源码构建，或打成 deb、rpm、AppImage。
 
-**使用 Mac？** 可以[试用早期的 Core Audio 版](docs/macos.zh-CN.md)，从源码构建。
+**使用 Mac？** 可以[试用早期的 Core Audio 版](docs/macos.zh-CN.md)，只提供源码，需自行构建。
 
 #### 在连线上插入效果
 
