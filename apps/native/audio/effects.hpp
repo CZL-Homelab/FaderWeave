@@ -33,19 +33,29 @@ enum class Kind : std::uint8_t {
 // Slots refer to persistent DSP state. The two operands are local, one-based
 // indices into an already evaluated prefix. Zero denotes this insert's source.
 struct Node {
+    struct Basic { float x, y; };
+    struct Tone { float a1, a2, a3, m0, m1, m2; };
+    struct Gate { float threshold, attack, release, floor; unsigned hold; };
+    struct Comp { float threshold, slope, attack, release, makeup, knee; };
+    struct Limit { float ceiling, release; };
+    struct Deess { float filter, threshold, floor; };
+    struct Noise { float threshold, floor; };
+    struct Mod { float step, depth, feedback, wet; };
+    struct Echo { float samples, feedback, wet; };
+    struct Room { float feedback, damp, wet; };
     Kind kind{};
     std::uint8_t a{}, b{}, slot{}, history = maxDelays;
     union {
-        struct { float x, y; } basic{};
-        struct { float a1, a2, a3, m0, m1, m2; } tone;
-        struct { float threshold, attack, release, floor; unsigned hold; } gate;
-        struct { float threshold, slope, attack, release, makeup, knee; } comp;
-        struct { float ceiling, release; } limit;
-        struct { float filter, threshold, floor; } deess;
-        struct { float threshold, floor; } noise;
-        struct { float step, depth, feedback, wet; } mod;
-        struct { float samples, feedback, wet; } echo;
-        struct { float feedback, damp, wet; } room;
+        Basic basic{};
+        Tone tone;
+        Gate gate;
+        Comp comp;
+        Limit limit;
+        Deess deess;
+        Noise noise;
+        Mod mod;
+        Echo echo;
+        Room room;
     };
 };
 using Rack = std::span<const Node>;

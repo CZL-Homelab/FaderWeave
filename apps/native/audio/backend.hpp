@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "mixer.hpp"
+#include "recorder.hpp"
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace fw {
+
+enum class Kind { empty, input, output, loopback, app };
+struct Device {
+    Kind kind = Kind::empty;
+    // The endpoint is private to the platform. Only the key and title reach the interface.
+    std::wstring key, title, endpoint;
+    std::uint32_t pid = 0;
+    std::uint64_t birth = 0;
+};
+using Catalog = std::vector<Device>;
+
+struct Patch {
+    std::array<Device, maxInputs> inputs{};
+    std::array<Device, maxOutputs> outputs{};
+};
+
+enum class Fault { none, init, capture, render, busy, permission, device, process, format, stream, stalled };
+
+// Thrown by a backend with its native error code. Leave the fault at none when
+// the code has no specific meaning. The session then reports the current stage.
+struct Failure {
+    Fault fault = Fault::none;
+    std::uint32_t detail = 0;
+};
+
+// The only way for a backend to exchange samples with the mix.
+class Feed {
+    Mixer& mixer;
+    Recorder& recorder;
+public:
+    std::uint64_t captured = 0, rendered = 0;
+    Feed(Mixer& mix, Recorder& take) : mixer(mix), recorder(take) {}
+
+    void discontinuity(unsigned slot) noexcept { mixer.discontinuity(slot); }
+    void capture(unsigned slot, std::span<const Frame> block) noexcept {
+        mixer.capture(slot, block);
+        captured += block.size();
+    }
+    void render(unsigned slot, std::span<Frame> block) noexcept {
+        // A stop or a new take during rendering must invalidate this block.
+        const auto take = recorder.ticket();
+        mixer.render(slot, block);
+        recorder.push(take, slot, block);
+        rendered += block.size();
+    }
+};
+
+// One run on one platform audio API, in stereo float at fw::rate. The session
+// owns state, ordering and error reporting. A backend only opens the reviewed
+// devices it is given, without falling back to a default endpoint.
+//
+// Construct on the owner thread. Except for cancel(), every other call comes
+// from the audio worker. Report errors by throwing Failure or Fault.
+class Backend {
+public:
+    enum class Side { input, output };
+    virtual ~Backend() = default;
+
+    virtual void enter() = 0;
+    // Return the buffer size in frames for an output, or zero for an input.
+    virtual unsigned open(Side side, unsigned slot, const Device& device) = 0;
+    virtual void start(Side side, unsigned slot) = 0;
+    // All streams have started. Raise the worker's priority here.
+    virtual void ready() = 0;
+    // Return on stream activity, cancellation or after the timeout.
+    virtual void wait(unsigned milliseconds) = 0;
+    virtual void read(unsigned slot, Feed& feed) = 0;
+    virtual void write(unsigned slot, Feed& feed) = 0;
+    // Always called once, including after a failed or partial enter().
+    virtual void close() noexcept = 0;
+
+    // Any thread, at any time before destruction. Wake wait() and a blocking open().
+    virtual void cancel() noexcept = 0;
+};
+using BackendFactory = std::unique_ptr<Backend> (*)();
+} // namespace fw

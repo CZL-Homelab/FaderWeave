@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
-#include "session.hpp"
+#include "audio/session.hpp"
+#include <windows.h>
 #include <mmdeviceapi.h>
 #include <wrl/client.h>
 #include <utility>
@@ -25,4 +26,6 @@ public:
 inline void require(HRESULT hr) { if (FAILED(hr)) throw hr; }
 ComPtr<IMMDeviceEnumerator> enumerator();
 Handle openApplication(const Device& app);
+Catalog enumerateDevices();
+std::unique_ptr<Backend> createWasapi();
 } // namespace fw

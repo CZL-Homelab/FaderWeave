@@ -2,6 +2,7 @@
 #pragma once
 #include "hydra.hpp"
 #include "hotkeys.hpp"
+#include "audio/record_file.hpp"
 #include <functional>
 #include <future>
 
@@ -44,7 +45,7 @@ private:
     bool stopping = false, probe = false, zh = true, isMuted = false, held = false;
     Sender publish;
     bool test = false;
-    Session audio;
+    Session audio{createWasapi};
     void publishRecording(RecordStatus state);
     void pollRecording();
     RecordStatus take{};

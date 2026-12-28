@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
-#include "audio/mixer.hpp"
-#include <windows.h>
+#include "mixer.hpp"
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <thread>
+#include <type_traits>
 
 namespace fw {
 
@@ -24,20 +27,16 @@ class RecordSink {
 protected:
     bool interrupted() const noexcept { return abort && abort->load(); }
 public:
+    // Unblock a stalled system call on the writer thread. The recorder reads this
+    // before handing over the sink, and may call it while the writer owns the sink.
+    using Cancel = void (*)(std::thread::native_handle_type writer) noexcept;
+    virtual Cancel canceller() const noexcept { return nullptr; }
+
     virtual ~RecordSink() = default;
     virtual RecordError open() noexcept = 0;
     virtual bool append(std::span<const std::uint8_t> bytes) noexcept = 0;
     virtual bool seal(std::span<const std::uint8_t> header, unsigned fileBytes) noexcept = 0;
 };
-
-struct RecordChoice {
-    std::unique_ptr<RecordSink> sink;
-    RecordError error = RecordError::none; // No sink and no error means user cancellation.
-};
-
-// Run on the foreground STA outside WebView callbacks. Revalidate the run and
-// output after the modal dialog returns. Never pass a file path across the bridge.
-RecordChoice reviewRecording(HWND owner, unsigned slot, bool probe, bool zh) noexcept;
 
 class Recorder {
     struct Queue;
@@ -47,7 +46,12 @@ class Recorder {
     std::atomic<RecordError> error{RecordError::none};
     std::atomic<unsigned> written{0};
     std::atomic<bool> abort{false};
-    ULONGLONG cancelAt = 0;
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point cancelAt{};
+    RecordSink::Cancel cancel = nullptr;
+    std::mutex exitMutex;
+    std::condition_variable exit;
+    bool finished = true;
     // One non-reusable take token, a slot and the open/copy flags. Closing
     // invalidates the token but lets an in-flight copy publish its last block.
     std::atomic<std::uint64_t> gate{0};

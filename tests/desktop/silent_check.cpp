@@ -72,7 +72,7 @@ int check() {
     Matrix settings;
     settings.inputs = settings.outputs = 1;
     // Leave the send multiplier at zero even if the child unexpectedly misbehaves.
-    Session session;
+    Session session(createWasapi);
     session.start(patch, settings, false);
     const auto deadline = GetTickCount64() + 2200;
     Status report;

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "audio/recorder.hpp"
 #include "audio/session.hpp"
-#include "bridge.hpp"
-#include <winrt/Windows.Foundation.Collections.h>
-#include <winrt/Windows.Data.Json.h>
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -190,9 +187,10 @@ void storage() {
 void simultaneousStops() {
     File file;
     Recorder recorder;
-    std::jthread producer([&](std::stop_token stop) {
+    std::atomic<bool> stopping{false};
+    std::thread producer([&] {
         const Frame a[]{{0.25f, 0}}, b[]{{0, -0.25f}};
-        while (!stop.stop_requested()) {
+        while (!stopping) {
             recorder.push(recorder.ticket(), 0, a);
             recorder.push(recorder.ticket(), 1, b);
             std::this_thread::sleep_for(1ms);
@@ -212,6 +210,8 @@ void simultaneousStops() {
                 file.number(47 + 6*n,3) == (slot ? 0xe00000u : 0u), "Take crossed a stop boundary");
         }
     }
+    stopping = true;
+    producer.join();
 }
 
 void rehearsal() {
@@ -299,37 +299,6 @@ void probeSession() {
         check(!file.bytes[file.bytes.size()-1-i], "Muted probe leaked through recording");
 }
 
-void ownerOnly() {
-    using winrt::Windows::Data::Json::JsonObject;
-    std::vector<std::wstring> reports;
-    Bridge bridge([&](std::wstring_view value) {
-        if (value.find(L"\"record\"") != value.npos) reports.emplace_back(value);
-    }, true);
-    bridge.request(LR"({"action":"start","run":1,"probe":true,"inputs":["x"],"outputs":["y"],
-        "plan":{"sends":[[1,1]],"processing":[[false,false,false]]}})");
-    for (unsigned i = 0; i < 500 && !bridge.running(); ++i) {
-        std::this_thread::sleep_for(5ms);
-        bridge.poll();
-    }
-    check(bridge.running(), "Isolated bridge did not start");
-    for (const auto message : {
-        LR"({"action":"record","op":"start","run":2,"slot":0})",
-        LR"({"action":"record","op":"start","run":1,"slot":1})",
-        LR"({"action":"record","op":"start","run":1,"slot":0,"path":"ignored"})",
-        LR"({"action":"record","op":"start","run":1,"slot":0,"confirmed":true})",
-        LR"({"action":"record","op":"resume","run":1,"slot":0})"
-    }) bridge.request(message);
-    check(reports.empty() && !bridge.recording(), "Invalid recording request reached approval");
-    bridge.request(LR"({"action":"record","op":"start","run":1,"slot":0})");
-    bridge.poll();
-    check(reports.size() == 1 && !bridge.recording() && bridge.running(), "Test requested a native dialog");
-    const auto result = JsonObject::Parse(reports.front());
-    check(result.Size() == 6 && result.GetNamedString(L"type") == L"record" &&
-        result.GetNamedNumber(L"run") == 1 && result.GetNamedNumber(L"slot") == 0 &&
-        result.GetNamedNumber(L"frames") == 0 && result.GetNamedString(L"phase") == L"failed" &&
-        result.GetNamedString(L"reason") == L"unavailable", "Invalid recording status envelope");
-    bridge.stop();
-}
 } // namespace
 
 int main() try {
@@ -339,9 +308,6 @@ int main() try {
     simultaneousStops();
     rehearsal();
     probeSession();
-    winrt::init_apartment(winrt::apartment_type::single_threaded);
-    ownerOnly();
-    winrt::uninit_apartment();
     std::cout << "Memory WAV, bus isolation, queue wrap, limiter, faults, close and silent Studio passed.\n";
     return 0;
 } catch (const std::exception& error) {

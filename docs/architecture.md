@@ -40,15 +40,23 @@ Endpoint loopback ──┘                       │
                                             └─ optional WAV tap
 ```
 
-[The audio worker](../apps/windows/audio/session.cpp) requests shared 48 kHz stereo float streams and drains capture packets on endpoint events. Each enabled path reads from a bounded input history on its bus clock. [The mixer](../apps/native/audio/mixer.cpp) corrects small drift with linear interpolation, discards an excessive backlog and primes from fresh samples after a gap. A closed gate clears its cursor. Reopening ramps from zero. Pre-existing samples in a device or downstream buffer can still play.
+[The audio worker](../apps/native/audio/session.cpp) runs the mix through a [platform backend](#platform-backends). The [WASAPI backend](../apps/windows/audio/wasapi.cpp) requests shared 48 kHz stereo float streams and drains capture packets on endpoint events. Each enabled path reads from a bounded input history on its bus clock. [The mixer](../apps/native/audio/mixer.cpp) corrects small drift with linear interpolation, discards an excessive backlog and primes from fresh samples after a gap. A closed gate clears its cursor. Reopening ramps from zero. Pre-existing samples in a device or downstream buffer can still play.
 
 Optional input processing provides mono fold-down, an 80 Hz high-pass filter, a noise gate and linked stereo compression above −18 dBFS. The gate defaults to −45 dBFS with a 100 ms hold. An imported gate can supply threshold, attack, hold, release and damping. Bus mono or channel swap precedes the −1 dBFS sample limiter. **Silent test** uses the same mixer with synthetic sources and memory outputs. It bypasses device setup entirely.
 
 [The graph compiler](../packages/routes/workflow.mjs) lowers only paths that feed the output. The native bridge independently checks opcodes, input slot order, finite ranges and aggregate limits. [The render loop](../apps/native/audio/effects.cpp) uses preallocated slots and bounded delay storage. Muting invalidates affected processor histories. Notes, positions and recorder nodes never become DSP operations.
 
-[Recording](../apps/windows/audio/recorder.cpp) uses a generation token acquired before rendering. Only blocks for the selected bus and take enter the bounded single-producer queue. A separate worker converts stereo floats to PCM24, appends batches, fixes the RIFF lengths and closes the file. A full queue ends the take. The foreground file dialog passes the chosen path directly to the native writer. The UI receives phase, elapsed frames, slot and error codes. A stop request allows the writer to drain. Cancellation of a stalled storage driver is best effort.
+[Recording](../apps/native/audio/recorder.cpp) uses a generation token acquired before rendering. Only blocks for the selected bus and take enter the bounded single-producer queue. A separate worker converts stereo floats to PCM24, appends batches, fixes the RIFF lengths and closes the file. A full queue ends the take. The foreground file dialog passes the chosen path directly to the native writer. The UI receives phase, elapsed frames, slot and error codes. A stop request allows the writer to drain. Cancellation of a stalled storage driver is best effort.
 
 The desktop Hydra view uses a separate [WinHTTP reader](../apps/windows/hydra.cpp) and the shared protocol decoder. It cannot run beside native mixing or forward arbitrary writes. The local Node service and MCP reader below belong to the browser workflow.
+
+### Platform backends
+
+The shared code in [apps/native](../apps/native/) owns the session state, device order, mute rules, recording queue and error locations. It never includes a system header. A platform host depends on it, never the reverse.
+
+A platform implements one small [Backend](../apps/native/audio/backend.hpp) to open, start, wait on, read, write and close the reviewed devices. Samples pass only through its `Feed`, so every backend shares the same post-limiter recording tap. Native error codes are translated at this boundary. The [backend tests](../tests/desktop/backend_tests.cpp) drive the live path with a scripted backend and no devices.
+
+**Silent test** needs no backend. Without one, a session refuses to start a live mix.
 
 ### Import and local controls
 
