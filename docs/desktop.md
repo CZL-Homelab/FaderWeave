@@ -2,7 +2,19 @@
 
 [Home](../README.md) · [中文快速上手](desktop-quickstart.txt) · [Signal path](architecture.md#native-windows-mixer) · [Tests](verification.md#desktop-checks)
 
-Studio is the desktop app under development on `main`. It uses an independent stereo mixer and the Windows Audio Session API (WASAPI). The [v0.1.0 preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0) contains the browser tools only.
+Studio uses an independent stereo mixer and the Windows Audio Session API (WASAPI). The [v0.9.0-dev desktop preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev) runs on Windows 11 x64 with the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). The earlier [v0.1.0 preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0) contains the browser tools only.
+
+## Download and verify
+
+Download the **[unsigned Windows ZIP](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/FaderWeave-0.9.0-dev-x64-ca444483.zip)** and [SHA256SUMS.txt](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/SHA256SUMS.txt) from the same release. In PowerShell, open the download folder and run
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath .\FaderWeave-0.9.0-dev-x64-ca444483.zip
+```
+
+Compare the full digest with the line for the x64 ZIP. If it differs, stop. The checksum verifies file integrity. The executable has no publisher signature. The [matching source](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/FaderWeave-0.9.0-dev-source-ca444483.zip) is also included as `Source.zip` inside the package.
+
+Extract the whole folder and run `FaderWeave.exe` as a standard user. Studio opens with audio stopped. Try **Silent test** first. To use hardware, stop the test, open **Devices**, choose an input and playback device manually, enable the desired send, then review and confirm **Start mix**.
 
 ## Phone control
 
@@ -10,7 +22,7 @@ Start the [optional companion](remote.md) with `Start-Remote.cmd` and Node 24. E
 
 ## Build and launch
 
-Target Windows 11 x64 with the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). To build from a source checkout, use PowerShell 7, Node 24, Visual Studio 2022 or later with the Desktop development with C++ workload, Windows SDK 10.0.22621 or later and CMake 3.24 or later. Use the default Visual Studio generator. The build script looks for CMake on PATH and in Visual Studio. It runs from the repository root.
+To build from a source checkout, use PowerShell 7, Node 24, Visual Studio 2022 or later with the Desktop development with C++ workload, Windows SDK 10.0.22621 or later and CMake 3.24 or later. Use the default Visual Studio generator. The build script looks for CMake on PATH and in Visual Studio. It runs from the repository root.
 
 ```powershell
 .\scripts\build-desktop.ps1 -SelfTest

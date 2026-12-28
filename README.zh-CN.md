@@ -4,13 +4,13 @@
 
 <p align="center">
   <a href="https://github.com/CZL-Homelab/FaderWeave/actions/workflows/checks.yml"><img src="https://github.com/CZL-Homelab/FaderWeave/actions/workflows/checks.yml/badge.svg?branch=main" alt="FaderWeave checks"></a>
-  <a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/preview-v0.1.0-a99afa?style=flat" alt="Preview v0.1.0"></a>
+  <a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev"><img src="https://img.shields.io/badge/preview-v0.9.0--dev-a99afa?style=flat" alt="预览版 v0.9.0-dev"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A522.14-65dfbb?style=flat" alt="Node.js 22.14+"></a>
   <a href="THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-AGPLv3_%2B_GPLv3-7896b9?style=flat" alt="AGPL-3.0-only and GPL-3.0-only components"></a>
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong>　 · 　<a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0">下载预览版</a> · <a href="docs/architecture.md">技术设计</a> · <a href="https://github.com/CZL-Homelab/FaderWeave/discussions">社区讨论</a>
+  <a href="README.md">English</a> · <strong>简体中文</strong>　 · 　<a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev">下载预览版</a> · <a href="docs/architecture.md">技术设计</a> · <a href="https://github.com/CZL-Homelab/FaderWeave/discussions">社区讨论</a>
 </p>
 
 **织声台 · 一套混音，两种视图。** 麦克风和播放器各占一个推子，可以一起送进通话，也可以只让音乐进入耳机。按下麦克风静音，再切到节点图，就能看见哪一路仍通往通话总线。
@@ -19,16 +19,13 @@
 
 ## 快速上手
 
-### Windows 桌面版 · 0.9.0-dev
+### Windows 桌面预览版 · v0.9.0-dev
 
-在 Windows 11 x64 上[从源码构建桌面版](docs/desktop.md)。独立 WASAPI 引擎支持 **8 路输入 × 8 路输出**、48 kHz 立体声和每条发送的独立音量。在节点图上从输入端口拖到输出节点，或用矩阵、调音台接线。桌面混音器无需 Node 和 Hydra 即可运行。
+**[下载织声台 · Windows 11 x64](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/FaderWeave-0.9.0-dev-x64-ca444483.zip)** · [SHA-256 校验文件](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/SHA256SUMS.txt) · [对应源码](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/FaderWeave-0.9.0-dev-source-ca444483.zip)
 
-```powershell
-.\scripts\build-desktop.ps1 -SelfTest
-.\.private\windows-x64\Release\FaderWeave.exe
-```
+此预览版**尚未签名**。先[核对 ZIP 的 SHA-256](docs/desktop.md#download-and-verify)，完整解压后双击 `FaderWeave.exe`。桌面版需要 WebView2 运行时，支持 **8 路输入 × 8 路输出**、48 kHz 立体声混音，无需安装 Node 或 Hydra。也可[从源码构建](docs/desktop.md#build-and-launch)。
 
-第一次可以点 **静音试运行**。要使用真实声音，进入 **音频设备** 分配输入和播放设备，接通 **A1**，点 **启动混音** 核对后确认。窗口内按 <kbd>F8</kbd> 停止。应用捕获会保留原来的播放，通话软件接收混音需要已有的虚拟线缆或其他录音端点。[中文快速上手](docs/desktop-quickstart.txt)。
+启动时音频保持关闭。建议先点 **静音试运行**。要使用真实声音，进入 **音频设备** 手动分配输入和播放设备，接通 **A1**，点 **启动混音** 核对后确认。窗口内按 <kbd>F8</kbd> 停止。应用捕获会保留原来的播放，通话软件接收混音需要已有的虚拟线缆或其他录音端点。[中文快速上手](docs/desktop-quickstart.txt)。
 
 #### 在连线上插入效果
 
@@ -76,7 +73,7 @@
 
 ### 浏览器预览版 · v0.1.0
 
-以下下载提供离线演示和浏览器工具。桌面 EXE 仍在开发中，可按上方步骤自行构建。
+[早期浏览器版本](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0)仅包含离线演示和浏览器工具。
 
 | 下载 | 如何使用 |
 | --- | --- |

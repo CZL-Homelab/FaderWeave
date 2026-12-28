@@ -12,6 +12,12 @@
 | 0.7 to 0.9 | [Node studio](node-studio.md) for effect chains, shared reverb, recording and notes. |
 | After 0.9 | Reuse the contract in Android. Treat mobile microphones and return audio as separate permissions and test stages. |
 
+## Proposed Windows virtual cables
+
+The desktop preview can send a bus to an existing virtual cable. In the receiving app, select the cable's recording endpoint. The mixer does not create endpoints in this version.
+
+A future optional driver should create a configurable number of paired playback and capture endpoints. Give each pair a stable identity, a user-facing name and independent routing, gain and monitoring controls. Start with one 48 kHz stereo pair, then measure CPU, latency, isolation and recovery across 2, 4 and 8 pairs before setting a supported limit. Adding or removing a pair must preserve other assignments. Require explicit installation and separate default-device consent. Validate signing, update, rollback and uninstall in a disposable Windows environment before any host pilot.
+
 ## A controller beside the game
 
 <img src="images/control-pad-en.png" alt="Local control pad with the guest phone muted and four other input strips open" width="340">

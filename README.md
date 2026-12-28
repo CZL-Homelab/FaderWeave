@@ -4,13 +4,13 @@
 
 <p align="center">
   <a href="https://github.com/CZL-Homelab/FaderWeave/actions/workflows/checks.yml"><img src="https://github.com/CZL-Homelab/FaderWeave/actions/workflows/checks.yml/badge.svg?branch=main" alt="FaderWeave checks"></a>
-  <a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/preview-v0.1.0-a99afa?style=flat" alt="Preview v0.1.0"></a>
+  <a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev"><img src="https://img.shields.io/badge/preview-v0.9.0--dev-a99afa?style=flat" alt="Preview v0.9.0-dev"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A522.14-65dfbb?style=flat" alt="Node.js 22.14+"></a>
   <a href="THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-AGPLv3_%2B_GPLv3-7896b9?style=flat" alt="AGPL-3.0-only and GPL-3.0-only components"></a>
 </p>
 
 <p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>　 · 　<a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0">Downloads</a> · <a href="docs/architecture.md">Architecture</a> · <a href="https://github.com/CZL-Homelab/FaderWeave/discussions">Discussions</a>
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>　 · 　<a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev">Downloads</a> · <a href="docs/architecture.md">Architecture</a> · <a href="https://github.com/CZL-Homelab/FaderWeave/discussions">Discussions</a>
 </p>
 
 **FaderWeave** is a Windows mixer with two synchronized views. Mix a microphone and a player on separate strips, send one to headphones and both to a chat mix, then trace each path in the routing graph.
@@ -19,16 +19,13 @@
 
 ## Quick start
 
-### Windows desktop · 0.9.0-dev
+### Windows desktop preview · v0.9.0-dev
 
-Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI engine mixes up to **8 inputs × 8 outputs** at 48 kHz. Each send has its own level. Drag from an input jack to an output, use the matrix or switch sends on the mixer. The standalone mixer runs without Node or Hydra after the build.
+**[Download Studio for Windows 11 x64](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/FaderWeave-0.9.0-dev-x64-ca444483.zip)** · [SHA-256 checksums](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/SHA256SUMS.txt) · [Matching source](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/FaderWeave-0.9.0-dev-source-ca444483.zip)
 
-```powershell
-.\scripts\build-desktop.ps1 -SelfTest
-.\.private\windows-x64\Release\FaderWeave.exe
-```
+This preview is **unsigned**. [Verify the ZIP](docs/desktop.md#download-and-verify), extract the entire folder and open `FaderWeave.exe`. Studio uses WebView2 and mixes up to **8 inputs × 8 outputs** at 48 kHz without Node or Hydra. You can also [build from source](docs/desktop.md#build-and-launch).
 
-Start with **Silent test**. For real audio, choose **Devices**, assign an input and a playback device, enable **A1**, then review **Start mix**. Press <kbd>F8</kbd> in the app to stop. App capture keeps the original playback. A chat app needs an existing virtual cable or another suitable recording endpoint. [Setup, signal paths and troubleshooting](docs/desktop.md).
+Studio starts stopped. Try **Silent test** first. For real audio, choose **Devices**, manually assign an input and a playback device, enable **A1**, then review and confirm **Start mix**. Press <kbd>F8</kbd> in the app to stop. App capture keeps the original playback. A chat app needs an existing virtual cable or another suitable recording endpoint. [Setup, signal paths and troubleshooting](docs/desktop.md).
 
 #### Insert effects on a cable
 
@@ -76,7 +73,7 @@ Shortcuts work inside Studio by default. For a button you want to use from anoth
 
 ### Browser preview · v0.1.0
 
-These downloads contain the offline demo and browser tools. The desktop executable is still in development and is available by building the source above.
+The [earlier browser release](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0) contains the offline demo and browser tools only.
 
 | Download | How to use it |
 | --- | --- |

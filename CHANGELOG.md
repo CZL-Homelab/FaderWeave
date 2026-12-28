@@ -2,8 +2,9 @@
 
 User-visible changes are grouped by version. Preview builds can change before the first stable release.
 
-## Unreleased · 0.9.0-dev
+## [0.9.0-dev](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev) · Windows desktop preview
 
+- Download the unsigned Windows x64 ZIP, matching source and SHA-256 checksums for [ca444483](https://github.com/CZL-Homelab/FaderWeave/commit/ca444483b073da61daf6eb6a6bd37c04a6dc1651). [Studio starts stopped](docs/desktop.md#download-and-verify) and asks you to choose and review hardware before mixing.
 - Add a recorder to an output bus. Explicitly confirm a new local WAV file to capture one post-limiter stereo mix at 48 kHz and 24 bits. A scene retains only the node.
 - Monitor elapsed time in Studio. Stop recording without stopping playback from the canvas, mixer or tray.
 - Keep disk writes on a separate worker and report short writes, queue overflow, size limits and interrupted takes. Prevent a previous block from entering a new take.
