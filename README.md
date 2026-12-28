@@ -31,7 +31,7 @@ Studio starts stopped. Try **Silent test** first. For real audio, choose **Devic
 
 **On Linux?** [Try the early PipeWire version](docs/linux.md). Build it from source or as a deb, rpm or AppImage.
 
-**On a Mac?** [Try the early Core Audio version](docs/macos.md). Build it from source.
+**On a Mac?** [Try the early Core Audio version](docs/macos.md). It is available as source only.
 
 #### Insert effects on a cable
 
