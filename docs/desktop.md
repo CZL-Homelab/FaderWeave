@@ -68,7 +68,7 @@ Choose **Control pad** and drag the new window to another screen on this compute
 - Use minus and plus for 1 dB steps. The pad displays state confirmed by Studio. Recheck the shown value after concurrent edits. Check actual sound independently at the destination.
 - Minimize Studio to the tray to leave the pad visible. Closing the pad releases that view and keeps mixing. **F8** in either window stops mixing. Closing Studio exits both windows.
 
-The pad uses the local desktop host. It opens no network listener. A click on a separate Windows window can move keyboard focus away from a game. Use global shortcuts for hands-off control. Cross-device access is on the [roadmap](multi-device.md).
+The pad uses the local desktop host. It opens no network listener. A click on a separate Windows window can move keyboard focus away from a game. Use global shortcuts for hands-off control. The [quick panel proposal](quick-panel.md) covers individual widgets, saved layouts and optional pinning. See [multi-device plans](multi-device.md) for cross-device access.
 
 ## Import Voicemeeter XML
 
