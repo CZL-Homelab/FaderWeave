@@ -31,6 +31,8 @@ One 48 kHz, 24-bit stereo PCM take uses about 1.04 GB per hour and stops near 4 
 
 ## Further design
 
+See the [sound and routing roadmap](sound-and-routing.md) for priorities after 0.9, candidate processors and acceptance tests. The effects library table below groups earlier design ideas by function. Some of them shipped in 0.8 and 0.9.
+
 The proposals below include future capabilities such as network microphones, shared auxiliary returns, multitrack capture, latency compensation and external hardware. See the three sections above and the import compatibility table for current behavior.
 
 ## Build an interview mix

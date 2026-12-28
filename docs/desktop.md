@@ -88,7 +88,9 @@ The main target is Potato with eight inputs and buses **A1–A5** and **B1–B3*
 | Strips and buses | Labels, fader levels, mute and mono. Inputs also support solo. A bus can swap left and right channels. |
 | Sends and layers | On/off assignments and per-bus levels. Studio subtracts the strip fader from each layer level to get the send gain. For example, a −9 dB layer on a −6 dB strip gives a −3 dB send. |
 | Input processing | Gate threshold, attack, hold, release and damping are approximations in Studio’s own processor. The compressor imports its on/off state and uses Studio’s settings. |
-| Other processing and transport | No VBAN streams, proprietary effects, noise suppression or drivers. Compare the sound and check the destination before using an imported mix on a call. |
+| Other processing and transport | Import skips VBAN, proprietary effects and denoiser settings. It installs no drivers. You can try Studio's own [three-band noise reduction](node-studio.md) manually. Review the result at the destination before a call. |
+
+The [sound and routing roadmap](sound-and-routing.md) proposes a per-field migration report and loudness-matched comparisons for alternative processing.
 
 Use UTF-8 XML up to 2 MiB per file. The reader accepts the export format as plain records with a maximum of 32 levels, 32,768 elements and 128 attributes per element. It rejects DTDs, external entities, namespaces and processing instructions. An unsupported bus mode or out-of-range fader or send can also prevent mixer import. If the preview fails, check the export and selected file type. Keep personal presets and button files private.
 

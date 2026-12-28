@@ -35,6 +35,8 @@ Choose **Interview → FX canvas**, select a send and apply **Parallel · Warmth
 
 To record one bus, select **A2 → Recorder**. Confirm a new file locally. [Recording controls and limits](docs/node-studio.md)
 
+**After 0.9** · The [sound and routing roadmap](docs/sound-and-routing.md) starts with loudness-matched listening, then explores clearer speech, music ducking on stream alone and a separate return for each guest.
+
 #### Run an interview from a second display
 
 With audio stopped, choose **Interview** to rehearse a host mic, phone, tablet, OBS return and player with five independent synthetic inputs. Move **Control pad** to another display on this PC. Star the guest and the A2 program bus to bring both into **Favorites**. Mute the guest and check that the other three program sources stay connected. Press <kbd>F8</kbd> to return to your draft.
