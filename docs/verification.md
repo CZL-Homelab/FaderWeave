@@ -42,6 +42,8 @@ Build with [the Windows prerequisites](desktop.md#build-and-launch). These comma
 
 CTest exercises stereo mixing, filters, mute, limiter, stream lifecycle, native message validation and the read-only observer against a synthetic loopback peer. The [Windows shortcut tests](../tests/desktop/hotkey_tests.cpp) simulate registration, conflicts, stale events and cleanup. The hidden app test opens a separate profile and verifies meters, mute, the graph and shutdown. Its native bridge blocks device access, external connections and Windows shortcut registration.
 
+The [simulation test](virtual-testing.md) compares bus samples for a game, meeting and interview. The hidden app opens a second isolated WebView2 controller and mutes the synthetic guest through the control pad. The headless paired-page test exercises touch sizes, locking, favorites, undo, graph edits and draft recovery. Run `node --test tests/control.test.mjs` for request validation, stale state and the interview matrix.
+
 The optional extended test advances 4,492,800,000 synthetic frames at 48 kHz, with two clocks at ±200 ppm. It crosses the 32-bit boundary and requires zero drift resyncs. This simulates 26 hours of clock arithmetic. Actual sustained playback and device reliability require a separate test.
 
 On Linux, the processing core can be tested independently.

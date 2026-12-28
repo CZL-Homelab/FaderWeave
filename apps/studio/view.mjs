@@ -2,6 +2,7 @@
 import { btn, db, esc, icon, name, tag } from '../console/ui.mjs';
 import { trace } from '../../packages/routes/mix.mjs';
 import { limits } from '../../packages/routes/studio.mjs';
+import { returnsToSelf } from './interview.mjs';
 
 export const command = (action, glyph, label, attrs = '') =>
   `<button type="button" data-action="${action}" ${attrs}>${icon(glyph,16)}${label}</button>`;
@@ -12,12 +13,14 @@ export function tools({ t, lang, live, inUse, mix }, state) {
     inUse ? `<span class="mode ${mix.probe ? 'testing' : ''}"><i class="dot"></i>${t(mix.probe ? 'silent' : state.phase)}</span>` :
       command('hydra','link','Hydra','class="observe" title="' + t('hydra') + '"');
   const imports = !inUse && !live ? btn('import-vm','import','Voicemeeter · '+t('importXml'),t('importXml')) : '';
-  return imports + mode + `<button class="lang" data-action="lang" title="${lang === 'zh' ? 'English' : '简体中文'}">${lang === 'zh' ? 'EN' : '中'}</button>`
+  const deck = !live ? btn('deck','deck',t('deckTip'),t('deck')) : '';
+  const interview = !live && !inUse ? btn('rehearse','mic',t('demoInterview'),t('rehearse')) : '';
+  return interview + deck + imports + mode + `<button class="lang" data-action="lang" title="${lang === 'zh' ? 'English' : '简体中文'}">${lang === 'zh' ? 'EN' : '中'}</button>`
     + btn('help','help',t('help'));
 }
 
 export function toolbar({ t, mix, inUse, past, future, dirty }, state) {
-  const title = mix.probe ? t('silent') : state.title || t('fresh');
+  const title = mix.rehearsal ? t('rehearse') : mix.probe ? t('silent') : state.title || t('fresh');
   const scene = `<button type="button" class="library" data-action="scenes" title="${t('scenes')}" ${inUse ? 'disabled' : ''}>
     ${icon('layers',18)}<strong>${esc(title)}</strong>${dirty && !mix.probe ? '<i class="changed"></i>' : ''}${inUse ? '' : icon('down',14)}</button>`;
   return `<div class="scene-line">${scene}
@@ -55,7 +58,12 @@ export function notice(model, state) {
     return `<button class="warning" data-action="macros">${icon('alert',17)}
       <b>${esc(state.busy?.join(' · ') ?? '')}</b>${t(state.busy?.length ? 'keyConflict' : 'keyMissing')}</button>`;
   }
-  if (mix.probe) return `<div class="guide trial">${icon('pulse',17)}<span>${t('probeNote')}</span><kbd>F8</kbd></div>`;
+  if (mix.rehearsal) {
+    const risks = returnsToSelf(mix);
+    if (risks.length) return `<button class="warning" data-action="matrix">${icon('alert',17)}<span>${t('rehearsalRisk')}</span>
+      <b>${risks.map(edge=>edge.id.replace(':',' → ').toUpperCase()).join(' · ')}</b></button>`;
+  }
+  if (mix.probe) return `<div class="guide trial">${icon('pulse',17)}<span>${t(mix.rehearsal ? 'rehearsalNote' : 'probeNote')}</span><kbd>F8</kbd></div>`;
   if (inUse) return '';
   if (!mix.inputs.some(item => item.target) || !mix.buses.some(item => item.target)) {
     return `<button data-action="devices" class="guide">${icon('cable',17)}<span>${t(mix.layout ? 'vmFirst' : 'first')}</span>
@@ -166,9 +174,9 @@ export function hydraPanel(t) {
 }
 
 export function helpPanel({t,live}) {
-  return panel('FaderWeave　·　0.4.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
+  return panel('FaderWeave　·　0.5.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
     <p>${t(live ? 'monitorHint' : 'desktopMute')}</p><p>${t(live ? 'helpGraph' : 'wiring')}</p>
-    ${live ? '' : `<p>${t('trayHint')} ${t('emergency')}</p>`}
+    ${live ? '' : `<p>${t('deckHelp')}</p><p>${t('trayHint')} ${t('emergency')}</p>`}
     <h3>${t('setup')}</h3><p>${t('hydraHint')}</p><p>${t('hydraPrivacy')}</p>
     <h3>${t('about')}</h3><p>${t('aboutStudio')}</p>
     <div class="links"><a href="https://github.com/CZL-Homelab/FaderWeave" target="_blank" rel="noreferrer">${t('source')}</a>

@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { channels, trace } from '../../packages/routes/mix.mjs';
+import { tag } from '../console/ui.mjs';
+
+// The auxiliary window is local to the host. Limit its view to assigned
+// controls. No process or endpoint keys, source labels, scenes or macros.
+export function projection(model,state) {
+  const {mix,lang,t} = model;
+  const idle = {lang,mode:'idle',rows:[]};
+  if (model.live || !model.inUse || !mix || state.phase !== 'running') return idle;
+  const paths = trace(mix);
+  const rows = channels(mix).filter(item=>item.target).map(item=>{
+    const input = item.kind === 'input';
+    const sends = paths.filter(path=>path.enabled &&
+      (input ? path.sourceNode : path.destinationNode) === item.id);
+    return {id:item.id,tag:tag(item),input,label:item.alias || t(item.titleKey),role:item.role,
+      gain:item.gain,mute:item.mute,open:sends.filter(path=>path.open).length,total:sends.length};
+  });
+  return {lang,mode:mix.probe ? 'probe' : 'mix',run:state.run,rows};
+}
+
+export function controlLink({model,state,post,apply,editing}) {
+  let attached = false, revision = 0, published = '', lastMeter = -Infinity, rows = [];
+  function sync(force = false) {
+    if (!attached) return;
+    const view = projection(model,state);
+    const fingerprint = JSON.stringify(view);
+    if (!force && published === fingerprint) return;
+    if (fingerprint !== published) revision++;
+    published = fingerprint;
+    rows = view.rows;
+    post('deck:' + JSON.stringify({type:'view',revision,...view}));
+  }
+  function receive(message) {
+    if (message === 'off') {
+      attached = false;
+      rows = [];
+      published = '';
+      return;
+    }
+    if (message === 'ready') {
+      attached = true;
+      sync(true);
+      return;
+    }
+    if (!attached || message.length > 256) return;
+    let request;
+    try { request = JSON.parse(message); } catch { return; }
+    if (!request || Object.keys(request).length !== 5 ||
+        !Number.isSafeInteger(request.time) || Math.abs(Date.now()-request.time) > 1500 ||
+        request.revision !== revision || editing() || model.live || !model.inUse ||
+        state.phase !== 'running') return sync(true);
+    const row = rows.find(entry=>entry.id === request.id);
+    const item = channels(model.mix).find(entry=>entry.id === request.id);
+    if (!row || !item?.target || row.gain !== item.gain || row.mute !== item.mute) return sync(true);
+    const {field,value} = request;
+    const mute = field === 'mute' && typeof value === 'boolean' && value !== item.mute;
+    const gain = field === 'gain' && Number.isFinite(value) && value >= -60 && value <= 12 &&
+      (value === Math.max(-60,item.gain-1) || value === Math.min(12,item.gain+1)) && value !== item.gain;
+    if (!mute && !gain) return sync(true);
+    apply(()=>{ if (mute) item.mute = value; else item.gain = value; });
+    sync();
+  }
+  function meters(levels) {
+    if (!attached || !rows.length) return;
+    const now = performance.now();
+    if (levels && now-lastMeter < 100) return;
+    lastMeter = now;
+    const peaks = rows.map(({id})=>{
+      const pair = levels?.[id];
+      return pair ? Math.max(pair.l,pair.r) : null;
+    });
+    post('deck:' + JSON.stringify({type:'meters',revision,peaks}));
+  }
+  return {sync,receive,meters};
+}

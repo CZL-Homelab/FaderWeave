@@ -26,10 +26,10 @@ add_custom_target(fw_assets
   WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
   BYPRODUCTS "${ASSETS}/bundle.rc" "${ASSETS}/assets.hpp"
   VERBATIM)
-add_executable(FaderWeave WIN32 main.cpp tray.cpp "${ASSETS}/bundle.rc")
+add_executable(FaderWeave WIN32 main.cpp tray.cpp pad.cpp "${ASSETS}/bundle.rc")
 add_dependencies(FaderWeave fw_assets)
 target_include_directories(FaderWeave PRIVATE "${ASSETS}")
 target_include_directories(FaderWeave SYSTEM PRIVATE "${SDK}/build/native/include")
 target_link_libraries(FaderWeave PRIVATE fw_windows "${SDK}/build/native/x64/WebView2LoaderStatic.lib"
-  comctl32 dwmapi shell32 shlwapi user32 version oleaut32 advapi32)
+  comctl32 dwmapi shell32 shlwapi user32 gdi32 version oleaut32 advapi32)
 target_link_options(FaderWeave PRIVATE /Brepro /INCREMENTAL:NO)

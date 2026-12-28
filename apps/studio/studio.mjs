@@ -7,6 +7,8 @@ import { mountImport } from './import.mjs';
 import { esc, tag } from '../console/ui.mjs';
 import { desktopObserver } from './observer.mjs';
 import { messages } from './messages.mjs';
+import { controlLink } from './control.mjs';
+import { interviewMix } from './interview.mjs';
 import * as ui from './view.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -14,11 +16,12 @@ const sceneKey = 'fw.studio.scenes.v1';
 const serialize = mix => JSON.stringify(mix, (key,value) => key === 'src' ? undefined : value);
 const textFiles = new Set(['/LICENSE','/LICENSES/GPL-3.0-only.txt','/LICENSES/WebView2.txt','/THIRD_PARTY_NOTICES.md']);
 
-export function mountStudio({ model, render, receive, apply, changeContext }) {
+export function mountStudio({ model, render, receive, apply, changeContext, editing }) {
   const host = window.chrome.webview;
   const post = data => host.postMessage(data);
   const observer = desktopObserver(post);
   const state = { title:'', phase:'idle', error:'', buffer:0, run:0, sync:0 };
+  const deck = controlLink({model,state,post,apply,editing});
   let devices = [], scenes = [], previous, draft, focusSlot, waiting, secondClick;
   let revision = 0, queued, lastPlan, stale, limitedUntil = 0;
   const main = studioMix();
@@ -205,14 +208,15 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     Object.assign(model, previous);
     previous = null;
   }
-  function begin(probe) {
+  function begin(probe,interview = false) {
     if (model.inUse || model.live) return;
     if (!probe && (panel.dataset.form !== 'confirm' || !panel.open || routingIssue(model.mix, available()))) return;
     close();
     if (probe) {
       keep();
-      const trial = testMix(model.mix);
-      changeContext(trial,trial.layout || trial.macros?.length ? model.selected : 'in1');
+      const trial = interview ? interviewMix() : testMix(model.mix);
+      changeContext(trial,interview ? 'in2' : trial.layout || trial.macros?.length ? model.selected : 'in1');
+      if (interview) { model.view = 'graph'; model.zoom = 'fit'; }
     }
     model.inUse = true;
     revision = limitedUntil = 0;
@@ -281,8 +285,9 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     sync.hidden = !state.sync;
     if (state.sync && (data.resyncs || !sync.textContent)) sync.textContent = model.t('sync') + ' ' + state.sync;
     receive({type:'meters',levels});
+    deck.meters(levels);
     clearTimeout(stale);
-    stale = setTimeout(() => receive({type:'meters', levels:null}), 1200);
+    stale = setTimeout(() => { receive({type:'meters', levels:null}); deck.meters(null); }, 1200);
   }
   function disconnect() {
     observer.disconnect();
@@ -369,6 +374,8 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
         }
         break;
       case 'probe': begin(true); break;
+      case 'rehearse': begin(true,true); break;
+      case 'deck': if (!live) post('open-deck'); break;
       case 'run-audio': {
         if (inUse || live) break;
         const issue = routingIssue(mix);
@@ -424,6 +431,10 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     return true;
   }
   host.addEventListener('message', ({data}) => {
+    if (typeof data === 'string' && data.startsWith('control:')) {
+      deck.receive(data.slice(8));
+      return;
+    }
     switch (data.type) {
       case 'catalog': catalog(data.devices); break;
       case 'scanFailed':
@@ -463,7 +474,7 @@ export function mountStudio({ model, render, receive, apply, changeContext }) {
     }
   });
   return {
-    messages, action, update,
+    messages, action, update, syncDeck:deck.sync,
     commit() { sendMix(); globals.sync(); return baseline !== serialize(model.mix); },
     notice:() => ui.notice(model,state), tools:() => ui.tools(model,state),
     toolbar:() => ui.toolbar(model,state), footer:() => ui.footer(model,state)

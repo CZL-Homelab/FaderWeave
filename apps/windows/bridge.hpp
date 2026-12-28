@@ -26,6 +26,7 @@ public:
     unsigned conflicts() const noexcept { return requested - keys.count(); }
     int muted() const noexcept { return running() && slot && !waiting ? int(isMuted) : -1; }
 private:
+    friend struct Simulation; // Isolated tests wire mock registrations to a probe.
     void trigger(std::wstring_view label, bool tray);
     void resetKeys() noexcept;
     void updateAudio();

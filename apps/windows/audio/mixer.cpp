@@ -188,6 +188,18 @@ void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
     float& gain = limiter[output];
     // An empty bus is already silent. A recovering limiter must still advance.
     if (!connected && gain == 1) return;
+    // At unity gain the limiter cannot change an in-range stereo sample.
+    // Meter that prefix once, then resume the full limiter at the first peak.
+    if (gain == 1 && mix.modes[output] == BusMode::stereo) {
+        auto& peak = meters.outputs[output];
+        std::size_t prefix = 0;
+        for (const auto s : frames) {
+            if (std::max(std::abs(s.l), std::abs(s.r)) > ceiling) break;
+            accumulate(peak, s);
+            ++prefix;
+        }
+        frames = frames.subspan(prefix);
+    }
     for (auto& s : frames) {
         if (mix.modes[output] == BusMode::mono) s.fold();
         else if (mix.modes[output] == BusMode::swap) std::swap(s.l, s.r);

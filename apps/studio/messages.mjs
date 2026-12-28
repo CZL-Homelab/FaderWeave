@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 export const messages = {
+  rehearse:['采访演练','Interview'],
+  demoInterview:['用五路合成输入练习采访接线，不连接任何设备','Rehearse with five synthetic inputs and no devices'],
+  hostMic:['主持人主麦','Host mic'], phoneMic:['嘉宾手机','Guest phone'], tabletMic:['现场平板','Field tablet'],
+  obsReturn:['OBS 回传','OBS return'], playerTrack:['音乐播放器','Music player'],
+  obsSend:['送往 OBS','To OBS'], phoneReturn:['手机返听','Phone monitor'], tabletReturn:['平板返听','Tablet monitor'],
+  rehearsalNote:['合成信号 · A2 送 OBS，A3 和 A4 分别给手机、平板返听，各自排除自己的声音。','Synthetic signals · A2 feeds OBS. A3 and A4 feed the phone and tablet, each without its own voice.'],
+  rehearsalRisk:['演练中存在回送风险，检查这些发送','Check these rehearsal sends for echo'],
+  deck:['副屏控制','Control pad'],
+  deckTip:['打开本机独立控制窗，可拖到副屏','Open a separate control pad on this PC'],
+  deckHelp:['停机时选择「采访演练」，用合成信号练习五路接线。「副屏控制」会打开同一台电脑上的独立窗口。点星号把输入和输出放入本次混音的「常用」。关闭副屏不停止混音。',
+    'Choose Interview while stopped to rehearse with five synthetic inputs. Control pad opens another window on this PC. Star inputs and outputs to group them for this run. Closing the pad keeps mixing.'],
   keyConflict:['全局快捷键被占用或不可用。请在「宏按钮」重试或改键。','Global shortcut unavailable. Retry or change it in Macros.'],
   keyMissing:['请先绑定宏所需的设备。未绑定的快捷键不会全局生效。','Assign devices for your macros. Unassigned shortcuts stay local.'],
   globalKeys:['全局键','Global keys'],

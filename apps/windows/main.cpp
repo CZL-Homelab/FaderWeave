@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "bridge.hpp"
 #include "tray.hpp"
+#include "pad.hpp"
 #include "assets.hpp"
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -20,6 +21,7 @@ constexpr wchar_t title[] = L"FaderWeave  ·  织声台";
 constexpr wchar_t className[] = L"FaderWeave.Studio.Window";
 constexpr wchar_t origin[] = L"https://studio.faderweave.invalid";
 constexpr wchar_t home[] = L"https://studio.faderweave.invalid/";
+constexpr wchar_t padHome[] = L"https://studio.faderweave.invalid/apps/studio/deck.html";
 constexpr wchar_t source[] = L"https://github.com/CZL-Homelab/FaderWeave";
 constexpr wchar_t policy[] =
     L"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer"
@@ -75,6 +77,13 @@ constexpr wchar_t smoke[] = LR"JS(
     click('graph');
     await wait(() => find('[data-node="in1"] .node-flag') && find('.wire.gated'));
     step=4;
+    click('stop-engine');
+    await wait(() => find('[data-action="probe"]'));
+    // Drive a second hidden WebView through its real, restricted transport.
+    click('rehearse');
+    await wait(() => document.querySelectorAll('.node').length === 9 && find('#graph-link'));
+    click('deck');
+    await wait(() => find('[data-node="in2"] .node-flag'));
     click('stop-engine');
     await wait(() => find('[data-action="probe"]'));
     step=5;
@@ -133,8 +142,10 @@ class Desktop {
     ComPtr<ICoreWebView2> web;
     fw::Bridge bridge;
     Tray tray;
+    Pad pad;
     UINT interval = 0;
     bool hidden = false, reduced = false;
+    bool testingPad = false;
     bool navigated = false, loaded = false, closing = false;
     std::wstring profile;
 
@@ -150,7 +161,8 @@ class Desktop {
         }
         tray.update(bridge.running(),bridge.probing(),bridge.chinese(),bridge.registered(),
             bridge.conflicts(),bridge.muted());
-        const auto next = bridge.timer(hidden);
+        auto next = bridge.timer(hidden);
+        if (next == 250 && pad.visible()) next = 125;
         if (next == interval) return;
         if (interval) KillTimer(hwnd,1);
         interval = next;
@@ -188,10 +200,9 @@ class Desktop {
         return args->put_Response(response.Get());
     }
 
-    void attach() {
-        require(controller->get_CoreWebView2(&web));
+    void prepare(ComPtr<ICoreWebView2Controller> view,ComPtr<ICoreWebView2> page,bool auxiliary) {
         ComPtr<ICoreWebView2Settings> settings;
-        require(web->get_Settings(&settings));
+        require(page->get_Settings(&settings));
         require(settings->put_AreDevToolsEnabled(FALSE));
         require(settings->put_AreDefaultContextMenusEnabled(FALSE));
         require(settings->put_AreDefaultScriptDialogsEnabled(FALSE));
@@ -206,15 +217,113 @@ class Desktop {
             privacy->put_IsGeneralAutofillEnabled(FALSE);
         }
         ComPtr<ICoreWebView2Controller2> dark;
-        if (SUCCEEDED(controller.As(&dark))) dark->put_DefaultBackgroundColor({255,16,18,20});
+        if (SUCCEEDED(view.As(&dark))) dark->put_DefaultBackgroundColor({255,16,18,20});
         ComPtr<ICoreWebView2Controller4> safe;
-        if (SUCCEEDED(controller.As(&safe))) safe->put_AllowExternalDrop(FALSE);
+        if (SUCCEEDED(view.As(&safe))) safe->put_AllowExternalDrop(FALSE);
         EventRegistrationToken token{};
-        require(web->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL));
-        require(web->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
-            [this](auto*, auto* args) -> HRESULT {
-                try { return resource(args); } catch (...) { fail(12); return E_FAIL; }
+        require(page->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL));
+        require(page->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+            [this,auxiliary](auto*, auto* args) -> HRESULT {
+                try { return resource(args); } catch (...) { if (auxiliary) pad.dismiss(); else fail(12); return E_FAIL; }
             }).Get(), &token));
+        require(page->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+            [this,auxiliary](auto*, auto* args) -> HRESULT {
+                args->put_Handled(TRUE);
+                Text url;
+                BOOL user = FALSE;
+                if (!auxiliary && !test && SUCCEEDED(args->get_IsUserInitiated(&user)) && user &&
+                    SUCCEEDED(args->get_Uri(&url.value)) && url.view() == source) {
+                    ShellExecuteW(hwnd, L"open", source, nullptr, nullptr, SW_SHOWNORMAL);
+                }
+                return S_OK;
+            }).Get(), &token));
+        require(page->add_PermissionRequested(Callback<ICoreWebView2PermissionRequestedEventHandler>(
+            [](auto*, auto* args) -> HRESULT { return args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY); }
+            ).Get(), &token));
+        require(view->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+            [this](auto*, auto* args) -> HRESULT {
+                UINT key{};
+                COREWEBVIEW2_KEY_EVENT_KIND kind{};
+                args->get_VirtualKey(&key);
+                args->get_KeyEventKind(&kind);
+                COREWEBVIEW2_PHYSICAL_KEY_STATUS status{};
+                args->get_PhysicalKeyStatus(&status);
+                if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && !status.WasKeyDown &&
+                    isStopKey(key) && bridge.active()) {
+                    stop();
+                    args->put_Handled(TRUE);
+                }
+                return S_OK;
+            }).Get(), &token));
+    }
+
+    void forward(std::wstring_view content) {
+        if (!web || closing) return;
+        try {
+            std::wstring message = L"control:";
+            message += content;
+            if (FAILED(web->PostWebMessageAsString(message.c_str()))) pad.dismiss();
+        } catch (...) { pad.dismiss(); }
+    }
+
+    void showPad() {
+        pad.open(environment.Get(),test,[this](auto* view,auto* page) {
+            prepare(view,page,true);
+            EventRegistrationToken token{};
+            require(page->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+                [first = true](auto*, auto* args) mutable -> HRESULT {
+                    Text url;
+                    if (!first || FAILED(args->get_Uri(&url.value)) || url.view() != padHome)
+                        return args->put_Cancel(TRUE);
+                    first = false;
+                    return S_OK;
+                }).Get(),&token));
+            // This page never calls Bridge::request. The owner validates
+            // small, revision-bound control requests against the live mix.
+            require(page->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                [this](auto*,auto* args) -> HRESULT {
+                    Text url, data;
+                    if (closing || !pad.visible() || FAILED(args->get_Source(&url.value)) ||
+                        url.view() != padHome || FAILED(args->TryGetWebMessageAsString(&data.value))) return S_OK;
+                    const auto text = data.view();
+                    if (test && text == L"ready" && bridge.probing() && !hidden) {
+                        testingPad = true;
+                        background(true);
+                    }
+                    if (text == L"ready" || (bridge.running() && text.starts_with(L"{") && text.size() <= 256))
+                        forward(text);
+                    refresh();
+                    return S_OK;
+                }).Get(),&token));
+            require(page->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
+                [this](auto*, auto*) -> HRESULT { pad.dismiss(); return S_OK; }
+                ).Get(),&token));
+            require(page->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                [this](auto* sender, auto* args) -> HRESULT {
+                    BOOL ok = FALSE;
+                    if (FAILED(args->get_IsSuccess(&ok)) || !ok) { pad.dismiss(); return S_OK; }
+                    if (test) return sender->ExecuteScript(LR"JS(
+                        const timer=setInterval(()=>{
+                          const target=document.querySelector('[data-id="in2"] [data-cmd="mute"]');
+                          if (target && document.body.dataset.mode==='probe') {
+                            clearInterval(timer);
+                            target.click();
+                          }
+                        },50);
+                    )JS",nullptr);
+                    return S_OK;
+                }).Get(),&token));
+            require(page->Navigate(padHome));
+        },[this](bool active) {
+            forward(active ? L"ready" : L"off");
+            refresh();
+        });
+    }
+
+    void attach() {
+        require(controller->get_CoreWebView2(&web));
+        prepare(controller,web,false);
+        EventRegistrationToken token{};
         require(web->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
             [this](auto*, auto* args) -> HRESULT {
                 Text url;
@@ -223,26 +332,21 @@ class Desktop {
                 navigated = true;
                 return S_OK;
             }).Get(), &token));
-        require(web->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
-            [this](auto*, auto* args) -> HRESULT {
-                args->put_Handled(TRUE);
-                Text url;
-                BOOL user = FALSE;
-                if (!test && SUCCEEDED(args->get_IsUserInitiated(&user)) && user &&
-                    SUCCEEDED(args->get_Uri(&url.value)) && url.view() == source) {
-                    ShellExecuteW(hwnd, L"open", source, nullptr, nullptr, SW_SHOWNORMAL);
-                }
-                return S_OK;
-            }).Get(), &token));
-        require(web->add_PermissionRequested(Callback<ICoreWebView2PermissionRequestedEventHandler>(
-            [](auto*, auto* args) -> HRESULT { return args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY); }
-            ).Get(), &token));
         require(web->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
             [this](auto*, auto* args) -> HRESULT {
                 Text url, data;
                 if (closing || FAILED(args->get_Source(&url.value)) || url.view() != home) return S_OK;
-                if (test && SUCCEEDED(args->TryGetWebMessageAsString(&data.value))) {
+                if (SUCCEEDED(args->TryGetWebMessageAsString(&data.value))) {
                     const auto tag = data.view();
+                    if (tag == L"open-deck") {
+                        try { showPad(); } catch (...) { pad.dismiss(); }
+                        return S_OK;
+                    }
+                    if (tag.starts_with(L"deck:") && tag.size() <= 16384) {
+                        pad.send(data.value+5);
+                        return S_OK;
+                    }
+                    if (!test) return S_OK;
                     if (tag == L"test-tray-toggle" && bridge.probing() && bridge.muted() == 0) {
                         background(true);
                         try { bridge.trayToggle(); refresh(); } catch (...) { fail(28); }
@@ -257,6 +361,10 @@ class Desktop {
                 Text json;
                 if (SUCCEEDED(args->get_WebMessageAsJson(&json.value))) {
                     bridge.request(json.view());
+                    if (test && testingPad && json.view().find(LR"("action":"mix")") != std::wstring_view::npos) {
+                        testingPad = false;
+                        background(false);
+                    }
                     if (test && hidden && bridge.muted() == 1) background(false);
                     refresh();
                 }
@@ -275,21 +383,6 @@ class Desktop {
         require(web->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
             [this](auto*, auto*) -> HRESULT { fail(14); return S_OK; }
             ).Get(), &token));
-        require(controller->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
-            [this](auto*, auto* args) -> HRESULT {
-                UINT key{};
-                COREWEBVIEW2_KEY_EVENT_KIND kind{};
-                args->get_VirtualKey(&key);
-                args->get_KeyEventKind(&kind);
-                COREWEBVIEW2_PHYSICAL_KEY_STATUS status{};
-                args->get_PhysicalKeyStatus(&status);
-                if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && !status.WasKeyDown &&
-                    isStopKey(key) && bridge.active()) {
-                    stop();
-                    args->put_Handled(TRUE);
-                }
-                return S_OK;
-            }).Get(), &token));
         resize();
         controller->put_IsVisible(!hidden);
         require(web->Navigate(home));
@@ -334,7 +427,7 @@ public:
     }
     void poll() {
         if (closing) return;
-        try { bridge.poll(hidden); refresh(); } catch (...) { fail(15); }
+        try { bridge.poll(hidden && !pad.visible()); refresh(); } catch (...) { fail(15); }
     }
     void stop() { bridge.stop(); refresh(); }
     void background(bool value) {
@@ -393,10 +486,11 @@ public:
     void fail(int code) { finish(code); }
     void destroy() {
         closing = true;
+        bridge.stop();
         KillTimer(hwnd, 1);
         KillTimer(hwnd, 2);
         tray.hide();
-        bridge.stop();
+        pad.close();
         if (controller) controller->Close();
         web.Reset();
         controller.Reset();

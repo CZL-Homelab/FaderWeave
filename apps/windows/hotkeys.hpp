@@ -31,6 +31,7 @@ public:
     unsigned count() const noexcept { return static_cast<unsigned>(bindings.size()); }
     bool owns(std::wstring_view key) const noexcept;
 private:
+    friend struct Simulation;
     struct Binding { std::wstring label; Chord chord; int id; };
     Register install;
     Release remove;
