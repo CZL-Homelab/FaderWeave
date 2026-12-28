@@ -16,6 +16,8 @@ export const messages = {
   deckHelp:['停机时选择「采访演练」，用合成信号练习五路接线。「副屏控制」会打开同一台电脑上的独立窗口。点星号把输入和输出放入本次混音的「常用」。关闭副屏不停止混音。',
     'Choose Interview while stopped to rehearse with five synthetic inputs. Control pad opens another window on this PC. Star inputs and outputs to group them for this run. Closing the pad keeps mixing.'],
   keyConflict:['全局快捷键被占用或不可用。请在「宏按钮」重试或改键。','Global shortcut unavailable. Retry or change it in Macros.'],
+  keyBusy:['已占用','In use'],
+  keyRetry:['部分全局快捷键已被占用。释放按键后请手动重试，或编辑按钮换键。','Some global shortcuts are in use. Free them and retry, or edit the affected buttons.'],
   keyMissing:['请先绑定宏所需的设备。未绑定的快捷键不会全局生效。','Assign devices for your macros. Unassigned shortcuts stay local.'],
   globalKeys:['全局键','Global keys'],
   trayHint:['最小化到托盘继续混音，关闭窗口退出。','Minimize to the tray to keep mixing. Close to exit.'],
@@ -110,6 +112,9 @@ for (let n = 5; n <= 8; ++n) messages['bus' + n] = ['输出 ' + n, 'Output ' + n
 // Text that names system services or features.
 const wording = {
   linux:{
+    keyConflict:['系统未启用全局快捷键。请在「宏按钮」查看。','The system did not enable a global shortcut. See Macros.'],
+    keyBusy:['未启用','Not enabled'],
+    keyRetry:['系统未启用部分全局快捷键。请重试并允许，或在系统设置中为织声台分配按键。','The system did not enable some global shortcuts. Retry and allow them, or assign keys to FaderWeave in your system settings.'],
     trayHint:['最小化后继续混音，关闭窗口退出。','Mixing continues while minimized. Close to exit.'],
     processInfo:['先让应用播放，再重新扫描。同一应用的多路播放会分别列出。原有播放仍会继续。','Play audio, then rescan. An app with several streams is listed once for each. Original playback continues.'],
     processDevice:['正在播放的应用','Playing application'],

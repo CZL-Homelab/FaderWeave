@@ -180,13 +180,7 @@ void StudioBridge::request(std::wstring_view json) noexcept {
             isMuted = request[L"muted"].boolean();
             if (!test) bindKeys(labels);
             requested = static_cast<unsigned>(labels.size());
-            auto reply = message(L"hotkeys");
-            reply.set(L"run",runId);
-            reply.set(L"epoch",epoch);
-            Value::Array active;
-            for (auto& key : activeKeys()) active.push_back(std::move(key));
-            reply.set(L"active",std::move(active));
-            publish(reply.text().c_str());
+            if (!keysPending()) publishKeys();
         } else if (action == L"keyState") {
             if (!running() || number(request,L"run") != runId || number(request,L"epoch") != epoch) return;
             const auto ack = request.find(L"serial") ? number(request,L"serial") : 0;
@@ -329,6 +323,17 @@ void StudioBridge::updateAudio() {
         safe.sends[slot-1] = {};
         audio.apply(safe);
     } else audio.apply(current);
+}
+
+void StudioBridge::publishKeys() {
+    if (!running()) return;
+    auto reply = message(L"hotkeys");
+    reply.set(L"run",runId);
+    reply.set(L"epoch",epoch);
+    Value::Array active;
+    for (auto& key : activeKeys()) active.push_back(std::move(key));
+    reply.set(L"active",std::move(active));
+    publish(reply.text().c_str());
 }
 
 void StudioBridge::trigger(std::wstring_view label, bool tray) {

@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [简体中文](linux.zh-CN.md) · [Signal path](architecture.md#platform-backends) · [Tests](verification.md#linux-checks)
 
-An early source build of Studio with PipeWire and Qt. It mixes up to 8 inputs × 8 outputs at 48 kHz, with the same mixer, effects, scenes, control pad and recorder as on Windows. It has only been tested with virtual devices so far. Start with low headphone volume.
+An early source build of Studio with PipeWire and Qt. It mixes up to 8 inputs × 8 outputs at 48 kHz, with the same mixer, effects, scenes, control pad and recorder as on Windows. Automated tests use virtual devices. Only a few desktops and devices have been tried by hand, so start with low headphone volume.
 
 ## Build
 
@@ -31,7 +31,8 @@ Studio opens with audio stopped. Try **Silent test** first. For real audio, choo
 
 - **Applications** appear while they play. A program with several streams is listed once for each. Its original playback continues.
 - **Virtual microphone.** Create or choose a virtual sink, send a bus to it and select its monitor in the chat app. Studio does not create virtual devices.
-- **Minimized.** Mixing continues, and a tray icon offers stop, recording stop and exit. Closing the window exits. GNOME needs an extension to show tray icons.
+- **Minimized.** Mixing continues, and a tray icon offers stop, recording stop and exit. If exactly one global button toggles an input's mute, the tray menu can toggle it too. Closing the window exits. GNOME needs an extension to show tray icons.
+- **System shortcuts.** Enable **Global** for a button in **Macros**. The first time you start a mix or silent test, your desktop asks whether to allow it and may let you choose another key. Studio shows the key from its own settings. Change the system-wide one in your desktop's shortcut settings. If a button says **Not enabled**, choose **Retry** or assign a key there. Shortcuts work only while a mix or test is running.
 - **Sleep.** Audio stops before the computer sleeps and stays stopped until you start it.
 - **Recording** creates a new WAV file in a local folder. Existing files and network drives are refused.
 
@@ -39,6 +40,8 @@ Studio opens only the devices you review. If one disappears, the mix stops. It n
 
 Scenes are stored in `~/.local/share/FaderWeave`.
 
+System shortcuts need a desktop with the GlobalShortcuts portal, such as KDE Plasma 6 or GNOME 48. Elsewhere the option is hidden and shortcuts work inside the Studio window. Run `cmake --install` as above so that the desktop can show and remember FaderWeave by name.
+
 ## Not available yet
 
-System-wide shortcuts, phone control, the Hydra observer and ready-made packages.
+Phone control, the Hydra observer and ready-made packages.

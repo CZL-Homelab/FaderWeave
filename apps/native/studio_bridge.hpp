@@ -57,10 +57,14 @@ protected:
     virtual RecordChoice reviewRecording(unsigned, bool, bool) noexcept { return {nullptr, RecordError::unavailable}; }
 
     // System-wide shortcuts. Labels that cannot be registered are omitted from activeKeys().
+    // A host that must wait for the system reports pending keys after bindKeys(). It then
+    // calls publishKeys() once the answer is known and again whenever it changes.
     virtual void bindKeys(const std::vector<std::wstring>&) {}
     virtual void releaseKeys() noexcept {}
     virtual std::vector<std::wstring> activeKeys() const { return {}; }
     virtual unsigned keyCount() const noexcept { return 0; }
+    virtual bool keysPending() const noexcept { return false; }
+    void publishKeys();
 
     // Optional read-only observer of another local mixer.
     virtual void observe(unsigned id, unsigned port, const std::wstring& code);

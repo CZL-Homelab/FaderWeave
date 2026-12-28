@@ -42,7 +42,8 @@ public:
     // Requests arrive outside browser callbacks, so a handler may open a dialog.
     // The text is a JSON object, or a JSON string for a control message.
     using Receiver = std::function<void(const QString&)>;
-    Page(QWebEngineProfile* profile, const QString& path, Receiver receive, QObject* parent);
+    // The page hides system shortcuts when the desktop does not offer them.
+    Page(QWebEngineProfile* profile, const QString& path, bool shortcuts, Receiver receive, QObject* parent);
     void begin();
     void send(const QString& json) { emit channel.message(json); }
     void sendText(const QString& text);

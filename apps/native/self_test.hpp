@@ -7,8 +7,6 @@ namespace fw {
 inline constexpr wchar_t smoke[] = LR"JS(
 (async () => {
   const host = window.faderweave ?? window.chrome.webview;
-  // Only WebView2 offers system shortcuts and the tray mute that depends on them.
-  const shortcuts = !window.faderweave;
   const find = selector => document.querySelector(selector);
   const click = action => find('[data-action="' + action + '"]').click();
   const wait = async test => {
@@ -86,7 +84,7 @@ inline constexpr wchar_t smoke[] = LR"JS(
     picker.files = buttons.files;
     picker.dispatchEvent(new Event('change',{bubbles:true}));
     await wait(() => find('.vm-binding'));
-    if (shortcuts) find('[data-global-key]').click();
+    find('[data-global-key]').click();
     step=6;
     click('apply-import');
     await wait(() => document.querySelectorAll('.strip').length === 16);
@@ -98,10 +96,8 @@ inline constexpr wchar_t smoke[] = LR"JS(
     step=8;
     // Simulate the tray command while the WebView is hidden. No system
     // shortcut, notification icon or real audio endpoint exists in this test.
-    if (shortcuts) {
-      await wait(() => find('#alerts .warning[data-action="macros"]'));
-      host.postMessage('test-tray-toggle');
-    } else find('.strip[data-id="in8"] .mute').click();
+    await wait(() => find('#alerts .warning[data-action="macros"]'));
+    host.postMessage('test-tray-toggle');
     await wait(() => find('.strip[data-id="in8"] .mute[aria-pressed="true"]') &&
       extent('in8') > 0 && extent('bus.B3') === 0);
     step=9;

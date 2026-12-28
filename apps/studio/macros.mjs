@@ -185,7 +185,7 @@ export function mountMacros({model,apply,show,panel,globals}) {
     if (!listing()) return;
     const buttons = cleanMacros(model.mix);
     const labels = {
-      active:text('已生效','Active'), busy:text('已占用','In use'), waiting:text('注册中','Pending'),
+      active:text('已生效','Active'), busy:model.t('keyBusy'), waiting:text('注册中','Pending'),
       idle:text('待启动','On start'), off:text('仅窗口','Window')
     };
     let conflict = false;
@@ -226,8 +226,7 @@ export function mountMacros({model,apply,show,panel,globals}) {
     show('macros',title(caption()) + `<p>${platform.shortcuts ? text('快捷键默认仅在窗口内生效。开启「全局」后，混音或静音试运行期间可在后台使用。',
       'Shortcuts work in Studio by default. Enable Global for background use during mixing or a silent test.') :
       text('快捷键仅在窗口内生效。','Shortcuts work while Studio is focused.')} ${hint}</p>
-      <div id="macro-conflict" role="status" hidden><span>${text('部分全局快捷键已被占用。释放按键后请手动重试，或编辑按钮换键。',
-        'Some global shortcuts are in use. Free them and retry, or edit the affected buttons.')}</span>
+      <div id="macro-conflict" role="status" hidden><span>${model.t('keyRetry')}</span>
         ${command('retry',text('重试','Retry'))}</div>
       ${content}<div class="form-actions"><small class="push">${buttons.length} / ${limit}</small>
       ${command('new',icon('plus',16)+text('新建按钮','New button'),`class="primary" ${buttons.length >= limit ? 'disabled' : ''}`)}

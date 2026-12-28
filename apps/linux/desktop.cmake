@@ -11,13 +11,13 @@ add_custom_command(OUTPUT "${BUNDLE}/assets.hpp" "${BUNDLE}/bundle.qrc"
   DEPENDS ../../scripts/desktop-assets.mjs ../../scripts/desktop-icon.mjs ${STUDIO_SOURCES}
   VERBATIM)
 # An object library keeps the embedded resources in both executables.
-add_library(fw_desktop OBJECT desktop/studio.cpp desktop/page.cpp desktop/record_file.cpp
+add_library(fw_desktop OBJECT desktop/studio.cpp desktop/page.cpp desktop/record_file.cpp desktop/shortcuts.cpp
   "${BUNDLE}/assets.hpp" "${BUNDLE}/bundle.qrc")
 target_include_directories(fw_desktop PUBLIC desktop PRIVATE "${BUNDLE}")
-target_link_libraries(fw_desktop PUBLIC fw_linux Qt6::WebChannel Qt6::WebEngineWidgets Qt6::Widgets)
+target_link_libraries(fw_desktop PUBLIC fw_linux Qt6::DBus Qt6::WebChannel Qt6::WebEngineWidgets Qt6::Widgets)
 add_executable(faderweave desktop/main.cpp)
 target_compile_definitions(faderweave PRIVATE FW_VERSION="${PROJECT_VERSION}-dev")
-target_link_libraries(faderweave PRIVATE fw_desktop Qt6::DBus)
+target_link_libraries(faderweave PRIVATE fw_desktop)
 # Offscreen, with synthetic sound and no device access.
 add_test(NAME desktop COMMAND faderweave --self-test)
 set_tests_properties(desktop PROPERTIES TIMEOUT 60)

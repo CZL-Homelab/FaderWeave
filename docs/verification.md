@@ -78,9 +78,9 @@ cmake --build .private/linux
 ctest --test-dir .private/linux --output-on-failure
 ```
 
-The [launcher](../tests/linux/pipewire.mjs) starts separate servers in temporary folders with virtual sinks and no hardware or D-Bus access. The test executable refuses to run without it. The checks compare a synthetic microphone and program with independent recordings of each sink. They cover gaps, separation, device loss, repeated runs and a stop while opening, with cycles from 128 to 2048 frames and a 44.1 kHz server. They do not cover real devices, Bluetooth or an actual suspend.
+The [launcher](../tests/linux/pipewire.mjs) starts separate servers in temporary folders with virtual sinks and no hardware access. The window test gets a private D-Bus daemon with a simulated shortcut portal, and the other tests get no bus. The test executable refuses to run without it. The checks compare a synthetic microphone and program with independent recordings of each sink. They cover gaps, separation, device loss, repeated runs and a stop while opening, with cycles from 128 to 2048 frames and a 44.1 kHz server. They do not cover real devices, Bluetooth or an actual suspend.
 
-The window tests run offscreen. One repeats the hidden self-test with synthetic sound. The other uses the real window with the private servers to assign devices, mix, mute from the control pad and stop with F8. It also checks saved scenes, refused addresses and recording files in a temporary folder. The save dialog, tray icon and a real desktop session need a manual check.
+The window tests run offscreen. One repeats the hidden self-test with synthetic sound. The other uses the real window with the private servers to assign devices, mix, mute from the control pad and stop with F8. It also covers shortcut approval, refusal, late changes, repeated keys, a lost portal and release on stop. It checks saved scenes, refused addresses and recording files in a temporary folder. The save dialog, tray icon, real key presses and a real desktop session need a manual check.
 
 ### Effect graphs and recorder
 

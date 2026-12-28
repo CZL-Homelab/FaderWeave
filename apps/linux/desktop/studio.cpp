@@ -55,8 +55,14 @@ QIcon trayIcon(bool recording) {
 }
 } // namespace
 
-LinuxBridge::LinuxBridge(Sender reply, QWidget* owner, bool isolated)
-    : StudioBridge(std::move(reply), {createPipeWire, scanPipeWire}, isolated), window(owner) {}
+LinuxBridge::LinuxBridge(Sender reply, QWidget* owner, Shortcuts& shortcuts, bool isolated)
+    : StudioBridge(std::move(reply), {createPipeWire, scanPipeWire}, isolated), window(owner), keys(shortcuts) {}
+
+std::vector<std::wstring> LinuxBridge::activeKeys() const {
+    std::vector<std::wstring> result;
+    for (const auto& label : keys.active()) result.push_back(label.toStdWString());
+    return result;
+}
 
 bool LinuxBridge::canReview() const noexcept {
     return window->isVisible() && !window->isMinimized() && window->isActiveWindow() && !dialog;
@@ -88,8 +94,8 @@ RecordChoice LinuxBridge::reviewRecording(unsigned slot, bool probe, bool zh) no
     } catch (...) { return {nullptr, RecordError::unavailable}; }
 }
 
-Pad::Pad(QWebEngineProfile* profile, Page::Receiver receive)
-    : view(embed(this)), page(new Page(profile, QStringLiteral("/apps/studio/deck.html"), std::move(receive), this)) {
+Pad::Pad(QWebEngineProfile* profile, bool shortcuts, Page::Receiver receive)
+    : view(embed(this)), page(new Page(profile, QStringLiteral("/apps/studio/deck.html"), shortcuts, std::move(receive), this)) {
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle(QStringLiteral("FaderWeave  ·  Control pad  /  副屏控制"));
     setMinimumSize(342, 405);
@@ -113,10 +119,10 @@ void Pad::closeEvent(QCloseEvent* event) {
 }
 
 Studio::Studio(bool isolated)
-    : test(isolated),
+    : test(isolated), keys(!isolated),
       profile(isolated ? new QWebEngineProfile() : new QWebEngineProfile(QStringLiteral("studio"))),
       view(embed(this)),
-      bridge([this](const wchar_t* json) { if (page && !closing) page->send(QString::fromWCharArray(json)); }, this, isolated),
+      bridge([this](const wchar_t* json) { if (page && !closing) page->send(QString::fromWCharArray(json)); }, this, keys, isolated),
       emergency(QKeySequence(Qt::Key_F8), this) {
     setWindowTitle(QStringLiteral("FaderWeave  ·  织声台"));
     setMinimumSize(800, 560);
@@ -126,7 +132,7 @@ Studio::Studio(bool isolated)
     profile->setPersistentCookiesPolicy(QWebEngineProfile::NoPersistentCookies);
     profile->setUrlRequestInterceptor(new Offline(profile));
     profile->installUrlSchemeHandler("faderweave", new Resources(profile));
-    page = new Page(profile, QStringLiteral("/"), [this](const QString& json) { receive(json); }, this);
+    page = new Page(profile, QStringLiteral("/"), test || keys.available(), [this](const QString& json) { receive(json); }, this);
     view->setPage(page);
     connect(page, &QWebEnginePage::renderProcessTerminated, this, [this] { finish(14); });
     connect(page, &Page::ready, this, [this](bool ok) {
@@ -143,6 +149,8 @@ Studio::Studio(bool isolated)
     emergency.setAutoRepeat(false);
     connect(&emergency, &QShortcut::activated, this, [this] { if (bridge.active()) stop(); });
     connect(&clock, &QTimer::timeout, this, &Studio::poll);
+    connect(&keys, &Shortcuts::answered, this, [this] { act([this] { bridge.answer(); }); });
+    connect(&keys, &Shortcuts::pressed, this, [this](const QString& label) { act([&] { bridge.press(label); }); });
     deadline.setSingleShot(true);
     connect(&deadline, &QTimer::timeout, this, [this] { finish(16); });
     if (!test) createTray();
@@ -192,12 +200,16 @@ void Studio::receive(const QString& json) {
         testingPad = false;
         background(false);
     }
+    if (test && hidden && bridge.muted() == 1) background(false);
     refresh();
 }
 void Studio::control(const QString& text) {
     if (text == QLatin1String("open-deck")) openPad();
     else if (text.startsWith(QLatin1String("deck:")) && text.size() <= 16384) {
         if (pad && pad->active()) pad->document()->sendText(text.mid(5));
+    } else if (test && text == QLatin1String("test-tray-toggle") && bridge.probing() && bridge.muted() == 0) {
+        background(true);
+        act([this] { bridge.trayToggle(); });
     } else if (test && text.startsWith(QLatin1String("self-test-")) && text.size() == 11) {
         const int step = text.back().digitValue();
         finish(step == 0 ? 0 : 20 + step);
@@ -211,7 +223,7 @@ void Studio::openPad() {
         pad->activateWindow();
         return;
     }
-    pad = new Pad(profile, [this](const QString& json) { receivePad(json); });
+    pad = new Pad(profile, test || keys.available(), [this](const QString& json) { receivePad(json); });
     connect(pad, &Pad::changed, this, [this] { forward(pad->active() ? QStringLiteral("ready") : QStringLiteral("off")); refresh(); });
     connect(pad, &Pad::closed, this, [this] { pad = nullptr; forward(QStringLiteral("off")); refresh(); });
     if (test) connect(pad->document(), &Page::ready, pad, [this] {
@@ -239,10 +251,11 @@ void Studio::background(bool value) {
     hidden = value;
     refresh();
 }
-void Studio::poll() {
+void Studio::poll() { act([this] { bridge.poll(hidden && !(pad && pad->active())); }); }
+void Studio::act(const std::function<void()>& action) {
     if (closing) return;
     try {
-        bridge.poll(hidden && !(pad && pad->active()));
+        action();
         refresh();
     } catch (...) { finish(15); }
 }
@@ -272,6 +285,7 @@ void Studio::createTray() {
     status->setEnabled(false);
     menu.addSeparator();
     open = menu.addAction(QString(), this, &Studio::present);
+    mute = menu.addAction(QString(), this, [this] { act([this] { bridge.trayToggle(); }); });
     endTake = menu.addAction(QString(), this, [this] { bridge.stopRecording(); refresh(); });
     endMix = menu.addAction(QString(), this, &Studio::stop);
     menu.addSeparator();
@@ -284,18 +298,22 @@ void Studio::createTray() {
 void Studio::updateTray() {
     if (!tray) return;
     const bool running = bridge.running(), probe = bridge.probing(), take = bridge.recording(), zh = bridge.chinese();
-    const int next = running | probe << 1 | take << 2 | zh << 3;
+    const int input = bridge.muted(); // Negative without one clear input to mute.
+    const int next = running | probe << 1 | take << 2 | zh << 3 | (input + 1) << 4;
     if (next == trayState) return;
     trayState = next;
     const auto mode = probe ? pick(zh, "静音试运行", "Silent test") : pick(zh, "混音中", "Mixing");
     status->setText(take ? mode + QStringLiteral(" · REC") : mode);
     open->setText(pick(zh, "打开织声台(&O)", "&Open FaderWeave"));
+    mute->setText(input == 1 ? pick(zh, "取消输入静音(&M)", "Un&mute Studio input") : pick(zh, "静音输入(&M)", "&Mute Studio input"));
+    mute->setVisible(input >= 0);
     endTake->setText(pick(zh, "停止录音(&R)", "Stop &recording"));
     endTake->setVisible(take);
     endMix->setText(probe ? pick(zh, "结束试运行(&S)", "&Stop test") : pick(zh, "停止混音(&S)", "&Stop mix"));
     quit->setText(pick(zh, "退出织声台(&X)", "E&xit FaderWeave"));
     tray->setIcon(trayIcon(take));
-    tray->setToolTip(pick(zh, "织声台", "FaderWeave") + QStringLiteral(" · ") + status->text());
+    tray->setToolTip(pick(zh, "织声台", "FaderWeave") + QStringLiteral(" · ") + status->text() +
+        (input < 0 ? QString() : input ? pick(zh, " · 输入已静音", " · Input muted") : pick(zh, " · 输入未静音", " · Input unmuted")));
     tray->setVisible(running);
 }
 } // namespace fw::desktop
