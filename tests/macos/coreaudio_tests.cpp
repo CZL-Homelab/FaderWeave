@@ -9,6 +9,7 @@
 #include <iostream>
 #include <map>
 #include <numbers>
+#include <optional>
 
 using namespace fw;
 using namespace std::chrono_literals;
@@ -113,6 +114,8 @@ struct SimulatedHal final : Hal {
     std::vector<Endpoint> listed;
     std::vector<fw::Program> playing;
     std::chrono::milliseconds delay{0};
+    std::optional<Moment> moment; // Simulated time, unless devices run on threads.
+    Moment now() const noexcept override { return moment ? *moment : Hal::now(); }
     std::vector<Endpoint> endpoints() override { return listed; }
     std::vector<fw::Program> programs() override { return playing; }
     std::unique_ptr<Port> open(const Device& device, std::shared_ptr<Line> line) override {
@@ -141,9 +144,15 @@ struct Bench {
     std::vector<Device> inputs, outputs;
     Matrix mix{};
     unsigned buffer = 0;
-    double now = 0;
+    double now = 0, asleep = 0;
 
+    void advance(double to) {
+        const auto ms = [](double seconds) { return std::chrono::milliseconds(std::llround(seconds * 1000)); };
+        now = to;
+        hal.moment = {ms(now), ms(now - asleep)};
+    }
     Bench(SimulatedHal& h, std::vector<Device> ins, std::vector<Device> outs) : hal(h), inputs(std::move(ins)), outputs(std::move(outs)) {
+        advance(0);
         mix.inputs = static_cast<unsigned>(inputs.size());
         mix.outputs = static_cast<unsigned>(outputs.size());
         mix.sends[0][0] = {1, 1};
@@ -168,8 +177,8 @@ struct Bench {
         for (const auto end = now + seconds;;) {
             std::pair<const std::wstring, Simulated>* first = nullptr;
             for (auto& item : hal.devices) if (item.second.line && (!first || item.second.next < first->second.next)) first = &item;
-            if (!first || first->second.next >= end) { now = end; return; }
-            now = first->second.next;
+            if (!first || first->second.next >= end) { advance(end); return; }
+            advance(first->second.next);
             first->second.tick(isOutput(first->first));
             if (working) visit();
         }
@@ -303,6 +312,27 @@ void backlog() {
     mic.level = .25f;
     bench.run(3);
     check(speaker.measure().first > .24 && speaker.measure().second < .002);
+}
+
+void pauses() {
+    SimulatedHal hal;
+    auto& mic = hal.devices[L"mic"];
+    auto& speaker = hal.devices[L"speaker"];
+    Bench bench(hal, {use(Kind::input, L"mic")}, {use(Kind::output, L"speaker")});
+    bench.run(2);
+    // The computer sleeps for an hour. The run continues without the old sound.
+    bench.resyncs();
+    bench.asleep = 3600;
+    for (auto* device : {&mic, &speaker}) device->next += 3600;
+    bench.advance(bench.now + 3600);
+    bench.visit();
+    check(!bench.resyncs());
+    bench.run(3);
+    check(bench.resyncs() == 1 && speaker.measure().first > .24 && speaker.bend() < 1.5);
+    // Awake, a device that stops asking for sound ends the run after two seconds.
+    speaker.next += 100;
+    bench.run(1.9);
+    check(fault([&] { bench.run(.3); }) == Fault::stalled);
 }
 
 void switching() {
@@ -447,6 +477,7 @@ int main() {
     step("Channels", channels);
     step("Muting", muting);
     step("Backlog", backlog);
+    step("Pauses", pauses);
     step("Format changes", switching);
     step("Refusals", refusals);
     step("Sessions", sessions);

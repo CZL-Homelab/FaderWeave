@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "line.hpp"
+#include <chrono>
 
 namespace fw {
 
@@ -25,9 +26,14 @@ public:
     virtual void start() = 0;
 };
 
+// Both only move forward. The second stops while the computer sleeps, so waking
+// up does not look like a stalled device.
+struct Moment { std::chrono::milliseconds elapsed{0}, awake{0}; };
+
 class Hal {
 public:
     virtual ~Hal() = default;
+    virtual Moment now() const noexcept;
     virtual std::vector<Endpoint> endpoints() = 0;
     virtual std::vector<Program> programs() = 0; // Programs that are playing now.
     // Open exactly this device or throw. Never start it, change its settings or

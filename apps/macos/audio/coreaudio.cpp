@@ -12,12 +12,8 @@
 
 namespace fw {
 namespace {
-using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr unsigned maxBlock = 2048;
-
-// Stops while the computer sleeps, so waking up does not look like a stalled device.
-std::uint64_t awake() noexcept { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1'000'000; }
 
 // Converts between a device rate and fw::rate. The supplier returns how many
 // frames it wrote. Zero means that nothing more is available for now.
@@ -79,8 +75,7 @@ class Stream {
     std::unique_ptr<Port> port;
     Layout layout;
     Converter converter;
-    Clock::time_point lastRead{}, firstRepair{};
-    std::uint64_t lastWrite = 0;
+    std::chrono::milliseconds lastRead{0}, lastWrite{0}, firstRepair{0};
     unsigned repairs = 0;
     bool received = false;
 
@@ -100,11 +95,11 @@ class Stream {
         if (!stopped && !changed) return false;
         // A Bluetooth headset lowers its rate when its microphone opens. Follow
         // that on the same device, but do not chase one that keeps changing.
-        const auto now = Clock::now();
+        const auto now = hal.now().elapsed;
         if (now - firstRepair > 10s) { firstRepair = now; repairs = 0; }
         if (++repairs > 5) throw Fault::format;
         connect(hal, waker);
-        start();
+        start(hal);
         return true;
     }
     void connect(Hal& hal, const std::shared_ptr<Waker>& waker) {
@@ -126,16 +121,16 @@ public:
         connect(hal, waker);
         return output() ? static_cast<unsigned>(std::lround(target() * rate / layout.rate)) : 0;
     }
-    void start() {
+    void start(Hal& hal) {
         port->start();
-        lastWrite = awake();
+        lastWrite = hal.now().awake;
     }
     // Drop what arrived while other devices were still starting.
-    void settle() noexcept {
+    void settle(Hal& hal) noexcept {
         if (!port) return;
         if (!output()) line->skip();
         line->overran();
-        lastWrite = awake();
+        lastWrite = hal.now().awake;
     }
     void read(Hal& hal, const std::shared_ptr<Waker>& waker, unsigned slot, Feed& feed, std::span<Frame> scratch) {
         if (check(hal, waker)) feed.discontinuity(slot);
@@ -147,7 +142,7 @@ public:
         auto left = line->queued(); // Later packets wait for the next visit.
         if (!left) return;
         inspect(line->longest());
-        const auto now = Clock::now();
+        const auto now = hal.now().elapsed;
         if (received && now - lastRead > 120ms) {
             converter.reset();
             feed.discontinuity(slot);
@@ -168,12 +163,13 @@ public:
     void write(Hal& hal, const std::shared_ptr<Waker>& waker, unsigned slot, Feed& feed, std::span<Frame> scratch) {
         check(hal, waker);
         inspect(std::max(layout.cycle, line->longest()));
-        const auto now = awake(), queued = std::uint64_t{line->queued()};
+        const auto now = hal.now().awake;
+        const auto queued = line->queued();
         if (queued >= target()) {
-            if (now - lastWrite > 2000) throw Fault::stalled;
+            if (now - lastWrite > 2s) throw Fault::stalled;
             return;
         }
-        for (auto left = static_cast<unsigned>(target() - queued); left;) {
+        for (auto left = target() - queued; left;) {
             const auto block = scratch.first(std::min<std::size_t>(left, scratch.size()));
             if (converter) converter.fill(block, [&](std::span<Frame> frames) {
                 feed.render(slot, frames);
@@ -210,11 +206,11 @@ public:
     }
     void start(Side side, unsigned slot) override {
         if (cancelled) throw Fault::none;
-        stream(side, slot).start();
+        stream(side, slot).start(hal);
     }
     void ready() override {
-        for (auto& input : ins) input.settle();
-        for (auto& output : outs) output.settle();
+        for (auto& input : ins) input.settle(hal);
+        for (auto& output : outs) output.settle(hal);
         // Best effort. The thread ends with the run.
         mach_timebase_info_data_t base{};
         mach_timebase_info(&base);
@@ -238,6 +234,12 @@ public:
     }
 };
 } // namespace
+
+Moment Hal::now() const noexcept {
+    using std::chrono::duration_cast, std::chrono::milliseconds, std::chrono::nanoseconds;
+    return {duration_cast<milliseconds>(nanoseconds(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW))),
+            duration_cast<milliseconds>(nanoseconds(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)))};
+}
 
 Catalog scanCoreAudio(Hal& hal) {
     Catalog list;
