@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Rasterize the two strokes of our console mark into 32-bit Windows icon
 // resources at build time. No browser, image converter or binary inputs.
+import { crc32, deflateSync } from 'node:zlib';
+
 function bitmap(n) {
   const scale = n * 4;
   const pixels = new Uint32Array(scale * scale);
@@ -56,6 +58,43 @@ function bitmap(n) {
     buffer[offset+3] = Math.round(255*count/16);
   }
   return buffer;
+}
+
+// The same drawing as an Apple icon, which is a list of PNG images.
+export function buildAppleIcon() {
+  const chunk = (tag, body) => {
+    const bytes = Buffer.alloc(body.length+12);
+    bytes.writeUInt32BE(body.length);
+    bytes.write(tag,4,'latin1');
+    body.copy(bytes,8);
+    bytes.writeUInt32BE(crc32(bytes.subarray(4,body.length+8)),body.length+8);
+    return bytes;
+  };
+  const png = n => {
+    const source = bitmap(n), rows = Buffer.alloc(n*(n*4+1));
+    for (let y=0;y<n;++y) for (let x=0;x<n;++x) {
+      const from = 40+((n-1-y)*n+x)*4, to = y*(n*4+1)+1+x*4;
+      for (const [i,j] of [2,1,0,3].entries()) rows[to+i] = source[from+j];
+    }
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(n);
+    header.writeUInt32BE(n,4);
+    header.set([8,6],8);
+    return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),
+      chunk('IDAT',deflateSync(rows)),chunk('IEND',Buffer.alloc(0))]);
+  };
+  const entries = [['ic11',32],['ic12',64],['ic07',128],['ic13',256],['ic08',256],['ic14',512],['ic09',512]];
+  const images = new Map([32,64,128,256,512].map(n=>[n,png(n)]));
+  const parts = entries.map(([tag,n]) => {
+    const head = Buffer.alloc(8);
+    head.write(tag,0,'latin1');
+    head.writeUInt32BE(images.get(n).length+8,4);
+    return Buffer.concat([head,images.get(n)]);
+  });
+  const head = Buffer.alloc(8);
+  head.write('icns',0,'latin1');
+  head.writeUInt32BE(8+parts.reduce((sum,part)=>sum+part.length,0),4);
+  return Buffer.concat([head,...parts]);
 }
 
 export function buildIcon() {

@@ -4,7 +4,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, extname } from 'node:path';
-import { buildIcon } from './desktop-icon.mjs';
+import { buildAppleIcon, buildIcon } from './desktop-icon.mjs';
 
 // The build system selects an isolated working directory. No path parameters.
 if (process.argv.length !== 2) throw Error('The asset builder does not accept arguments');
@@ -97,3 +97,16 @@ put('bundle.qrc', `<RCC><qresource prefix="/studio">
 ${['app.ico', ...files.map((_, i) => i + 101 + '.bin')].map(file => `  <file>${file}</file>`).join('\n')}
 </qresource></RCC>
 `);
+// The macOS linker takes them from an assembly file.
+if (process.platform === 'darwin') {
+  put('app.icns', buildAppleIcon());
+  const ids = files.map((_, i) => i + 101);
+  put('bundle.S', `.section __TEXT,__const
+${ids.map(id => `L${id}:\n  .incbin "${id}.bin"\nE${id}:`).join('\n')}
+.section __DATA,__const
+.globl _fw_bundle
+.p2align 3
+_fw_bundle:
+${ids.map(id => `  .quad L${id}, E${id}`).join('\n')}
+`);
+}

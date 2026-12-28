@@ -82,7 +82,7 @@ The [launcher](../tests/linux/pipewire.mjs) starts separate servers in temporary
 
 ### macOS checks
 
-You need the Xcode command line tools and CMake 3.24.
+You need the Xcode command line tools, CMake 3.24 and Node 24. Add `-DFW_DESKTOP=OFF` to build only the audio part, without Node.
 
 ```sh
 cmake -S apps/macos -B .private/macos -DCMAKE_BUILD_TYPE=Release
@@ -90,7 +90,9 @@ cmake --build .private/macos
 ctest --test-dir .private/macos --output-on-failure
 ```
 
-The [tests](../tests/macos/coreaudio_tests.cpp) use simulated devices and do not link the code that reaches real ones. Most run on simulated time. They cover rates from 16 to 192 kHz, clock drift, channel layouts, mute, a late worker, simulated sleep, stalled devices, format changes, device loss, repeated runs and a stop while opening.
+The [tests](../tests/macos/coreaudio_tests.cpp) use simulated devices and do not link the code that reaches real ones. Most run on simulated time. They cover rates from 16 to 192 kHz, clock drift, channel layouts, mute, a late worker, simulated sleep, stalled devices, format changes, device loss, repeated runs, a pending or refused microphone permission and a stop while opening.
+
+The [window tests](../tests/macos/desktop_tests.mm) drive the real interface, menus, shortcut handling and recorder files with simulated devices and a simulated key registry. The application's `--self-test` uses synthetic sources and refuses device access. Both windows stay transparent and need a logged-in desktop session. These tests do not cover real devices, permission prompts, the save dialog, the visible menu bar icon, real global key presses or an actual sleep.
 
 Only with explicit permission, build the target `fw_silent_check` and run it with `--check-silent-process`. [This opt-in program](../tests/macos/silent_check.cpp) is excluded from default builds and CTest. It starts a child that plays silence, records only that child and sends zeros to the default output. macOS may ask for permission to record system audio. The check proves that frames flow both ways through Core Audio. It cannot show audible routing, microphone input, Bluetooth, sleep or latency.
 

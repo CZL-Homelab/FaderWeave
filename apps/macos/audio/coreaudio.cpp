@@ -201,6 +201,9 @@ public:
     void enter() override {}
     // Core Audio cannot interrupt a call in progress. Check between calls.
     unsigned open(Side side, unsigned slot, const Device& device) override {
+        // A stop also ends the wait for the user's answer.
+        if (device.kind == Kind::input) for (Access access; (access = hal.microphone(waker)) != Access::granted; waker->wait(250))
+            if (cancelled || access == Access::denied) throw cancelled ? Fault::none : Fault::permission;
         if (cancelled) throw Fault::none;
         return stream(side, slot).open(hal, waker, device);
     }

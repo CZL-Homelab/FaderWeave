@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The only file that talks to Core Audio devices.
 #include "coreaudio.hpp"
+#include "text.hpp"
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <CoreAudio/AudioHardwareTapping.h>
@@ -54,17 +55,6 @@ template<class T, class Key> T translate(AudioObjectPropertySelector selector, K
     return value;
 }
 
-std::wstring wide(NSString* text) {
-    NSData* data = [text dataUsingEncoding:NSUTF32LittleEndianStringEncoding allowLossyConversion:YES];
-    static_assert(sizeof(wchar_t) == 4);
-    std::wstring result(data.length / sizeof(wchar_t), L'\0');
-    [data getBytes:result.data() length:result.size() * sizeof(wchar_t)];
-    return result;
-}
-NSString* native(const std::wstring& text) {
-    return [[NSString alloc] initWithBytes:text.data() length:text.size() * sizeof(wchar_t)
-                                  encoding:NSUTF32LittleEndianStringEncoding];
-}
 NSString* name(AudioObjectID object, AudioObjectPropertySelector selector) {
     return CFBridgingRelease(get<CFStringRef>(object, at(selector)));
 }
@@ -193,9 +183,6 @@ class SystemPort final : public Port {
             } else {
                 device = endpoint;
                 if (source.kind == Kind::output) scope = kAudioObjectPropertyScopeOutput;
-                // Without permission macOS delivers silence. Report it instead.
-                else if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] != AVAuthorizationStatusAuthorized)
-                    throw Fault::permission;
             }
         }
         shorten();
@@ -286,6 +273,25 @@ public:
                 } catch (const Failure&) { /* The program ended during the scan. */ }
             }
             return result;
+        }
+    }
+    Access microphone(const std::shared_ptr<Waker>& waker) override {
+        @autoreleasepool {
+            // Without permission macOS delivers silence. The backend reports it instead.
+            const auto status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+            if (status == AVAuthorizationStatusAuthorized) return Access::granted;
+            // macOS ends a program that asks without a stated purpose.
+            if (status != AVAuthorizationStatusNotDetermined ||
+                ![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"]) return Access::denied;
+            static std::atomic<bool> asked{false};
+            if (!asked.exchange(true)) {
+                const auto target = waker;
+                [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL) {
+                    asked = false;
+                    target->signal();
+                }];
+            }
+            return Access::asking;
         }
     }
     std::unique_ptr<Port> open(const Device& device, std::shared_ptr<Line> line) override {

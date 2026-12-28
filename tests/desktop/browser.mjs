@@ -292,12 +292,17 @@ async function exercise() {
 
 // Entirely synthetic. Use the File input path and the packaged renderer.
 // The interface must not offer or name what this host does not have.
-async function linux() {
-  const page = await create(null,'linux');
+const foreign = {
+  linux:/Windows|WASAPI|WebView|Hydra|Core Audio|macOS|⌘|全局|Global|托盘|tray/i,
+  macos:/Windows|WASAPI|WebView|Hydra|PipeWire|Linux|托盘|tray/i
+};
+async function hostWording(name, engine) {
+  const page = await create(null,name);
+  const shortcuts = name === 'macos';
   const plain = async where => {
     const text = await page.evaluate(()=>document.body.innerText + [...document.querySelectorAll('[title],[aria-label]')]
       .map(e=>(e.title ?? '') + ' ' + (e.ariaLabel ?? '')).join(' '));
-    assert.doesNotMatch(text,/Windows|WASAPI|WebView|Hydra|全局|Global|托盘|tray/i,where);
+    assert.doesNotMatch(text,foreign[name],name+': '+where);
   };
   for (const locale of ['zh','en']) {
     if (locale === 'en') await click(page,'lang');
@@ -310,10 +315,10 @@ async function linux() {
     await click(page,'macros');
     if (locale === 'zh') await click(page,'macro-starter');
     assert.equal(await page.locator('.macro-cell').count(),4);
-    assert.equal(await page.locator('.macro-global').count(),0);
+    assert.equal(await page.locator('.macro-global').count() > 0,shortcuts);
     await plain('Macros in '+locale);
     await click(page,'macro-edit');
-    assert.equal(await page.locator('#macro-global').isVisible(),false);
+    assert.equal(await page.locator('#macro-global').isVisible(),shortcuts);
     await plain('Macro editor in '+locale);
     await click(page,'cancel-panel');
   }
@@ -325,13 +330,15 @@ async function linux() {
   await strip(page,'in1').locator('[data-action="route"]').first().click();
   await click(page,'run-audio');
   await click(page,'confirm-start');
-  await page.waitForFunction(()=>document.querySelector('.audio-state.on')?.parentElement.innerText.includes('PipeWire'));
+  await page.waitForFunction(engine=>document.querySelector('.audio-state.on')?.parentElement.innerText.includes(engine),engine);
   await plain('Mixing');
-  assert.equal(await count(page,'hotkeys'),0);
+  if (!shortcuts) assert.equal(await count(page,'hotkeys'),0);
   await click(page,'stop-engine');
   await page.waitForSelector('[data-action="probe"]');
   await page.close();
+}
 
+async function linuxShortcuts() {
   // A desktop with system shortcuts. It can enable a key late or take it away.
   const keys = await create(null,'linux',true);
   await click(keys,'macros');
@@ -997,13 +1004,15 @@ try {
   if (!process.argv.includes('--effects-only') && !process.argv.includes('--record-only')) {
   await pairing();
   await interview();
-  await linux();
+  await hostWording('linux','PipeWire');
+  await hostWording('macos','Core Audio');
+  await linuxShortcuts();
   await imports();
   await exercise();
   if (process.argv.includes('--previews')) await previews();
   }
   assert.deepEqual(errors,[]);
-  console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra and Linux wording.');
+  console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
 } catch (error) {
   console.error(errors);
   throw error;

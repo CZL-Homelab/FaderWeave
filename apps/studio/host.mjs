@@ -10,7 +10,8 @@ export const host = custom ?? globalThis.window?.chrome?.webview;
 // System shortcuts on Linux depend on the desktop, so that host reports them.
 const hosts = {
   windows:{engine:'WASAPI',hydra:true,remote:true,shortcuts:true},
-  linux:{engine:'PipeWire',hydra:false,remote:false,shortcuts:custom?.shortcuts === true}
+  linux:{engine:'PipeWire',hydra:false,remote:false,shortcuts:custom?.shortcuts === true},
+  macos:{engine:'Core Audio',hydra:false,remote:false,shortcuts:true}
 };
 const name = custom ? custom.platform : 'windows';
 if (!Object.hasOwn(hosts,name)) throw Error('Unknown desktop host');

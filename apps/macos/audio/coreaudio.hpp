@@ -7,7 +7,7 @@ namespace fw {
 // Lists devices without opening any.
 Catalog scanCoreAudio(Hal& hal = systemHal());
 
-// The host asks for microphone access before a run. A run without it fails.
+// The first run with a microphone asks for access and can be stopped meanwhile.
 // macOS cannot report a refusal to record other programs. They stay silent.
 std::unique_ptr<Backend> createCoreAudio(Hal& hal);
 std::unique_ptr<Backend> createCoreAudio();
