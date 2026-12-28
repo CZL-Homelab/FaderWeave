@@ -2,6 +2,8 @@
 
 [Home](../README.md) · [中文首页](../README.zh-CN.md) · [Verification](verification.md)
 
+The [engineering principles](principles.md) apply across hosts. Keep audio work bounded, give every resource a lifetime and make optional features cheap when idle. A hidden window can stop painting while the mix and authorized controls stay live.
+
 A mix contains input strips, output buses and one potential send for every input–bus pair. Mixer, inspector, matrix, graph and MCP read the same rules in [mix.mjs](../packages/routes/mix.mjs). Both the demo and the live observer use dB for level settings and integer pan from −100 to +100.
 
 ```text

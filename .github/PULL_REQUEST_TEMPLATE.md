@@ -6,6 +6,8 @@
 
 <!-- Give a short reproduction with synthetic labels, commands run, results and any untested behavior. -->
 
+<!-- For runtime changes, see docs/principles.md. Compare enabled and disabled costs against a baseline where relevant. Describe limits, cleanup, overload behavior and rollback. Mark unmeasured costs explicitly. -->
+
 ## Review
 
 - [ ] I tested the affected path and described any remaining gaps.

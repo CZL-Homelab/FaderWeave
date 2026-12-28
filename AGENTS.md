@@ -2,6 +2,14 @@
 
 This guide applies to the whole repository. Start with [the project overview](README.md) and [the architecture](docs/architecture.md). Preserve work already in the checkout. Keep each change focused and describe what you verified.
 
+## Design for continuous use
+
+Follow the [engineering principles](docs/principles.md) · [性能优先，优化到家，稳定不炸，功能全面](docs/principles.zh-CN.md).
+
+- Keep the audio path bounded. Preserve mute, routing and stop under load. Let hidden views stop painting without silencing a running mix.
+- Give each new worker, queue, timer or subscription an owner, a limit and a cleanup path. Reuse shared rules. Remove obsolete paths when replacing them.
+- For changes that affect runtime cost, compare the relevant foreground and background scenarios with a baseline. Check the disabled path and recovery. Report unmeasured cases. Keep stress and endurance tests off active user sessions.
+
 ## Find the right layer
 
 | Change | Start here | Check |

@@ -19,6 +19,7 @@ For [Windows Studio](docs/desktop.md), run `.\scripts\build-desktop.ps1 -SelfTes
 
 ## Make one verifiable change
 
+- Follow the [engineering principles](docs/principles.md) · [开发宗旨](docs/principles.zh-CN.md). Describe the user benefit and how to undo the change. When runtime cost changes, compare the affected states with a baseline, including the feature switched off. Explain resource limits, cleanup, failure behavior and any gaps in measurement.
 - For signal behavior, add a synthetic case to [tests](tests/) and put the shared rule in [packages/routes](packages/routes/). Preserve source tracking and clear stale data after a disconnect.
 - For UI work, update [both languages](apps/console/i18n.mjs), check narrow and desktop widths, keyboard use and reduced motion. Generate public screenshots from the demo only.
 - Keep Hydra access read-only and bound to loopback. Keep Studio's device selection and start review explicit. Do not add arbitrary host selection, permanent tokens, telemetry or recorded user sessions.

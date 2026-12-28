@@ -4,6 +4,18 @@
 
 Routine tests use synthetic data. No microphone, audio driver, conferencing account or existing Hydra profile is needed. Use a clean Git checkout for the publication check. For a ZIP without Git metadata, run `npm test` instead of `npm run check`.
 
+## Continuous use and foreground performance
+
+Select affected scenarios from [the engineering principles](principles.md#evidence-for-review) · [中文](principles.zh-CN.md#证据怎样算数). Use isolated synthetic workloads. Record these details in a performance report or PR.
+
+| Evidence | Include |
+| --- | --- |
+| Comparison | Baseline and candidate commits, build options, platform, synthetic scene, sample rate, buffer, visible views, competing workload, warmup, duration and repetitions. |
+| Cost | Enabled and disabled results for the whole process tree. Include foreground frame time or job duration, resource trends and variability. |
+| Correctness | Signal checks, block timing, dropouts, mute confirmation, recovery, resource cleanup and any rollback. Separate simulated time, wall-clock time and hardware observations. |
+
+The [mixer benchmark](#optional-mixer-benchmark) and [effects benchmark](#desktop-checks) cover specific parts of this comparison. Label missing metrics as unmeasured. A passing build alone does not establish uptime or latency.
+
 ## Run locally
 
 ```sh
