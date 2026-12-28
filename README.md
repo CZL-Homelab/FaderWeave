@@ -27,6 +27,8 @@ This preview is **unsigned**. [Verify the ZIP](docs/desktop.md#download-and-veri
 
 Studio starts stopped. Try **Silent test** first. For real audio, choose **Devices**, manually assign an input and a playback device, enable **A1**, then review and confirm **Start mix**. Press <kbd>F8</kbd> in the app to stop. App capture keeps the original playback. A chat app needs an existing virtual cable or another suitable recording endpoint. [Setup, signal paths and troubleshooting](docs/desktop.md).
 
+**On Linux?** [Build the early PipeWire version](docs/linux.md) from source.
+
 #### Insert effects on a cable
 
 Choose **Interview → FX canvas**, select a send and apply **Parallel · Warmth**. Select a cable before adding an effect or drag between ports. Use the inspector to reorder nodes, edit parameters or bypass one effect. Compare **A Dry / B Wet**. Stopping Interview restores your draft. To keep changes, edit outside rehearsal and save a scene. Explore 24 processors and 11 effect templates with a six-band EQ and XY controls. [Canvas guide and limits](docs/node-studio.md)

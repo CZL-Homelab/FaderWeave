@@ -9,8 +9,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-// CMake places this file next to the only executable it may start.
-const command = fileURLToPath(new URL('fw_pipewire_tests',import.meta.url));
+// CMake places this file next to the only two executables it may start.
+const desktop = process.argv[2] === '--desktop';
+const command = fileURLToPath(new URL(desktop ? 'fw_desktop_tests' : 'fw_pipewire_tests',import.meta.url));
 // Full checks once, then sound at the cycle lengths and rates of other setups.
 const setups = [{quantum:512,rate:48000,args:[]},{quantum:128,rate:48000,args:['mixing']},
   {quantum:2048,rate:48000,args:['mixing']},{quantum:1024,rate:44100,args:['mixing']}];
@@ -40,7 +41,7 @@ context.objects = [
   ${device('fw-test-b','Test cable','Audio/Sink')}
 ]`);
 const env = {...process.env,XDG_RUNTIME_DIR:runtime,PIPEWIRE_RUNTIME_DIR:runtime,XDG_CONFIG_HOME:config,
-  XDG_STATE_HOME:state,FW_SYNTHETIC_PIPEWIRE:runtime,
+  XDG_STATE_HOME:state,XDG_DATA_HOME:state,XDG_CACHE_HOME:state,FW_SYNTHETIC_PIPEWIRE:runtime,
   DBUS_SESSION_BUS_ADDRESS:'unix:path='+join(runtime,'none'),DBUS_SYSTEM_BUS_ADDRESS:'unix:path='+join(runtime,'none')};
 delete env.PIPEWIRE_REMOTE;
 await mkdir(join(config,'wireplumber','wireplumber.conf.d'),{recursive:true});
@@ -81,5 +82,5 @@ finally {
 return code;
 }
 // Each setup has its own server, so they can run together.
-const codes = await Promise.all(setups.map(run));
+const codes = await Promise.all((desktop ? [{...setups[0]}] : setups).map(run));
 process.exitCode = codes.find(Boolean) ?? 0;
