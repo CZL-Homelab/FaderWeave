@@ -9,12 +9,13 @@ This guide applies to the whole repository. Start with [the project overview](RE
 | Signal gates, source identity, scene comparisons | [packages/routes](packages/routes/) | `node --test tests/routes.test.mjs tests/hydra.test.mjs` |
 | Hydra authentication, snapshots, deltas, meter frames | [adapters/hydra](adapters/hydra/) | `node --test tests/hydra.test.mjs` |
 | Mixer, inspector, matrix, graph, translations | [apps/console](apps/console/) | `npm run test:browser` |
-| Effect graphs and recording | [Compiler](packages/routes/workflow.mjs), [canvas](apps/studio/workflow.mjs), [engine](apps/windows/audio/effects.cpp) | node --test tests/workflow.test.mjs, npm run test:studio and native synthetic checks |
+| Effect graphs and recording | [Compiler](packages/routes/workflow.mjs), [canvas](apps/studio/workflow.mjs), [engine](apps/native/audio/effects.cpp) | node --test tests/workflow.test.mjs, npm run test:studio and native synthetic checks |
 | Desktop devices, scenes, graph patching and review | [apps/studio](apps/studio/) and [studio.mjs](packages/routes/studio.mjs) | `npm run test:studio` and `node --test tests/studio.test.mjs` |
 | Interview and local control pad | [Interview template](apps/studio/interview.mjs), [control messages](apps/studio/control.mjs), [pad](apps/windows/pad.cpp) | `node --test tests/control.test.mjs`, `npm run test:studio` and [virtual routing tests](docs/virtual-testing.md) |
 | Voicemeeter XML preview, mapping and local buttons | [Import dialog](apps/studio/import.mjs), [decoder](apps/studio/voicemeeter.mjs) and [macros](apps/studio/macros.mjs) | `node --test tests/macros.test.mjs tests/studio.test.mjs` and `npm run test:studio` |
 | Windows global shortcuts and tray | [Shortcut state](apps/studio/shortcuts.mjs), [registrations](apps/windows/hotkeys.cpp), [bridge](apps/windows/bridge.cpp) and [tray](apps/windows/tray.cpp) | `node --test tests/macros.test.mjs`, `npm run test:studio` and [device-free desktop checks](docs/verification.md#desktop-checks) |
-| Windows host, WASAPI and mixing | [apps/windows](apps/windows/) | [Device-free desktop checks](docs/verification.md#desktop-checks) |
+| Portable mixing core | [apps/native](apps/native/) without operating system headers | [Portable core tests](docs/verification.md#desktop-checks) |
+| Windows host and WASAPI | [apps/windows](apps/windows/) | [Device-free desktop checks](docs/verification.md#desktop-checks) |
 | Optional phone control | [Desktop approval](apps/studio/remote.mjs), [client](apps/remote/) and [v1 protocol](docs/control-api.md) | npm run test:phone and the [isolated checks](docs/verification.md#phone-control) |
 | Local server and read-only MCP | [services](services/) | `node --test tests/service.test.mjs tests/inspection.test.mjs` |
 | Launchers and packaging | [scripts](scripts/) and [start.mjs](start.mjs) | `npm run build:demo` and the [release checklist](docs/releasing.md) |
