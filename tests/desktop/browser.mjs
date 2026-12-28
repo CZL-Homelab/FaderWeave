@@ -43,7 +43,7 @@ const fixtures = [
 async function create(padOwner) {
   const viewport = padOwner ? {width:394,height:906} : {width:1440,height:900};
   const page = await browser.newPage({viewport,reducedMotion:'reduce',locale:'zh-CN'});
-  page.setDefaultTimeout(4200);
+  page.setDefaultTimeout(15000); // Shared CI machines can pause for several seconds.
   page.on('pageerror',e=>errors.push(e.stack));
   page.on('console',msg=>{ if (msg.type()==='error') errors.push(msg.text()); });
   await page.route('**/*',route=>{
@@ -498,7 +498,7 @@ async function imports() {
 
 async function recording() {
   const page=await create();
-  page.setDefaultTimeout(4500);
+  page.setDefaultTimeout(15000);
   const button=key=>page.locator('[data-wf="'+key+'"]').first();
   const wf=key=>button(key).click();
   const scope=id=>page.locator('#wf-scope').selectOption(id);
@@ -585,7 +585,7 @@ async function recording() {
 
 async function workflow() {
   const page=await create();
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(15000);
   const wf=key=>page.locator('[data-wf="'+key+'"]').first().click();
   const preset=async id=>{
     await page.locator('#wf-preset').selectOption(id);
@@ -672,9 +672,11 @@ async function workflow() {
   await preset('room');
   await page.locator('[data-wf-node="n2"] .wf-pick').click();
   await page.locator('[data-wf-pad="xy"]').waitFor();
-  await page.evaluate(()=>window.respond({type:'levels',run:window.activeRun,resyncs:0,
-    values:Array.from({length:6},()=>[-19,-20,false])}));
-  await page.waitForFunction(()=>document.querySelector('.rack-level meter')?.value===-19);
+  // Keep sending, as the engine does. A single reading expires after 1.2 seconds.
+  await page.waitForFunction(()=>{
+    window.respond({type:'levels',run:window.activeRun,resyncs:0,values:Array.from({length:6},()=>[-19,-20,false])});
+    return document.querySelector('.rack-level meter')?.value===-19;
+  },undefined,{polling:100});
   for(const [w,h] of [[800,560],[1024,700],[1280,720],[1440,900]]) await visible(w,h);
   await page.keyboard.press('F8');
   await page.locator('#workflow').waitFor({state:'hidden'});
