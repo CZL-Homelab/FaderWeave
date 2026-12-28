@@ -3,6 +3,10 @@ import { channels, faderPosition, hasSoloConflict, inputGate, trace } from '../.
 
 // Fixed paths, drawn on a 24 × 24 grid.
 const paths = {
+  deck: 'M3 4h18v16H3zM7 8v4m0 3v1m5-8v1m0 3v4m5-8v5m0 3h.1M5 12h4m1-3h4m1 4h4',
+  phone: 'M7 2h10v20H7zM11 18h2',
+  tablet: 'M3 5h18v14H3zM17 11v2',
+  star: 'M12 2l3 6.3 7 1-5 5 1.1 7-6.1-3.4-6.1 3.4 1.1-7-5-5 7-1z',
   import: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   play: 'M6 4l14 8-14 8z', stop: 'M5 5h14v14H5z',
   save: 'M4 4h13l3 3v13H4zM8 4v6h8V4M8 20v-6h8v6',

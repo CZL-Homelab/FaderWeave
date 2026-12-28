@@ -1,4 +1,4 @@
-织声台 FaderWeave    |    Windows 11 x64    |    本地开发版 0.4.0-dev
+织声台 FaderWeave    |    Windows 11 x64    |    本地开发版 0.5.0-dev
 
 解压后双击 FaderWeave.exe。需要 Microsoft Edge WebView2 运行时。
 无需安装 Node、Hydra 或驱动。程序没有签名，请仅运行自己信任的构建。
@@ -7,6 +7,15 @@
   点「静音试运行」。合成信号在内存里混音，设备保持关闭。
   静音麦克风，按 2 看节点图。麦克风到 A2 的线变成虚线，音乐仍可通过。
   按 1 回调音台。窗口内按 F8 停止，恢复试运行前的设置。
+
+采访演练和副屏控制
+  停机时点「采访演练」。主麦、手机、平板、OBS 回传和播放器均为合成信号。
+  A1 监听全部，A2 送 OBS，A3、A4 分别送手机和平板且排除自己的声音。
+  节点图支持滚轮缩放、拖动画布、点选连线和调整发送。「仅看所选」只影响显示。
+  点「副屏控制」打开本机窗口。输入和输出旁的星号可以将通道加入本次混音的「常用」。
+  每次加减 1 dB。锁定后仍可看电平。在任一窗口按 F8 停止，演练会恢复原稿。
+  最小化主窗口后，副屏仍可调音。关闭副屏继续混音，关闭主窗口退出。
+  当前版本不提供手机配对、网络麦克风或 OBS 录音。见 Source.zip 中的 docs/multi-device.zh-CN.md。
 
 导入 Voicemeeter 预设
   1. 先保存当前场景，停止混音。点「导入 XML」，分别选择混音设置 XML 和
@@ -69,12 +78,21 @@
   本机混音停止后可点「Hydra」，用本机访问码只读观察。返回混音即可断开。
   本版不会安装虚拟麦克风、替其他软件切换输出、改变系统默认设备或开机自启。
 
-FaderWeave Studio    |    Windows 11 x64    |    Unsigned local build 0.4.0-dev
+FaderWeave Studio    |    Windows 11 x64    |    Unsigned local build 0.5.0-dev
 
 Extract the ZIP and run FaderWeave.exe with the Microsoft Edge WebView2 Runtime installed.
 Choose EN for English. Silent test mixes synthetic inputs in memory with all devices closed.
 Mute Microphone and press 2 to trace the open Music path to A2. Press 1 for Mixer.
 Press F8 inside the window to stop. Closing the app also releases its streams.
+
+Choose Interview while stopped for a synthetic five-input rehearsal. A1 monitors
+everything. A2 feeds a simulated OBS destination. A3 and A4 each omit one guest.
+Click a cable to adjust its send, drag the canvas to pan and use the wheel to zoom.
+Open Control pad on the same PC. Star inputs and outputs to group them under Favorites
+for this run. Mute a channel or change gain by 1 dB. Lock prevents accidental pad edits.
+Minimizing Studio leaves the pad available. Close the pad to keep mixing, or press F8
+in either window to stop. Closing Studio exits both. Phone pairing and network microphones
+are future work. See docs/multi-device.md in Source.zip.
 
 To import a Voicemeeter preset, save your scene and stop mixing. Choose Import XML.
 Select the mixer XML, MacroButtonConfig.xml or both. Review any optional device matches

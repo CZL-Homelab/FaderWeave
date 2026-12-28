@@ -40,8 +40,9 @@ const fixtures = [
   {key:dev('o',4),title:'Studio headphones'}, {key:dev('o',5),title:'Virtual cable · send'},
   {key:dev('o',7),title:'<img src=x onerror=bad()> " Lab'}
 ];
-async function create() {
-  const page = await browser.newPage({viewport:{width:1440,height:900},reducedMotion:'reduce',locale:'zh-CN'});
+async function create(padOwner) {
+  const viewport = padOwner ? {width:394,height:906} : {width:1440,height:900};
+  const page = await browser.newPage({viewport,reducedMotion:'reduce',locale:'zh-CN'});
   page.setDefaultTimeout(4200);
   page.on('pageerror',e=>errors.push(e.stack));
   page.on('console',msg=>{ if (msg.type()==='error') errors.push(msg.text()); });
@@ -51,12 +52,22 @@ async function create() {
     errors.push('unexpected network request');
     return route.abort();
   });
+  if (padOwner) {
+    await padOwner.exposeFunction('sendToPad',data=>page.evaluate(data=>window.respond(data),data));
+    await page.exposeFunction('control',data=>padOwner.evaluate(data=>window.respond('control:'+data),data));
+  }
   await page.addInitScript(items => {
     const host = new EventTarget();
     window.chrome.webview = host;
     window.traffic = [];
     window.respond = data => host.dispatchEvent(new MessageEvent('message',{data}));
     host.postMessage = message => {
+      if (typeof message === 'string') {
+        if (window.control) return window.control(message);
+        if (message.startsWith('deck:')) return window.sendToPad(message.slice(5));
+        if (message === 'open-deck') { window.padRequested = true; return; }
+        throw Error('Unexpected studio command');
+      }
       const {action,run} = message;
       if (action === 'language') { window.hostZh = message.zh; return; }
       if (action === 'hotkeys' && !window.holdKeys) {
@@ -75,6 +86,10 @@ async function create() {
       if (action === 'stop') queueMicrotask(()=>window.respond({type:'engine',run:window.activeRun,state:'stopped'}));
     };
   },fixtures);
+  if (padOwner) {
+    await page.goto(origin+'/apps/studio/deck.html');
+    return page;
+  }
   await page.goto(origin+'/');
   await page.waitForSelector('[data-action="probe"]');
   return page;
@@ -453,6 +468,120 @@ async function imports() {
   await plain.close();
 }
 
+async function interview() {
+  const page = await create();
+  await click(page,'deck');
+  assert.ok(await page.evaluate(()=>window.padRequested));
+  const pad = await create(page);
+  await pad.waitForSelector('body[data-mode=idle]');
+  // Rehearsal must leave even unsaved changes and the undo stack untouched.
+  await strip(page,'in4').locator('.mute').click();
+  await click(page,'rehearse');
+  await pad.waitForSelector('body[data-mode=probe] article');
+  assert.equal(await count(page,'devices'),0);
+  assert.equal(await count(page,'hotkeys'),0);
+  const start = await page.evaluate(()=>window.traffic.find(x=>x.action==='start'));
+  assert.ok(start.probe && start.inputs.length===5 && start.outputs.length===4);
+  assert.equal(start.plan.sends.filter(([l])=>l).length,15);
+  assert.equal(await page.locator('.node').count(),9);
+  assert.equal(await page.locator('.wire').count(),15);
+  const mic = pad.locator('article[data-id=in2]');
+  const mute = mic.locator('[data-cmd=mute]');
+  await pad.waitForFunction(()=>document.querySelector('.level i').style.transform !== 'scaleX(0)');
+  await pad.locator('#lock').click();
+  assert.equal(await pad.locator('main').getAttribute('inert'),'');
+  await pad.locator('#lock').click();
+  await mute.click();
+  await page.locator('[data-node=in2] .node-flag').waitFor();
+  await mic.locator('[aria-pressed=true]').waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.traffic.filter(m=>m.action==='mix').at(-1).plan.sends),
+    start.plan.sends.map((pair,i)=>i>=4 && i<8 ? [0,0] : pair));
+  await mic.locator('[data-cmd=down]').click();
+  await mic.locator('output').filter({hasText:'7.0'}).waitFor();
+  await click(page,'undo');
+  await mic.locator('output').filter({hasText:'6.0'}).waitFor();
+  if (process.argv.includes('--previews')) {
+    // Independent synthetic meter envelopes for the documentation only.
+    await page.evaluate(()=>{
+      const start = performance.now();
+      window.previewTick = setInterval(()=>{
+        const t = (performance.now()-start)/1000;
+        const values = Array.from({length:9},(_,i)=>{
+          const value = -24 + 9*Math.sin(5*t+i) + 5*Math.sin(17*t+2*i) + 4*Math.cos(31*t+i);
+          return [value,value-3,false];
+        });
+        window.respond({type:'levels',run:1,resyncs:0,values});
+      },40);
+    });
+    await page.waitForTimeout(4100);
+    await pad.mouse.move(1,1);
+    await page.mouse.move(1,1);
+  }
+  for (const locale of ['zh','en']) {
+    if (process.argv.includes('--previews')) {
+      await pad.setViewportSize({width:394,height:956});
+      for (const [window,name] of [[page,'interview'],[pad,'control-pad']]) {
+        const path = fileURLToPath(new URL('../../docs/images/'+name+'-'+locale+'.png',import.meta.url));
+        await window.screenshot({path,animations:'disabled'});
+      }
+    }
+    for (const [width,height] of [[320,640],[394,906],[810,850]]) {
+      await pad.setViewportSize({width,height});
+      assert.ok(await pad.evaluate(()=>document.documentElement.scrollWidth<=innerWidth &&
+        [...document.querySelectorAll('button')].filter(b=>b.offsetHeight).every(b=>b.offsetHeight>=44 && b.scrollWidth<=b.clientWidth+2)));
+      if (width===394 && locale==='zh') {
+        await page.evaluate(()=>window.respond({type:'levels',run:1,resyncs:0,values:Array.from({length:9},(_,i)=>[-8-i*3,-20-i,false])}));
+        await pad.mouse.move(1,1);
+        await screenshot(pad,'pad-zh');
+        await screenshot(page,'interview-zh');
+      }
+    }
+    await click(page,'lang');
+    await pad.waitForFunction(lang=>document.documentElement.lang.startsWith(lang),locale==='zh'?'en':'zh');
+  }
+  await page.evaluate(()=>clearInterval(window.previewTick));
+  await pad.locator('[data-bank=outputs]').click();
+  assert.equal(await pad.locator('article').count(),4);
+  await pad.locator('[data-id="bus.A4"] [data-cmd=favorite]').click();
+  await pad.locator('[data-bank=inputs]').click();
+  await mic.locator('[data-cmd=favorite]').click();
+  await pad.locator('[data-bank=favorites]').click();
+  assert.equal(await pad.locator('article').count(),2);
+  await pad.locator('[data-id="bus.A4"] [data-cmd=mute]').click();
+  await page.locator('[data-node="bus.A4"] .node-flag').waitFor();
+  await click(page,'undo');
+  await page.locator('#graph-source').selectOption('in2');
+  await page.locator('#graph-bus').selectOption('bus.A3');
+  const link=page.locator('#graph-link');
+  assert.equal(await link.getAttribute('aria-pressed'),'false');
+  await link.click();
+  await page.locator('#alerts .warning').waitFor();
+  await click(page,'undo');
+  assert.equal(await page.locator('#alerts .warning').count(),0);
+  await page.locator('#graph-source').selectOption('in1');
+  await page.locator('#graph-bus').selectOption('bus.A2');
+  await page.locator('#graph-send').press('ArrowLeft');
+  await page.waitForFunction(()=>[...document.querySelectorAll('[data-send="in1:A2"]')].every(e=>e.textContent.includes('0.5')));
+  await page.locator('#graph-isolate').click();
+  assert.equal(await page.locator('.wire').count(),4);
+  await page.locator('#zoom').click();
+  await page.waitForFunction(()=>document.querySelector('#zoom').textContent==='100%');
+  const before = await count(page,'mix');
+  await page.locator('.viewport').hover();
+  await page.mouse.wheel(0,-120);
+  await page.waitForFunction(()=>parseInt(document.querySelector('#zoom').textContent)>100);
+  assert.equal(await count(page,'mix'),before);
+  await click(page,'stop-engine');
+  await pad.waitForSelector('body[data-mode=idle]');
+  assert.equal(await pad.locator('article').count(),0);
+  assert.equal(await strip(page,'in4').locator('.mute').getAttribute('aria-pressed'),'true');
+  await click(page,'undo');
+  assert.equal(await strip(page,'in4').locator('.mute').getAttribute('aria-pressed'),'false');
+  await page.evaluate(()=>window.respond('control:off'));
+  await pad.close();
+  await page.close();
+}
+
 // The public preview never opens the device dialog or displays endpoint labels.
 async function previews() {
   const page = await create();
@@ -484,6 +613,7 @@ async function previews() {
 }
 
 try {
+  await interview();
   await imports();
   await exercise();
   if (process.argv.includes('--previews')) await previews();

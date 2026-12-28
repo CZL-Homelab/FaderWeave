@@ -187,6 +187,38 @@ void protection() {
     check(compressed.l > 0.24f && compressed.l < 0.26f && near(compressed.l, 2 * compressed.r), "compression");
 }
 
+void midBlockPeak() {
+    auto mixer = std::make_unique<Mixer>();
+    Matrix matrix;
+    matrix.inputs = matrix.outputs = 1;
+    matrix.sends[0][0] = {1, 1};
+    mixer->apply(matrix);
+    Block input{}, output;
+    input.fill({0.25f, -0.125f});
+    for (int i = 0; i < 4; ++i) {
+        mixer->capture(0,input);
+        mixer->render(0,output);
+    }
+    input[50] = {0.75f,0};
+    input[201] = {0.5f,-2};
+    mixer->capture(0,input);
+    // Consume the two preceding blocks and discard their meter readings.
+    for (int i = 0; i < 2; ++i) {
+        mixer->render(0,output);
+        mixer->capture(0,input);
+    }
+    mixer->readMeters();
+    mixer->render(0,output);
+    const auto meter = mixer->readMeters();
+    for (unsigned n = 0; n < 201; ++n)
+        check(output[n].l == input[n].l && output[n].r == input[n].r, "clean limiter prefix");
+    check(near(output[201].r,-0.89125094f) && near(output[201].l,0.89125094f / 4),
+          "first transient limits both channels");
+    check(output.back().l < 0.25f && output.back().l > output[202].l, "release within packet");
+    check(meter.limited[0] && meter.outputs[0].l == 0.75f && near(meter.outputs[0].r,0.89125094f),
+          "peak meter spans prefix and limited suffix");
+}
+
 void steadyReads() {
     Timeline line;
     constexpr unsigned start = Timeline::capacity - 23;
@@ -279,6 +311,7 @@ int main(int argc, char** argv) {
     channelModes();
     gateSettings();
     protection();
+    midBlockPeak();
     steadyReads();
     silentBus();
     // The optional accelerated run passes the 32-bit sample counter boundary.

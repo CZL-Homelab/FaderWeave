@@ -1,6 +1,21 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 @import url('./macros.css');
 @import url('./import.css');
+@import url('../console/graph-workspace.css');
+[data-role=phone] { --accent:#83baff; }
+[data-role=tablet] { --accent:#cdabff; }
+#tools [data-action=deck] { color:var(--a); }
+#tools [data-action=rehearse] { color:var(--b); }
+@media(max-width:1380px) {
+  header .top { grid-template-columns:auto auto 1fr; gap:20px; }
+}
+@media(max-width:1100px) {
+  #tools { gap:3px; }
+  #tools .tool[data-action=import-vm] { font-size:0; gap:0; }
+}
+@media(max-width:960px) {
+  #tools .tool:is([data-action=deck],[data-action=rehearse]) { font-size:0; gap:0; }
+}
 :root {
   --rack: clamp(145px, calc(100dvh - 546px), 430px);
   --panel: clamp(258px, 23vw, 350px);

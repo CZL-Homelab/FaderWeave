@@ -132,7 +132,7 @@ function syncValues() {
       if (slider !== previewChange?.element) slider.value = Math.round(pos * 1000);
     }
   }
-  for (const slider of document.querySelectorAll('.details input')) {
+  for (const slider of document.querySelectorAll('.details input, .graph-workspace input[data-field="send"]')) {
     const { field, id } = slider.dataset;
     if (field === 'pan') {
       const value = mix.inputs.find(item => item.id === id).pan;
@@ -141,7 +141,9 @@ function syncValues() {
     } else {
       const edge = mix.edges.find(edge => edge.id === id);
       if (slider !== previewChange?.element) slider.value = edge.gain;
-      $(`[data-send="${id}"]`).textContent = edge.enabled ? db(edge.gain) + ' dB' : t('disconnected');
+      for (const label of document.querySelectorAll(`[data-send="${id}"]`)) {
+        label.textContent = edge.enabled ? db(edge.gain) + ' dB' : t('disconnected');
+      }
     }
     slider.style.setProperty('--pos', ((+slider.value - +slider.min) / (+slider.max - +slider.min) * 100) + '%');
   }
@@ -169,6 +171,7 @@ function focusKey() {
 function render() {
   const { mix, view, lang } = model;
   const t = model.t = translator(lang, studio?.messages);
+  studio?.syncDeck();
   document.documentElement.lang = lang === 'zh' ? 'zh-Hans' : 'en';
   const restore = focusKey();
   const scrollLeft = $('.desk')?.scrollLeft || 0;
@@ -423,7 +426,7 @@ function changeContext(mix, selected, observer = false) {
 
 if (embedded) {
   const { mountStudio } = await import('../studio/studio.mjs');
-  studio = mountStudio({ model, render, apply, receive, changeContext });
+  studio = mountStudio({ model, render, apply, receive, changeContext, editing:()=>Boolean(previewChange) });
 }
 render();
 if (live) listen(receive);

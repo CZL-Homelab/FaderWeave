@@ -57,6 +57,12 @@ When exactly one selected button toggles a single input mute, Studio shares its 
 
 While minimized, the host hides WebView2, skips local meter delivery and checks steady-state mix status less often. The audio worker continues independently. The host stops its polling timer when idle. The [optional benchmark](verification.md#optional-mixer-benchmark) exercises the mixer core separately from the UI and devices.
 
+### Second window
+
+[Pad](../apps/windows/pad.cpp) owns an optional second WebView2 controller in the same environment. Both pages load from the embedded resource table. Each accepts its own fixed navigation URI. The pad cannot send a native mixer request. The host forwards short control messages to [the owner](../apps/studio/control.mjs), which verifies current run state, revision, timestamp, assignment and requested change. Accepted edits follow the same history and audio path as local controls. Starting or stopping, device selection, routing, solo, scripts and Hydra writes are outside this protocol.
+
+The pad receives assigned channel aliases, gain, mute, path counts and peaks. No endpoint identity, transport credential or macro data crosses to it. Visible pad meters are capped at 10 updates per second. A hidden main window keeps the slower status check when both windows are hidden, and checks every 125 ms for a visible pad during steady mixing. The [multi-device proposal](multi-device.md) describes separate future pairing and media transports.
+
 ## One-way Hydra connection
 
 1. [start.mjs](../start.mjs) prompts locally for a code. The [observer](../adapters/hydra/client.mjs) connects to `ws://127.0.0.1:6981/ws` by default. It sends `hello` and, after successful authentication, `meters` with `on` set to true. There is no general command transport.
@@ -94,5 +100,7 @@ The [graph](../apps/console/graph.mjs) uses three [AudioRouter adaptations](../T
 | Independent Studio, 0.2.0-dev | Build a [Windows app](desktop.md), exercise the mixer in memory, verify both views and keep the Hydra observer read-only. |
 | Preset import, 0.3.0-dev | Preview an 8 × 8 mixer, test imported routing and local buttons in memory, preserve sends on first assignment and invalidate affected bindings on reassignment. |
 | Background controls, 0.4.0-dev | Keep global shortcuts opt-in, handle conflicts and stop from the tray. Release registrations on stop and keep the Hydra observer read-only. |
+| Interview and secondary controls, 0.5.0-dev | Rehearse five independent sources, verify mix-minus returns, operate a second local window and [test three synthetic scenarios](virtual-testing.md). |
+| Multi-device controls and audio | Follow the [staged plan](multi-device.md), starting with isolated clients and explicit per-device grants. |
 | Hardware validation | Check the receiving endpoint, unplug and restore a device, switch sample rates and compare the results with the observer. Record only synthetic, reproducible cases. |
 | Device compatibility | Exercise more capture and render formats, overlapping process trees and driver clock combinations before broad distribution. |

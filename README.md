@@ -19,7 +19,7 @@
 
 ## Quick start
 
-### Windows desktop · 0.4.0-dev
+### Windows desktop · 0.5.0-dev
 
 Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI engine mixes up to **8 inputs × 8 outputs** at 48 kHz. Each send has its own level. Drag from an input jack to an output, use the matrix or switch sends on the mixer. The app runs without Node or Hydra after the build.
 
@@ -29,6 +29,14 @@ Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI
 ```
 
 Start with **Silent test**. For real audio, choose **Devices**, assign an input and a playback device, enable **A1**, then review **Start mix**. Press <kbd>F8</kbd> in the app to stop. App capture keeps the original playback. A chat app needs an existing virtual cable or another suitable recording endpoint. [Setup, signal paths and troubleshooting](docs/desktop.md).
+
+#### Run an interview from a second display
+
+With audio stopped, choose **Interview** to rehearse a host mic, phone, tablet, OBS return and player with five independent synthetic inputs. Move **Control pad** to another display on this PC. Star the guest and the A2 program bus to bring both into **Favorites**. Mute the guest and check that the other three program sources stay connected. Press <kbd>F8</kbd> to return to your draft.
+
+![Interview rehearsal with the guest phone muted and three blocked sends](docs/images/interview-en.png)
+
+Zoom with the wheel, drag the canvas to pan and click a cable to adjust its send. **Trace selection** filters the drawing without changing the mix. [The multi-device roadmap](docs/multi-device.md) covers future phone pairing, Android and network microphones.
 
 #### Bring a Voicemeeter mix into Studio
 

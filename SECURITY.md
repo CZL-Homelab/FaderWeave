@@ -14,7 +14,8 @@ For a defect isolated to an upstream component, follow its own disclosure proces
 
 ## Using the preview safely
 
-- Studio starts with audio stopped. Review every assigned input and output before starting. Whole-device loopback includes other applications. Process capture includes descendants. Mute stops the strip's sends while the input remains open. Press **F8** in the app or close the window to stop all local streams.
+- Studio starts with audio stopped. Review every assigned input and output before starting. Whole-device loopback includes other applications. Process capture includes descendants. Mute stops the strip's sends while the input remains open. Press **F8** in the app or close the main window to stop all local streams.
+- The [control pad](docs/desktop.md#control-pad) is a second local window with access to assigned channel names, mute, gain and meters. Anyone at that display can unmute a channel. Lock prevents accidental touches and can be undone from the pad. Closing the pad leaves the mix running. No network listener is added.
 - Keep mixer XML and button files private. Review imported sends, device matches and button actions before applying. Use synthetic XML when reporting an [import problem](docs/desktop.md#import-voicemeeter-xml).
 - [Global shortcuts](docs/desktop.md#global-shortcuts-and-the-system-tray) are opt-in per button. An active shortcut can unmute or reroute an input while you work in another app. Avoid binding the same action in two mixers. Minimized Studio keeps its streams open. Use the tray menu to stop or exit. The tray mute icon refers to a single Studio input. Other applications can continue to capture the microphone.
 - Keep the WebView2 profile and saved scenes private. The desktop app stores aliases and device fingerprints locally. Include only synthetic device information when reporting a defect. Local development builds are unsigned. See [the desktop guide](docs/desktop.md).

@@ -2,7 +2,15 @@
 
 User-visible changes are grouped by version. Preview builds can change before the first stable release.
 
-## Unreleased · 0.4.0-dev
+## Unreleased · 0.5.0-dev
+
+- Open a [second window](docs/desktop.md#control-pad) on the same PC. Pin inputs and buses together, monitor levels, lock touch controls, mute and adjust gain in 1 dB steps.
+- Rehearse an [interview](docs/desktop.md#interview-rehearsal) with independent synthetic sources, two guest returns, monitoring and a program feed. Stop to restore the draft.
+- Select and edit a send directly in the graph. Trace a single channel, pan, zoom around the pointer and keep node positions stable while patching.
+- Check output samples in [three device-free scenarios](docs/virtual-testing.md). Reduce per-sample work on stereo buses below the limiter threshold.
+- Document the proposed [web, Android and microphone transports](docs/multi-device.md). The desktop control pad stays on the host PC.
+
+## Previous development build · 0.4.0-dev
 
 - Enable [global shortcuts](docs/desktop.md#global-shortcuts-and-the-system-tray) per button in the XML preview or **Macros**. Window shortcuts remain the default. Studio reports conflicts, supports manual retry and releases registrations when mixing or a silent test stops.
 - Minimize to the Windows system tray to keep mixing. Restore Studio, stop the engine or exit from the icon. A single eligible input mute toggle adds a status icon and menu control for that Studio input.

@@ -31,6 +31,25 @@ In a new mix, choose **Silent test**. The native engine creates four synthetic i
 | **Ctrl+S** | Save a scene, including while mixing. |
 | **F8** | Stop the audio engine while the app has focus. Closing the window also stops it. |
 
+## Interview rehearsal
+
+While stopped, choose **Interview**. The app uses five synthetic inputs, without importing any current shortcut or scanning devices. A1 monitors all five. A2 sends the host, guests and player to a simulated OBS destination. The OBS return only feeds A1. A3 and A4 feed the phone and tablet respectively. Each guest hears the other sources without their own voice. The [routing table](multi-device.md#five-sources-one-interview) shows every assignment.
+
+Try connecting the phone to A3. The warning identifies a possible echo even if the phone is muted. Undo to remove the route. These warnings belong to the rehearsal template. Studio cannot recognize every external feedback path. Stop the test with **F8** to recover the previous view, draft and undo history. No real phone, recording or OBS instance participates.
+
+In **Routing**, click a cable or use the two selectors below the canvas. Check the path status, switch the send or adjust its gain. **Trace selection** narrows the drawing to one channel. Zoom around the pointer with the wheel, drag the background to pan or click the zoom percentage for actual size. Changing the view leaves the audio matrix intact.
+
+## Control pad
+
+Choose **Control pad** and drag the new window to another screen on this computer. Start a real mix after reviewing devices, or choose **Interview** for a silent rehearsal.
+
+- **Inputs** and **Outputs** show assigned channels, mute, gain, peak level and the number of open paths out of configured sends. Input meters remain pre-mute.
+- Star channels from either bank to group them under **Favorites**. The list belongs to this window and run. **Lock** prevents accidental edits on the pad. Main-window edits, shortcuts and emergency stop remain available.
+- Use minus and plus for 1 dB steps. The pad displays state confirmed by Studio. Recheck the shown value after concurrent edits. Check actual sound independently at the destination.
+- Minimize Studio to the tray to leave the pad visible. Closing the pad releases that view and keeps mixing. **F8** in either window stops mixing. Closing Studio exits both windows.
+
+The pad uses the local desktop host. It opens no network listener. A click on a separate Windows window can move keyboard focus away from a game. Use global shortcuts for hands-off control. Cross-device access is on the [roadmap](multi-device.md).
+
 ## Import Voicemeeter XML
 
 1. Save your current scene, stop the mix and choose **Import XML**. Select a mixer settings XML, a separate `MacroButtonConfig.xml`, or both. The mixer export alone does not contain your buttons.

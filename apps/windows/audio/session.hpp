@@ -42,6 +42,7 @@ struct Status {
 };
 
 class Session {
+    friend struct Simulation; // Snapshot the probe matrix under its mutex.
     HANDLE quit = nullptr;
     std::thread worker;
     std::mutex mutex;

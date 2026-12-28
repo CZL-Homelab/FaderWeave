@@ -1,0 +1,70 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+.graph-workspace { container-type:inline-size }
+.graph-workspace .graph-tools { gap:12px; padding:8px 12px; justify-content:flex-start }
+.graph-workspace .actions { margin-left:auto; flex-shrink:0 }
+.graph-workspace .legend { gap:12px; white-space:nowrap }
+.graph-workspace .legend span { font-variant-numeric:tabular-nums }
+.graph-workspace .graph-hint { color:var(--muted); font-size:12px; margin-left:auto }
+#graph-isolate { border:1px solid #40464d; white-space:nowrap }
+#graph-isolate[aria-pressed=true] { border-color:#466c61 }
+.graph-workspace #zoom {
+  height:32px; min-width:48px; padding:3px; border-radius:6px; color:var(--sub); font:12px var(--mono);
+}
+.graph-workspace #zoom:hover { background:#2b3036; color:var(--ink) }
+.graph-workspace .viewport { cursor:grab; touch-action:none; overscroll-behavior:contain; background-attachment:local }
+.graph-workspace .viewport.panning { cursor:grabbing; user-select:none }
+.graph-workspace .viewport.panning * { pointer-events:none }
+.graph-workspace .packed .node { padding:7px 13px; gap:2px; height:70px; border-radius:11px }
+.graph-workspace .packed .node-id { gap:8px }
+.graph-workspace .packed .node-copy strong { font-size:14px }
+.graph-workspace .packed .node-lower { font-size:12px }
+.graph-workspace .packed .node-flag { top:-8px; padding:1px 6px }
+.graph-workspace .node.paired:not([aria-pressed=true],.patch-hover,.patch-remove) { border-color:var(--accent) }
+.graph-workspace .wire.current .line { stroke-width:4px; opacity:1 }
+.graph-workspace .wire.current.gated .line { stroke:var(--warn); stroke-dasharray:8 6 }
+.graph-workspace .wire.current .edge-label rect { stroke:var(--accent); fill:#13191a }
+.graph-workspace .wire.dim:not(:hover) { opacity:.34 }
+.graph-workspace .wire:hover { opacity:1 }
+.graph-workspace .wire .edge-label { cursor:pointer }
+
+.graph-route {
+  display:grid; align-items:center; grid-template-columns:minmax(0,1fr) 15px minmax(0,1fr) auto minmax(165px,1fr);
+  gap:10px; border-top:1px solid var(--border); padding:11px 14px; background:var(--raised);
+}
+.graph-route > svg { color:var(--muted) }
+.graph-route select,.graph-route button {
+  background:#131619; border:1px solid #3a4149; color:var(--ink); padding:6px 9px;
+  font:inherit; font-size:13px; height:34px; min-width:0; text-overflow:ellipsis; border-radius:7px;
+}
+.graph-route select { width:100%; cursor:pointer }
+.graph-route select:hover,.graph-route button:hover { border-color:var(--sub) }
+#graph-link { min-width:102px; white-space:nowrap; font-weight:600; color:var(--sub) }
+#graph-link i {
+  display:flex; width:23px; height:13px; border-radius:8px; background:#515860; padding:2px;
+}
+#graph-link i::after { content:""; width:9px; height:9px; border-radius:50%; background:var(--ink) }
+#graph-link[aria-pressed=true] i { justify-content:flex-end; background:currentColor }
+#graph-link[aria-pressed=true] i::after { background:var(--bg) }
+#graph-link[aria-pressed=true] { color:var(--warn); background:#362d22; border-color:#695239 }
+#graph-link[data-status=open] { color:var(--a); background:#1c3832; border-color:#366559 }
+#graph-link:hover { border-color:currentColor }
+.graph-route .level-line { margin:0; min-width:0 }
+#graph-send {
+  flex:1; appearance:none; min-width:0; width:0; height:20px; margin:0; border-radius:6px;
+  cursor:pointer; background:linear-gradient(to right,var(--a) var(--pos),#424850 var(--pos)) center / 100% 4px no-repeat;
+}
+#graph-send::-webkit-slider-thumb {
+  appearance:none; width:13px; height:13px; border-radius:50%; background:var(--a); border:2px solid #181a1d;
+  box-shadow:0 0 0 1px var(--a);
+}
+#graph-send:disabled { opacity:.4; filter:grayscale(1); cursor:default }
+.graph-route output { font:12px var(--mono); white-space:nowrap }
+
+@container (max-width:980px) {
+  .graph-workspace .graph-hint { display:none }
+}
+@container (max-width:655px) {
+  .graph-workspace .legend { display:none }
+  .graph-route { gap:7px; padding:9px; grid-template-columns:minmax(0,1fr) 15px minmax(0,1fr) auto }
+  .graph-route .level-line { grid-column:1 / -1 }
+}

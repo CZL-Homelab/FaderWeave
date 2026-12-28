@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+:root {
+  color-scheme:dark; --mint:#66e7bd; --muted:#a1abb6; --lav:#c0adff; --red:#ff93a4;
+  --mono:'Cascadia Mono',Consolas,monospace;
+  font:14px/1.4 'Segoe UI Variable','Segoe UI','Microsoft YaHei UI',sans-serif;
+  background:#0f1215; color:#f2f4f6; user-select:none; scrollbar-color:#414953 transparent; scrollbar-width:thin;
+}
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+body { margin:0 auto; max-width:1360px; }
+header { position:sticky; z-index:1; top:0; background:#0f1215; padding:16px 16px 12px; }
+#head,button,.copy,.actions,.trim,nav,.tile { display:flex; align-items:center; gap:9px; }
+#head strong { font-size:17px; letter-spacing:-.5px; }
+#phase { display:block; color:var(--mint); font-size:12px; }
+#phase::before { content:''; width:6px; height:6px; border-radius:50%; display:inline-block; margin:0 6px 2px 0; background:currentColor; }
+[data-mode=probe] #phase { color:var(--lav); }
+[data-mode=idle] #phase { color:var(--muted); }
+button { min-height:44px; justify-content:center; border:1px solid transparent; background:none; color:inherit;
+  font:600 14px 'Segoe UI','Microsoft YaHei UI',sans-serif; cursor:pointer; border-radius:9px; touch-action:manipulation; }
+button:hover:not(:disabled) { background:#30373e; }
+button:active:not(:disabled) { transform:translateY(1px); }
+button:disabled { opacity:.42; cursor:default; }
+button:focus-visible { outline:2px solid var(--mint); outline-offset:-2px; }
+#lock { margin-left:auto; border-color:#30373e; color:var(--muted); padding:0 12px; }
+#lock[aria-pressed=true] { background:#333022; border-color:#5b512f; color:#ffda95; }
+nav { margin-top:15px; background:#191d21; padding:4px; border-radius:12px; gap:3px; }
+nav button { flex:1; color:var(--muted); }
+nav span { font:13px var(--mono); color:var(--muted); }
+nav button[aria-pressed=true] { background:#30363d; color:white; }
+nav button[aria-pressed=true] span { color:var(--mint); }
+main { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); padding:0 16px; }
+article { --tint:var(--mint); min-width:0; background:#1b1f24; border:1px solid #2d343b; border-radius:14px; padding:13px; }
+[data-role=phone],[data-role=game],[data-role=input] { --tint:#83baff; }
+[data-role=music] { --tint:#efbb6d; }
+[data-role=tablet],[data-role=chat] { --tint:var(--lav); }
+[data-role=return] { --tint:#f998aa; }
+article.muted { --tint:var(--red); border-color:#67404c; background:#261d24; }
+.copy { gap:12px; }
+[data-cmd=favorite] { min-width:44px; margin:-2px -4px -2px auto; color:#929ca9; }
+[data-cmd=favorite][aria-pressed=true] { color:#fad27f; }
+[data-cmd=favorite][aria-pressed=true] svg { fill:currentColor; }
+.tile { justify-content:center; color:var(--tint); background:color-mix(in srgb,var(--tint) 10%,#1b1f24); flex:0 0 40px; height:40px; border-radius:10px; }
+.copy div { min-width:0; }
+.copy strong { display:block; font-size:16px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.copy small,footer { color:var(--muted); font-size:12px; }
+.copy small i { padding:0 4px; }
+.level { height:4px; border-radius:4px; overflow:hidden; background:#343941; margin:12px 0; }
+.level i { display:block; height:100%; background:var(--tint); transform-origin:0 50%; }
+.muted .level i { background:#997881; }
+.actions { display:grid; grid-template-columns:minmax(84px,1fr) minmax(157px,1.4fr); }
+.locked .actions { opacity:.5; }
+[data-cmd=mute] { background:#2a3038; color:#edf1f4; border:1px solid #3a424c; gap:6px; min-height:48px; }
+[data-cmd=mute][aria-pressed=true] { color:var(--red); border-color:#794050; background:#472532; }
+.trim { background:#101317; border:1px solid #323940; border-radius:9px; gap:0; justify-content:space-between; }
+.trim button { min-width:44px; min-height:46px; color:var(--tint); }
+output { font:600 15px var(--mono); }
+output small { color:var(--muted); font-size:11px; font-weight:400; }
+section { padding:17vh 4vw 10vh; text-align:center; }
+section svg { color:var(--mint); }
+h1 { font-size:20px; }
+p { color:var(--muted); margin:0 auto; max-width:300px; line-height:1.75; }
+footer { padding:18px 7px; text-align:center; }
+@media(max-width:354px) {
+  nav button { gap:3px; font-size:13px; padding-inline:2px; }
+  header { padding-inline:10px; }
+  main { padding-inline:10px; }
+  article { padding:10px; }
+  .actions { gap:6px; }
+  [data-cmd=mute] { font-size:13px; padding:0; }
+  output { font-size:13px; }
+}
