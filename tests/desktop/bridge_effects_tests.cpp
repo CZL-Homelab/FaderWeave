@@ -17,14 +17,21 @@ int main() {
         LR"([[0,0,[["invert",0,0]]],[0,0,[["mono",0,0]]]])",
         LR"([[0,0,[["gain",0,0,"-3"]]]])", LR"([[0,0,[["gain",0,0,13]]]])",
         LR"([[0,0,[["silence",0,0,1]]]])", LR"([[0,0,[["mono",0,0],["swap",0,0]]]])",
-        LR"([[-1,0,[["mix",0,1,0,0]]]])", LR"([[0,0,[["unknown",0,0]]]])"
+        LR"([[-1,0,[["mix",0,1,0,0]]]])", LR"([[0,0,[["unknown",0,0]]]])",
+        LR"([[0,0,[["compressor",0,0,-20,3,1,100,0,19]]]])",
+        LR"([[0,0,[["compressor",0,0,-20,3,1,100,0,18,0]]]])",
+        LR"([[0,0,[["delay",0,0,25,90,20]]]])",
+        LR"([[-1,0,[["delay",0,0,25,10,20],["delay",1,0,25,10,20],["delay",2,0,25,10,20],
+            ["delay",3,0,25,10,20],["delay",4,0,25,10,20],["delay",5,0,25,10,20],
+            ["delay",6,0,25,10,20],["delay",7,0,25,10,20],["chorus",8,0,1,3,20]]]])"
     }) {
         const auto before = failures;
         bridge.request(start + invalid + L"}}");
         if (failures != before + 1 || bridge.active()) return 1;
     }
     const auto rejected = failures;
-    bridge.request(start + LR"([[0,0,[["swap",0,0],["invert",0,0],["mix",1,2,0,-3]]],[-1,0,[["highpass",0,0,80]]]]}})");
+    bridge.request(start + LR"([[0,0,[["swap",0,0],["invert",0,0],["mix",1,2,0,-3],["compressor",3,0,-20,3,1,100,0,6]]],
+        [-1,0,[["highpass",0,0,80],["delay",1,0,25,40,20]]]]}})");
     if (!bridge.active() || failures != rejected) return 2;
     bridge.request(LR"({"action":"mix","run":1,"revision":1,"plan":{"sends":[[1,1]],"processing":[[false,false,false]],"racks":[[-1,0,[["silence",0,0]]]]}})");
     if (!bridge.active() || failures != rejected) return 3;

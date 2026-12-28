@@ -292,8 +292,14 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     receive({type:'meters',levels});
     deck.meters(levels);
     remote.meters(levels);
+    editor.levels(levels);
     clearTimeout(stale);
-    stale = setTimeout(() => { receive({type:'meters', levels:null}); deck.meters(null); remote.meters(null); }, 1200);
+    stale = setTimeout(() => {
+      receive({type:'meters', levels:null});
+      deck.meters(null);
+      remote.meters(null);
+      editor.levels(null);
+    }, 1200);
   }
   function disconnect() {
     observer.disconnect();

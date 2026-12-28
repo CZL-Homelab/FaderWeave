@@ -1,4 +1,4 @@
-织声台 FaderWeave    |    Windows 11 x64    |    本地开发版 0.7.0-dev
+织声台 FaderWeave    |    Windows 11 x64    |    本地开发版 0.8.0-dev
 
 解压后双击 FaderWeave.exe。需要 Microsoft Edge WebView2 运行时。
 独立混音无需安装 Node、Hydra 或驱动。程序没有签名，请仅运行自己信任的构建。
@@ -84,7 +84,7 @@
   本机混音停止后可点「Hydra」，用本机访问码只读观察。返回混音即可断开。
   本版不会安装虚拟麦克风、替其他软件切换输出、改变系统默认设备或开机自启。
 
-FaderWeave Studio    |    Windows 11 x64    |    Unsigned local build 0.7.0-dev
+FaderWeave Studio    |    Windows 11 x64    |    Unsigned local build 0.8.0-dev
 
 Extract the ZIP and run FaderWeave.exe with the Microsoft Edge WebView2 Runtime installed.
 Choose EN for English. Silent test mixes synthetic inputs in memory with all devices closed.

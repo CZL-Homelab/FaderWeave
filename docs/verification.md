@@ -33,6 +33,8 @@ The browser suite covers both views at 320, 390, 768, 1024, 1280 and 1440 pixels
 
 ## Desktop checks
 
+After a Release build, run `cmake --build .private/windows-x64 --config Release --target fw_effects_bench` and `.private/windows-x64/Release/fw_effects_bench.exe` to time the synthetic mixer. Compare percentiles and checksums on the same machine. The benchmark excludes driver and endpoint latency.
+
 Build with [the Windows prerequisites](desktop.md#build-and-launch). These commands never enumerate or open audio devices.
 
 ```powershell

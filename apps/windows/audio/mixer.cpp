@@ -157,6 +157,7 @@ void Mixer::apply(const Matrix& next) noexcept {
     for (unsigned j = 0; j < next.outputs; ++j) {
         const auto before = mix.effects.rack(fx::bus, j), after = next.effects.rack(fx::bus, j);
         resetBus[j] = fx::rewired(before, after);
+        if (resetBus[j]) effects.clear(before);
         if (relocated(before, after) || mix.modes[j] != next.modes[j]) effects.clear(after);
     }
     auto clearBus = resetBus;
@@ -166,10 +167,15 @@ void Mixer::apply(const Matrix& next) noexcept {
             auto& path = paths[i][j];
             const auto before = mix.effects.rack(i, j), after = next.effects.rack(i, j);
             const bool wasOpen = open(mix.sends[i][j]);
+            const bool changed = fx::rewired(before, after);
             if (next.restart[i][j] || !open(next.sends[i][j]) || !wasOpen ||
-                resetBus[j] || fx::rewired(before, after)) {
+                resetBus[j] || changed) {
                 path.gain = {};
                 path.cursor.skip(sources[i].end());
+                // The legacy high-pass sits before the FIFO. Its previous
+                // sample must not seed the first frame after reopening.
+                if (open(next.sends[i][j])) filters[i].clearAudio();
+                if (changed) effects.clear(before);
                 effects.clear(after);
                 // Do not keep flushing a shared return just because some
                 // unrelated send on this bus was already closed.

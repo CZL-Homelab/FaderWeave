@@ -533,6 +533,36 @@ async function workflow() {
   assert.equal((await op()).racks.length,1);
   await wf('wet');
   assert.equal((await op()).racks.length,2);
+  await preset('sixband');
+  await page.locator('[data-wf-pad="eq"]').waitFor();
+  assert.equal(await page.locator('[data-wf-band]').count(),6);
+  await page.locator('[data-wf-band="n3"]').click();
+  await page.locator('[data-wf-number="1"]').fill('4');
+  await page.locator('[data-wf-number="1"]').blur();
+  assert.equal((await op()).racks[0][2][2][4],4);
+  const pad=await page.locator('[data-wf-pad="eq"]').boundingBox();
+  await page.mouse.move(pad.x+pad.width*.65,pad.y+pad.height*.35);
+  await page.mouse.down();
+  await page.mouse.move(pad.x+pad.width*.7,pad.y+pad.height*.25);
+  await page.mouse.up();
+  assert.notEqual((await op()).racks[0][2][2][4],4);
+  await wf('undo');
+  assert.equal((await op()).racks[0][2][2][4],4);
+  await page.locator('[data-rack="copy"]').click();
+  await page.locator('#wf-scope').selectOption('bus.A1');
+  await page.locator('[data-rack="paste"]').click();
+  assert.deepEqual((await op()).racks[0][2],(await op()).racks[1][2]);
+  await page.locator('#wf-scope').selectOption((await page.locator('#wf-scope option').first().getAttribute('value')));
+  await wf('undo');
+  assert.equal((await op()).racks[1][2].length,2);
+  await wf('redo');
+  assert.deepEqual((await op()).racks[0][2],(await op()).racks[1][2]);
+  await preset('room');
+  await page.locator('[data-wf-node="n2"] .wf-pick').click();
+  await page.locator('[data-wf-pad="xy"]').waitFor();
+  await page.evaluate(()=>window.respond({type:'levels',run:window.activeRun,resyncs:0,
+    values:Array.from({length:6},()=>[-19,-20,false])}));
+  await page.waitForFunction(()=>document.querySelector('.rack-level meter')?.value===-19);
   for(const [w,h] of [[800,560],[1024,700],[1280,720],[1440,900]]) await visible(w,h);
   await page.keyboard.press('F8');
   await page.locator('#workflow').waitFor({state:'hidden'});
@@ -543,7 +573,7 @@ async function workflow() {
   for(const lang of ['zh','en']) {
     if(lang==='en') await click(page,'lang');
     await click(page,'workflow');
-    await preset('parallel');
+    await preset('room');
     await page.locator('[data-wf-node="n2"] .wf-pick').click();
     await page.waitForTimeout(150);
     await screenshot(page,'effects-'+lang);

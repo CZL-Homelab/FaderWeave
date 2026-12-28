@@ -177,7 +177,7 @@ export function hydraPanel(t) {
 }
 
 export function helpPanel({t,live}) {
-  return panel('FaderWeave　·　0.7.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
+  return panel('FaderWeave　·　0.8.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
     <p>${t(live ? 'monitorHint' : 'desktopMute')}</p><p>${t(live ? 'helpGraph' : 'wiring')}</p>
     ${live ? '' : `<p>${t('deckHelp')}</p><p>${t('trayHint')} ${t('emergency')}</p>`}
     <h3>${t('setup')}</h3><p>${t('hydraHint')}</p><p>${t('hydraPrivacy')}</p>

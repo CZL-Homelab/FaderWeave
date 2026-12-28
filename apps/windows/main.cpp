@@ -77,6 +77,12 @@ constexpr wchar_t smoke[] = LR"JS(
     // the disposable, muted probe and wait for the bus to re-prime.
     click('workflow');
     await wait(() => find('#wf-preset'));
+    for (const id of ['podcast','sixband','stage','echo','room']) {
+      find('#wf-preset').value=id;
+      find('[data-wf="preset"]').click();
+      await new Promise(resolve => setTimeout(resolve,60));
+      if (!find('#workflow[open]') || !find('[data-wf-node="n2"]')) throw Error();
+    }
     find('#wf-preset').value='parallel';
     find('[data-wf="preset"]').click();
     await wait(() => find('[data-wf-node="n3"]'));

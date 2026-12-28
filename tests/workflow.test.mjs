@@ -71,6 +71,20 @@ test('annotations, islands and coordinates stay out of the native program',()=>{
   mix.racks['in2:A1'].nodes.find(n=>n.kind==='note').text='Edited privately';
   assert.deepEqual(plan(mix),before);
 });
+test('six independently editable EQ bands, bounded echo memory and safe dry comparison',()=>{
+  assert.deepEqual(compileGraph(makePreset('sixband')).map(step=>step[0]),
+    ['lowshelf','eq','eq','eq','eq','highshelf']);
+  const mix=studioMix(4,4,true);
+  const racks=Object.fromEntries(mix.edges.slice(0,8).map(e=>[e.id,makePreset('room')]));
+  assignRacks(mix,racks);
+  const before=plan(mix);
+  assert.equal(before.racks.length,8);
+  assert.throws(()=>assignRacks(mix,{...racks,[mix.edges[8].id]:makePreset('echo')}));
+  assert.deepEqual(plan(mix),before);
+  for (const rack of Object.values(racks)) rack.bypass=true;
+  assignRacks(mix,racks);
+  assert.equal(plan(mix).racks,undefined);
+});
 test('invalid topology, cycles including islands, illegal ports and excessive graphs are rejected',()=>{
   const g=makePreset('voice');
   const fail=mutate=>{ const next=structuredClone(g); mutate(next); assert.throws(()=>validateGraph(next)); };

@@ -9,6 +9,16 @@
 3. Store a note with your scene. Its text and coordinates stay local. Interview and Silent test discard their edits on stop. Save changes in the normal mixer. Device rebinding removes affected graphs.
 4. Allow up to 16 processors and 12 notes per graph. The mix supports up to 16 graphs and 64 processors. One cable per input, multiple branches per output, no feedback cycles. Unplugging the output silences the path. Fixed channel processing and the final limiter remain in place.
 
+## 0.8 · Shape and monitor sound
+
+Start from one of eleven effect templates. In the six-band EQ, select a band and drag horizontally for frequency or vertically for gain. Enter Q separately. The response plot models the EQ stages in series. Parallel room reverb sends the direct signal to A. Adjust the return on B. The XY pad controls size and damping independently of the wet level. Copy and paste work within one editing session. The footer shows the post-limiter peak of the entire destination bus.
+
+- Basic processing includes gain, pan, width, mono, swap, invert, A/B mix and soft clipping.
+- Filters and dynamics include high-pass, low-pass, parametric EQ, low and high shelves, gate, compressor, peak limiter, de-esser and three-band noise reduction.
+- Time and modulation include delay, reverb, chorus, flanger, phaser and tremolo. Up to eight nodes can use delay buffers across the mix. Muting and patching clear affected sample history and can cut a shared reverb tail short.
+
+The processors are independent implementations. Review settings on import. Proprietary effect settings have no automatic conversion.
+
 The interview below illustrates the broader design. The node library spans versions 0.7 to 0.9. Network audio and external hardware require separate validation.
 
 ## Build an interview mix

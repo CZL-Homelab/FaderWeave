@@ -114,7 +114,7 @@ function refreshMeters() {
 }
 
 function scheduleMeters() {
-  if (framePending || document.hidden) return;
+  if (framePending || document.hidden || (studio && document.getElementById('workflow')?.open)) return;
   framePending = true;
   requestAnimationFrame(refreshMeters);
 }

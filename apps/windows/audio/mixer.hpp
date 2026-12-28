@@ -68,6 +68,7 @@ class Channel {
     unsigned hold = 0;
 public:
     void configure(Processing next) noexcept;
+    void clearAudio() noexcept { previous = high = {}; }
     Frame process(Frame sample) noexcept;
 };
 

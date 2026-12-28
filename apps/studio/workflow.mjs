@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { esc, icon } from '../console/ui.mjs';
 import { catalog, createNode, validateGraph, compileGraph, presets, makePreset, arrange } from '../../packages/routes/workflow.mjs';
+import { isBand, padMarkup, paintPad, padPoint } from './curves.mjs';
 
 const W = 200, H = 128;
 const clamp = (n,min,max)=>Math.max(min,Math.min(max,n));
@@ -153,6 +154,8 @@ export function mountWorkflow(root,api) {
   }
   side(library,!small());
   side(inspector,!floating());
+  on(matchMedia('(max-width:1020px)'),'change',()=>side(library,!small()));
+  on(matchMedia('(max-width:900px)'),'change',()=>side(inspector,!floating()));
   function message(value) {
     const area = $('.wf-toast');
     clearTimeout(timer);
@@ -223,7 +226,9 @@ export function mountWorkflow(root,api) {
       `<div class="wf-mix-level"><b>${i?'B':'A'}</b><strong>${esc(display(catalog.mix.params[i],value))}</strong></div>`).join('');
     const param = catalog[node.kind].params[0];
     const summary = param ? display(param,node.values[0]) : tr('立体声','Stereo');
-    const caption = node.bypass ? bypass : param ? local(param.label) : tr('已启用','Enabled');
+    const band = isBand(node) && (display(catalog[node.kind].params[1],node.values[1]) +
+      (node.kind==='eq' ? ' · Q '+node.values[2] : ''));
+    const caption = node.bypass ? bypass : band || (param ? local(param.label) : tr('已启用','Enabled'));
     return `<strong>${esc(summary)}</strong><small>${esc(caption)}</small>`;
   }
   function port(node,id) {
@@ -354,6 +359,7 @@ export function mountWorkflow(root,api) {
       const def = catalog[node.kind];
       const actions = def ? `<p>${esc(local(def.hint))}</p>
         ${control('bypass',bypass,'power',`aria-pressed="${node.bypass}"`,true)}
+        ${padMarkup(graph,node,tr)}
         <div class="wf-params">${def.params.map((p,i)=>parameter(node,p,i)).join('')}</div>` :
         `<p dir="auto">${esc(node.kind==='source'?scope.source:scope.output)}</p>`;
       const order = ordinary(node) ? `<div class="wf-order">
@@ -362,6 +368,7 @@ export function mountWorkflow(root,api) {
       const branch = parallelReady(node) ? control('parallel',tr('并行混合原声','Parallel dry / wet'),'mix','class="wf-major"',true) : '';
       inspector.innerHTML = heading(name(node)) + actions + ports(node).map(p=>inlet(node,p)).join('') + order + branch + (def ? remove : '');
       for (const range of inspector.querySelectorAll('[data-wf-range]')) colorRange(range);
+      paintPad($('.wf-pad'),graph,node);
     }
     inspector.scrollTop = 0;
   }
@@ -449,6 +456,10 @@ export function mountWorkflow(root,api) {
     const after = outputsOf(next,node.id);
     const pos = between(next,after[0]);
     const mixer = createNode(next,'mix',pos.x,pos.y);
+    // Leave a clear lane for the dry path, keeping the user's other nodes in place.
+    const wet = nodeIn(next,node.id);
+    const others = {nodes:next.nodes.filter(n=>n!==wet)};
+    Object.assign(wet,place(others,{x:wet.x,y:wet.y+208}));
     next.nodes.push(mixer);
     for (const edge of after) edge.from = mixer.id;
     next.links.push({from:inputOf(next,node.id).from,to:mixer.id,port:0},{from:node.id,to:mixer.id,port:1});
@@ -488,8 +499,56 @@ export function mountWorkflow(root,api) {
     if (input===range || save) number.value = value;
     range.setAttribute('aria-valuetext',display(p,value));
     colorRange(range);
+    const preview = {...node,values:node.values.with(i,value)};
+    paintPad($('.wf-pad'),graph,preview);
     if (save) editNode(selected,n=>{ n.values[i]=value; },true);
   }
+  function padPreview(values,save) {
+    const node = byId(selected);
+    for (let i=0;i<2;i++) {
+      const range = $(`[data-wf-range="${i}"]`);
+      range.value = $(`[data-wf-number="${i}"]`).value = values[i];
+      range.setAttribute('aria-valuetext',display(catalog[node.kind].params[i],values[i]));
+      colorRange(range);
+    }
+    paintPad($('.wf-pad'),graph,{...node,values});
+    if (save) editNode(selected,n=>{n.values=values;},true);
+  }
+  function dragPad(e) {
+    const box = gesture.pad.getBoundingClientRect();
+    const x = (e.clientX-gesture.dx-box.left)/box.width;
+    const y = (e.clientY-gesture.dy-box.top)/box.height;
+    gesture.values = padPoint(byId(selected),x,y);
+    padPreview(gesture.values,false);
+  }
+  on(inspector,'pointerdown',e=>{
+    const pad = e.target.closest('.wf-pad');
+    if (!pad || gesture || e.button) return;
+    e.preventDefault();
+    unplug();
+    pad.focus({preventScroll:true});
+    const handle = e.target.closest('[data-wf-handle]');
+    if (handle && handle.dataset.wfHandle!==selected) select(handle.dataset.wfHandle);
+    const current = $('.wf-pad');
+    current.focus({preventScroll:true});
+    const dot = current.querySelector('[data-picked=true]').getBoundingClientRect();
+    gesture = {pointer:e.pointerId,pad:current,dx:handle ? e.clientX-dot.left-dot.width/2 : 0,
+      dy:handle ? e.clientY-dot.top-dot.height/2 : 0};
+    current.setPointerCapture(e.pointerId);
+    if (!handle) dragPad(e);
+  });
+  on(inspector,'pointermove',e=>{
+    if (gesture?.pad && gesture.pointer===e.pointerId) dragPad(e);
+  });
+  on(inspector,'pointerup',e=>{
+    if (gesture?.pad && gesture.pointer===e.pointerId) {
+      const {values} = release();
+      if (values) padPreview(values,true);
+    }
+  });
+  on(inspector,'lostpointercapture',e=>{
+    if (gesture?.pad && gesture.pointer===e.pointerId) abortGesture();
+  });
   on(root,'input',event=>{
     const field = event.target;
     if (field===search) palette();
@@ -535,7 +594,8 @@ export function mountWorkflow(root,api) {
       case 'arrange': if (commit(arrange(graph))) fit(); break;
       case 'preset':
         if (commit(makePreset($('#wf-preset').value),'')) {
-          select();
+          const bands = graph.nodes.filter(isBand);
+          chooseNode(bands.length>=3 ? bands[Math.floor((bands.length-1)/2)].id : '');
           if (small()) side(library,false);
           fit();
         }
@@ -603,7 +663,8 @@ export function mountWorkflow(root,api) {
   function release() {
     const g = gesture;
     gesture = null;
-    if (g && canvas.hasPointerCapture(g.pointer)) canvas.releasePointerCapture(g.pointer);
+    const target = g?.pad || canvas;
+    if (g && target.hasPointerCapture(g.pointer)) target.releasePointerCapture(g.pointer);
     canvas.classList.remove('wf-panning');
     return g;
   }
@@ -611,6 +672,7 @@ export function mountWorkflow(root,api) {
     const g = release();
     unplug();
     if (g?.original) { graph = g.original; paint(); }
+    if (g?.pad) padPreview(byId(selected).values,false);
   }
   on(canvas,'pointerdown',e=>{
     if (gesture || e.button>1) return;
@@ -680,6 +742,10 @@ export function mountWorkflow(root,api) {
     }
     unplug();
     if (d.wfAdd) add(d.wfAdd);
+    else if (d.wfBand) {
+      chooseNode(d.wfBand);
+      $(`[data-wf-band="${selected}"]`)?.focus({preventScroll:true});
+    }
     else if (d.wfColor) editNode(selected,n=>{n.color=d.wfColor;});
     else if (d.wfFind) chooseNode(d.wfFind,true);
     else if (d.wfLink) { select('',d.wfLink); libraryFocus(); }
@@ -704,6 +770,15 @@ export function mountWorkflow(root,api) {
     else if (key==='0') zoom(1);
     else if (key==='delete') remove();
     else if (key==='b' && !e.repeat) command('bypass');
+    else if (key.startsWith('arrow') && e.target.matches('.wf-pad')) {
+      const node = byId(selected), values = node.values.slice();
+      const i = key==='arrowleft' || key==='arrowright' ? 0 : 1;
+      const p = catalog[node.kind].params[i];
+      const direction = key==='arrowleft' || key==='arrowdown' ? -1 : 1;
+      const step = isBand(node) && !i ? Math.max(1,Math.round(values[i]*.02)) : p.step;
+      values[i] = clamp(Number((values[i]+direction*step*(e.shiftKey?10:1)).toFixed(5)),p.min,p.max);
+      padPreview(values,true);
+    }
     else if (key.startsWith('arrow') && e.target.classList.contains('wf-pick')) {
       const id = e.target.closest('[data-wf-node]').dataset.wfNode;
       const amount = e.shiftKey ? 32 : 8;

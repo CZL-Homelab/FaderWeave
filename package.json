@@ -1,6 +1,6 @@
 {
   "name": "faderweave",
-  "version": "0.7.0-dev",
+  "version": "0.8.0-dev",
   "private": true,
   "description": "Windows WASAPI mixer, visual routing, offline demo and read-only Hydra observer.",
   "type": "module",

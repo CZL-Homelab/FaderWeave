@@ -2,7 +2,13 @@
 
 User-visible changes are grouped by version. Preview builds can change before the first stable release.
 
-## Unreleased · 0.7.0-dev
+## Unreleased · 0.8.0-dev
+
+- Expand the library to 24 processors and 11 effect templates. Shape a six-band EQ directly on its response curve or adjust two parameters together on the XY pad.
+- Copy a graph between sends and buses, monitor the bus output while editing and avoid painting hidden meters.
+- Reset effect memory on rapid mute and reopen. Add a repeatable, device-free benchmark for the native render loop.
+
+## 0.7.0-dev
 
 - Build an effect graph on a send or a bus. Add notes, branch and sum stereo signals, rearrange nodes, compare dry and processed sound, and save graphs with local scenes.
 - Run ten processor types in bounded native programs. Preserve mute priority and exclude presentation data from DSP and remote messages.

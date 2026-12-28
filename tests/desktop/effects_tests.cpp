@@ -36,6 +36,13 @@ void bounds() {
         {L"pan", 0, 0, {101}}, {L"width", 0, 0, {-1}}, {L"mix", 0, 0, {0}},
         {L"highpass", 0, 0, {19}}, {L"lowpass", 0, 0, {20001}}, {L"softclip", 0, 0, {25}}
     }) check(!append(draft, bad), "reject malformed instruction");
+    for (const auto& bad : std::initializer_list<Op>{
+        {L"eq", 0, 0, {40, 0, 0}}, {L"lowshelf", 0, 0, {2001, 0}}, {L"highshelf", 0, 0, {1000, 19}},
+        {L"gate", 0, 0, {-40, 0, 1001, 0, -60}}, {L"compressor", 0, 0, {-30, 3, 0, 100, 0, 19}},
+        {L"limiter", 0, 0, {1, 50}}, {L"deesser", 0, 0, {1000, 0, 10}}, {L"denoise", 0, 0, {-20, 37}},
+        {L"delay", 0, 0, {1000, 86, 10}}, {L"reverb", 0, 0, {60, -1, 60}}, {L"chorus", 0, 0, {8, 16, 0}},
+        {L"flanger", 0, 0, {5, 6, 100, 100}}, {L"tremolo", 0, 0, {0, 100}}, {L"phaser", 0, 0, {5, 50, 101}}
+    }) check(!append(draft, bad), "reject out-of-range effects");
 
     fx::Plan graph;
     check(!graph.attach(0, 0, draft), "empty program");
@@ -56,6 +63,14 @@ void bounds() {
     for (unsigned i = 0; i < fx::maxNodes / fx::maxLength; ++i)
         check(graph.attach(i, 0, draft), "total capacity");
     check(!graph.attach(fx::bus, 0, draft), "total bound");
+    graph = {};
+    draft = {};
+    check(append(draft, {L"delay", 0, 0, {1000, 85, 100}}) &&
+          append(draft, {L"reverb", 1, 0, {100, 0, 100}}) &&
+          append(draft, {L"chorus", 2, 0, {8, 15, 100}}) &&
+          append(draft, {L"flanger", 3, 0, {5, 6, 85, 100}}), "history family");
+    check(graph.attach(0, 0, draft) && graph.attach(1, 0, draft), "eight histories");
+    check(!graph.attach(fx::bus, 0, draft), "history limit");
 }
 
 bool near(Frame a, Frame b) {
@@ -96,6 +111,97 @@ void processors() {
             check(s.r == 0, "filter stereo isolation");
         }
         check(std::abs(power / period - 0.25) < 0.0001, "filter corner at -3 dB");
+    }
+}
+
+void dynamics() {
+    auto engine = std::make_unique<fx::Engine>();
+    Matrix matrix;
+    fx::Rack rack;
+    const auto setup = [&](const Op& op) {
+        matrix = {};
+        attach(matrix, 0, 0, {op});
+        rack = matrix.effects.rack(0, 0);
+        engine->clear(rack);
+    };
+    const auto sample = [&](Frame value) {
+        engine->process(rack, {&value, 1});
+        return value;
+    };
+    setup({L"gate", 0, 0, {-20, 0, 1, 0, -20}});
+    check(near(sample({0.3f, 0.02f}), {0.3f, 0.02f}), "stereo-linked gate");
+    for (int i = 0; i < 48; ++i) check(near(sample({0.02f, 0}), {0.02f, 0}), "gate hold");
+    check(near(sample({0.02f, 0}), {0.002f, 0}), "gate floor");
+    setup({L"compressor", 0, 0, {-20, 2, 0, 100, 0, 0}});
+    check(near(sample({0.4f, -0.2f}), {0.2f, -0.1f}), "hard knee 2:1");
+    setup({L"compressor", 0, 0, {-20, 2, 0, 100, 0, 8}});
+    check(near(sample({0.1f, 0}), {0.1f * std::pow(10.f, -0.5f / 20), 0}), "soft knee midpoint");
+    setup({L"limiter", 0, 0, {-20, 100}});
+    check(near(sample({1, -0.4f}), {0.1f, -0.04f}), "linked limiter");
+    setup({L"deesser", 0, 0, {4000, -40, 20}});
+    for (unsigned n = 0; n < period; ++n)
+        sample({n % 2 ? 0.3f : -0.3f, 0.1f});
+    auto value = sample({-0.3f, 0.1f});
+    check(std::abs(value.l) < 0.12f && std::abs(value.r - 0.1f) < 0.0001f, "de-ess highs only");
+    setup({L"denoise", 0, 0, {-40, 20}});
+    Block block;
+    const auto drive = [&](float level, unsigned packets) {
+        for (unsigned i = 0; i < packets; ++i) {
+            block.fill({level, 0});
+            engine->process(rack, block);
+        }
+        return block.back().l;
+    };
+    drive(0, 60);
+    check(drive(0.001f, 49) < 0.00015f, "suppression below threshold");
+    check(drive(0.003f, 4) > 0.0029f, "learned floor after 500 ms of signal");
+    engine->clear(rack);
+    check(drive(0.003f, 40) < 0.0004f, "clear learned floor");
+    setup({L"tremolo", 0, 0, {10, 100}});
+    check(sample({1, 1}).l < 0.001f && drive(1, 5) > 0.999f, "tremolo half cycle");
+    setup({L"phaser", 0, 0, {5, 100, 50}});
+    value = sample({1, 0});
+    check(value.l > 0.5f && value.l < 0.7f && value.r == 0, "all-pass mix");
+    for (const auto& op : std::initializer_list<Op>{{L"eq", 0, 0, {1000, 6, 2}},
+            {L"lowshelf", 0, 0, {1000, 12}}, {L"highshelf", 0, 0, {1000, 12}}}) {
+        setup(op);
+        for (int k = 0; k < 5; ++k) {
+            for (unsigned i = 0; i < period; ++i)
+                block[i] = {static_cast<float>(std::sin(i * 2000 * std::numbers::pi / rate)), 0};
+            engine->process(rack, block);
+        }
+        double power = 0;
+        for (auto s : block) power += s.l * s.l;
+        check(std::abs(10 * std::log10(2 * power / period) - 6) < 0.01, "EQ +6 dB at center");
+    }
+}
+
+void histories() {
+    auto engine = std::make_unique<fx::Engine>();
+    for (const auto& op : std::initializer_list<Op>{
+        {L"delay", 0, 0, {1000, 50, 100}}, {L"reverb", 0, 0, {100, 0, 100}},
+        {L"chorus", 0, 0, {8, 15, 100}}, {L"flanger", 0, 0, {5, 6, 85, 100}}
+    }) {
+        Matrix matrix;
+        attach(matrix, 0, 0, {op});
+        const auto rack = matrix.effects.rack(0, 0);
+        engine->clear(rack);
+        std::vector<Frame> audio(2 * rate + 1);
+        audio[0] = {0.5f, -0.25f};
+        engine->process(rack, audio);
+        check(near(audio[0], {}), "fully wet path has no dry impulse");
+        check(std::any_of(audio.begin(), audio.end(), [](auto s) { return std::abs(s.l) > 0.001f; }), "wet impulse");
+        for (auto s : audio) check(std::abs(s.l) < 2 && std::abs(s.r) < 2, "bounded feedback");
+        if (op.name == L"delay") {
+            check(near(audio[rate], {0.5f, -0.25f}), "one second stereo delay");
+            check(near(audio[2 * rate], {0.25f, -0.125f}), "feedback after wrap");
+        }
+        std::fill(audio.begin(), audio.end(), Frame{0.2f, -0.3f});
+        engine->process(rack, audio);
+        engine->clear(rack);
+        std::fill(audio.begin(), audio.end(), Frame{});
+        engine->process(rack, audio);
+        for (auto s : audio) check(s.l == 0 && s.r == 0, "cleared even after ring wrap");
     }
 }
 
@@ -144,14 +250,15 @@ void privacy() {
         s.sends[0][0] = s.sends[1][0] = {1, 1};
         const double db = cut ? -60 : 0;
         if (!onBus) {
-            attach(s, 0, 0, {{L"mix", 0, 0, {db, -60}}, {L"highpass", 1, 0, {20}}});
-            attach(s, fx::bus, 0, {{L"highpass", 0, 0, {20}}});
-        } else attach(s, fx::bus, 0, {{L"gain", 0, 0, {db}}, {L"highpass", 1, 0, {20}}});
+            attach(s, 0, 0, {{L"mix", 0, 0, {db, -60}}, {L"highpass", 1, 0, {20}}, {L"delay", 2, 0, {20, 70, 30}}});
+            attach(s, fx::bus, 0, {{L"highpass", 0, 0, {20}}, {L"reverb", 1, 0, {70, 20, 30}}});
+        } else attach(s, fx::bus, 0, {{L"gain", 0, 0, {db}}, {L"highpass", 1, 0, {20}}, {L"delay", 2, 0, {15, 60, 50}}});
         return s;
     };
     for (unsigned test = 0; test < 6; ++test) {
         auto mixer = std::make_unique<Mixer>();
         auto s = plan(false, test == 1);
+        if (test < 3) s.processing[0].highPass = true;
         mixer->apply(s);
         Block voice, zero{}, out;
         voice.fill({0.3f, -0.2f});
@@ -164,6 +271,7 @@ void privacy() {
         check(std::abs(out.back().l) > 0.001f, "nonzero filter history");
         if (test < 3) {
             auto closed = plan(true, test == 1);
+            closed.processing[0].highPass = true;
             if (test == 2) { closed = s; closed.sends[0][0] = {}; }
             Matrix pending = s;
             pending.replace(closed);
@@ -176,7 +284,7 @@ void privacy() {
         } else {
             for (int k = 0; k < 10; ++k) mixer->capture(0, zero);
         }
-        for (int k = 0; k < 4; ++k) {
+        for (int k = 0; k < 12; ++k) {
             tick(zero);
             for (auto sample : out) check(sample.l == 0 && sample.r == 0, "no stale FIFO, send or bus tail");
         }
@@ -188,6 +296,8 @@ int main() {
     static_assert(std::is_trivially_copyable_v<Matrix> && sizeof(Matrix) <= 4096);
     bounds();
     processors();
+    dynamics();
+    histories();
     routing();
     privacy();
     std::cout << "Bounded stereo racks, topology, sample accuracy, privacy resets and limiting passed. Matrix "

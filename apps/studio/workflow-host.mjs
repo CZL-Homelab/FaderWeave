@@ -7,7 +7,7 @@ export function workflowHost({model,apply,render}) {
   const root=document.createElement('dialog');
   root.id='workflow';
   document.body.append(root);
-  let dispose, scope, api;
+  let dispose, scope, api, copied, meter, busId, frameTime=0;
   const past=[], future=[];
   const current=()=>model.mix.racks?.[scope]??emptyGraph();
   function scopes() {
@@ -35,8 +35,8 @@ export function workflowHost({model,apply,render}) {
   function travel(from,to) {
     if (!root.open || !from.length) return;
     const old=from.pop();
-    to.push({scope,graph:current()});
     scope=old.scope;
+    to.push({scope,graph:current()});
     replace(old.graph);
     mount();
   }
@@ -65,6 +65,56 @@ export function workflowHost({model,apply,render}) {
       },
       undo:()=>travel(past,future),redo:()=>travel(future,past)};
     dispose=mountWorkflow(root,api);
+    busId=model.mix.edges.find(row=>row.id===scope)?.destinationNode || scope;
+    const zh=model.lang==='zh';
+    const tools=document.createElement('div');
+    tools.className='rack-transfer';
+    const copy=document.createElement('button'), paste=document.createElement('button');
+    copy.dataset.rack='copy';
+    paste.dataset.rack='paste';
+    copy.textContent=zh?'复制整图':'Copy FX';
+    paste.textContent=zh?'粘贴':'Paste';
+    copy.title=zh?'在这次编辑中复制到其他发送或总线':'Copy this graph to another send or bus in this editor';
+    paste.title=zh?'替换此图，可撤销':'Replace this graph. Undo available.';
+    paste.disabled=!copied;
+    copy.onclick=()=>{
+      copied=structuredClone(current());
+      paste.disabled=false;
+      copy.textContent=zh?'已复制':'Copied';
+    };
+    paste.onclick=()=>{
+      if (!copied) return;
+      if (api.save(copied,scope)) mount();
+      else paste.textContent=zh?'容量已满':'Limit reached';
+    };
+    tools.append(copy,paste);
+    root.querySelector('.wf-stage').append(tools);
+    if (model.inUse) {
+      const widget=document.createElement('div');
+      widget.className='rack-level';
+      const name=model.mix.buses.find(bus=>bus.id===busId).code;
+      const title=name+(zh?' · 总线输出':' · Bus output');
+      widget.title=title;
+      widget.innerHTML='<span></span><meter min="-60" max="0"></meter><output>—</output>';
+      widget.firstChild.textContent=title;
+      root.querySelector('.wf-count').after(widget);
+      meter=widget.querySelector('meter');
+      meter.setAttribute('aria-label',title);
+      frameTime=0;
+    }
+  }
+  // Actual post-limiter bus peak, including all other sends on that bus.
+  function levels(data) {
+    if (!meter || !root.open || document.hidden) return;
+    const now=performance.now(), pair=data?.[busId];
+    if (pair && now-frameTime<80) return;
+    frameTime=now;
+    const peak=pair?Math.max(pair.l,pair.r):null;
+    const label=peak===null?'—':(peak<=-60?'≤−60':peak.toFixed(1))+' dB';
+    if (meter.nextSibling.textContent===label) return;
+    if (peak===null) meter.removeAttribute('value');
+    else meter.value=peak;
+    meter.nextSibling.textContent=label;
   }
   function open(id) {
     if (root.open || !model.mix || model.live) return;
@@ -82,11 +132,12 @@ export function workflowHost({model,apply,render}) {
     dispose?.();
     dispose=null;
     api=null;
+    meter=copied=null;
     root.replaceChildren();
     past.length=future.length=0;
     render();
     document.querySelector('#bar [data-action=workflow]')?.focus({preventScroll:true});
   }
   root.addEventListener('cancel',event=>{event.preventDefault();close();});
-  return {open,close};
+  return {open,close,levels};
 }

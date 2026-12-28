@@ -272,6 +272,23 @@ footer { padding-block: 17px; }
 }
 
 #bar [data-action=workflow],.graph-route .rack-edit { color:var(--a); background:#18352f; border:1px solid #34584d; white-space:nowrap }
+#workflow .rack-transfer {
+  display:flex; position:absolute; bottom:16px; right:16px; align-items:center;
+  background:#1c2228; border:1px solid #36404b; border-radius:10px; padding:3px; gap:2px;
+}
+#workflow .rack-transfer button { font-size:12px; padding-inline:8px }
+#workflow .rack-level { display:flex; align-items:center; gap:9px; white-space:nowrap; color:var(--ink) }
+#workflow .rack-level output { width:66px; text-align:right; font:12px var(--mono) }
+#workflow .rack-level meter { width:100px; height:12px }
+#workflow .rack-level meter::-webkit-meter-bar { background:#333c47; border:0 }
+#workflow .rack-level meter::-webkit-meter-optimum-value { background:var(--a) }
+#workflow .rack-level meter:not([value]) { opacity:.35 }
+#workflow .wf-foot:has(.rack-level) > small { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+body:has(#workflow[open]) #workspace { visibility:hidden }
+@media(max-width:1100px) {
+  #workflow .wf-foot:has(.rack-level) > small { display:none }
+  #workflow .rack-level { margin-left:auto }
+}
 .graph-workspace .graph-route { grid-template-columns:minmax(0,1fr) 15px minmax(0,1fr) auto auto minmax(146px,1fr) }
 @container (max-width:760px) {
   .graph-workspace .graph-route { gap:6px; padding:8px; grid-template-columns:minmax(0,1fr) 15px minmax(0,1fr) auto auto }
@@ -282,4 +299,7 @@ footer { padding-block: 17px; }
 }
 @media (max-width:970px) {
   #bar .library { max-width:116px }
+}
+@media(max-width:900px) {
+  #workflow .wf-stage:has(+ .wf-inspector:not([hidden])) .rack-transfer { right:254px }
 }

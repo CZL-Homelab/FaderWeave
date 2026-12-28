@@ -226,6 +226,62 @@
 #workflow .wf-swatches button { border-radius:50%; padding:0; background:none }
 #workflow .wf-swatches button::before { content:""; width:21px; height:21px; border-radius:50%; background:var(--wf-tint) }
 #workflow .wf-swatches button[aria-pressed=true] { border-color:var(--wf-tint); background:none }
+
+/* A draggable response plot for adjacent EQ bands and an XY pad for modulation. */
+@media(min-width:901px) {
+  #workflow .wf-inspector:has(.wf-chart) { width:clamp(282px,26vw,418px) }
+}
+#workflow .wf-inspector:has(.wf-chart) { gap:10px }
+#workflow .wf-inspector:has(.wf-chart) .wf-param { padding:7px 0; gap:3px }
+#workflow .wf-chart {
+  background:#11161b; border:1px solid #354049; border-radius:9px; padding:10px 12px;
+  display:grid; grid-template-columns:minmax(0,1fr); gap:10px;
+}
+#workflow .wf-chart-head,#workflow .wf-axis { display:flex; justify-content:space-between; align-items:center }
+#workflow .wf-chart-head { color:var(--wf-sub); font-size:11px }
+#workflow .wf-chart-head b { color:var(--wf-tint); font-size:13px }
+#workflow .wf-plot { padding:2px 11px 18px 29px }
+#workflow .wf-pad {
+  width:100%; height:clamp(118px,17vh,191px); position:relative; touch-action:none; cursor:crosshair;
+  background:#141b22; border:1px solid #38414a; font:10px var(--mono); color:#a8b6c4;
+}
+#workflow .wf-pad:focus-visible { outline:1px solid var(--wf-tint); outline-offset:3px }
+#workflow .wf-pad svg { width:100%; height:100%; position:absolute; inset:0 }
+#workflow .wf-pad svg path { stroke:#34404b; stroke-width:1; vector-effect:non-scaling-stroke; fill:none }
+#workflow .wf-pad .wf-zero { stroke:#5e6b77; stroke-dasharray:3 2 }
+#workflow .wf-pad .wf-trace { stroke:var(--wf-tint); stroke-width:2 }
+#workflow .wf-pad .wf-fill { fill:var(--wf-tint); opacity:.15; stroke:none }
+#workflow .wf-pad>span { position:absolute; right:calc(100% + 8px); transform:translateY(-50%) }
+#workflow .wf-pad .wf-top { top:0 }
+#workflow .wf-pad .wf-mid { top:50% }
+#workflow .wf-pad .wf-base { top:100% }
+#workflow .wf-axis { position:absolute; top:calc(100% + 9px); inset-inline:-8px }
+#workflow .wf-dot {
+  position:absolute; display:grid; place-items:center; transform:translate(-50%,-50%);
+  width:17px; height:17px; border-radius:50%; cursor:grab; background:#222b33; color:var(--wf-tint);
+  border:1px solid currentColor; box-shadow:0 0 0 2px #10161b; font:600 11px var(--mono);
+}
+#workflow .wf-dot[data-picked=true] {
+  background:var(--wf-tint); color:#141b22; z-index:1;
+  box-shadow:0 0 0 2px #10161b,0 0 0 4px color-mix(in srgb,var(--wf-tint) 28%,transparent);
+}
+#workflow .wf-dot[data-off=true] { border:1px dashed var(--wf-sub); background:#222b33; color:var(--wf-sub) }
+#workflow .wf-dot:hover { outline:1px solid var(--wf-tint); outline-offset:2px }
+#workflow .wf-pad[data-wf-pad=xy] {
+  background-image:linear-gradient(to bottom,#33414e 1px,transparent 1px),
+    linear-gradient(to right,#33414e 1px,transparent 1px),
+    radial-gradient(ellipse at var(--wf-cross-x) var(--wf-cross-y),#6fbaff2e,transparent 55%);
+  background-size:20% 25%,20% 25%,100% 100%;
+}
+#workflow .wf-cross::before,#workflow .wf-cross::after {
+  content:""; position:absolute; background:var(--wf-tint); opacity:.7;
+}
+#workflow .wf-cross::before { top:var(--wf-cross-y); height:1px; width:100%; left:0 }
+#workflow .wf-cross::after { left:var(--wf-cross-x); width:1px; height:100%; top:0 }
+#workflow #wf-read { font:600 13px var(--mono); text-align:center; color:var(--wf-tint); white-space:pre }
+#workflow .wf-bands { display:flex; gap:4px; flex-wrap:wrap }
+#workflow .wf-bands button { min-width:25px; padding:1px; flex:1; background:#222b33; font:600 13px var(--mono) }
+#workflow .wf-bands button[data-wf-band][aria-pressed=true] { color:var(--wf-tint); background:#3d3125; border-color:#725737 }
 @media(max-width:1100px) {
   #workflow .wf-head { padding:9px 12px; gap:9px }
   #workflow .wf-inspector { padding:12px; gap:11px }
