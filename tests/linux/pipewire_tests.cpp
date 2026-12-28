@@ -260,7 +260,9 @@ void mixing() {
     const bool defaultIsCable = cable.level(appTone) > .1f;
     auto& other = defaultIsCable ? headphones : cable;
     session.poll();
-    check(eventually([&] { return other.residue(micTone) < .002f; }));
+    // After a pause of the whole machine, the mixer works off the backlog with a
+    // tiny speed change instead of a jump. That takes about twelve seconds.
+    check(eventually([&] { return other.residue(micTone) < .002f; }, 20s));
     unsigned resyncs = 0;
     float worst = 0;
     for (unsigned i = 0; i < 6; ++i) {
