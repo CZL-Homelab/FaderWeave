@@ -107,7 +107,7 @@ void processors() {
         }
         double power = 0;
         for (auto s : wave) {
-            power += s.l * s.l;
+            power += static_cast<double>(s.l) * s.l;
             check(s.r == 0, "filter stereo isolation");
         }
         check(std::abs(power / period - 0.25) < 0.0001, "filter corner at -3 dB");
@@ -171,7 +171,7 @@ void dynamics() {
             engine->process(rack, block);
         }
         double power = 0;
-        for (auto s : block) power += s.l * s.l;
+        for (auto s : block) power += static_cast<double>(s.l) * s.l;
         check(std::abs(10 * std::log10(2 * power / period) - 6) < 0.01, "EQ +6 dB at center");
     }
 }
