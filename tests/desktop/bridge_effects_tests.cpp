@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "bridge.hpp"
+#include "studio_bridge.hpp"
 #include <iostream>
-#include <winrt/base.h>
+
+static void pause(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
 int main() {
-    winrt::init_apartment(winrt::apartment_type::single_threaded);
     int failures = 0;
-    fw::Bridge bridge([&](std::wstring_view message) {
+    fw::StudioBridge bridge([&](std::wstring_view message) {
         if (message.find(L"rejected") != message.npos) ++failures;
-    }, true);
+    }, {}, true);
     const std::wstring start = LR"({"action":"start","run":1,"probe":true,"inputs":["x"],"outputs":["y"],"plan":{"sends":[[1,1]],"processing":[[false,false,false]],"racks":)";
     for (const auto invalid : {
         LR"(null)", LR"([[]])", LR"([[0,0,[]]])",
@@ -37,7 +37,7 @@ int main() {
     if (!bridge.active() || failures != rejected) return 3;
     // A failed update stops the session. Never replace the failed rack with a dry route.
     bridge.request(LR"({"action":"mix","run":1,"revision":2,"plan":{"sends":[[1,1]],"processing":[[false,false,false]],"racks":[[0,0,[["gain",1,0,0]]]]}})");
-    for (int i = 0; i < 400 && bridge.active(); ++i) { Sleep(5); bridge.poll(); }
+    for (int i = 0; i < 400 && bridge.active(); ++i) { pause(5); bridge.poll(); }
     if (bridge.active() || failures != rejected + 1) return 4;
     std::cout << "Synthetic bridge effects validation and fail-closed edits passed.\n";
 }

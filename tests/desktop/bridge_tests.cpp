@@ -1,33 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "bridge.hpp"
+#include "studio_bridge.hpp"
 #include <iostream>
-#include <winrt/base.h>
+
+static void pause(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
 int main() {
-    winrt::init_apartment(winrt::apartment_type::single_threaded);
     int rejected = 0, levels = 0, events = 0;
-    fw::Bridge bridge([&](std::wstring_view value) {
+    fw::StudioBridge bridge([&](std::wstring_view value) {
         if (value.find(L"rejected") != value.npos) ++rejected;
         if (value.find(L"levels") != value.npos) ++levels;
         if (value.find(L"\"hotkey\"") != value.npos) ++events;
-    }, true);
+    }, {}, true);
     bridge.request(LR"({"action":"devices"})");
     bridge.request(LR"({"action":"start","run":1,"probe":false})");
     bridge.request(LR"({"action":"observe","id":1})");
     bridge.request(LR"({"action":"start","run":1,"probe":true,"inputs":["x"],"outputs":["y"],"plan":{"sends":[[500,1]],"processing":[[false,false,false]]}})");
     bridge.request(LR"({"action":"start","run":1,"probe":true,"inputs":["x"],"outputs":["y"],"plan":{"sends":[],"processing":[[false,false,false]]}})");
     if (rejected != 5 || bridge.active()) return 1;
+    // An object with the expected number of entries is not a list of channels.
+    bridge.request(LR"({"action":"start","run":1,"probe":true,"inputs":{"x":1},"outputs":["y"],"plan":{"sends":[[1,1]],"processing":[[false,false,false]]}})");
+    if (rejected != 6 || bridge.active()) return 1;
+    rejected = 5;
     constexpr auto start = LR"({"action":"start","run":1,"probe":true,"inputs":["x"],"outputs":["y"],"plan":{"sends":[[1,1]],"processing":[[false,false,false]]}})";
     bridge.request(start);
     if (!bridge.active()) return 2;
-    for (int tick = 0; tick < 400 && levels < 2; ++tick) { Sleep(5); bridge.poll(); }
+    for (int tick = 0; tick < 400 && levels < 2; ++tick) { pause(5); bridge.poll(); }
     if (!levels) return 3;
     bridge.request(LR"({"action":"mix","run":1,"revision":2,"plan":{"sends":[[0,0]],"processing":[[false,true,false]]}})");
     bridge.request(LR"({"action":"mix","run":1,"revision":1,"plan":null})");
     bridge.request(LR"({"action":"mix","run":2,"revision":1,"plan":null})");
     if (rejected != 5) return 4;
     bridge.request(LR"({"action":"stop"})");
-    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { Sleep(5); bridge.poll(); }
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
     if (bridge.active()) return 5;
     bridge.request(start);
     if (bridge.active() || rejected != 6) return 6;
@@ -63,7 +67,7 @@ int main() {
         "processing":[[false,true,false,true,true,{"threshold":-60,"attack":0,"hold":5000,"release":5000,"damping":-10}]],
         "busMono":[false,false,false,false,false,false,true,false],
         "busSwap":[false,false,false,false,false,false,false,true]}})");
-    for (int tick = 0; tick < 400 && !levels && bridge.active(); ++tick) { Sleep(5); bridge.poll(); }
+    for (int tick = 0; tick < 400 && !levels && bridge.active(); ++tick) { pause(5); bridge.poll(); }
     if (!levels || rejected != failures) return 9;
     bridge.request(LR"({"action":"mix","run":2,"revision":1,"plan":{
         "sends":[[1,1],[1,1],[1,1],[1,1],[1,1],[1,1],[1,1],[1,1]],
@@ -71,7 +75,7 @@ int main() {
     if (!bridge.active() || rejected != failures) return 10;
     if (bridge.timer(false) != 35 || bridge.timer(true) != 250) return 12;
     levels = 0;
-    for (int i=0; i<6; ++i) { Sleep(8); bridge.poll(true); }
+    for (int i=0; i<6; ++i) { pause(8); bridge.poll(true); }
     if (levels) return 13;
     // Isolated hosts simulate a registration conflict and never touch Windows keys.
     bridge.request(LR"({"action":"hotkeys","run":2,"epoch":1,"keys":["Ctrl+F7"],"toggle":"Ctrl+F7","slot":1,"muted":false})");
@@ -90,7 +94,7 @@ int main() {
     bridge.request(LR"({"action":"hotkeys","run":2,"epoch":1,"keys":[],"toggle":"","muted":false})");
     if (bridge.muted()!=1 || rejected != failures) return 18;
     bridge.request(LR"({"action":"stop"})");
-    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { Sleep(5); bridge.poll(); }
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
     if (bridge.active()) return 11;
     bridge.trayToggle();
     if (bridge.muted()!=-1 || events!=1 || bridge.timer(true) || bridge.timer(false) || bridge.conflicts()) return 19;
