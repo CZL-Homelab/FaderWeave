@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { platform } from './host.mjs';
+
 export const messages = {
   fxClosed:['效果链未通','FX closed'], workflows:['效果图','FX canvas'], workflowTitle:['效果节点 · 发送与总线','Effect nodes · Sends and buses'],
   phone:['手机','Phone'], phoneTitle:['手机遥控','Phone control'],
@@ -104,3 +106,20 @@ export const messages = {
 for (let n = 1; n <= 8; ++n) messages['signal' + n] = ['合成信号 ' + n, 'Test signal ' + n];
 for (let n = 1; n <= 4; ++n) messages['input' + n] = ['输入 ' + n, 'Input ' + n];
 for (let n = 5; n <= 8; ++n) messages['bus' + n] = ['输出 ' + n, 'Output ' + n];
+
+// Text that names system services or features.
+const wording = {
+  linux:{
+    trayHint:['最小化后继续混音，关闭窗口退出。','Mixing continues while minimized. Close to exit.'],
+    processInfo:['先让应用播放，再重新扫描。同一应用的多路播放会分别列出。原有播放仍会继续。','Play audio, then rescan. An app with several streams is listed once for each. Original playback continues.'],
+    processDevice:['正在播放的应用','Playing application'],
+    outputInfo:['总线连接系统播放设备。需要虚拟麦克风时，请选择已有的虚拟输出，再在通话软件中选用它的监听源。','Buses use system playback devices. For a virtual microphone, choose an existing virtual sink and select its monitor in the other app.'],
+    emptyList:['没有可用设备。请检查 PipeWire 和 WirePlumber 是否在运行。','No devices found. Check that PipeWire and WirePlumber are running.'],
+    denied:['系统拒绝访问音频设备。请核对应用权限。','Audio access was denied. Check the app’s permissions.'],
+    renderError:['无法打开输出。请检查设备连接。','Cannot open output. Check the device connection.'],
+    processGone:['无法连接所选应用。请重新扫描并选择正在播放的应用。','Cannot capture that app. Rescan and select an app that is playing.'],
+    initError:['启动失败。请检查 PipeWire 是否在运行。','Startup failed. Check that PipeWire is running.'],
+    aboutStudio:['本机混音通过 PipeWire 连接设备，不修改系统默认设备。节点图使用 AudioRouter 的布局、关联和动画算法。','Studio connects to devices through PipeWire and leaves system defaults unchanged. Graph algorithms are adapted from AudioRouter.']
+  }
+};
+Object.assign(messages,wording[platform.name]);

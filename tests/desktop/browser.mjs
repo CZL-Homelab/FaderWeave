@@ -40,7 +40,7 @@ const fixtures = [
   {key:dev('o',4),title:'Studio headphones'}, {key:dev('o',5),title:'Virtual cable · send'},
   {key:dev('o',7),title:'<img src=x onerror=bad()> " Lab'}
 ];
-async function create(padOwner) {
+async function create(padOwner, platform) {
   const viewport = padOwner ? {width:394,height:906} : {width:1440,height:900};
   const page = await browser.newPage({viewport,reducedMotion:'reduce',locale:'zh-CN'});
   page.setDefaultTimeout(15000); // Shared CI machines can pause for several seconds.
@@ -56,9 +56,10 @@ async function create(padOwner) {
     await padOwner.exposeFunction('sendToPad',data=>page.evaluate(data=>window.respond(data),data));
     await page.exposeFunction('control',data=>padOwner.evaluate(data=>window.respond('control:'+data),data));
   }
-  await page.addInitScript(items => {
+  await page.addInitScript(({items,platform}) => {
     const host = new EventTarget();
-    window.chrome.webview = host;
+    if (platform) window.faderweave = Object.assign(host,{platform});
+    else window.chrome.webview = host;
     window.traffic = [];
     window.respond = data => host.dispatchEvent(new MessageEvent('message',{data}));
     host.postMessage = message => {
@@ -88,7 +89,7 @@ async function create(padOwner) {
       }
       if (action === 'stop') queueMicrotask(()=>window.respond({type:'engine',run:window.activeRun,state:'stopped'}));
     };
-  },fixtures);
+  },{items:fixtures,platform});
   if (padOwner) {
     await page.goto(origin+'/apps/studio/deck.html');
     return page;
@@ -290,6 +291,48 @@ async function exercise() {
 }
 
 // Entirely synthetic. Use the File input path and the packaged renderer.
+// The interface must not offer or name what this host does not have.
+async function linux() {
+  const page = await create(null,'linux');
+  const plain = async where => {
+    const text = await page.evaluate(()=>document.body.innerText + [...document.querySelectorAll('[title],[aria-label]')]
+      .map(e=>(e.title ?? '') + ' ' + (e.ariaLabel ?? '')).join(' '));
+    assert.doesNotMatch(text,/Windows|WASAPI|WebView|Hydra|全局|Global|托盘|tray/i,where);
+  };
+  for (const locale of ['zh','en']) {
+    if (locale === 'en') await click(page,'lang');
+    assert.equal(await page.locator('[data-action="hydra"],[data-action="remote"]').count(),0);
+    await plain('Main view in '+locale);
+    await click(page,'help');
+    await page.waitForSelector('#studio-panel[open]');
+    await plain('Help in '+locale);
+    await click(page,'cancel-panel');
+    await click(page,'macros');
+    if (locale === 'zh') await click(page,'macro-starter');
+    assert.equal(await page.locator('.macro-cell').count(),4);
+    assert.equal(await page.locator('.macro-global').count(),0);
+    await plain('Macros in '+locale);
+    await click(page,'macro-edit');
+    assert.equal(await page.locator('#macro-global').isVisible(),false);
+    await plain('Macro editor in '+locale);
+    await click(page,'cancel-panel');
+  }
+  await click(page,'devices');
+  await pick(page,'in1').selectOption(fixtures[0].key);
+  await pick(page,'bus.A1').selectOption(fixtures[7].key);
+  await plain('Devices');
+  await click(page,'apply-devices');
+  await strip(page,'in1').locator('[data-action="route"]').first().click();
+  await click(page,'run-audio');
+  await click(page,'confirm-start');
+  await page.waitForFunction(()=>document.querySelector('.audio-state.on')?.parentElement.innerText.includes('PipeWire'));
+  await plain('Mixing');
+  assert.equal(await count(page,'hotkeys'),0);
+  await click(page,'stop-engine');
+  await page.waitForSelector('[data-action="probe"]');
+  await page.close();
+}
+
 async function imports() {
   const page = await create();
   const send = (target,source) => page.locator('#vm-'+target).setInputFiles({
@@ -920,12 +963,13 @@ try {
   if (!process.argv.includes('--effects-only') && !process.argv.includes('--record-only')) {
   await pairing();
   await interview();
+  await linux();
   await imports();
   await exercise();
   if (process.argv.includes('--previews')) await previews();
   }
   assert.deepEqual(errors,[]);
-  console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop and read-only Hydra.');
+  console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra and Linux wording.');
 } catch (error) {
   console.error(errors);
   throw error;

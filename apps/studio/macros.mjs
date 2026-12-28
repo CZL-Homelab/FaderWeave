@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { platform } from './host.mjs';
 import { btn, db, esc, icon, name, tag } from '../console/ui.mjs';
 
 const limit = 12;
@@ -175,8 +176,8 @@ export function mountMacros({model,apply,show,panel,globals}) {
         <strong dir="auto">${esc(button.title) || label}</strong>
         <small dir="auto">${button.title ? label : name(source,model.t)}</small>
       </button>${btn('macro-edit','settings',edit,'',`data-id="${index}"`)}
-      ${command('global',`<i aria-hidden="true"></i>${toggle}<small></small>`,
-        `class="macro-global" data-id="${index}" title="${globalHint()}" ${isGlobalKey(button.key) ? '' : 'disabled'}`)}
+      ${platform.shortcuts ? command('global',`<i aria-hidden="true"></i>${toggle}<small></small>`,
+        `class="macro-global" data-id="${index}" title="${globalHint()}" ${isGlobalKey(button.key) ? '' : 'disabled'}`) : ''}
     </div>`;
   }
   // Do not replace the dialog, steal focus or reset scroll on host updates.
@@ -196,6 +197,7 @@ export function mountMacros({model,apply,show,panel,globals}) {
       pad.querySelector('b').textContent = field === 'gain' ? db(target.gain) + ' dB' : target[field] ? text('开','On') : text('关','Off');
       if (field !== 'gain') pad.setAttribute('aria-pressed',String(target[field]));
       const toggle = cell.querySelector('.macro-global');
+      if (!toggle) continue;
       const state = button.global ? globals.state(button.key) : 'off';
       const status = toggle.disabled ? text('需改键','Set key') : labels[state];
       cell.dataset.global = state;
@@ -221,8 +223,9 @@ export function mountMacros({model,apply,show,panel,globals}) {
           'Mute or solo input 1 and adjust the first bus level')}</strong>
         ${command('starter',text('添加四个常用按钮','Add four starter buttons'))}
       </section>`;
-    show('macros',title(caption()) + `<p>${text('快捷键默认仅在窗口内生效。开启「全局」后，混音或静音试运行期间可在后台使用。',
-      'Shortcuts work in Studio by default. Enable Global for background use during mixing or a silent test.')} ${hint}</p>
+    show('macros',title(caption()) + `<p>${platform.shortcuts ? text('快捷键默认仅在窗口内生效。开启「全局」后，混音或静音试运行期间可在后台使用。',
+      'Shortcuts work in Studio by default. Enable Global for background use during mixing or a silent test.') :
+      text('快捷键仅在窗口内生效。','Shortcuts work while Studio is focused.')} ${hint}</p>
       <div id="macro-conflict" role="status" hidden><span>${text('部分全局快捷键已被占用。释放按键后请手动重试，或编辑按钮换键。',
         'Some global shortcuts are in use. Free them and retry, or edit the affected buttons.')}</span>
         ${command('retry',text('重试','Retry'))}</div>
@@ -248,7 +251,7 @@ export function mountMacros({model,apply,show,panel,globals}) {
           placeholder="${text('按下组合键','Press a shortcut')}"></label></div>
         <small>${text('支持 Ctrl + 字母或数字、Shift + 数字、小键盘数字、F6 或 Ctrl + F6 等。按 Delete 清除。',
           'Try Ctrl + letter or digit, Shift + digit, a numpad digit, F6 or Ctrl + F6. Delete clears the key.')}</small>
-        <label class="macro-opt-in"><input id="macro-global" type="checkbox" ${button?.global ? 'checked' : ''}
+        <label class="macro-opt-in" ${platform.shortcuts ? '' : 'hidden'}><input id="macro-global" type="checkbox" ${button?.global ? 'checked' : ''}
           ${isGlobalKey(button?.key) ? '' : 'disabled'}>
           <span>${text('全局快捷键','Global shortcut')}<small>${globalHint()}</small></span></label>
         <div class="macro-builder">

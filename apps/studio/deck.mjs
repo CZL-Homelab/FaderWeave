@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { icon, db, esc } from '../console/ui.mjs';
+import { host } from './host.mjs';
 
-const host = window.chrome.webview;
 const $ = selector=>document.querySelector(selector);
 let view, locked = false, bank = 'inputs', meters = [], expiry, waiting;
 const favorites = new Set();
