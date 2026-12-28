@@ -58,6 +58,8 @@ A platform implements one small [Backend](../apps/native/audio/backend.hpp) to o
 
 The [shared bridge](../apps/native/studio_bridge.hpp) checks every renderer request and owns the session. A host derives from it to add file dialogs, system shortcuts and optional observers. The [Windows bridge](../apps/windows/bridge.hpp) is one example. A hook left out means the feature reports as unavailable.
 
+The [PipeWire backend](../apps/linux/audio/pipewire.cpp) runs on Linux. It is not connected to a desktop window yet. Each stream names one reviewed device and forbids fallback, reconnection and later moves. The worker also checks the server's link list, because a session manager makes the final connection. Two devices with the same name count as unavailable. An application is identified by its process and stream, so a program with several streams appears once for each. Media titles never reach the interface.
+
 **Silent test** needs no backend. Without one, a session refuses to start a live mix.
 
 ### Import and local controls

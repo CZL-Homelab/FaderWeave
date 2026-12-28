@@ -56,6 +56,18 @@ cmake --build .private/portable
 ctest --test-dir .private/portable --output-on-failure
 ```
 
+### Linux audio checks
+
+Install the PipeWire development files, WirePlumber 0.5 or later and Node. On Fedora, use `pipewire-devel` and `wireplumber`. On Debian or Ubuntu, use `libpipewire-0.3-dev`, `pipewire` and `wireplumber`.
+
+```sh
+cmake -S apps/linux -B .private/linux -DCMAKE_BUILD_TYPE=Release
+cmake --build .private/linux
+ctest --test-dir .private/linux --output-on-failure
+```
+
+The [launcher](../tests/linux/pipewire.mjs) starts separate servers in temporary folders with virtual sinks and no hardware or D-Bus access. The test executable refuses to run without it. The checks compare a synthetic microphone and program with independent recordings of each sink. They cover gaps, separation, device loss, repeated runs and a stop while opening, with cycles from 128 to 2048 frames and a 44.1 kHz server. They do not cover real devices, Bluetooth or suspend.
+
 ### Effect graphs and recorder
 
 Run `node tests/desktop/browser.mjs --effects-only` for both the editor and a synthetic recorder lifecycle. Use `--record-only` for the transport alone. The optional `--effects-previews` and `--record-previews` flags regenerate the respective bilingual images from synthetic inputs. The native recorder tests use memory sinks, simulated faults, stale block tickets and the device-free session. They must never open a save dialog or select a real endpoint.
