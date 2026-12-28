@@ -5,6 +5,7 @@
 #include <limits>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 using namespace fw;
 
@@ -280,6 +281,28 @@ void silentBus() {
     check(near(out.back().l, recovered * 0.25f), "limiter release advances while disconnected");
 }
 
+// Devices with long periods, one of them resampled so its blocks differ by a frame.
+void longPeriods() {
+    for (const unsigned size : {1024u, 1115u, 2048u}) {
+        const auto line = std::make_unique<Timeline>();
+        Timeline::Cursor cursor;
+        Frame gain{1, 1};
+        unsigned resyncs = 0, position = 0;
+        std::vector<Frame> out(size);
+        for (unsigned block = 0; block < 200; ++block) {
+            const unsigned incoming = size - (size % 2 && block % 2);
+            for (unsigned i = 0; i < incoming; ++i) line->put({static_cast<float>(position + i), 0});
+            position += incoming;
+            std::fill(out.begin(), out.end(), Frame{});
+            const unsigned wanted = size - (size % 2 && block % 2);
+            line->read(cursor, std::span(out).first(wanted), gain, {1, 1}, resyncs);
+            check(cursor.primed == (block > 0), "long period starts after two blocks");
+            for (unsigned i = 1; block > 1 && i < wanted; ++i)
+                check(out[i].l - out[i - 1].l == 1, "long period keeps its pitch");
+        }
+        check(resyncs == 0, "long period without resync");
+    }
+}
 void clocks(unsigned blocks) {
     Timeline line;
     Timeline::Cursor fast{}, slow{};
@@ -314,6 +337,7 @@ int main(int argc, char** argv) {
     midBlockPeak();
     steadyReads();
     silentBus();
+    longPeriods();
     // The optional accelerated run passes the 32-bit sample counter boundary.
     clocks(argc == 2 && std::string_view(argv[1]) == "--extended" ? 26 * 3600 * 100 : 30000);
     std::cout << "Mixer passed. Stereo, mono, swap, mute flush, 8 x 8, gate, filters, limiter and clock drift.\n";

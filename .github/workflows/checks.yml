@@ -87,6 +87,22 @@ jobs:
           cmake --build .private/portable --parallel 2
           ctest --test-dir .private/portable --output-on-failure
 
+  audio-linux:
+    name: Audio backend / Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install PipeWire
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev pipewire pipewire-bin wireplumber
+      - name: Test the backend with a private server and virtual devices
+        run: |
+          cmake -S apps/linux -B .private/linux -DCMAKE_BUILD_TYPE=Release
+          cmake --build .private/linux --parallel 2
+          ctest --test-dir .private/linux --output-on-failure
+
   dependency-review:
     name: Dependency review
     if: github.event_name == 'pull_request'

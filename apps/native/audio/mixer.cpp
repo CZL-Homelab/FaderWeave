@@ -83,22 +83,26 @@ void Timeline::read(Cursor& cursor, std::span<Frame> destination, Frame& current
                     unsigned& resyncs) const noexcept {
     if (destination.empty()) return;
     const double need = static_cast<double>(destination.size());
+    // A device with long periods delivers that much at once. A shorter reserve
+    // would be mistaken for a backlog and detuned. Allow for a resampled device
+    // whose blocks differ by a frame.
+    const double reserve = std::max<double>(target, need - 8);
     auto available = static_cast<double>(head) - cursor.at;
     // Do not replay a backlog after an output stalls or a device clock resets.
-    if (available > need + target * 3 || available >= capacity - 1) {
-        available = std::min<double>(target + need, capacity - 1);
+    if (available > need + reserve * 3 || available >= capacity - 1) {
+        available = std::min<double>(reserve + need, capacity - 1);
         cursor.at = static_cast<double>(head) - available;
         cursor.primed = true;
         current = {};
         ++resyncs;
     }
     if (!cursor.primed) {
-        if (available < need + target) return;
+        if (available < need + reserve) return;
         cursor.primed = true;
     }
     // Correct small clock differences gradually. Do not chase the variation
     // caused by two devices waking on opposite sides of a packet boundary.
-    const double delta = available - (need + target);
+    const double delta = available - (need + reserve);
     const double excess = std::copysign(std::max(0.0, std::abs(delta) - period * 0.6), delta);
     const double step = 1.0 + std::clamp(excess / (rate * 2.0), -0.004, 0.004);
     const bool changing = current.l != wanted.l || current.r != wanted.r;
