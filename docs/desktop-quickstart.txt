@@ -1,7 +1,7 @@
-织声台 FaderWeave    |    Windows 11 x64    |    本地开发版 0.5.0-dev
+织声台 FaderWeave    |    Windows 11 x64    |    本地开发版 0.6.0-dev
 
 解压后双击 FaderWeave.exe。需要 Microsoft Edge WebView2 运行时。
-无需安装 Node、Hydra 或驱动。程序没有签名，请仅运行自己信任的构建。
+独立混音无需安装 Node、Hydra 或驱动。程序没有签名，请仅运行自己信任的构建。
 
 先试一下
   点「静音试运行」。合成信号在内存里混音，设备保持关闭。
@@ -15,7 +15,13 @@
   点「副屏控制」打开本机窗口。输入和输出旁的星号可以将通道加入本次混音的「常用」。
   每次加减 1 dB。锁定后仍可看电平。在任一窗口按 F8 停止，演练会恢复原稿。
   最小化主窗口后，副屏仍可调音。关闭副屏继续混音，关闭主窗口退出。
-  当前版本不提供手机配对、网络麦克风或 OBS 录音。见 Source.zip 中的 docs/multi-device.zh-CN.md。
+
+用手机控制
+  若要遥控，先保存工作并退出已有窗口。用 Node.js 24 运行 Start-Remote.cmd。
+  回车只在电脑浏览器演练。选 2 使用局域网，需手机已信任的 HTTPS 证书与私钥路径。
+  点「采访演练 → 手机 → 生成配对码」。扫码后核对数字，仅勾选允许静音和调节增益的通道。
+  手机可解除静音。停止混音即撤销全部设备。详见 docs/remote.zh-CN.md。
+  当前版本不传输手机麦克风或录音。
 
 导入 Voicemeeter 预设
   1. 先保存当前场景，停止混音。点「导入 XML」，分别选择混音设置 XML 和
@@ -78,7 +84,7 @@
   本机混音停止后可点「Hydra」，用本机访问码只读观察。返回混音即可断开。
   本版不会安装虚拟麦克风、替其他软件切换输出、改变系统默认设备或开机自启。
 
-FaderWeave Studio    |    Windows 11 x64    |    Unsigned local build 0.5.0-dev
+FaderWeave Studio    |    Windows 11 x64    |    Unsigned local build 0.6.0-dev
 
 Extract the ZIP and run FaderWeave.exe with the Microsoft Edge WebView2 Runtime installed.
 Choose EN for English. Silent test mixes synthetic inputs in memory with all devices closed.
@@ -91,8 +97,14 @@ Click a cable to adjust its send, drag the canvas to pan and use the wheel to zo
 Open Control pad on the same PC. Star inputs and outputs to group them under Favorites
 for this run. Mute a channel or change gain by 1 dB. Lock prevents accidental pad edits.
 Minimizing Studio leaves the pad available. Close the pad to keep mixing, or press F8
-in either window to stop. Closing Studio exits both. Phone pairing and network microphones
-are future work. See docs/multi-device.md in Source.zip.
+in either window to stop. Closing Studio exits both.
+
+Phone control
+Save and quit first. Run Start-Remote.cmd with Node.js 24. Enter rehearses on this PC.
+Choose 2 for LAN with a phone-trusted HTTPS certificate and private key.
+Choose Interview, Phone, Create invite. Scan the QR and compare the six digits.
+Checked channels allow both mute and unmute plus 1 dB steps. Stopping ends all grants.
+See docs/remote.md. Mobile microphones and recording are future work.
 
 To import a Voicemeeter preset, save your scene and stop mixing. Choose Import XML.
 Select the mixer XML, MacroButtonConfig.xml or both. Review any optional device matches

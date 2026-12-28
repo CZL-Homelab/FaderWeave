@@ -19,9 +19,9 @@
 
 ## Quick start
 
-### Windows desktop · 0.5.0-dev
+### Windows desktop · 0.6.0-dev
 
-Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI engine mixes up to **8 inputs × 8 outputs** at 48 kHz. Each send has its own level. Drag from an input jack to an output, use the matrix or switch sends on the mixer. The app runs without Node or Hydra after the build.
+Build [Studio from source](docs/desktop.md) on Windows 11 x64. The native WASAPI engine mixes up to **8 inputs × 8 outputs** at 48 kHz. Each send has its own level. Drag from an input jack to an output, use the matrix or switch sends on the mixer. The standalone mixer runs without Node or Hydra after the build.
 
 ```powershell
 .\scripts\build-desktop.ps1 -SelfTest
@@ -36,7 +36,21 @@ With audio stopped, choose **Interview** to rehearse a host mic, phone, tablet, 
 
 ![Interview rehearsal with the guest phone muted and three blocked sends](docs/images/interview-en.png)
 
-Zoom with the wheel, drag the canvas to pan and click a cable to adjust its send. **Trace selection** filters the drawing without changing the mix. [The multi-device roadmap](docs/multi-device.md) covers future phone pairing, Android and network microphones.
+Zoom with the wheel, drag the canvas to pan and click a cable to adjust its send. **Trace selection** filters the drawing without changing the mix.
+
+#### Keep the game in focus
+
+<img src="docs/images/phone-en.png" width="270" align="right" alt="Phone controls for synthetic sources with a read-only guest channel and muted music">
+
+Run **Start-Remote.cmd** with Node 24, then choose **Interview → Phone → Create invite**. Press Enter in the launcher for local rehearsal. Choose **2** for a private IPv4 adapter and an HTTPS certificate already trusted by the phone. [Set up pairing](docs/remote.md).
+
+Scan once, compare the six digits and select exactly which channels the device may edit. Pin frequently used inputs and outputs together. Monitor levels, mute a mic or trim a channel in 1 dB steps. All grants end with the mix. The optional listener stays off until you create an invitation.
+
+- [Web and Android control API](docs/control-api.md) · [OpenAPI 3.1](docs/control-api.openapi.json)
+- [0.6.5 proposal](docs/node-studio.md) for ComfyUI-inspired effect chains, buses, notes and recorder taps
+- [Multi-device roadmap](docs/multi-device.md) for Android and network microphones
+
+<br clear="right">
 
 #### Bring a Voicemeeter mix into Studio
 

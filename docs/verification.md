@@ -54,6 +54,15 @@ cmake --build .private/portable
 ctest --test-dir .private/portable --output-on-failure
 ```
 
+### Phone control
+
+Use Node 24 and npm ci --ignore-scripts. Run these checks with synthetic sources only.
+
+- Run node --test tests/remote.test.mjs tests/remote-contract.test.mjs for the service on loopback and the OpenAPI contract.
+- Run npm run test:phone and npm run test:studio for the two ends of pairing. The phone simulator uses an in-memory stream and a synthetic catalog. Add --previews to node tests/remote-phone.mjs only to intentionally regenerate both public screenshots.
+- On Windows after the desktop build, run npm run test:remote-host with OpenSSL 3 on PATH. The hidden probe starts a disposable WebView2 profile, 5 × 4 rehearsal and ephemeral loopback HTTPS server. A headless mobile viewport trusts just this test public key for its temporary process. Try FW_BROWSER=msedge for Edge. No system certificate store, LAN, devices, foreground apps or registered hotkeys are needed.
+- With Python, Pillow and zxing-cpp available, run node tests/remote-host.mjs --decode to verify the QR pixels independently in memory. Set FW_TEST_PACKAGE to the extracted desktop folder name under dist/desktop to exercise the packaged host, service and phone. Keep real-device and external-interface checks separate.
+
 ### Preset compatibility checks
 
 Run `node --test tests/preset-xml.test.mjs tests/macros.test.mjs tests/studio.test.mjs` and `npm run test:studio`. For [import changes](desktop.md#import-voicemeeter-xml), use synthetic XML strings and a synthetic catalog. Keep personal exports out of fixtures, issue reports and screenshots.

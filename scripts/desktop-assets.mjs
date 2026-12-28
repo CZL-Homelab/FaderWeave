@@ -25,6 +25,7 @@ const files = [
   'apps/studio/macros.mjs', 'apps/studio/macros.css', 'apps/studio/import.mjs',
   'apps/studio/shortcuts.mjs',
   'apps/studio/interview.mjs', 'apps/studio/control.mjs', 'apps/console/graph-workspace.css',
+  'apps/studio/remote.mjs', 'apps/studio/remote.css', 'third_party/nayuki/qrcodegen.js',
   'apps/studio/deck.html', 'apps/studio/deck.css', 'apps/studio/deck.mjs',
   'apps/studio/voicemeeter.mjs', 'apps/studio/import.css',
   'packages/routes/preset-xml.mjs',
@@ -34,7 +35,7 @@ const files = [
   'third_party/audiorouter/motion.mjs', 'LICENSE', 'LICENSES/GPL-3.0-only.txt',
   'LICENSES/WebView2.txt', 'THIRD_PARTY_NOTICES.md'
 ];
-const types = { '.css':'text/css', '.html':'text/html', '.svg':'image/svg+xml', '.mjs':'text/javascript' };
+const types = { '.css':'text/css', '.html':'text/html', '.svg':'image/svg+xml', '.mjs':'text/javascript', '.js':'text/javascript' };
 const digest = createHash('sha256');
 const table = [];
 const resources = ['#include <windows.h>', '1 ICON "app.ico"'];
@@ -62,8 +63,8 @@ ${table.join(',\n')}
 `);
 resources.push('// ' + digest.digest('hex'), `
 1 VERSIONINFO
-  FILEVERSION 0,5,0,0
-  PRODUCTVERSION 0,5,0,0
+  FILEVERSION 0,6,0,0
+  PRODUCTVERSION 0,6,0,0
   FILEFLAGSMASK 0x3fL
   FILEFLAGS VS_FF_PRERELEASE
   FILEOS VOS_NT_WINDOWS32
@@ -74,12 +75,12 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "FileDescription", "FaderWeave - Windows audio mixer"
-      VALUE "FileVersion", "0.5.0-dev"
+      VALUE "FileVersion", "0.6.0-dev"
       VALUE "InternalName", "FaderWeave"
       VALUE "LegalCopyright", "FaderWeave contributors"
       VALUE "OriginalFilename", "FaderWeave.exe"
       VALUE "ProductName", "FaderWeave"
-      VALUE "ProductVersion", "0.5.0-dev"
+      VALUE "ProductVersion", "0.6.0-dev"
     END
   END
   BLOCK "VarFileInfo"

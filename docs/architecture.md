@@ -92,6 +92,12 @@ FaderWeave compares the configured sources of each shared bus across successive 
 
 The [graph](../apps/console/graph.mjs) uses three [AudioRouter adaptations](../THIRD_PARTY_NOTICES.md#included-adaptations) for layout, connected-component highlighting and Bézier motion. Above 48 configured sends, selecting a node isolates its immediate sends. A dense 16 × 16 matrix still exposes all 256 pairs. Node positions belong to the tab. Moving a node has no effect on audio.
 
+## Phone control
+
+The [optional companion](../services/start-remote.mjs) hosts only the [phone client](../apps/remote/) and [v1 endpoints](control-api.md) on one selected address. Local rehearsal stays on IPv4 loopback. A private LAN address requires HTTPS. The observer, Hydra and MCP are separate. A normal launch creates no companion or listener.
+
+Studio launches stopped. After an explicit invite, Studio sends projected views over a bounded, inherited pipe. The companion handles the network off the audio thread. The device grant, run, invitation generation, sequence, revision, target and absolute step are checked across the two processes. The [shared controls](../apps/studio/control.mjs) also reject edits during local previews. A single meter message serves all viewers. A slow reader can miss meters without backpressuring the mixer. Background sampling rises to 8 Hz only when needed by a second window or approved phone. Stream loss, a stalled upstream, revocation and a stopped run all invalidate control.
+
 ## Next milestones
 
 | Stage | Exit criteria |
@@ -101,6 +107,8 @@ The [graph](../apps/console/graph.mjs) uses three [AudioRouter adaptations](../T
 | Preset import, 0.3.0-dev | Preview an 8 × 8 mixer, test imported routing and local buttons in memory, preserve sends on first assignment and invalidate affected bindings on reassignment. |
 | Background controls, 0.4.0-dev | Keep global shortcuts opt-in, handle conflicts and stop from the tray. Release registrations on stop and keep the Hydra observer read-only. |
 | Interview and secondary controls, 0.5.0-dev | Rehearse five independent sources, verify mix-minus returns, operate a second local window and [test three synthetic scenarios](virtual-testing.md). |
-| Multi-device controls and audio | Follow the [staged plan](multi-device.md), starting with isolated clients and explicit per-device grants. |
+| Phone control, 0.6.0-dev | [Pair](remote.md) over HTTPS and exercise the [v1 contract](control-api.md) in isolation. A real-network pilot is pending. |
+| Node studio, 0.6.5 proposal | [Insert effects, notes and recorder taps](node-studio.md) with a real-time execution plan and safe mute boundaries. |
+| Android, 0.7 proposal | Reuse the control contract and test [multi-device operation](multi-device.md) on Wi-Fi and USB. Treat phone audio as a separate capability. |
 | Hardware validation | Check the receiving endpoint, unplug and restore a device, switch sample rates and compare the results with the observer. Record only synthetic, reproducible cases. |
 | Device compatibility | Exercise more capture and render formats, overlapping process trees and driver clock combinations before broad distribution. |

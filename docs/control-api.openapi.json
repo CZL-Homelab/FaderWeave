@@ -1,0 +1,308 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "FaderWeave Studio companion",
+    "version": "1.0.0",
+    "license": { "name": "AGPL-3.0-only", "identifier": "AGPL-3.0-only" },
+    "description": "Opt-in controls for one running mix or silent test. Use the exact Studio origin, verify its certificate and refuse redirects. Omit cookies and query strings. Keep invites, codes and tokens in memory only. Never log bodies or authorization headers. All POST requests require a fixed Content-Length of at most 1024 bytes and UTF-8 application/json. Responses use no-store. No audio, routing, device selection, macros, transport, scene or recording commands are exposed."
+  },
+  "servers": [
+    { "url": "/", "description": "Resolve against the trusted Studio origin. LAN and USB networking require HTTPS. Plain HTTP is restricted to local loopback tests." }
+  ],
+  "security": [{ "deviceBearer": [] }],
+  "paths": {
+    "/api/v1/pair": {
+      "post": {
+        "operationId": "pairDevice",
+        "summary": "Exchange a single-use invitation for a pending device session",
+        "description": "Take the invite from the QR fragment or manual entry. Remove the fragment immediately. The invite expires after 90 seconds. Open the event stream within 12 seconds and compare all six digits before approving on the desktop within 60 seconds. Up to four devices share a listener with a four-hour lifetime.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PairRequest" } } }
+        },
+        "responses": {
+          "201": {
+            "description": "Pending local approval. The token alone grants no visibility or editing rights.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PairResult" } } }
+          },
+          "400": { "$ref": "#/components/responses/Invalid" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "415": { "$ref": "#/components/responses/Unsupported" },
+          "429": { "$ref": "#/components/responses/Limited" }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "streamEvents",
+        "summary": "Read the device's pending status, channel views and meters",
+        "description": "A new stream replaces the previous one for the same token. Read UTF-8 incrementally and parse each LF-terminated line as one Event. Use a streaming response body on Android. Clear state on closure, malformed frames or loss of freshness. The device expires after 12 seconds without a stream.",
+        "responses": {
+          "200": {
+            "description": "Continuous NDJSON. The x-ndjson-item-schema extension describes a single record.",
+            "content": {
+              "application/x-ndjson": {
+                "schema": { "type": "string" },
+                "x-ndjson-item-schema": { "$ref": "#/components/schemas/Event" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/Limited" }
+        }
+      }
+    },
+    "/api/v1/control": {
+      "post": {
+        "operationId": "editChannel",
+        "summary": "Change mute or move gain one step on a writable channel",
+        "description": "Keep the event stream open. Copy run, revision and id from the latest view. Use a strictly increasing seq per device. Allow one outstanding edit. Wait for both the matching response and refreshed view in either order. Never predict state or replay an edit.",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Edit" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Studio acknowledged this sequence. Wait for the updated revision.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Accepted" } } }
+          },
+          "400": { "$ref": "#/components/responses/Invalid" },
+          "401": {
+            "description": "Missing or expired session. Revocation during a pending edit includes the rejected sequence.",
+            "content": { "application/json": { "schema": { "oneOf": [
+              { "$ref": "#/components/schemas/Empty" }, { "$ref": "#/components/schemas/Rejected" }
+            ] } } }
+          },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "Stream missing, stale state, repeated sequence, edit in flight, desktop rejection or acknowledgement timeout. Check the refreshed view.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Rejected" } } }
+          },
+          "415": { "$ref": "#/components/responses/Unsupported" },
+          "429": { "$ref": "#/components/responses/Limited" }
+        }
+      }
+    },
+    "/api/v1/leave": {
+      "post": {
+        "operationId": "leaveSession",
+        "summary": "Revoke this device and close its stream",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Empty" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Disconnected. Discard all session state.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Left" } } }
+          },
+          "400": { "$ref": "#/components/responses/Invalid" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "415": { "$ref": "#/components/responses/Unsupported" },
+          "429": { "$ref": "#/components/responses/Limited" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "deviceBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "Opaque",
+        "description": "Send the exact Bearer prefix, one space and the device token in Authorization. Clear it when the session ends."
+      }
+    },
+    "responses": {
+      "Invalid": {
+        "description": "Malformed JSON, unexpected fields, invalid value or unchanged control.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Empty" } } }
+      },
+      "Unauthorized": {
+        "description": "Device token missing, invalid, expired or revoked.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Empty" } } }
+      },
+      "Forbidden": {
+        "description": "Peer, host or origin rejected, invitation unavailable, or channel outside this device's grant.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Empty" } } }
+      },
+      "NotFound": {
+        "description": "Unsupported path, query string or method.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Empty" } } }
+      },
+      "Unsupported": {
+        "description": "Require application/json with optional UTF-8 charset and explicit Content-Length up to 1024 bytes. Transfer-Encoding is unsupported.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Empty" } } }
+      },
+      "Limited": {
+        "description": "Limit of 100 requests per IP per 10 seconds. Pairing also allows 8 attempts per IP and 40 total per minute.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Empty" } } }
+      }
+    },
+    "schemas": {
+      "Empty": { "type": "object", "additionalProperties": false },
+      "PairRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["invite", "name"],
+        "properties": {
+          "invite": { "type": "string", "pattern": "^[A-Za-z0-9_-]{32}$", "writeOnly": true },
+          "name": {
+            "description": "Nonblank device label of at most 32 UTF-16 code units. Studio trims surrounding whitespace.",
+            "type": "string", "minLength": 1, "maxLength": 32,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$",
+            "not": { "pattern": "^\\s*$" }
+          }
+        }
+      },
+      "PairResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["token", "code"],
+        "properties": {
+          "token": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$", "readOnly": true },
+          "code": { "type": "string", "pattern": "^[0-9]{6}$", "readOnly": true, "description": "Display for local comparison. Keep leading zeros." }
+        }
+      },
+      "Counter": { "type": "integer", "format": "int64", "minimum": 1, "maximum": 9007199254740991 },
+      "ChannelId": { "type": "string", "pattern": "^(?:in[1-8]|bus\\.[AB][1-8])$" },
+      "GainDb": { "type": "number", "format": "double", "minimum": -60, "maximum": 12 },
+      "Edit": {
+        "oneOf": [
+          { "$ref": "#/components/schemas/SetMute" },
+          { "$ref": "#/components/schemas/SetGain" }
+        ],
+        "discriminator": {
+          "propertyName": "field",
+          "mapping": { "mute": "#/components/schemas/SetMute", "gain": "#/components/schemas/SetGain" }
+        }
+      },
+      "SetMute": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["seq", "run", "revision", "id", "field", "value"],
+        "properties": {
+          "seq": { "$ref": "#/components/schemas/Counter" },
+          "run": { "$ref": "#/components/schemas/Counter" },
+          "revision": { "$ref": "#/components/schemas/Counter" },
+          "id": { "$ref": "#/components/schemas/ChannelId" },
+          "field": { "type": "string", "const": "mute" },
+          "value": { "type": "boolean", "description": "Desired mute state. It must differ from the current state." }
+        }
+      },
+      "SetGain": {
+        "description": "Send the absolute target in dB. Add or subtract exactly 1 from the current gain, clamp to [-60, 12] and skip unchanged results.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["seq", "run", "revision", "id", "field", "value"],
+        "properties": {
+          "seq": { "$ref": "#/components/schemas/Counter" },
+          "run": { "$ref": "#/components/schemas/Counter" },
+          "revision": { "$ref": "#/components/schemas/Counter" },
+          "id": { "$ref": "#/components/schemas/ChannelId" },
+          "field": { "type": "string", "const": "gain" },
+          "value": { "$ref": "#/components/schemas/GainDb" }
+        }
+      },
+      "Accepted": {
+        "type": "object", "additionalProperties": false,
+        "required": ["seq", "ok"],
+        "properties": { "seq": { "$ref": "#/components/schemas/Counter" }, "ok": { "type": "boolean", "const": true } }
+      },
+      "Rejected": {
+        "type": "object", "additionalProperties": false,
+        "required": ["seq", "ok"],
+        "properties": { "seq": { "$ref": "#/components/schemas/Counter" }, "ok": { "type": "boolean", "const": false } }
+      },
+      "Left": {
+        "type": "object", "additionalProperties": false,
+        "required": ["ok"],
+        "properties": { "ok": { "type": "boolean", "const": true } }
+      },
+      "Event": {
+        "oneOf": [
+          { "$ref": "#/components/schemas/Pending" },
+          { "$ref": "#/components/schemas/View" },
+          { "$ref": "#/components/schemas/Meters" },
+          { "$ref": "#/components/schemas/Ping" },
+          { "$ref": "#/components/schemas/Closed" }
+        ],
+        "discriminator": {
+          "propertyName": "type",
+          "mapping": {
+            "pending": "#/components/schemas/Pending",
+            "view": "#/components/schemas/View",
+            "meters": "#/components/schemas/Meters",
+            "ping": "#/components/schemas/Ping",
+            "closed": "#/components/schemas/Closed"
+          }
+        }
+      },
+      "Pending": {
+        "description": "Waiting for desktop approval or the first view. Keep controls hidden.",
+        "type": "object", "additionalProperties": false,
+        "required": ["type"],
+        "properties": { "type": { "type": "string", "const": "pending" } }
+      },
+      "View": {
+        "description": "Replace the entire view. All assigned channels are visible after approval, including read-only channels. Each id appears once. Drop older revisions.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "run", "revision", "mode", "rows"],
+        "properties": {
+          "type": { "type": "string", "const": "view" },
+          "run": { "$ref": "#/components/schemas/Counter" },
+          "revision": { "$ref": "#/components/schemas/Counter" },
+          "mode": { "type": "string", "enum": ["mix", "probe"] },
+          "rows": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/components/schemas/Row" } }
+        }
+      },
+      "Row": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "input", "tag", "label", "role", "gain", "mute", "open", "total", "writable"],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/ChannelId" },
+          "input": { "type": "boolean", "description": "True for inputs and false for output buses." },
+          "tag": { "type": "string", "pattern": "^(?:IN 0[1-8]|[AB][1-8])$" },
+          "label": { "type": "string", "maxLength": 80, "description": "Shared alias or generic channel title. Render as plain text." },
+          "role": { "type": "string", "pattern": "^[a-zA-Z]{1,24}$" },
+          "gain": { "$ref": "#/components/schemas/GainDb" },
+          "mute": { "type": "boolean" },
+          "open": { "type": "integer", "minimum": 0, "maximum": 8, "description": "Open paths, at most total." },
+          "total": { "type": "integer", "minimum": 0, "maximum": 8, "description": "Enabled paths for this channel." },
+          "writable": { "type": "boolean", "readOnly": true, "description": "True only for channels explicitly granted to this device on the desktop. Default access is read-only." }
+        }
+      },
+      "Meters": {
+        "description": "Peaks in dB, one per row in the same order as the matching view. Null means unavailable. Ignore stale revisions and clear stale readings. Input peaks precede mute.",
+        "type": "object", "additionalProperties": false,
+        "required": ["type", "revision", "peaks"],
+        "properties": {
+          "type": { "type": "string", "const": "meters" },
+          "revision": { "$ref": "#/components/schemas/Counter" },
+          "peaks": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": ["number", "null"], "format": "double" } }
+        }
+      },
+      "Ping": {
+        "description": "Heartbeat approximately every three seconds.",
+        "type": "object", "additionalProperties": false,
+        "required": ["type"],
+        "properties": { "type": { "type": "string", "const": "ping" } }
+      },
+      "Closed": {
+        "description": "Session ended. Clear state immediately even if the stream has yet to close.",
+        "type": "object", "additionalProperties": false,
+        "required": ["type"],
+        "properties": { "type": { "type": "string", "const": "closed" } }
+      }
+    }
+  }
+}

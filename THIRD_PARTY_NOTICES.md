@@ -34,6 +34,37 @@ Modified on 2026-12-27 by FaderWeave contributors. These files and their copies 
 
 AudioRouter's engine, drivers, user interface assets, translations and MCP implementation are not bundled. We wrote the FaderWeave interface, protocol observer and stdio tools for this project.
 
+## QR codes
+
+[Project Nayuki, QR Code generator library](https://github.com/nayuki/QR-Code-generator/blob/720f62bddb7226106071d4728c292cb1df519ceb/typescript-javascript/qrcodegen.ts) v1.8.0, MIT. On 2026-12-28 FaderWeave transformed the TypeScript source with Node 24's TypeScript transform, kept the notice, removed trailing whitespace and exported QrCode as an ES module in [third_party/nayuki/qrcodegen.js](third_party/nayuki/qrcodegen.js). Studio loads this module when displaying an invitation. No online QR service is involved.
+
+```text
+QR Code generator library (TypeScript)
+
+Copyright (c) Project Nayuki. (MIT License)
+https://www.nayuki.io/page/qr-code-generator-library
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+- The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+- The Software is provided "as is", without warranty of any kind, express or
+  implied, including but not limited to the warranties of merchantability,
+  fitness for a particular purpose and noninfringement. In no event shall the
+  authors or copyright holders be liable for any claim, damages or other
+  liability, whether in an action of contract, tort or otherwise, arising from,
+  out of or in connection with the Software or the use or other dealings in the
+  Software.
+```
+
+## Node workflow references
+
+The [node design](docs/node-studio.md) links the reviewed revisions of ComfyUI, its frontend and LiteGraph. The 2026-12-28 review informed the roadmap. No code, assets or audio algorithms from these projects or Voicemeeter were included in the build.
+
 ## Development dependencies
 
 [Playwright Core](https://github.com/microsoft/playwright) is used only for isolated UI tests. Its npm package is locked in [package-lock.json](package-lock.json) and carries its own Apache-2.0 license. Optional interoperability tests use the separately installed [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk). Neither dependency is included in the application or the offline demo.

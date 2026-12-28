@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 @import url('./macros.css');
 @import url('./import.css');
+@import url('./remote.css');
 @import url('../console/graph-workspace.css');
 [data-role=phone] { --accent:#83baff; }
 [data-role=tablet] { --accent:#cdabff; }

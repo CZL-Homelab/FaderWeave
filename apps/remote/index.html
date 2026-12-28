@@ -1,0 +1,105 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#101316">
+  <meta http-equiv="x-dns-prefetch-control" content="off">
+  <title>FaderWeave · Remote</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/phone.css">
+  <script type="module" src="/phone.mjs"></script>
+</head>
+<body data-state="pair">
+  <header>
+    <div id="head">
+      <img src="/mark.svg" width="34" height="34" alt="">
+      <div class="brand"><strong>FaderWeave</strong><span id="status" role="status"></span></div>
+      <button type="button" id="lang"></button>
+      <button type="button" id="lock" hidden></button>
+      <button type="button" id="unlock" hidden></button>
+      <button type="button" id="leave" hidden></button>
+    </div>
+    <nav hidden>
+      <button data-bank="inputs"><span data-copy="inputs"></span><b></b></button>
+      <button data-bank="outputs"><span data-copy="outputs"></span><b></b></button>
+      <button data-bank="favorites"><span data-copy="favorites"></span><b></b></button>
+    </nav>
+    <div id="notice" role="status" hidden></div>
+  </header>
+  <main>
+    <section class="sheet" id="welcome" hidden>
+      <svg class="pair-art" viewBox="0 0 180 82" aria-hidden="true">
+        <g stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path stroke="#7a8996" fill="#161c22" d="M6 20q0-6 6-6h70q6 0 6 6v39H6zM1 61h92l-5 5H6z"/>
+          <path stroke="#46555f" d="M26 24v25m14-25v25m14-25v25m14-25v25"/>
+          <path stroke="#65e1bb" stroke-width="5" d="M23 38h6m8-8h6m8 14h6"/>
+          <path stroke="#bea6ff" stroke-width="5" d="M65 34h6"/>
+          <path stroke="#65e1bb" stroke-dasharray="2 6" d="M98 40h32"/>
+          <path stroke="#7a8996" fill="#161c22" d="M140 13q0-6 6-6h25q6 0 6 6v54q0 6-6 6h-25q-6 0-6-6z"/>
+          <path stroke="#7a8996" d="M155 13h7m-8 54h9"/>
+          <path stroke="#65e1bb" stroke-width="3" d="M148 28h13m-13 6h21"/>
+          <path stroke="#bea6ff" stroke-width="3" d="M148 46h18m-18 6h9"/>
+        </g>
+      </svg>
+      <h1 data-copy="pairTitle"></h1>
+      <p data-copy="pairHint"></p>
+      <form autocomplete="off">
+        <label id="manual"><span data-copy="invite"></span>
+          <input id="invite" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="32">
+          <small data-copy="inviteHint"></small>
+        </label>
+        <label><span data-copy="deviceName"></span>
+          <input id="device-name" type="text" autocomplete="off" maxlength="32" required dir="auto">
+        </label>
+        <p id="error" role="alert" hidden></p>
+        <button id="pair" class="primary" type="submit" data-copy="pair"></button>
+      </form>
+    </section>
+    <section class="sheet" id="pending" hidden>
+      <div class="emblem" data-icon="lock"></div>
+      <h1 data-copy="check"></h1>
+      <p data-copy="compare"></p>
+      <output id="code" aria-live="polite"></output>
+      <p class="waiting" data-copy="waiting"></p>
+    </section>
+    <div id="channels" hidden></div>
+    <section class="empty" id="empty" hidden>
+      <div class="emblem" data-icon="favorite"></div>
+      <h1 data-copy="empty"></h1>
+      <p data-copy="starHint"></p>
+    </section>
+    <section class="sheet" id="ended" hidden>
+      <div class="emblem" data-icon="leave"></div>
+      <h1 data-copy="closed"></h1>
+      <p id="reason"></p>
+      <button id="again" class="primary" data-copy="again"></button>
+    </section>
+    <noscript>Enable JavaScript to pair. 请启用 JavaScript 后配对。</noscript>
+  </main>
+  <footer>
+    <small id="hint" hidden></small>
+    <a href="https://github.com/CZL-Homelab/FaderWeave" target="_blank" rel="noreferrer" data-copy="source"></a>
+  </footer>
+  <template id="card">
+    <article>
+      <div class="copy">
+        <span class="tile"></span>
+        <div><strong dir="auto"></strong><small></small></div>
+        <button data-action="favorite"></button>
+      </div>
+      <meter data-peak min="-60" max="6"></meter>
+      <div class="actions">
+        <button data-action="mute"></button>
+        <div class="trim">
+          <button data-action="down"></button>
+          <output data-gain></output>
+          <button data-action="up"></button>
+        </div>
+      </div>
+    </article>
+  </template>
+</body>
+</html>
