@@ -29,7 +29,7 @@ This preview is **unsigned**. [Verify the ZIP](docs/desktop.md#download-and-veri
 
 Studio starts stopped. Try **Silent test** first. For real audio, choose **Devices**, manually assign an input and a playback device, enable **A1**, then review and confirm **Start mix**. Press <kbd>F8</kbd> in the app to stop. App capture keeps the original playback. A chat app needs an existing virtual cable or another suitable recording endpoint. [Setup, signal paths and troubleshooting](docs/desktop.md).
 
-**On Linux?** [Build the early PipeWire version](docs/linux.md) from source.
+**On Linux?** [Try the early PipeWire version](docs/linux.md). Build it from source or as a deb, rpm or AppImage.
 
 #### Insert effects on a cable
 

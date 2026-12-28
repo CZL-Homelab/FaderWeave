@@ -20,6 +20,12 @@ Review signing status, source correspondence and hardware coverage before publis
 
 For changes affecting continuous use, summarize [performance and reliability evidence](verification.md#continuous-use-and-foreground-performance). Record the longest uninterrupted run, competing workload, resource changes, recovery results and coverage gaps. Keep simulated duration separate. Limit claims to tested configurations and include a rollback path for known regressions.
 
+## Local Linux packages
+
+From a clean, reviewed checkout, run `node scripts/package-linux.mjs` with Node 24 and Podman. It writes the deb, rpm, AppImage, matching source and `SHA256SUMS.txt` under `dist/linux/<version>-<commit>/`, after [testing each package in containers](verification.md#linux-packages). The packages are unsigned.
+
+The AppImage contains Qt with Chromium and other libraries. Before publishing one, check [its notices](../THIRD_PARTY_NOTICES.md#qt-and-pipewire) and that the listed source is still available. Chromium receives frequent security fixes, so do not publish an AppImage with an outdated Qt. The versions and checksums of all downloaded tools are in the [Containerfile](../apps/linux/package/Containerfile).
+
 ## Prepare a browser candidate
 
 1. Update the version in `package.json`, `package-lock.json`, the MCP handshake, both READMEs, their download links and the changelog. Review the [upstream notices](../THIRD_PARTY_NOTICES.md).

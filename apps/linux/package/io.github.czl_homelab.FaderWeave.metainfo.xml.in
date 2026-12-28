@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<component type="desktop-application">
+  <id>io.github.czl_homelab.FaderWeave</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only AND GPL-3.0-only AND MIT</project_license>
+  <name>FaderWeave</name>
+  <name xml:lang="zh_CN">织声台</name>
+  <summary>Mix and route audio between devices and applications</summary>
+  <summary xml:lang="zh_CN">在设备与应用之间混音和接线</summary>
+  <developer id="io.github.czl_homelab">
+    <name>CZL-Homelab</name>
+  </developer>
+  <description>
+    <p>Mix microphones, system sound and single applications to several outputs at once. Follow each signal in a node graph, add effects, save scenes and record a bus.</p>
+    <p xml:lang="zh_CN">把麦克风、系统声音和单个应用混到多个输出。在节点图中查看信号去向，添加效果，保存场景，录制总线。</p>
+    <p>Audio stays off until you review the devices and start. A silent test uses synthetic sound only.</p>
+    <p xml:lang="zh_CN">核对设备并启动前，音频保持关闭。静音试运行只使用合成信号。</p>
+  </description>
+  <launchable type="desktop-id">io.github.czl_homelab.FaderWeave.desktop</launchable>
+  <url type="homepage">https://github.com/CZL-Homelab/FaderWeave</url>
+  <url type="bugtracker">https://github.com/CZL-Homelab/FaderWeave/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Mixer</caption>
+      <caption xml:lang="zh_CN">调音台</caption>
+      <image>https://raw.githubusercontent.com/CZL-Homelab/FaderWeave/main/docs/images/mixer-en.png</image>
+      <image xml:lang="zh_CN">https://raw.githubusercontent.com/CZL-Homelab/FaderWeave/main/docs/images/mixer-zh.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@PROJECT_VERSION@~dev" type="development" date="2026-12-28"/>
+  </releases>
+</component>

@@ -8,7 +8,9 @@ The Windows build uses [Microsoft.Web.WebView2 1.0.4443.33](https://www.nuget.or
 
 ## Qt and PipeWire
 
-The Linux build links dynamically to the installed [Qt 6](https://www.qt.io/) libraries under LGPL-3.0-only, including Qt WebEngine with its bundled Chromium components, and to [PipeWire](https://pipewire.org/) under MIT. On 2026-12-28 the project added this integration. It reads the Qt WebChannel script from the installed library at run time. No Qt, Chromium or PipeWire source or binary is copied into this repository.
+The Linux build links dynamically to the installed [Qt 6](https://www.qt.io/) libraries under LGPL-3.0-only, including Qt WebEngine with its bundled Chromium components, and to [PipeWire](https://pipewire.org/) under MIT. On 2026-12-28 the project added this integration. It reads the Qt WebChannel script from the installed library at run time. No Qt, Chromium or PipeWire source or binary is copied into this repository. The deb and rpm packages use the libraries of the distribution.
+
+The optional AppImage includes unmodified shared libraries of the official Qt 6.8.3 build, under LGPL-3.0-only, with the [Chromium components of Qt WebEngine](https://doc.qt.io/qt-6.8/qtwebengine-licensing.html) under their own licenses. The matching source is in the [Qt archive](https://download.qt.io/archive/qt/6.8/6.8.3/). It also includes libraries from Ubuntu 24.04, whose source is in the [Ubuntu archive](https://launchpad.net/ubuntu/noble), and the MIT-licensed [AppImage runtime](https://github.com/AppImage/type2-runtime/tree/20251108). PipeWire comes from the running system. To use a modified library, run the AppImage with `--appimage-extract`, replace the file under `squashfs-root/usr/lib` and start `squashfs-root/AppRun`. The LGPL-3.0 and GPL-3.0 texts are in `usr/share/doc/faderweave`.
 
 ## Hydra Mixer
 

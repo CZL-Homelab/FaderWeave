@@ -32,3 +32,9 @@ install(TARGETS faderweave)
 install(FILES desktop/io.github.czl_homelab.FaderWeave.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
 install(FILES ../console/mark.svg DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
   RENAME io.github.czl_homelab.FaderWeave.svg)
+configure_file(package/io.github.czl_homelab.FaderWeave.metainfo.xml.in io.github.czl_homelab.FaderWeave.metainfo.xml @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/io.github.czl_homelab.FaderWeave.metainfo.xml"
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/metainfo")
+install(FILES ../../LICENSE ../../LICENSES/GPL-3.0-only.txt ../../THIRD_PARTY_NOTICES.md
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/faderweave")
+include(package.cmake)
