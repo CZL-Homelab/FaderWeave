@@ -21,6 +21,8 @@
 | Gaming | Mic mute, game gain, stereo program meter | Pinned at the screen edge, controls locked, enabled global shortcuts still available |
 | Stream | Mic mute, music gain, program level, recording duration | Column on a second display, frequent controls first, read-only recording status |
 
+The panel follows Studio’s [theme](themes.md) by default. Give the panel its own high-contrast look or switch back to following Studio. Either choice preserves the layout, pin and lock.
+
 ## Pinning, locking and click-through
 
 | Choice | Behavior and way back |

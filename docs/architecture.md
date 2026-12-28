@@ -135,6 +135,7 @@ Studio launches stopped. After an explicit invite, Studio sends projected views 
 | Effect library, 0.8 | Combine 24 processor types with bounded history and monitor the final bus peak. |
 | Recording, 0.9 | Record one post-limiter output after local confirmation. A worker drains a bounded 65,536-frame queue into a new WAV. |
 | Custom quick panel, proposed after 0.9 | [Pick individual controls and readings](quick-panel.md) across nodes. Start with a single local window, reversible pinning, independent lock and saved layouts that revalidate targets without recalling audio state. |
+| Themes and appearance, proposed after 0.9 | [Preview and switch themes](themes.md) without changing the mix. Start with four palettes and a system option. Keep signal states readable in forced colors, allow per-window choices and validate custom palettes locally. |
 | Sound and routing, proposed after 0.9 | Start with [read-only loudness and true-peak meters](sound-and-routing.md) that leave audio unchanged. Compare speech processing at matched loudness, isolate sidechains and guest returns, then package reusable subgraphs and synchronized recording taps. |
 | Android, later proposal | Reuse the control contract and test [multi-device operation](multi-device.md) on Wi-Fi and USB. Treat phone audio as a separate capability. |
 | Hardware validation | Check the receiving endpoint, unplug and restore a device, switch sample rates and compare the results with the observer. Record only synthetic, reproducible cases. |
