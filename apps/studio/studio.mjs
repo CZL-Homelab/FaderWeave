@@ -12,6 +12,7 @@ import { interviewMix } from './interview.mjs';
 import { mountRemote } from './remote.mjs';
 import { recorderTransport } from './recorder.mjs';
 import { workflowHost } from './workflow-host.mjs';
+import { host } from './host.mjs';
 import * as ui from './view.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -20,7 +21,6 @@ const serialize = mix => JSON.stringify(mix, (key,value) => key === 'src' ? unde
 const textFiles = new Set(['/LICENSE','/LICENSES/GPL-3.0-only.txt','/LICENSES/WebView2.txt','/THIRD_PARTY_NOTICES.md']);
 
 export function mountStudio({ model, render, receive, apply, changeContext, editing }) {
-  const host = window.chrome.webview;
   const post = data => host.postMessage(data);
   const observer = desktopObserver(post);
   const state = { title:'', phase:'idle', error:'', buffer:0, run:0, sync:0 };

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { platform } from './host.mjs';
 import { channels } from '../../packages/routes/mix.mjs';
 import { configure } from '../../packages/routes/studio.mjs';
 import { db, esc, icon, name, tag } from '../console/ui.mjs';
@@ -81,9 +82,10 @@ export function mountImport({model,panel,show,scan,accept}) {
     return `<div class="vm-summary"><strong>MacroButtons · ${buttons.length}</strong>
       <span>${text('跳过','Skipped')} ${skipped}　·　${text('未沿用快捷键','Keys omitted')} ${unbound}</span></div>
       ${buttons.map(b=>`<div class="vm-binding"><kbd>${b.key || '—'}</kbd><strong>${esc(b.title)}</strong>
-        <code>${esc(b.request)}</code>${isGlobalKey(b.key) ? `<label><input type="checkbox" data-global-key="${b.key}"
+        <code>${esc(b.request)}</code>${platform.shortcuts && isGlobalKey(b.key) ? `<label><input type="checkbox" data-global-key="${b.key}"
           ${optedIn.has(b.key) ? 'checked' : ''}>${text('全局','Global')}</label>` : ''}</div>`).join('')}
-      <p>${text('勾选「全局」后，混音或静音试运行时可在游戏和会议中使用。默认仅窗口内生效。应用后替换宏组，忽略初始化和外部命令。','Select Global to use a shortcut in other apps while mixing or testing. Default is window-only. Apply replaces the button bank. Initialization and external commands are ignored.')}</p>`;
+      <p>${platform.shortcuts ? text('勾选「全局」后，混音或静音试运行时可在游戏和会议中使用。默认仅窗口内生效。','Select Global to use a shortcut in other apps while mixing or testing. Default is window-only.') :
+        text('快捷键仅在窗口内生效。','Shortcuts work while Studio is focused.')} ${text('应用后替换宏组，忽略初始化和外部命令。','Apply replaces the button bank. Initialization and external commands are ignored.')}</p>`;
   }
   function candidate() {
     const preset = files.mix?.result;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { cleanMacros } from './macros.mjs';
+import { platform } from './host.mjs';
 
 // Only canonical chords and a single unambiguous mute slot cross the bridge.
 // Macro text, endpoint identities and button titles stay in the renderer.
@@ -8,7 +9,8 @@ export function globalShortcuts({model, state, post, fire, refresh}) {
   let recording = false, dispatching = false;
   let keys = [], active = null, toggle = '', slot = 0;
   const running = () => !model.live && model.inUse && state.phase === 'running';
-  const optedIn = () => cleanMacros(model.mix).filter(b=>b.global);
+  // Scenes keep the choice, so they still work on a host with system shortcuts.
+  const optedIn = () => platform.shortcuts ? cleanMacros(model.mix).filter(b=>b.global) : [];
   const assigned = button => button.bindings.every(([,target])=>target);
   function reset() {
     lastBank = '';

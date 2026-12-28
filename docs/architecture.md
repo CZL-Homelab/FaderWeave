@@ -60,6 +60,8 @@ The [shared bridge](../apps/native/studio_bridge.hpp) checks every renderer requ
 
 The [PipeWire backend](../apps/linux/audio/pipewire.cpp) runs on Linux. It is not connected to a desktop window yet. Each stream names one reviewed device and forbids fallback, reconnection and later moves. The worker also checks the server's link list, because a session manager makes the final connection. Two devices with the same name count as unavailable. An application is identified by its process and stream, so a program with several streams appears once for each. Media titles never reach the interface.
 
+The renderer reaches its host only through [host.mjs](../apps/studio/host.mjs), which also lists what each host supports. Missing features are hidden. Platform wording sits at the end of [messages.mjs](../apps/studio/messages.mjs).
+
 **Silent test** needs no backend. Without one, a session refuses to start a live mix.
 
 ### Import and local controls

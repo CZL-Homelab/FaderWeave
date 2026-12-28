@@ -23,7 +23,7 @@ const files = [
   'apps/console/i18n.mjs', 'apps/console/live.mjs', 'apps/studio/studio.mjs',
   'apps/studio/studio.css', 'apps/studio/view.mjs', 'apps/studio/messages.mjs',
   'apps/studio/macros.mjs', 'apps/studio/macros.css', 'apps/studio/import.mjs',
-  'apps/studio/shortcuts.mjs',
+  'apps/studio/shortcuts.mjs', 'apps/studio/host.mjs',
   'apps/studio/interview.mjs', 'apps/studio/control.mjs', 'apps/console/graph-workspace.css',
   'apps/studio/workflow.mjs', 'apps/studio/workflow.css', 'apps/studio/workflow-host.mjs', 'apps/studio/curves.mjs', 'apps/studio/recorder.mjs',
   'packages/routes/workflow.mjs', 'third_party/litegraph/order.js',

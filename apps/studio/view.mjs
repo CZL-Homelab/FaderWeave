@@ -3,6 +3,7 @@ import { btn, db, esc, icon, name, tag } from '../console/ui.mjs';
 import { trace } from '../../packages/routes/mix.mjs';
 import { limits } from '../../packages/routes/studio.mjs';
 import { returnsToSelf } from './interview.mjs';
+import { platform } from './host.mjs';
 
 export const command = (action, glyph, label, attrs = '') =>
   `<button type="button" data-action="${action}" ${attrs}>${icon(glyph,16)}${label}</button>`;
@@ -11,11 +12,11 @@ export const saveLabel = t => icon('save',16) + t('save');
 export function tools({ t, lang, live, inUse, mix }, state) {
   const mode = live ? command('leave-hydra','next',t('returnStudio'),'class="observe"') :
     inUse ? `<span class="mode ${mix.probe ? 'testing' : ''}"><i class="dot"></i>${t(mix.probe ? 'silent' : state.phase)}</span>` :
-      command('hydra','link','Hydra','class="observe" title="' + t('hydra') + '"');
+      platform.hydra ? command('hydra','link','Hydra','class="observe" title="' + t('hydra') + '"') : '';
   const imports = !inUse && !live ? btn('import-vm','import','Voicemeeter · '+t('importXml'),t('importXml')) : '';
   const deck = !live ? btn('deck','deck',t('deckTip'),t('deck')) : '';
   const interview = !live && !inUse ? btn('rehearse','mic',t('demoInterview'),t('rehearse')) : '';
-  const remote = live ? '' : btn('remote','phone',t('phoneTitle'),state.remoteLabel || t('phone'),
+  const remote = live || !platform.remote ? '' : btn('remote','phone',t('phoneTitle'),state.remoteLabel || t('phone'),
     `data-enabled="${Boolean(state.remoteLabel)}"`);
   return interview + remote + deck + imports + mode + `<button class="lang" data-action="lang" title="${lang === 'zh' ? 'English' : '简体中文'}">${lang === 'zh' ? 'EN' : '中'}</button>`
     + btn('help','help',t('help'));
@@ -81,7 +82,7 @@ export function notice(model, state) {
 
 export function footer({ t, mix, inUse }, state) {
   const status = inUse ? t(state.phase) : t('idle');
-  const tag = mix.probe ? t('noDevice') : inUse ? 'WASAPI' : t('privateHint');
+  const tag = mix.probe ? t('noDevice') : inUse ? platform.engine : t('privateHint');
   return `<span class="audio-state ${inUse ? 'on' : ''}"><i class="dot"></i>${status}</span>
     <span>${tag}　·　48 kHz${inUse && state.buffer ? '　·　' + state.buffer + ' smp' : ''}</span>
     <span id="limited" title="${t('ceiling')}" hidden></span>
@@ -180,9 +181,9 @@ export function helpPanel({t,live}) {
   return panel('FaderWeave　·　0.9.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
     <p>${t(live ? 'monitorHint' : 'desktopMute')}</p><p>${t(live ? 'helpGraph' : 'wiring')}</p>
     ${live ? '' : `<p>${t('deckHelp')}</p><p>${t('trayHint')} ${t('emergency')}</p>`}
-    <h3>${t('setup')}</h3><p>${t('hydraHint')}</p><p>${t('hydraPrivacy')}</p>
+    ${platform.hydra ? `<h3>${t('setup')}</h3><p>${t('hydraHint')}</p><p>${t('hydraPrivacy')}</p>` : ''}
     <h3>${t('about')}</h3><p>${t('aboutStudio')}</p>
     <div class="links"><a href="https://github.com/CZL-Homelab/FaderWeave" target="_blank" rel="noreferrer">${t('source')}</a>
       <a href="/THIRD_PARTY_NOTICES.md">${t('notices')}</a><a href="/LICENSE">AGPL-3.0</a>
-      <a href="/LICENSES/GPL-3.0-only.txt">GPL-3.0</a><a href="/LICENSES/WebView2.txt">WebView2</a></div>`);
+      <a href="/LICENSES/GPL-3.0-only.txt">GPL-3.0</a>${platform.name === 'windows' ? '<a href="/LICENSES/WebView2.txt">WebView2</a>' : ''}</div>`);
 }
