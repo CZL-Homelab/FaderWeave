@@ -9,7 +9,8 @@
 | 0.4 desktop baseline | Local Windows inputs, application capture, up to 8 × 8 stereo routing, graph, matrix, macros and tray controls. Hydra stays read-only. |
 | 0.5 development build | **Interview** uses synthetic signals. **Control pad** opens a second window on the same PC for mute and gain. No real phone, OBS session or microphone is needed to rehearse. |
 | 0.6 development build | [Pair a browser](remote.md) on a trusted LAN with per-channel grants. Isolated testing precedes the real-device pilot. |
-| 0.7 to 0.9 | [Node studio](node-studio.md) for effect chains, shared reverb, recording and notes. |
+| 0.7 to 0.9 | [Node studio](node-studio.md) for send and bus effects, parallel reverb within one graph, one bus recording and notes. |
+| Proposed audio work after 0.9 | [Sound and routing roadmap](sound-and-routing.md) for independent monitor mixes, shared effects that respect guest exclusions and synchronized tracks. |
 | After 0.9 | Reuse the contract in Android. Treat mobile microphones and return audio as separate permissions and test stages. |
 
 ## Proposed Windows virtual cables

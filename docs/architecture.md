@@ -126,6 +126,7 @@ Studio launches stopped. After an explicit invite, Studio sends projected views 
 | Node studio, 0.7 | [Edit stereo effect graphs](node-studio.md), split, mix, compare, annotate and recall them. |
 | Effect library, 0.8 | Combine 24 processor types with bounded history and monitor the final bus peak. |
 | Recording, 0.9 | Record one post-limiter output after local confirmation. A worker drains a bounded 65,536-frame queue into a new WAV. |
+| Sound and routing, proposed after 0.9 | Start with [read-only loudness and true-peak meters](sound-and-routing.md) that leave audio unchanged. Compare speech processing at matched loudness, isolate sidechains and guest returns, then package reusable subgraphs and synchronized recording taps. |
 | Android, later proposal | Reuse the control contract and test [multi-device operation](multi-device.md) on Wi-Fi and USB. Treat phone audio as a separate capability. |
 | Hardware validation | Check the receiving endpoint, unplug and restore a device, switch sample rates and compare the results with the observer. Record only synthetic, reproducible cases. |
 | Device compatibility | Exercise more capture and render formats, overlapping process trees and driver clock combinations before broad distribution. |
