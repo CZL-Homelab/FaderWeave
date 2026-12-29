@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <span>
 
 namespace fw {
@@ -89,6 +90,8 @@ class Channel {
 public:
     void configure(Processing next) noexcept;
     void clearAudio() noexcept { previous = high = {}; }
+    bool hasAudio() const noexcept { return previous.l!=0 || previous.r!=0 || high.l!=0 || high.r!=0; }
+    bool sameState(const Channel& other) const noexcept;
     bool passthrough() const noexcept {
         // Let process() clear any old detector on the first block after bypass.
         return detector == 0 && !switches.highPass && !switches.gate &&
@@ -100,6 +103,7 @@ public:
 // One writer and one independent read position per output clock. The entire
 // signal path is owned by a single audio thread, including both sides of a FIFO.
 class Timeline {
+    friend class Mixer;
 public:
     static constexpr unsigned capacity = 8192;
     static constexpr unsigned target = period * 2;
@@ -117,11 +121,30 @@ private:
     std::uint64_t head = 0;
 };
 
+struct InputBranch {
+    Timeline queue;
+    Channel filter;
+    unsigned destinations = 0;
+    std::uint64_t sharedAt = 0;
+};
+
+// Control-side ownership only. Slots grow with the number of simultaneous
+// high-passed sends. Published slots do not move during a session.
+class InputBranches {
+    std::array<std::array<std::unique_ptr<InputBranch>,maxOutputs-1>,maxInputs> slots{};
+public:
+    void prepare(const Matrix&);
+    InputBranch* get(unsigned input, unsigned index) const noexcept {
+        return slots[input][index].get();
+    }
+};
+
 namespace audition { class MusicDuck; class Ambience; }
 
 class Mixer {
     struct Path {
         Timeline::Cursor cursor;
+        const Timeline* branch = nullptr;
         Frame gain{};
         unsigned cursorSync = 0, filled = 0;
         void clearDelay() noexcept { cursorSync = filled = 0; }
@@ -129,21 +152,28 @@ class Mixer {
     };
     std::array<Timeline, maxInputs> sources{};
     std::array<Channel, maxInputs> filters{};
+    const InputBranches* branches;
+    std::array<unsigned, maxInputs> activeBranches{};
+    unsigned missingOutputs=0;
     std::array<std::array<Path, maxOutputs>, maxInputs> paths{};
     std::array<float, maxOutputs> limiter{};
     fx::Engine effects;
     std::array<Frame, Timeline::capacity> scratch{};
     Matrix mix{};
     Meters meters{};
+    void resetOutput(unsigned output) noexcept;
+    void separate(unsigned input, const Matrix& next, unsigned fresh) noexcept;
+    void captureBranches(unsigned input, std::span<const Frame> frames) noexcept;
     template<bool preview> void renderBlock(unsigned output, std::span<Frame> frames,
         audition::MusicDuck* controller, audition::Ambience* room) noexcept;
 public:
-    Mixer() { limiter.fill(1); }
+    explicit Mixer(const InputBranches* storage=nullptr) : branches(storage) { limiter.fill(1); }
     void apply(const Matrix& next) noexcept;
     void inspect(unsigned selection) noexcept {
         if (meters.capture.selection != selection) meters.capture = {selection};
     }
     void discontinuity(unsigned input) noexcept;
+    void disconnectOutput(unsigned output) noexcept;
     void replacePort(unsigned slot, bool output) noexcept;
     void capture(unsigned input, std::span<const Frame> frames) noexcept;
     void render(unsigned output, std::span<Frame> frames) noexcept;

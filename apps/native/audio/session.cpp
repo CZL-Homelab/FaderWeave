@@ -64,11 +64,12 @@ void Session::cancel() noexcept {
     wake.notify_all();
 }
 
-void Session::prepareAlignment(const Matrix& matrix) {
+void Session::prepareStorage(const Matrix& matrix) {
     for (unsigned j=0; j<matrix.outputs; ++j) {
         if (matrix.alignment[j].frames>maxSyncFrames) throw std::invalid_argument("Output delay");
         if (matrix.alignment[j].frames && !syncStorage[j]) syncStorage[j]=std::make_unique<SyncBank>();
     }
+    branchStorage.prepare(matrix);
 }
 
 void Session::attachAlignment() noexcept {
@@ -79,7 +80,7 @@ void Session::attachAlignment() noexcept {
 void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
     if (worker.joinable() || recorder.pending() || !matrix.inputs || matrix.inputs > maxInputs ||
         !matrix.outputs || matrix.outputs > maxOutputs || (!probe && !create)) throw std::logic_error("Audio session state");
-    prepareAlignment(matrix);
+    prepareStorage(matrix);
     backend = probe ? nullptr : create();
     if (!probe && !backend) throw std::runtime_error("Audio backend");
     quit = false;
@@ -106,8 +107,8 @@ void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
     }
 }
 void Session::apply(const Matrix& matrix) {
-    if (matrix.outputs>maxOutputs) throw std::invalid_argument("Output count");
-    prepareAlignment(matrix);
+    if (matrix.inputs>maxInputs || matrix.outputs>maxOutputs) throw std::invalid_argument("Channel count");
+    prepareStorage(matrix);
     std::lock_guard lock(mutex);
     if (matrix.inputs != pending.inputs || matrix.outputs != pending.outputs) throw std::logic_error("Audio shape");
     pending.replace(matrix);
@@ -199,6 +200,7 @@ Status Session::poll() {
         requestedMeter.reset();
         backend.reset();
         syncStorage = {};
+        branchStorage = {};
         pending.alignment = {};
     }
     return result;
@@ -332,7 +334,8 @@ struct Session::PortChanges {
                 feed.discontinuity(slot);
             } else {
                 silent |= 1u<<p;
-                mixer.replacePort(slot,output);
+                if (output) mixer.disconnectOutput(slot);
+                else mixer.replacePort(slot,false);
             }
         }
     }
@@ -429,7 +432,7 @@ void Session::run(Patch patch, bool probe) noexcept {
     bool writing = false, pumpFailed = false;
     try {
         flushDenormals();
-        auto mixer = std::make_unique<Mixer>();
+        auto mixer = std::make_unique<Mixer>(&branchStorage);
         Matrix next; // Reuse startup storage for later control updates.
         {
             std::lock_guard lock(mutex);

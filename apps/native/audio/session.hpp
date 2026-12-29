@@ -68,7 +68,8 @@ class Session {
     std::mutex mutex;
     Matrix pending{};
     std::array<std::unique_ptr<SyncBank>,maxOutputs> syncStorage;
-    void prepareAlignment(const Matrix&);
+    InputBranches branchStorage;
+    void prepareStorage(const Matrix&);
     void attachAlignment() noexcept;
     Status report{};
     Recorder recorder;
