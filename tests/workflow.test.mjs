@@ -85,6 +85,45 @@ test('six independently editable EQ bands, bounded echo memory and safe dry comp
   assignRacks(mix,racks);
   assert.equal(plan(mix).racks,undefined);
 });
+test('two-tap echo and short convolution stay local to their inserts and share the history limit',()=>{
+  const mix=studioMix(4,4);
+  const send=emptyGraph(), bus=emptyGraph();
+  const echo=insert(send,'dualEcho'), room=insert(bus,'shortIR');
+  assert.deepEqual(compileGraph(send),[['dualEcho',0,0,120,210,30,15,20]]);
+  assert.deepEqual(compileGraph(bus),[['shortIR',0,0,18]]);
+  echo.values=[20,500,0,45,100];
+  room.values=[100];
+  const racks={'in1:A1':send,'bus.A2':bus};
+  assignRacks(mix,racks);
+  assert.deepEqual(plan(mix).racks,[[0,0,compileGraph(send)],[-1,1,compileGraph(bus)]]);
+  const saved=saveScene(mix,'Space');
+  assert.deepEqual(loadScene(saved).racks,mix.racks);
+  saved.racks['bus.A2'].nodes.at(-1).path='untrusted.wav';
+  assert.deepEqual(readScenes(JSON.stringify([saved])),[]);
+  for(const edge of mix.edges.slice(1,7)) racks[edge.id]=makePreset('room');
+  assignRacks(mix,racks);
+  for(const extra of [send,bus]) {
+    extra.bypass=true;
+    assert.throws(()=>assignRacks(mix,{...racks,'bus.A3':extra}));
+    extra.bypass=false;
+  }
+  assert.equal(plan(mix).racks.length,8);
+  echo.values[4]=room.values[0]=0;
+  assignRacks(mix,{'in1:A1':send,'bus.A2':bus});
+  assert.equal(plan(mix).racks,undefined);
+  const chain=emptyGraph();
+  insert(chain,'gain').values=[-3];
+  insert(chain,'shortIR').values=[0];
+  insert(chain,'dualEcho').values[4]=0;
+  insert(chain,'invert');
+  assert.deepEqual(compileGraph(chain),[['gain',0,0,-3],['invert',1,0]]);
+  chain.links=chain.links.filter(link=>link.from!=='src');
+  assert.deepEqual(compileGraph(chain),[['silence',0,0]]);
+  echo.values[4]=room.values[0]=100;
+  echo.bypass=room.bypass=true;
+  assignRacks(mix,{'in1:A1':send,'bus.A2':bus});
+  assert.equal(plan(mix).racks,undefined);
+});
 test('invalid topology, cycles including islands, illegal ports and excessive graphs are rejected',()=>{
   const g=makePreset('voice');
   const fail=mutate=>{ const next=structuredClone(g); mutate(next); assert.throws(()=>validateGraph(next)); };

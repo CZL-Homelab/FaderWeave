@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "effects.hpp"
+#include "early_reflections.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <numbers>
 
@@ -28,10 +30,29 @@ float advance(double& phase, float step) noexcept {
     return pulse(phase);
 }
 bool usesHistory(Kind kind) noexcept {
-    return kind == Kind::delay || kind == Kind::chorus || kind == Kind::flanger || kind == Kind::reverb;
+    return kind == Kind::delay || kind == Kind::chorus || kind == Kind::flanger ||
+           kind == Kind::reverb || kind == Kind::dualEcho || kind == Kind::shortIR;
 }
+// The compiler initially packs inserts in message order. Keep addresses
+// stable for unaffected racks when an earlier processor is added or removed.
+struct Slots {
+    static_assert(maxNodes <= 64 && maxDelays <= 32);
+    std::uint64_t nodes = 0;
+    unsigned histories = 0;
+    void reserve(const Node& n) noexcept {
+        nodes |= std::uint64_t{1} << n.slot;
+        if (n.history < maxDelays) histories |= 1u << n.history;
+    }
+    void assign(Node& n) noexcept {
+        n.slot = static_cast<std::uint8_t>(std::countr_one(nodes));
+        if (usesHistory(n.kind)) n.history = static_cast<std::uint8_t>(std::countr_one(histories));
+        reserve(n);
+    }
+};
 float wetness(const Node& node) noexcept {
     if (node.kind == Kind::delay) return node.echo.wet;
+    if (node.kind == Kind::dualEcho) return node.dual.wet;
+    if (node.kind == Kind::shortIR) return node.irWet;
     if (node.kind == Kind::reverb) return node.room.wet;
     return node.mod.wet;
 }
@@ -143,6 +164,13 @@ bool Draft::append(std::wstring_view name, double a, double b, std::span<const d
     } else if (name == L"delay" && p.size() == 3 && in(0, 1, 1000) && in(1, 0, 85) && in(2, 0, 100)) {
         n.kind = Kind::delay;
         n.echo = {samples(p[0]), percent(p[1]), percent(p[2])};
+    } else if (name == L"dualEcho" && p.size() == 5 && in(0, 20, 500) && in(1, 20, 500) &&
+               in(2, 0, 45) && in(3, 0, 45) && in(4, 0, 100)) {
+        n.kind = Kind::dualEcho;
+        n.dual = {samples(p[0]), samples(p[1]), percent(p[2]), percent(p[3]), percent(p[4])};
+    } else if (name == L"shortIR" && one(0, 100)) {
+        n.kind = Kind::shortIR;
+        n.irWet = percent(p[0]);
     } else if (name == L"reverb" && p.size() == 3 && in(0, 0, 100) && in(1, 0, 100) && in(2, 0, 100)) {
         n.kind = Kind::reverb;
         n.room = {0.25f + 0.69f * percent(p[0]), 1 - 0.92f * percent(p[1]), percent(p[2])};
@@ -177,14 +205,42 @@ bool Plan::attach(unsigned input, unsigned output, const Draft& draft) noexcept 
     }
     if (needed + histories > maxDelays) return false;
     ranges[input][output] = {static_cast<std::uint8_t>(used), static_cast<std::uint8_t>(draft.count)};
+    Slots slots;
+    for (unsigned i = 0; i < used; ++i) slots.reserve(nodes[i]);
     for (unsigned i = 0; i < draft.count; ++i) {
         nodes[used] = draft.nodes[i];
-        nodes[used].slot = static_cast<std::uint8_t>(used);
-        if (usesHistory(nodes[used].kind)) nodes[used].history = static_cast<std::uint8_t>(histories++);
+        slots.assign(nodes[used]);
         ++used;
     }
+    histories += needed;
     ++racks;
     return true;
+}
+
+void Plan::retainSlots(const Plan& previous) noexcept {
+    if (!used || !previous.used) return;
+    Slots slots;
+    for (unsigned i = 0; i <= bus; ++i) {
+        for (unsigned j = 0; j < maxOutputs; ++j) {
+            const auto range = ranges[i][j];
+            if (!range.count) continue;
+            const auto before = previous.rack(i, j);
+            auto after = std::span(nodes).subspan(range.start, range.count);
+            const bool match = before.size() == after.size() &&
+                std::equal(before.begin(), before.end(), after.begin(),
+                           [](const Node& a, const Node& b) { return a.kind == b.kind; });
+            for (unsigned k = 0; k < range.count; ++k) {
+                auto& n = after[k];
+                if (!match) { n.slot = maxNodes; continue; }
+                n.slot = before[k].slot;
+                n.history = before[k].history;
+                slots.reserve(n);
+            }
+        }
+    }
+    // Rewired inputs, mutes and wet/dry boundaries still invalidate state
+    // in Mixer::apply even when the processor kinds happen to match.
+    for (unsigned i = 0; i < used; ++i) if (nodes[i].slot == maxNodes) slots.assign(nodes[i]);
 }
 
 bool Plan::copySends(const Plan& source, unsigned output) noexcept {
@@ -236,6 +292,40 @@ void Engine::History::push(Frame value) noexcept {
     data[head] = value;
     if (++head == data.size()) head = 0;
     if (valid < data.size()) ++valid;
+}
+
+Frame Engine::dualEcho(const Node::DualEcho& e, History& h, Frame s) noexcept {
+    // Two independent half-second lines interleaved in one one-second slot.
+    // Feedback stays on its original side. Swap only the second return.
+    const auto read = [&](float delay, unsigned lane) {
+        const auto whole = static_cast<unsigned>(delay);
+        const auto ago = 2 * whole - lane;
+        const auto a = h.tap(ago);
+        const float fraction = delay - static_cast<float>(whole);
+        return fraction == 0 ? a : blend(a, h.tap(ago + 2), fraction);
+    };
+    const auto same = read(e.same, 0);
+    auto cross = read(e.cross, 1);
+    h.push(sum(s, scale(same, e.sameFeedback)));
+    h.push(sum(s, scale(cross, e.crossFeedback)));
+    std::swap(cross.l, cross.r);
+    // -9 and -15 dB. Even coherent returns at 45% feedback sum to < 0.969.
+    return sum(scale(same, 0.35481339f), scale(cross, 0.17782794f));
+}
+
+Frame Engine::earlyRoom(History& h, Frame s) noexcept {
+    // Every response delay exceeds a slice. Sum contiguous samples from
+    // past input, without lookahead or another block of audio latency.
+    constexpr unsigned slice = 128;
+    static_assert(earlyFrames % slice == 0 && earlyFrames + slice <= rate + 2);
+    static_assert(earlyTaps.front().delay >= slice && earlyTaps.back().delay < earlyFrames);
+    auto wet = std::span(h.data).subspan<earlyFrames, slice>();
+    const auto offset = h.head % slice;
+    if (!offset) convolve(wet, std::span(h.data).first<earlyFrames>(), h.head, h.valid, earlyTaps);
+    h.data[h.head] = s;
+    if (++h.head == earlyFrames) h.head = 0;
+    if (h.valid < earlyFrames) ++h.valid;
+    return wet[offset];
 }
 
 Frame Engine::denoise(const Node& n, State& state, Frame s) noexcept {
@@ -397,6 +487,12 @@ void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
                 s = blend(s, echo, n.echo.wet);
                 break;
             }
+            case Kind::dualEcho:
+                if (n.dual.wet) s = blend(s, dualEcho(n.dual, histories[n.history], s), n.dual.wet);
+                break;
+            case Kind::shortIR:
+                if (n.irWet) s = blend(s, earlyRoom(histories[n.history], s), n.irWet);
+                break;
             case Kind::reverb: s = reverb(n, state, histories[n.history], s); break;
             case Kind::chorus:
             case Kind::flanger: s = modulate(n, state, histories[n.history], s); break;

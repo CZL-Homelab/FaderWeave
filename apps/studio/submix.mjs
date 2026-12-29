@@ -2,7 +2,7 @@
 import { trace } from '../../packages/routes/mix.mjs';
 import { name } from '../console/ui.mjs';
 import { listenerPolicy, listenerVoices, musicDuckKeys } from './interview.mjs';
-import { newRoom, roomSettings, roomControls, refreshRoom, editRoom, validRoom, roomResult } from './ambience.mjs';
+import { returns, newRoom, newEcho, newEarly, wetSettings, wetControls, refreshWet, editWet, validWet, wetResult } from './ambience.mjs';
 
 const copy = {
   zh:{
@@ -44,7 +44,8 @@ export function programmeDraft(model,onEdit) {
   let bank, listener = 2;
   const guarded = ()=>listener===2 && bank.protect;
   function reset() {
-    bank = {slots:model.mix.inputs.map(()=>({mode:'follow',value:0})),protect:false,duck:false,range:'full',room:newRoom()};
+    bank = {slots:model.mix.inputs.map(()=>({mode:'follow',value:0})),protect:false,duck:false,range:'full',
+      room:newRoom(),echo:newEcho(),early:newEarly()};
     banks.set(listener,bank);
   }
   function faderLevels() {
@@ -61,7 +62,10 @@ export function programmeDraft(model,onEdit) {
       result.duck = true;
       if (bank.range==='mid500') result.duckHz = 500;
     }
-    if (bank.room.enabled) result.room = roomSettings(bank.room,listenerVoices(model.mix,listener,result.levels));
+    if (returns.some(kind=>bank[kind].enabled)) {
+      const allowed = listenerVoices(model.mix,listener,result.levels);
+      for (const kind of returns) if (bank[kind].enabled) result[kind] = wetSettings(kind,bank[kind],allowed);
+    }
     return result;
   }
   function voiceNames(keys) {
@@ -110,7 +114,8 @@ export function programmeDraft(model,onEdit) {
     const keys = bank.duck && musicDuckKeys(model.mix,listener,levels);
     const summary = root.querySelector('[data-duck-keys]');
     summary.textContent = !bank.duck ? '' : keys ? t.keys+' · '+voiceNames(keys) : t.none;
-    refreshRoom(root,bank.room,bank.room.enabled ? listenerVoices(model.mix,listener,levels) : 0,model.lang);
+    const allowed = returns.some(kind=>bank[kind].enabled) ? listenerVoices(model.mix,listener,levels) : 0;
+    for (const kind of returns) refreshWet(root,kind,bank[kind],allowed,model.lang);
   }
   function mount(anchor) {
     if (!bank || bank.slots.length!==model.mix.inputs.length) reset();
@@ -132,7 +137,7 @@ export function programmeDraft(model,onEdit) {
           <option value="full">${t.full}</option><option value="mid500">${t.mid}</option>
         </select><small>${t.timing}</small><strong data-duck-keys></strong>
         <small data-duck-shape hidden>${t.shape}</small></div>
-      ${roomControls(model)}
+      ${returns.map(kind=>wetControls(model,kind)).join('')}
       <div class="submix-guard"><label><input type="checkbox" data-protect> ${t.protect}</label>
         <strong data-delay></strong><small>${t.meter}</small></div>`;
     anchor.after(root);
@@ -169,7 +174,7 @@ export function programmeDraft(model,onEdit) {
           slot.mode==='offset' ? Math.max(-24,Math.min(12,effective-master)) : 0;
       } else if (target.matches('input[type=range]')) slot.value = Number(target.value);
       else return;
-    } else if (!editRoom(target,bank.room)) return;
+    } else if (!returns.some(kind=>editWet(target,kind,bank[kind]))) return;
     onEdit();
     refresh();
   });
@@ -177,7 +182,9 @@ export function programmeDraft(model,onEdit) {
     const p = row.programme;
     const policy = listenerPolicy(model.mix,listener);
     if (!policy || !p || p.listener!==listener || p.excluded!==policy.excluded) return false;
-    if (bank.room.enabled ? !validRoom(p.room,settings().room) : 'room' in p) return false;
+    const expected = settings();
+    for (const kind of returns)
+      if (bank[kind].enabled ? !validWet(kind,p[kind],expected[kind]) : kind in p) return false;
     if (bank.duck && bank.range==='mid500' ? p.duckHz!==500 : 'duckHz' in p) return false;
     if (bank.duck) {
       const keys = musicDuckKeys(model.mix,listener,faderLevels());
@@ -194,7 +201,8 @@ export function programmeDraft(model,onEdit) {
     const duck = bank.duck ? `<p data-duck-result>${t.keys} · ${voiceNames(p.voiceKeys)}
       · ${p.duckHz===500?t.centre:t.cut} <b>${p.duckReduction.toFixed(2)} dB</b></p>` : '';
     return `<p class="submix-results">${t.peaks} <b>${p.input.toFixed(2)} → ${p.output.toFixed(2)} dBTP</b>
-      · ${t.reduction} <b>${p.reduction.toFixed(2)} dB</b></p>${duck}${roomResult(model.lang,p.room,voiceNames)}`;
+      · ${t.reduction} <b>${p.reduction.toFixed(2)} dB</b></p>${duck}${returns.map(kind=>
+        wetResult(model.lang,kind,p[kind],voiceNames)).join('')}`;
   }
   function clear() { root.remove(); banks.clear(); bank = undefined; listener = 2; }
   return {mount,clear,settings,valid,refresh,summary,hide:()=>root.remove()};

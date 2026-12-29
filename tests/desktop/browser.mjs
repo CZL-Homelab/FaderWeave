@@ -928,6 +928,24 @@ async function workflow() {
   for(const lang of ['zh','en']) {
     if(lang==='en') await click(page,'lang');
     await click(page,'workflow');
+    await preset('empty');
+    const instructions=async()=> (await op()).racks.flatMap(row=>row[2]);
+    for (const [kind,query,wet] of [['dualEcho',lang==='zh'?'双抽头':'two-tap',4],['shortIR',lang==='zh'?'卷积':'convolution',0]]) {
+      await page.locator('#wf-search').fill(query);
+      await page.locator(`[data-wf-add="${kind}"]`).click();
+      const amount=page.locator(`[data-wf-number="${wet}"]`);
+      await amount.fill('34');
+      await amount.blur();
+      assert.ok((await instructions()).some(row=>row[0]===kind && row.at(-1)===34));
+      await wf('undo');
+      assert.ok(!(await instructions()).some(row=>row[0]===kind && row.at(-1)===34));
+      await wf('redo');
+    }
+    await page.locator('#wf-search').fill('');
+    await wf('fit');
+    await page.locator('[data-kind="dualEcho"] .wf-pick').click();
+    await page.waitForTimeout(150);
+    await screenshot(page,'space-'+lang);
     await preset('room');
     await page.locator('[data-wf-node="n2"] .wf-pick').click();
     await page.waitForTimeout(150);

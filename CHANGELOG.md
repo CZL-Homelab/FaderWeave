@@ -10,6 +10,8 @@ User-visible changes are grouped by version. Preview builds can change before th
 - [Both Windows panels](docs/quick-panel.md) keep their own normal and compact sizes when a display disappears. The remaining screen's scale and window borders determine the restored content area.
 - The mixer skips idle exchange checks and disconnected hardware. Stopping retains a completed device change, and reconnecting applications keep queued samples out of a newly opened route. [Synthetic session checks](docs/session-cost.md) compare background and visible operation.
 - A partial cut keeps an uninterrupted high-pass send intact. Both [Windows panels](docs/quick-panel.md) suspend affected processor cards during a device change. Failed changes restore valid controls. A different endpoint requires a fresh binding.
+- Add [two-tap echo and short convolution](docs/node-studio.md#live-echo-and-short-convolution) to a send or a bus. The two feedback paths share one delay slot. The fixed stereo response accepts no files. Removing a different insert preserves the tails on an unchanged path.
+- Compare [voice echo](docs/voice-echo.md), reverb and [early reflections](docs/voice-ir.md) in parallel for each Interview listener. The private B preview leaves the live graph, guest exclusions and original recorder taps intact.
 
 ## [0.9.0-dev](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev) · Windows desktop preview
 

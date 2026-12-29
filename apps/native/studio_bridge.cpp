@@ -148,20 +148,36 @@ bool knownInterviewPlan(const Value& plan) {
     } catch (const std::invalid_argument&) { return false; }
 }
 
-audition::Room decodeRoom(const Value& value) {
-    audition::Room room;
+int wetInteger(const Value& field, int min, int max) {
+    const auto n = field.number();
+    expect(n>=min && n<=max && n==std::floor(n));
+    return static_cast<int>(n);
+}
+
+template<class Settings>
+Settings decodeReturn(const Value& value, std::size_t fields) {
+    Settings settings;
     const auto& sends = value[L"sends"].array();
-    expect(value.size()==4 && sends.size()==room.sends.size());
-    const auto integer = [](const Value& field, int min, int max) {
-        const auto n = field.number();
-        expect(n>=min && n<=max && n==std::floor(n));
-        return static_cast<int>(n);
-    };
-    for (unsigned i=0; i<sends.size(); ++i) room.sends[i] = integer(sends[i],-60,0);
-    room.pre = value[L"pre"].boolean();
-    room.delayMs = static_cast<unsigned>(integer(value[L"delayMs"],0,100));
-    room.decay = static_cast<unsigned>(integer(value[L"decay"],0,80));
+    expect(value.size()==fields && sends.size()==settings.sends.size());
+    for (unsigned i=0; i<sends.size(); ++i) settings.sends[i] = wetInteger(sends[i],-60,0);
+    settings.pre = value[L"pre"].boolean();
+    return settings;
+}
+
+audition::Room decodeRoom(const Value& value) {
+    auto room = decodeReturn<audition::Room>(value,4);
+    room.delayMs = static_cast<unsigned>(wetInteger(value[L"delayMs"],0,100));
+    room.decay = static_cast<unsigned>(wetInteger(value[L"decay"],0,80));
     return room;
+}
+
+audition::Echo decodeEcho(const Value& value) {
+    auto echo = decodeReturn<audition::Echo>(value,6);
+    echo.sameMs = static_cast<unsigned>(wetInteger(value[L"sameMs"],20,500));
+    echo.crossMs = static_cast<unsigned>(wetInteger(value[L"crossMs"],20,500));
+    echo.sameFeedback = static_cast<unsigned>(wetInteger(value[L"sameFeedback"],0,45));
+    echo.crossFeedback = static_cast<unsigned>(wetInteger(value[L"crossFeedback"],0,45));
+    return echo;
 }
 
 audition::Submix decodeSubmix(const Value& settings) {
@@ -171,12 +187,15 @@ audition::Submix decodeSubmix(const Value& settings) {
     const auto duck = settings.find(L"duck");
     const auto hz = settings.find(L"duckHz");
     const auto room = settings.find(L"room");
-    expect(settings.size() == 2u + explicitListener + (duck!=nullptr) + (hz!=nullptr) + (room!=nullptr) &&
-           levels.size() == branch.levels.size());
-    if (room) {
-        expect(explicitListener);
-        branch.room = decodeRoom(*room);
-    }
+    const auto echo = settings.find(L"echo");
+    const auto early = settings.find(L"early");
+    expect(settings.size() == 2u + explicitListener + (duck!=nullptr) + (hz!=nullptr) +
+           (room!=nullptr) + (echo!=nullptr) + (early!=nullptr) && levels.size() == branch.levels.size());
+    if (room || echo || early) expect(explicitListener);
+    if (room) branch.room = decodeRoom(*room);
+    if (echo) branch.echo = decodeEcho(*echo);
+    // Only the built-in response. No paths, coefficients or duration from the view.
+    if (early) branch.early = decodeReturn<audition::EarlyRoom>(*early,2);
     if (duck) {
         expect(explicitListener);
         if (duck->boolean()) branch.duck = audition::DuckMode::full;

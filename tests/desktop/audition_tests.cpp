@@ -312,12 +312,26 @@ void listenerProtocol(StudioBridge& bridge, std::vector<json::Value>& events,
         settings.set(L"pre",pre).set(L"sends",Value::Array{-12,-15,-18}).set(L"delayMs",20).set(L"decay",50);
         return settings;
     };
-    auto verify = [&](unsigned listener, DuckMode mode = DuckMode::off, bool wet=false) {
+    auto echo = [](bool pre=false,int same=120,int cross=210,int f1=30,int f2=15) {
+        Value settings;
+        settings.set(L"pre",pre).set(L"sends",Value::Array{-12,-9,-6}).set(L"sameMs",same)
+            .set(L"crossMs",cross).set(L"sameFeedback",f1).set(L"crossFeedback",f2);
+        return settings;
+    };
+    auto early = [](bool pre=false) {
+        Value settings;
+        settings.set(L"pre",pre).set(L"sends",Value::Array{-15,-12,-9});
+        return settings;
+    };
+    auto verify = [&](unsigned listener, DuckMode mode = DuckMode::off, bool wet=false, bool repeats=false,
+                      bool reflections=false) {
         auto settings = guest(listener);
         const bool duck = mode!=DuckMode::off;
         if (duck) settings.set(L"duck",true);
         if (mode==DuckMode::mid500) settings.set(L"duckHz",500);
         if (wet) settings.set(L"room",room(listener==3));
+        if (repeats) settings.set(L"echo",echo(listener==4));
+        if (reflections) settings.set(L"early",early(listener==3));
         lock(settings);
         wait([&]{return !events.empty();});
         const auto& ready = events.back();
@@ -339,6 +353,22 @@ void listenerProtocol(StudioBridge& bridge, std::vector<json::Value>& events,
                   result[L"decay"].number()==50 && result[L"sends"].text()==L"[-12,-15,-18]" &&
                   result[L"peakDb"].number()>-90 && !result[L"truncated"].boolean(),"wet proof");
         } else check(!proof.find(L"room"),"unexpected wet path");
+        if (repeats) {
+            const auto& result=proof[L"echo"];
+            check(result[L"mask"].number()==(listener==3 ? 5 : listener==4 ? 3 : 7) &&
+                  result[L"pre"].boolean()==(listener==4) && result[L"sameMs"].number()==120 &&
+                  result[L"crossMs"].number()==210 && result[L"sameFeedback"].number()==30 &&
+                  result[L"crossFeedback"].number()==15 && result[L"sends"].text()==L"[-12,-9,-6]" &&
+                  result[L"peakDb"].number()>-90 && !result[L"truncated"].boolean(),"echo proof");
+        } else check(!proof.find(L"echo"),"unexpected echo path");
+        if (reflections) {
+            const auto& result=proof[L"early"];
+            check(result[L"mask"].number()==(listener==3 ? 5 : listener==4 ? 3 : 7) &&
+                  result[L"pre"].boolean()==(listener==3) && result[L"frames"].number()==4096 &&
+                  result[L"hz"].number()==48000 && result[L"taps"].number()==64 &&
+                  result[L"sends"].text()==L"[-15,-12,-9]" && result[L"peakDb"].number()>-90 &&
+                  !result[L"truncated"].boolean(),"IR proof");
+        } else check(!proof.find(L"early"),"unexpected IR path");
         select(id-1);
         select(id);
         check(events.size()==2 && events.back()[L"side"].number()==3,"stale or missing B select");
@@ -352,7 +382,11 @@ void listenerProtocol(StudioBridge& bridge, std::vector<json::Value>& events,
         for (unsigned listener : {1u,2u,3u,4u}) verify(listener,mode);
     for (unsigned listener : {1u,2u,3u,4u}) verify(listener,DuckMode::mid500,true);
     verify(4,DuckMode::off,true);
-    lock(guest(3).set(L"duck",true).set(L"duckHz",500).set(L"room",room()));
+    for (unsigned listener : {1u,2u,3u,4u}) verify(listener,DuckMode::mid500,true,true);
+    verify(3,DuckMode::off,false,true);
+    for (unsigned listener : {1u,2u,3u,4u}) verify(listener,DuckMode::mid500,true,true,true);
+    verify(3,DuckMode::off,false,false,true);
+    lock(guest(3).set(L"duck",true).set(L"duckHz",500).set(L"room",room()).set(L"echo",echo()).set(L"early",early()));
     lock(guest(4).set(L"duck",true)); // Cancel the first job, never run two or expose the old bus.
     refusal(L"busy");
     wait([&]{return !Simulation::pending(bridge);});
@@ -392,6 +426,35 @@ void listenerProtocol(StudioBridge& bridge, std::vector<json::Value>& events,
     lock(guest(2).set(L"room",room(true)));
     wait([&]{return !events.empty();});
     refusal(L"noRoomPath");
+    lock(guest(2).set(L"echo",echo(true)));
+    wait([&]{return !events.empty();});
+    refusal(L"noEchoPath");
+    lock(guest(2).set(L"early",early(true)));
+    wait([&]{return !events.empty();});
+    refusal(L"noEarlyPath");
+    for (const auto* malformed : {
+        LR"({"pre":false,"sends":[0,0,0],"ir":[0,1]})",
+        LR"({"pre":false,"sends":[0,0,0],"path":"fixture"})",
+        LR"({"pre":false,"sends":[0,0,0],"frames":4097})",
+        LR"({"pre":0,"sends":[0,0,0]})",
+        LR"({"pre":true,"sends":[0,-10.1,0]})",
+        LR"({"pre":false,"sends":[0,0,-61]})",
+        LR"({"pre":false,"sends":[0,0,0,0]})"}) {
+        lock(guest(3).set(L"early",Value::parse(malformed)));
+        refusal(L"unsafe");
+    }
+    Value anonymous;
+    lock(anonymous.set(L"protect",false).set(L"levels",Value::Array(5,Value::Array{0.,3.})).set(L"early",early()));
+    refusal(L"unsafe");
+    for (const auto& bad : {echo(false,19),echo(false,120,501),echo(false,120,210,46),
+                            echo(false,120,210,15,-1),echo(false,120,210,30,46)}) {
+        lock(guest(4).set(L"echo",bad));
+        refusal(L"unsafe");
+    }
+    lock(guest(3).set(L"echo",echo().set(L"return",L"OBS")));
+    refusal(L"unsafe");
+    lock(guest(3).set(L"echo",room()));
+    refusal(L"unsafe");
     auto replace = [&](const Value& matrix) {
         Value update;
         update.set(L"action",L"mix").set(L"run",3).set(L"revision",++revision).set(L"plan",matrix);
@@ -406,6 +469,7 @@ void listenerProtocol(StudioBridge& bridge, std::vector<json::Value>& events,
         verify(2,mode);
         verify(3,mode);
     }
+    for (unsigned listener : {2u,3u,4u}) verify(listener,DuckMode::mid500,true,true,true);
     replace(plan);
     refusal(L"changed"); // Changing output alignment also invalidates the selected preview.
     for (const auto field : {L"busLinks",L"returns",L"sidechain"}) {
@@ -416,6 +480,10 @@ void listenerProtocol(StudioBridge& bridge, std::vector<json::Value>& events,
         lock(guest(3).set(L"duck",true).set(L"duckHz",500));
         refusal(L"unsafe");
         lock(guest(3).set(L"room",room()));
+        refusal(L"unsafe");
+        lock(guest(4).set(L"room",room()).set(L"echo",echo()));
+        refusal(L"unsafe");
+        lock(guest(3).set(L"early",early()));
         refusal(L"unsafe");
         check(!Simulation::pending(bridge),"unsafe job launched");
     }

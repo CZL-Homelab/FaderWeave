@@ -53,6 +53,8 @@ See the [listener checks](listener-submix.md) and [dynamic EQ tests](dynamic-eq.
 
 After a Release build, run `cmake --build .private/windows-x64 --config Release --target fw_effects_bench` and `.private/windows-x64/Release/fw_effects_bench.exe` to time the synthetic mixer. Compare percentiles and checksums on the same machine. The benchmark excludes driver and endpoint latency.
 
+Use `fw_effects_bench.exe --space` for dry, zero-wet, single and combined [echo and convolution](node-studio.md#live-echo-and-short-convolution) inserts, including a 17 ms output offset. Use `--alignment` to compare the original inserts with output timing on and off. Both options skip the denoiser stress case. The zero-wet native case explicitly submits the nodes. Studio prunes those operations when compiling a graph. Check dry and zero-wet output checksums, then run `fw_echo_tests` and `fw_short_ir_tests` for the independent impulse and live/preview comparisons.
+
 Build with [the Windows prerequisites](desktop.md#build-and-launch). These commands never enumerate or open audio devices.
 
 ```powershell

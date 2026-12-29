@@ -14,6 +14,8 @@
 
 The [0.9 canvas](node-studio.md) has 24 processors, 11 templates, stereo graphs on individual sends and buses, dry/wet comparison and one post-limiter recording. The [final limiter](../apps/native/audio/mixer.cpp) controls sample peaks at −1 dBFS. True peaks between samples need a separate measurement. The two-input mixer combines branches within one graph. Freely routable sidechain ports and shared auxiliary returns are future work.
 
+The [0.10 canvas](node-studio.md#live-echo-and-short-convolution) adds two-tap echo and short convolution on a send or bus. The separate B preview can build listener-specific wet returns. It never writes back to the live graph.
+
 Use the [Potato manual](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=97) to understand the mixer's controls. [XML import today](desktop.md#compatibility) preserves supported routes, approximates gate settings and reads only the compressor switch. A future preview should mark each field **preserved, approximate, needs a choice or unsupported** and show affected destinations. Offer a copy for auditioning alternatives to unmapped tone, denoising and reverb settings. Leave the XML, existing scenes and shortcut targets intact. Keep the engine stopped for device review.
 
 ## 1. Make comparisons trustworthy
@@ -25,7 +27,9 @@ Use the [Potato manual](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserM
 - [Per-listener previews](listener-submix.md) cover all four synthetic Interview destinations. Phone and tablet previews remove self and the unverified OBS return before computing effects for Dry, A and B. Unknown bus links block the preview. Arbitrary nested groups and live guest feeds remain open.
 - [Voice-triggered music ducking](music-ducking.md) is available on synthetic B previews and defaults off. Each listener has independent keys, gain and release history.
 - [500 Hz dynamic EQ](dynamic-eq.md) has synthetic comparisons with bypass and full-band ducking for levels, phase, harmonics and mute recovery. Blind listening remains open.
-- [Shared voice reverb](voice-room.md) adds independent sends and one wet-only return per listener in the silent B preview. Impulse checks cover pre-delay, decay, stereo routing and mute. Guest tests include the wet path. Next, check independently timed echo taps before considering convolution or live sends.
+- [Shared voice reverb](voice-room.md) adds independent sends and one wet-only return per listener in the silent B preview. Impulse checks cover pre-delay, decay, stereo routing and mute. Guest tests include the wet path.
+- [Two-tap echo](voice-echo.md) runs independently alongside reverb in the synthetic B preview. Tests cover both stereo directions, separate feedback, shared-tail resets, guest exclusion and a single dry contribution.
+- [Short convolution](voice-ir.md) compares a fixed, sparse 2×2 impulse response with algorithmic reverb in the silent B preview. It defaults off. The synthetic trial checks timing, invalidation, listener isolation and cost. Longer dense responses, authorized room files and listening tests remain open. The next routing experiment is gain sharing for selected local speech microphones.
 
 ## 2. Give one microphone three paths
 

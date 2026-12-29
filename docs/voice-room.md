@@ -45,6 +45,8 @@ The table gives the last frame reaching −80 dBFS on either channel within one 
 
 ## Cost and limits
 
+These measurements apply to `d7ba966`. See [two-tap echo](voice-echo.md) for the six-state benchmark and [short convolution](voice-ir.md) for the integrated storage limits.
+
 The [benchmark](../tests/desktop/ambience_tests.cpp) keeps 500 Hz dynamic EQ on and A2 lookahead off. It measures five synthetic inputs, one stereo B output and meter reads. Each of five rounds rotates three states, 180 blocks per state, 480 frames or 10 ms per block. The table shows medians of round percentiles and the single slowest block, in microseconds.
 
 | Room | P50 | P95 | P99 | Slowest |
@@ -68,7 +70,7 @@ The original 5×4 mix was also timed with the new room off. Values below are med
 
 No block reached 10 ms. The separate builds returned the same checksum `2903791419`. P99 increased by up to 15.40 µs in these aggregate results. Tail timings varied between runs on the shared host. The data do not establish a speedup or a stable estimate of background overhead.
 
-Real speech, gaming and meeting contention, hardware latency, whole-system power, endurance and listening quality remain unverified. Next, test a separate multi-tap echo with impulses and guest isolation before evaluating authorized local room responses. Arbitrary bus returns, live deployment and convolution remain out of scope.
+Real speech, gaming and meeting contention, hardware latency, whole-system power, endurance and listening quality remain unverified. Shared returns remain private to the comparison. [Live inserts](node-studio.md#live-echo-and-short-convolution) can apply individual effects to a send or bus.
 
 ## Reproduce
 

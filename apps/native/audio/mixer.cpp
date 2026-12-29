@@ -39,11 +39,11 @@ void addFrames(Frame* dst, const Frame* src, std::size_t count, Frame gain) noex
 #endif
     for (; k < count; ++k) dst[k].add(src[k], gain);
 }
-bool rewired(const Matrix& before, const Matrix& after, unsigned i, unsigned j) noexcept {
-    return fx::rewired(before.effects.rack(i, j), after.effects.rack(i, j));
-}
 bool relocated(fx::Rack before, fx::Rack after) noexcept {
-    return !after.empty() && (before.empty() || before.front().slot != after.front().slot);
+    // Retained racks can leave holes, so later addresses need not follow
+    // the first node. This runs on plan changes, never per sample.
+    return !after.empty() && !std::equal(before.begin(),before.end(),after.begin(),after.end(),
+        [](const fx::Node& a,const fx::Node& b){ return a.slot==b.slot; });
 }
 } // namespace
 
@@ -180,8 +180,12 @@ void Timeline::read(Cursor& cursor, std::span<Frame> destination, Frame& current
 }
 
 void Matrix::replace(const Matrix& next) noexcept {
+    auto updated = next.effects;
+    updated.retainSlots(effects);
     modes = next.modes;
+    std::array<bool, maxOutputs> busChanged{};
     for (unsigned j=0; j<outputs; ++j) {
+        busChanged[j] = fx::rewired(effects.rack(fx::bus, j), updated.rack(fx::bus, j));
         const bool reset = alignment[j].reset || alignment[j].frames != next.alignment[j].frames;
         alignment[j] = next.alignment[j];
         alignment[j].reset |= reset;
@@ -192,11 +196,11 @@ void Matrix::replace(const Matrix& next) noexcept {
             // A branch may close and reopen in two UI updates within a
             // single packet. Keep the privacy boundary until consumed.
             restart[i][j] = restart[i][j] || next.restart[i][j] || !open(next.sends[i][j]) ||
-                rewired(*this, next, i, j) || rewired(*this, next, fx::bus, j);
+                busChanged[j] || fx::rewired(effects.rack(i, j), updated.rack(i, j));
             sends[i][j] = next.sends[i][j];
         }
     }
-    effects = next.effects;
+    effects = updated;
 }
 
 void InputBranches::prepare(const Matrix& matrix) {
@@ -393,10 +397,6 @@ void Mixer::capture(unsigned input, std::span<const Frame> frames) noexcept {
 
 void Mixer::Path::delay(const Alignment& setting, unsigned input, std::span<Frame> part) noexcept {
     const auto length = setting.frames;
-    if (!setting.storage || length>maxSyncFrames) {
-        std::fill(part.begin(),part.end(),Frame{});
-        return;
-    }
     auto& history = (*setting.storage)[input];
     for (auto& sample : part) {
         // A reset changes two counters. No stale frame is read before a full
@@ -410,7 +410,7 @@ void Mixer::Path::delay(const Alignment& setting, unsigned input, std::span<Fram
 }
 
 void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
-    renderBlock<false>(output,frames,nullptr,nullptr);
+    renderBlock<false>(output,frames,nullptr);
 }
 
 bool Mixer::renderDucked(unsigned output, std::span<Frame> frames, audition::MusicDuck& controller) noexcept {
@@ -418,23 +418,43 @@ bool Mixer::renderDucked(unsigned output, std::span<Frame> frames, audition::Mus
 }
 
 bool Mixer::renderPreview(unsigned output, std::span<Frame> frames, audition::MusicDuck* controller,
-                          audition::Ambience* room) noexcept {
-    if ((!controller && !room) || (controller && !controller->begin(mix,output,frames.size())) ||
-        (room && !room->begin(mix,output,frames.size(),effects))) {
-        std::fill(frames.begin(),frames.end(),Frame{});
-        return false;
+                          audition::Ambience* room, audition::Ambience* echo, audition::Ambience* early) noexcept {
+    // Validate each kind in its reserved slot, then visit only active returns
+    // inside the input loop. This state never enters the live render.
+    std::array active{room,echo,early};
+    unsigned count=0;
+    bool ready=controller ? controller->begin(mix,output,frames.size()) : room || echo || early;
+    for (unsigned i=0;ready && i<active.size();++i) {
+        auto* wet=active[i];
+        if (!wet) continue;
+        ready=wet->rackRow==fx::bus-i && wet->begin(mix,output,frames.size(),effects);
+        active[count++]=wet;
     }
-    renderBlock<true>(output,frames,controller,room);
-    return true;
+    if (ready) {
+        Preview controls{controller,std::span(active).first(count)};
+        renderBlock<true>(output,frames,&controls);
+        if (controls.valid) return true;
+    }
+    // A failed pass cannot resume with a stale impulse response or dry fallback.
+    for (auto* wet : {room,echo,early}) if (wet) wet->invalidateResponse();
+    std::fill(frames.begin(),frames.end(),Frame{});
+    return false;
 }
 
 template<bool preview>
-void Mixer::renderBlock(unsigned output, std::span<Frame> frames, audition::MusicDuck* controller,
-                        audition::Ambience* room) noexcept {
+void Mixer::renderBlock(unsigned output, std::span<Frame> frames, Preview* controls) noexcept {
     std::fill(frames.begin(), frames.end(), Frame{});
     if (frames.empty() || (missingOutputs & (1u<<output))) return;
     const auto bus = mix.effects.rack(fx::bus, output);
     const auto& alignment = mix.alignment[output];
+    // A broken delay bank invalidates the whole destination, including
+    // wet history downstream of the delay. Resume only from fresh input.
+    if (!alignment.valid()) {
+        replacePort(output, true);
+        ++meters.resyncs;
+        if constexpr (preview) controls->valid = false;
+        return;
+    }
     bool connected = false;
     for (unsigned i = 0; i < mix.inputs; ++i) {
         auto& path = paths[i][output];
@@ -463,13 +483,14 @@ void Mixer::renderBlock(unsigned output, std::span<Frame> frames, audition::Musi
             auto part = std::span(scratch).first(frames.size());
             std::fill(part.begin(), part.end(), Frame{});
             const unsigned prior = meters.resyncs;
-            if constexpr (preview)
-                if (room && !path.cursor.primed) room->resetSource(i,effects);
+            const bool primed = preview && path.cursor.primed;
             source.read(path.cursor, part, path.gain, wanted, meters.resyncs);
+            if constexpr (preview) {
+                if (!primed || prior!=meters.resyncs)
+                    for (auto* wet : controls->returns) wet->resetSource(i,effects);
+            }
             if (prior != meters.resyncs) {
                 path.clearDelay();
-                if constexpr (preview)
-                    if (room) room->resetSource(i,effects);
                 effects.clear(send);
                 effects.clear(bus);
             }
@@ -479,14 +500,18 @@ void Mixer::renderBlock(unsigned output, std::span<Frame> frames, audition::Musi
             // Voice sends precede the player. The detector, wet return
             // and dry signal share the same post-insert, aligned samples.
             if constexpr (preview) {
-                if (controller) controller->process(i,part);
-                if (room) room->tap(i,part);
+                if (controls->controller) controls->controller->process(i,part);
+                for (auto* wet : controls->returns) wet->tap(i,part);
             }
             for (std::size_t k = 0; k < part.size(); ++k) frames[k].add(part[k], {1, 1});
         }
     }
-    if constexpr (preview)
-        if (room) room->finish(effects,frames);
+    if constexpr (preview) {
+        for (auto* wet : controls->returns) if (!wet->finish(effects,frames)) {
+            controls->valid=false;
+            return;
+        }
+    }
     float& gain = limiter[output];
     // An empty bus is already silent. A recovering limiter must still advance.
     if (!connected && gain == 1) return;

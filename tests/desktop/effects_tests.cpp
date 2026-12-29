@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "audio/mixer.hpp"
+#include "audio/early_reflections.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -41,6 +42,9 @@ void bounds() {
         {L"gate", 0, 0, {-40, 0, 1001, 0, -60}}, {L"compressor", 0, 0, {-30, 3, 0, 100, 0, 19}},
         {L"limiter", 0, 0, {1, 50}}, {L"deesser", 0, 0, {1000, 0, 10}}, {L"denoise", 0, 0, {-20, 37}},
         {L"delay", 0, 0, {1000, 86, 10}}, {L"reverb", 0, 0, {60, -1, 60}}, {L"chorus", 0, 0, {8, 16, 0}},
+        {L"dualEcho", 0, 0, {19, 20, 0, 0, 100}}, {L"dualEcho", 0, 0, {500, 501, 0, 0, 100}},
+        {L"dualEcho", 0, 0, {20, 20, 0, 46, 0}}, {L"dualEcho", 0, 0, {20, 20, 45, 45, 101}},
+        {L"shortIR", 0, 0, {101}}, {L"shortIR", 0, 0, {-1}}, {L"shortIR", 0, 0, {50, 50}},
         {L"flanger", 0, 0, {5, 6, 100, 100}}, {L"tremolo", 0, 0, {0, 100}}, {L"phaser", 0, 0, {5, 50, 101}}
     }) check(!append(draft, bad), "reject out-of-range effects");
 
@@ -180,6 +184,7 @@ void histories() {
     auto engine = std::make_unique<fx::Engine>();
     for (const auto& op : std::initializer_list<Op>{
         {L"delay", 0, 0, {1000, 50, 100}}, {L"reverb", 0, 0, {100, 0, 100}},
+        {L"dualEcho", 0, 0, {20, 500, 45, 45, 100}}, {L"shortIR", 0, 0, {100}},
         {L"chorus", 0, 0, {8, 15, 100}}, {L"flanger", 0, 0, {5, 6, 85, 100}}
     }) {
         Matrix matrix;
@@ -202,6 +207,242 @@ void histories() {
         std::fill(audio.begin(), audio.end(), Frame{});
         engine->process(rack, audio);
         for (auto s : audio) check(s.l == 0 && s.r == 0, "cleared even after ring wrap");
+    }
+}
+
+void spatialInserts() {
+    auto engine = std::make_unique<fx::Engine>();
+    Matrix m;
+    attach(m, 0, 0, {{L"dualEcho", 0, 0, {500, 20, 30, 45, 100}}});
+    attach(m, 1, 0, {{L"shortIR", 0, 0, {100}}});
+    attach(m, 2, 0, {{L"dualEcho", 0, 0, {20.03125, 500, 0, 0, 50}}});
+    const auto same = std::pow(10.f, -9.f / 20), cross = std::pow(10.f, -15.f / 20);
+    std::vector<Frame> audio(rate + 1);
+    audio[0].l = 1;
+    engine->process(m.effects.rack(0, 0), audio);
+    check(near(audio[0], {}) && near(audio[960], {0, cross}) && near(audio[1920], {0, cross * 0.45f}) &&
+          near(audio[24000], {same, 0}) && near(audio[48000], {same * 0.30f, 0}), "independent echo lanes and feedback");
+    std::fill(audio.begin(), audio.end(), Frame{});
+    audio[0].r = 1;
+    engine->process(m.effects.rack(2, 0), audio);
+    check(near(audio[0], {0, 0.5f}) && near(audio[961], {0, same / 4}) &&
+          near(audio[962], {0, same / 4}) && near(audio[24000], {cross / 2, 0}), "fractional echo, dry once");
+
+    // A scalar reference, independent of the history ring and slice size.
+    // End the first run mid-slice, clear it, then wrap the ring twice.
+    const auto ir = m.effects.rack(1, 0);
+    std::fill(audio.begin(), audio.end(), Frame{0.5f, -0.25f});
+    engine->process(ir, std::span(audio).first(8191));
+    engine->clear(ir);
+    audio.resize(12345);
+    for (std::size_t i = 0; i < audio.size(); ++i)
+        audio[i] = {float(i % 17) / 32, -float(i % 13) / 16};
+    const auto original = audio;
+    std::size_t at = 0;
+    for (const auto length : {1u, 127u, 131u, 480u, 2048u, 19u, 8192u}) {
+        engine->process(ir, std::span(audio).subspan(at, length));
+        at += length;
+    }
+    engine->process(ir, std::span(audio).subspan(at));
+    for (std::size_t i = 0; i < audio.size(); ++i) {
+        Frame expected{};
+        for (const auto& tap : fx::earlyTaps) {
+            if (i < tap.delay) break;
+            const auto s = original[i - tap.delay];
+            expected.l += s.l * tap.fromLeft.l + s.r * tap.fromRight.l;
+            expected.r += s.l * tap.fromLeft.r + s.r * tap.fromRight.r;
+        }
+        check(near(audio[i], expected), "short IR per-frame parity after hard reset");
+    }
+    for (unsigned i = 3; i < fx::maxDelays; ++i) attach(m, i, 0, {{L"shortIR", 0, 0, {18}}});
+    fx::Draft extra;
+    check(append(extra, {L"dualEcho", 0, 0, {20, 20, 45, 45, 0}}) &&
+          !m.effects.attach(fx::bus, 0, extra), "shared history cap even at zero wet");
+}
+
+void spatialResets() {
+    const auto patch = [](double wet) {
+        Matrix m;
+        m.inputs = m.outputs = 2;
+        m.sends[0][0] = m.sends[1][1] = {1, 1};
+        attach(m, 0, 0, {{L"dualEcho", 0, 0, {20, 33, 30, 15, wet}}});
+        attach(m, fx::bus, 0, {{L"shortIR", 0, 0, {wet}}});
+        return m;
+    };
+    auto delay = std::make_unique<SyncBank>();
+    for (int test = 0; test < 7; ++test) {
+        auto mixer = std::make_unique<Mixer>();
+        auto plan = patch(50);
+        plan.alignment[0] = {17 * (rate / 1000), delay.get()};
+        mixer->apply(plan);
+        Block voice, music, out, other, zero{};
+        voice.fill({0.2f, -0.1f});
+        music.fill({0.12f, 0.05f});
+        const auto tick = [&](const Block& in) {
+            mixer->capture(0, in);
+            mixer->capture(1, music);
+            mixer->render(0, out);
+            mixer->render(1, other);
+        };
+        for (int i = 0; i < 18; ++i) tick(voice);
+        check(out.back().l > 0.02f, "live effects warm");
+        if (test < 2) mixer->replacePort(0, test == 1);
+        else if (test == 2) mixer->discontinuity(0);
+        else if (test >= 5) {
+            auto invalid = plan;
+            if (test == 5) invalid.alignment[0].storage = nullptr;
+            else invalid.alignment[0].frames = maxSyncFrames + 1;
+            mixer->apply(invalid);
+            tick(voice);
+            for (auto s : out) check(s.l == 0 && s.r == 0, "invalid alignment silences wet bus too");
+            mixer->apply(plan);
+        } else {
+            auto closed = plan;
+            if (test == 3) closed.sends[0][0] = {};
+            else closed.effects = patch(0).effects;
+            auto pending = plan;
+            pending.replace(closed);
+            pending.replace(plan);
+            mixer->apply(pending);
+        }
+        for (int k = 0; k < 32; ++k) {
+            tick(zero);
+            for (auto s : out) check(s.l == 0 && s.r == 0, "no stale echo, FIR slice or sync tail");
+            for (auto s : other) check(near(s, music.front()), "independent route uninterrupted");
+        }
+    }
+}
+
+void sharedSource() {
+    // A steady DC input makes even a one-sample high-pass restart visible.
+    // Only the second route changes, including two edits in one period.
+    for (bool onBus : {false, true}) {
+        Matrix dry;
+        dry.inputs = 1;
+        dry.outputs = 2;
+        dry.processing[0].highPass = true;
+        dry.sends[0][0] = dry.sends[0][1] = {1, 1};
+        auto wet = dry;
+        if (onBus) attach(wet, fx::bus, 1, {{L"shortIR", 0, 0, {18}}});
+        else attach(wet, 0, 1, {{L"dualEcho", 0, 0, {120, 210, 30, 15, 20}}});
+        InputBranches branches;
+        branches.prepare(wet);
+        auto mixer = std::make_unique<Mixer>(&branches), reference = std::make_unique<Mixer>();
+        mixer->apply(wet);
+        reference->apply(dry);
+        Block input, actual, expected, other;
+        input.fill({0.2f, -0.1f});
+        for (unsigned n = 0; n < 22; ++n) {
+            if (n == 6) mixer->apply(dry);
+            if (n == 10) mixer->apply(wet);
+            if (n == 14) {
+                auto pending = wet;
+                pending.replace(dry);
+                pending.replace(wet);
+                mixer->apply(pending);
+            }
+            mixer->capture(0, input);
+            reference->capture(0, input);
+            mixer->render(0, actual);
+            reference->render(0, expected);
+            mixer->render(1, other);
+            reference->render(1, other);
+            for (unsigned k = 0; k < period; ++k)
+                check(actual[k].l == expected[k].l && actual[k].r == expected[k].r,
+                      "editing another send or bus restarted the shared high pass");
+        }
+    }
+}
+
+void siblingHistory() {
+    // Removing an earlier insert changes the compiler's dense numbering.
+    // The same downstream rack on another output must keep its own tail.
+    auto make = [](bool echo) {
+        Matrix m;
+        m.inputs = m.outputs = 2;
+        m.sends[0][0] = m.sends[1][1] = {1, 1};
+        if (echo) attach(m, 0, 0, {{L"dualEcho", 0, 0, {20, 40, 30, 15, 18}}});
+        attach(m, fx::bus, 1, {{L"highpass", 0, 0, {100}}, {L"shortIR", 1, 0, {35}}});
+        return m;
+    };
+    auto m = make(true);
+    auto mixer = std::make_unique<Mixer>(), reference = std::make_unique<Mixer>();
+    mixer->apply(m);
+    reference->apply(m);
+    Block input, other, actual, expected;
+    other.fill({0.125f, 0.0625f});
+    for (unsigned n = 0; n < 40; ++n) {
+        if (n == 12 || n == 22 || n == 31) {
+            m.replace(make(n == 22));
+            mixer->apply(m);
+            m.restart = {};
+        }
+        for (unsigned k = 0; k < period; ++k) input[k] = {float((k + n) % 41) / 256, -float(k % 13) / 128};
+        for (auto* run : {mixer.get(), reference.get()}) {
+            run->capture(0, other);
+            run->capture(1, input);
+            Block discarded;
+            run->render(0, discarded);
+            run->render(1, run == mixer.get() ? actual : expected);
+        }
+        for (unsigned k = 0; k < period; ++k)
+            check(actual[k].l == expected[k].l && actual[k].r == expected[k].r,
+                  "renumbered insert interrupted the independent wet bus");
+    }
+    // The private comparison appends new inserts to a copy of this plan.
+    auto extended = m.effects;
+    fx::Draft insert;
+    check(append(insert, {L"delay", 0, 0, {13, 0, 100}}) && extended.attach(0, 1, insert), "extend sparse plan");
+    const auto extra = extended.rack(0, 1).front();
+    for (auto& node : extended.rack(fx::bus, 1))
+        check(node.slot != extra.slot && node.history != extra.history, "sparse slot reuse collided");
+}
+
+void reorderFullPlan() {
+    // Exercise node 63 and history 7. Repeatedly repack all eight racks
+    // in a new order while changing one kind on one send at a time.
+    Matrix previous;
+    previous.inputs=8;
+    previous.outputs=1;
+    std::array<bool,8> room{};
+    for (unsigned pass=0;pass<24;++pass) {
+        Matrix next;
+        next.inputs=8;
+        next.outputs=1;
+        const unsigned changed=pass%8;
+        room[changed]=!room[changed];
+        for (unsigned k=0;k<8;++k) {
+            unsigned i=(7-k+pass*3)%8;
+            fx::Draft rack;
+            if (room[i]) check(append(rack,{L"shortIR",0,0,{18}}),"full IR");
+            else check(append(rack,{L"dualEcho",0,0,{120,210,30,15,20}}),"full echo");
+            for (unsigned n=1;n<8;++n)
+                check(rack.append(L"invert",n,0,{}),"full processor chain");
+            check(next.effects.attach(i,0,rack),"full plan");
+            next.sends[i][0]={1,1};
+        }
+        Matrix pending=previous;
+        pending.replace(next);
+        std::array<bool,fx::maxNodes> nodes{};
+        std::array<bool,fx::maxDelays> histories{};
+        for (unsigned i=0;i<8;++i) {
+            const auto rack=pending.effects.rack(i,0);
+            const auto before=previous.effects.rack(i,0);
+            for (unsigned n=0;n<8;++n) {
+                const auto& op=rack[n];
+                check(op.slot<nodes.size() && !nodes[op.slot],"duplicate state at capacity");
+                nodes[op.slot]=true;
+                if (!n) {
+                    check(op.history<histories.size() && !histories[op.history],"duplicate history at capacity");
+                    histories[op.history]=true;
+                } else check(op.history==fx::maxDelays,"unexpected extra history");
+                if (pass && i!=changed)
+                    check(op.slot==before[n].slot && op.history==before[n].history && !pending.restart[i][0],
+                          "unchanged rack moved at capacity");
+            }
+        }
+        previous=pending;
+        previous.restart={};
     }
 }
 
@@ -298,6 +539,11 @@ int main() {
     processors();
     dynamics();
     histories();
+    spatialInserts();
+    spatialResets();
+    sharedSource();
+    siblingHistory();
+    reorderFullPlan();
     routing();
     privacy();
     std::cout << "Bounded stereo racks, topology, sample accuracy, privacy resets and limiting passed. Matrix "

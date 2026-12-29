@@ -83,6 +83,12 @@ LR"JS(
     const duck = find('.audition [data-duck]');
     const range = find('.audition [data-duck-range]');
     const room = find('.audition [data-room]');
+    const echo = find('.audition [data-echo]');
+    const echoTap = find('.audition [data-echo-tap]');
+    const early = find('.audition [data-early]');
+    const earlyTap = find('.audition [data-early-tap]');
+    if (early.checked || !earlyTap.disabled || !find('.early-levels').hidden) throw Error();
+    if (echo.checked || !echoTap.disabled || !find('.echo-levels').hidden) throw Error();
     const tap = find('.audition [data-room-tap]');
     if (room.checked || !tap.disabled || !find('.room-levels').hidden) throw Error();
     if (duck.checked || !range.disabled || range.value!=='full') throw Error();
@@ -107,12 +113,18 @@ LR"JS(
     if (!(parseFloat(find('[data-duck-result] b').textContent)>0)) throw Error();
     useEQ();
     room.click();
+    echo.click();
+    early.click();
     click('audition-prepare');
     await wait(() => find('.submix-results') && find('.audition [data-side="3"]').textContent.includes('240'));
     if (!(parseFloat(find('[data-duck-result] b').textContent)>0)) throw Error();
     if (!find('[data-duck-result]').textContent.includes('500 Hz')) throw Error();
     if (!find('[data-room-result] b').textContent.includes('dBFS')) throw Error();
+    if (!find('[data-echo-result] b').textContent.includes('dBFS')) throw Error();
+    if (!find('[data-early-result] b').textContent.includes('dBFS')) throw Error();
     find('.audition [data-side="3"]').click();
+)JS"
+LR"JS(
     await wait(() => find('.audition [data-side="3"][aria-pressed="true"]'));
     const listener = find('.audition [data-listener]');
     const chooseListener = value => {
@@ -127,6 +139,16 @@ LR"JS(
       useEQ();
       if (room.checked || !tap.disabled) throw Error();
       room.click();
+      if (echo.checked || !echoTap.disabled) throw Error();
+      echo.click();
+      if (early.checked || !earlyTap.disabled) throw Error();
+      early.click();
+      if (!find('[data-early-level="'+(id-2)+'"]').disabled) throw Error();
+      if (!find('[data-echo-level="'+(id-2)+'"]').disabled) throw Error();
+      if (id===4) {
+        echoTap.value='pre';
+        echoTap.dispatchEvent(new Event('input',{bubbles:true}));
+      }
       if (!find('[data-room-level="'+(id-2)+'"]').disabled) throw Error();
       tap.value='pre';
       tap.dispatchEvent(new Event('input',{bubbles:true}));
@@ -137,6 +159,8 @@ LR"JS(
       await wait(() => find('.submix-results'));
       if (!find('[data-duck-result]').textContent.includes('500 Hz')) throw Error();
       if (!find('[data-room-result] b').textContent.includes('dBFS')) throw Error();
+      if (!find('[data-echo-result] b').textContent.includes('dBFS')) throw Error();
+      if (!find('[data-early-result] b').textContent.includes('dBFS')) throw Error();
     }
     // Keep the A4 guest result open while the first pad mutes the phone.
     // That mix revision must retire the old result before another comparison.
@@ -145,9 +169,13 @@ LR"JS(
     if (find('.submix-results') || find('.audition [data-side]')) throw Error();
     chooseListener(2);
     if (!room.checked || tap.value!=='post') throw Error();
+    if (!echo.checked || echoTap.value!=='post') throw Error();
+    if (!early.checked || earlyTap.value!=='post') throw Error();
     if (!duck.checked || range.value!=='mid500' || !find('.audition [data-protect]').checked || slider.value!=='8') throw Error();
     find('.audition [data-reset-submix]').click();
     if (find('.audition [data-room]').checked || !find('.room-levels').hidden) throw Error();
+    if (find('.audition [data-echo]').checked || !find('.echo-levels').hidden) throw Error();
+    if (find('.audition [data-early]').checked || !find('.early-levels').hidden) throw Error();
     if (find('.submix-results') || find('.audition [data-protect]').checked || find('.audition [data-duck]').checked) throw Error();
     click('audition-close');
     if (find('.audition')) throw Error();
@@ -170,6 +198,8 @@ LR"JS(
     }
     click('stop-engine');
     await wait(() => find('[data-action="probe"]'));
+)JS"
+LR"JS(
     step=5;
     click('import-vm');
     // Feed the file control entirely in memory. Route only input 8 to B3.

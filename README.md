@@ -37,7 +37,7 @@ Studio starts stopped. Try **Silent test** first. For real audio, choose **Devic
 
 #### Insert effects on a cable
 
-Choose **Interview → FX canvas**, select a send and apply **Parallel · Warmth**. Select a cable before adding an effect or drag between ports. Use the inspector to reorder nodes, edit parameters or bypass one effect. Compare **A Dry / B Wet**. Stopping Interview restores your draft. To keep changes, edit outside rehearsal and save a scene. Explore 24 processors and 11 effect templates with a six-band EQ and XY controls. [Canvas guide and limits](docs/node-studio.md)
+Choose **Interview → FX canvas**, select a send and apply **Parallel · Warmth**. Select a cable before adding an effect or drag between ports. Use the inspector to reorder nodes, edit parameters or bypass one effect. Compare **A Dry / B Wet**. Stopping Interview restores your draft. To keep changes, edit outside rehearsal and save a scene. The 0.9 preview includes 24 processors, 11 templates, a six-band EQ and XY controls. The 0.10 development build adds two-tap echo and short convolution for a total of 26 processors. [Canvas guide and limits](docs/node-studio.md)
 
 ![Parallel room reverb on one send with the XY inspector](docs/images/effects-en.png)
 
