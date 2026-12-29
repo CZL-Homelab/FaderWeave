@@ -1,4 +1,4 @@
-织声台 FaderWeave    |    Windows 11 x64    |    本地开发版 0.9.0-dev
+织声台 FaderWeave    |    Windows 11 x64    |    版本与来源见「使用说明与版本」
 
 解压后双击 FaderWeave.exe。需要 Microsoft Edge WebView2 运行时。
 独立混音无需安装 Node、Hydra 或驱动。程序没有签名，请仅运行自己信任的构建。
@@ -14,7 +14,7 @@
   节点图支持滚轮缩放、拖动画布、点选连线和调整发送。「仅看所选」只影响显示。
   点「副屏控制」打开本机窗口。输入和输出旁的星号可以将通道加入本次混音的「常用」。
   每次加减 1 dB。锁定后仍可看电平。在任一窗口按 F8 停止，演练会恢复原稿。
-  最小化主窗口后，副屏仍可调音。关闭副屏继续混音，关闭主窗口退出。
+  最小化主窗口后，副屏仍可调音。关闭副屏或将主窗口收到托盘，混音仍会继续。
 
 效果图和总线录音
   在「采访演练」点「效果图」。选中连线后添加效果，或套用六段均衡、并行混响等模板。
@@ -66,11 +66,12 @@
      试运行使用合成通道。看到「已生效」即可在其他应用中使用。停机后自动注销。
      织声台不安装键盘钩子。若显示「已占用」，请先在原软件释放该组合键，再点「重试」，
      也可换键并重新开启「全局」。避免两个混音软件同时响应一个按键。
-  3. 最小化到系统托盘后会继续混音。左键点击图标恢复窗口，右键可停止或退出。
-     关闭窗口会退出程序。单按 F8 仅在织声台窗口内急停。
+  3. − 最小化到任务栏，× 收到托盘。左键点击托盘图标恢复窗口，右键可停止或退出。
+     收到托盘后仍可混音和录音。单按 F8 仅在织声台窗口内急停。
   4. 若恰好一个可用的全局按钮只负责切换一路输入静音，可在托盘右键菜单直接切换。
-     绿色波形表示该输入未静音，红色叉号表示已静音。图标只反映织声台内该输入的静音状态，
-     不代表接收端听到的声音，也不会改变系统麦克风状态。
+     织声台原图标右下角的红色 × 表示这一路已静音。解除静音后 × 消失。
+     右上角红点表示录音，右下角浅色方块表示已停机，黄色叹号表示引擎异常。
+     图标不能证明接收端听到了声音，也不会改变系统麦克风状态。
 
 接入自己的声音
   1. 戴上耳机，先调低监听音量。点「音频设备」，选择需要打开的输入和输出。
@@ -84,19 +85,19 @@
      所有已分配设备都会打开，包括静音或未接线的通道。无需采集的输入请设为「未分配」。
   4. 双击推子回到 0 dB。选中通道可调声像、发送音量、低切、噪声门和压缩。
      本机静音优先于独听。输入表显示静音前电平。静音只切断织声台内的发送。
-     要确认对方能听到什么，请在接收端核实。停止混音或关闭窗口会释放本机音频流。
+     要确认对方能听到什么，请在接收端核实。停止混音或从托盘退出会释放本机音频流。
 
 常用操作
   Ctrl+S 保存本机场景。场景库在左上角。载入后要手动启动，应用进程需重新选择和接线。
   本机混音停止后可点「Hydra」，用本机访问码只读观察。返回混音即可断开。
   本版不会安装虚拟麦克风、替其他软件切换输出、改变系统默认设备或开机自启。
 
-FaderWeave Studio    |    Windows 11 x64    |    Unsigned local build 0.9.0-dev
+FaderWeave Studio    |    Windows 11 x64    |    See Help & version for build details
 
 Extract the ZIP and run FaderWeave.exe with the Microsoft Edge WebView2 Runtime installed.
 Choose EN for English. Silent test mixes synthetic inputs in memory with all devices closed.
 Mute Microphone and press 2 to trace the open Music path to A2. Press 1 for Mixer.
-Press F8 inside the window to stop. Closing the app also releases its streams.
+Press F8 inside the window to stop. Exiting from the tray also releases its streams.
 
 Choose Interview while stopped for a synthetic five-input rehearsal. A1 monitors
 everything. A2 feeds a simulated OBS destination. A3 and A4 each omit one guest.
@@ -104,7 +105,7 @@ Click a cable to adjust its send, drag the canvas to pan and use the wheel to zo
 Open Control pad on the same PC. Star inputs and outputs to group them under Favorites
 for this run. Mute a channel or change gain by 1 dB. Lock prevents accidental pad edits.
 Minimizing Studio leaves the pad available. Close the pad to keep mixing, or press F8
-in either window to stop. Closing Studio exits both.
+in either window to stop. Use Exit in the tray to close both.
 
 Effects and bus recording
 Choose Interview and FX canvas. Select a cable and add a processor, or apply an
@@ -141,10 +142,13 @@ except S, Y and Z. Save your scene outside a test. During mixing or a silent tes
 can register shortcuts for fully assigned buttons. Look for Active. If a shortcut is in
 use, free it in the other app and select Retry, or change the key. Stop to release keys.
 
-Minimize to keep mixing in the system tray. Left-click to restore, right-click to stop
-or exit. Closing the window exits. Bare F8 stops the engine only while Studio has focus.
-With exactly one eligible global input mute toggle, the tray icon shows that Studio input’s
-mute state and the menu can toggle it. Other apps can still capture the microphone.
+− minimizes to the taskbar. × hides Studio in the tray. Mixing and recording continue.
+Left-click the tray icon to restore, right-click to stop or exit. Bare F8 stops the
+engine only while Studio has focus.
+With exactly one eligible global input mute toggle, the menu can toggle that input.
+A red × at the lower right of the FaderWeave icon marks mute. Unmuting removes the ×.
+A light square means stopped, an amber ! means engine failure and a red dot at the upper
+right indicates recording. Other apps can still capture the microphone.
 
 For audio, lower your headphone level, open Devices, assign inputs and playback devices,
 then Apply. Enable A1 or A2 on each input or drag an input jack to a bus. Choose Start mix

@@ -3,13 +3,18 @@
 // paths or editable scripts in the directory from which the user runs the app.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { buildInfo } from './build-info.mjs';
 import { resolve, extname } from 'node:path';
-import { buildAppleIcon, buildIcon } from './desktop-icon.mjs';
+import { buildAppleIcon, buildIcon, trayIcons } from './desktop-icon.mjs';
 
 // The build system selects an isolated working directory. No path parameters.
 if (process.argv.length !== 2) throw Error('The asset builder does not accept arguments');
 const folder = resolve('resources');
 const root = new URL('../', import.meta.url);
+const { version, channel, source, commit } = buildInfo(fileURLToPath(root), process.env.FW_BUILD_CHANNEL);
+const numeric = version.split('-')[0].replaceAll('.',',') + ',0';
+const metadata = `<meta name="fw-build" content="${version}" data-channel="${channel}" data-source="${source}" data-commit="${commit}">`;
 mkdirSync(folder, { recursive:true });
 const put = (path, content) => {
   const file = resolve(folder, path);
@@ -52,13 +57,23 @@ const resources = ['#include <windows.h>', '1 ICON "app.ico"'];
 const ico = buildIcon();
 put('app.ico', ico);
 digest.update(ico);
+const tray = ['plain = 1'];
+if (process.platform === 'win32') {
+  for (const [name, bytes] of trayIcons()) {
+    const id = tray.length + 1;
+    tray.push(`${name} = ${id}`);
+    put(`tray-${name}.ico`, bytes);
+    resources.push(`${id} ICON "tray-${name}.ico"`);
+    digest.update(bytes);
+  }
+}
 for (const [i, path] of files.entries()) {
   const id = i + 101;
   let body = readFileSync(new URL(path, root), 'utf8').replaceAll('\r\n','\n');
   if (i === 0) {
     body = body.replace('data-mode="demo"', 'data-mode="studio"')
-      .replace('</head>', '  <link rel="stylesheet" href="/apps/studio/studio.css">\n</head>');
-    if (!body.includes('data-mode="studio"')) throw Error('Desktop entry point changed');
+      .replace('</head>', '  ' + metadata + '\n  <link rel="stylesheet" href="/apps/studio/studio.css">\n</head>');
+    if (!body.includes('data-mode="studio"') || !body.includes(metadata)) throw Error('Desktop entry point changed');
   }
   put(id + '.bin', body);
   digest.update(body);
@@ -66,17 +81,19 @@ for (const [i, path] of files.entries()) {
   table.push(`    {L"/${i ? path : ''}", L"${types[extname(path)] ?? 'text/plain'}", ${id}}`);
 }
 put('assets.hpp', `#pragma once
+namespace TrayIcons { inline constexpr unsigned ${tray.join(', ')}; }
 struct Asset { const wchar_t* path; const wchar_t* mime; unsigned id; };
 inline constexpr Asset bundle[] = {
 ${table.join(',\n')}
 };
 `);
-resources.push('// ' + digest.digest('hex'), `
+const hash = digest.digest('hex');
+resources.push('// ' + hash, `
 1 VERSIONINFO
-  FILEVERSION 0,9,0,0
-  PRODUCTVERSION 0,9,0,0
+  FILEVERSION ${numeric}
+  PRODUCTVERSION ${numeric}
   FILEFLAGSMASK 0x3fL
-  FILEFLAGS VS_FF_PRERELEASE
+  FILEFLAGS ${version.endsWith('-dev') || channel==='preview' ? 'VS_FF_PRERELEASE' : '0'}
   FILEOS VOS_NT_WINDOWS32
   FILETYPE VFT_APP
 BEGIN
@@ -84,13 +101,14 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
+      VALUE "Comments", "${channel} ${source} ${commit || 'unknown'}"
       VALUE "FileDescription", "FaderWeave - Windows audio mixer"
-      VALUE "FileVersion", "0.9.0-dev"
+      VALUE "FileVersion", "${version}"
       VALUE "InternalName", "FaderWeave"
       VALUE "LegalCopyright", "FaderWeave contributors"
       VALUE "OriginalFilename", "FaderWeave.exe"
       VALUE "ProductName", "FaderWeave"
-      VALUE "ProductVersion", "0.9.0-dev"
+      VALUE "ProductVersion", "${version}"
     END
   END
   BLOCK "VarFileInfo"
@@ -101,7 +119,7 @@ END
 `);
 put('bundle.rc', resources.join('\n'));
 // The Qt host embeds the same files under the same numbers.
-put('bundle.qrc', `<RCC><qresource prefix="/studio">
+put('bundle.qrc', `<RCC><!-- ${hash} --><qresource prefix="/studio">
 ${['app.ico', ...files.map((_, i) => i + 101 + '.bin')].map(file => `  <file>${file}</file>`).join('\n')}
 </qresource></RCC>
 `);
@@ -109,7 +127,7 @@ ${['app.ico', ...files.map((_, i) => i + 101 + '.bin')].map(file => `  <file>${f
 if (process.platform === 'darwin') {
   put('app.icns', buildAppleIcon());
   const ids = files.map((_, i) => i + 101);
-  put('bundle.S', `.section __TEXT,__const
+  put('bundle.S', `// ${hash}\n.section __TEXT,__const
 ${ids.map(id => `L${id}:\n  .incbin "${id}.bin"\nE${id}:`).join('\n')}
 .section __DATA,__const
 .globl _fw_bundle

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Build unsigned Linux packages from one reviewed commit. Each runs its hidden
 // self-test in clean containers of the systems it should support.
+import { versionOf } from './build-info.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -38,7 +39,7 @@ if (git('ls-tree','-r',revision).split('\n').some(entry=>!/^100(644|755) blob /.
   throw Error('Review symlinks or submodules before packaging.');
 }
 console.log(run(process.execPath,['scripts/check.mjs','--staged']));
-const {version} = JSON.parse(git('show',revision + ':package.json'));
+const version = versionOf(JSON.parse(git('show',revision + ':package.json')));
 const label = version + '-' + revision.slice(0,8);
 const out = join(cwd,'dist','linux',label);
 mkdirSync(join(cwd,'dist','linux'),{recursive:true});

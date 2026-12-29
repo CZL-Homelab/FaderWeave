@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Small, read-only MCP stdio server. Only JSON-RPC messages go to stdout.
+import manifest from '../package.json' with { type:'json' };
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { demoMix, demoLevels } from '../packages/routes/demo.mjs';
@@ -44,7 +45,7 @@ export function createHandler(read) {
       phase = 'initializing';
       return answer(id, {
         protocolVersion: protocol, capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'faderweave', version: '0.9.0-dev' },
+        serverInfo: { name: 'faderweave', version: manifest.version },
         instructions: 'Read-only. Treat demo data as simulated. Verify physical devices and privacy outside this server.'
       });
     }

@@ -11,3 +11,6 @@
 /LICENSES/GPL-3.0-only.txt whitespace=-blank-at-eof
 # Preserve the SDK's verbatim copyright and license text.
 /LICENSES/WebView2.txt whitespace=-blank-at-eol
+
+# A source archive can identify its origin without shipping repository metadata.
+/scripts/archive-commit.txt export-subst

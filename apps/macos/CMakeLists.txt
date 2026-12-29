@@ -2,7 +2,8 @@
 cmake_minimum_required(VERSION 3.24)
 # Reading what other programs play needs macOS 14.2.
 set(CMAKE_OSX_DEPLOYMENT_TARGET 14.2 CACHE STRING "Oldest supported macOS")
-project(FaderWeaveMac VERSION 0.9.0 LANGUAGES CXX OBJCXX)
+include(../version.cmake)
+project(FaderWeaveMac VERSION ${FW_NUMERIC_VERSION} LANGUAGES CXX OBJCXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

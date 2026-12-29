@@ -20,7 +20,8 @@ public:
     bool visible() const noexcept { return owner != nullptr; }
     bool restart(HWND hwnd) noexcept;
     // mute describes a single Studio input, or -1 if there is no unique target.
-    void update(bool running, bool probe, bool zh, unsigned registered, unsigned conflicts, int mute, bool recording) noexcept;
+    void update(bool running, bool probe, bool zh, unsigned registered, unsigned conflicts, int mute,
+                bool recording, bool failed) noexcept;
     Command event(WPARAM, LPARAM) noexcept;
 
 private:
@@ -28,7 +29,7 @@ private:
         bool running = false, probe = false, zh = true;
         unsigned registered = 0, conflicts = 0;
         int mute = -1;
-        bool recording = false;
+        bool recording = false, failed = false;
         bool operator==(const State&) const = default;
     } state;
     HWND owner{}, menuHost{};

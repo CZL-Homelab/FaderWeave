@@ -182,7 +182,16 @@ export function hydraPanel(t) {
 }
 
 export function helpPanel({t,live}) {
-  return panel('FaderWeave　·　0.9.0-dev',t,`<h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
+  // Installed resources only. No runtime Git, network or host messages.
+  const build = document.querySelector('meta[name="fw-build"]');
+  const {channel,source,commit} = build?.dataset ?? {};
+  const edition = channel==='development' ? 'buildDevelopment' : channel==='preview' ? 'buildPreview' :
+    channel==='custom' ? 'buildCustom' : 'buildUnknown';
+  const origin = source==='modified' ? 'buildModified' : source==='archive' ? 'buildArchive' : 'buildCommit';
+  const revision = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit) ? commit : t('buildUnknown');
+  return panel('FaderWeave · '+esc(build?.content || t('buildUnknown')),t,`
+    <div class="build-details"><strong>${t(edition)}</strong>${t(origin)} <code>${revision}</code></div>
+    <h3>${t('controls')}</h3><p>${t(live ? 'helpLive' : 'desktopHelp')}</p>
     <p>${t(live ? 'monitorHint' : 'desktopMute')}</p><p>${t(live ? 'helpGraph' : 'wiring')}</p>
     ${live ? '' : `<p>${t('deckHelp')}</p><p>${t('trayHint')} ${t('emergency')}</p>`}
     ${platform.hydra ? `<h3>${t('setup')}</h3><p>${t('hydraHint')}</p><p>${t('hydraPrivacy')}</p>` : ''}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "tray.hpp"
+#include "assets.hpp"
 #include <shellapi.h>
 #include <cwchar>
 #include <iterator>
@@ -16,39 +17,12 @@ NOTIFYICONDATAW identity(HWND hwnd) noexcept {
     return data;
 }
 
-// A waveform and an X remain distinguishable without color. Each 32-bit icon
-// resource holds a bottom-up color bitmap followed by its monochrome AND mask.
-HICON inputIcon(bool muted, bool recording) noexcept {
-    constexpr int n = 32;
-    struct {
-        BITMAPINFOHEADER header;
-        DWORD pixels[n * n];
-        DWORD mask[n];
-    } image{};
-    image.header.biSize = sizeof(image.header);
-    image.header.biWidth = n;
-    image.header.biHeight = n * 2;
-    image.header.biPlanes = 1;
-    image.header.biBitCount = 32;
-    image.header.biSizeImage = sizeof(image.pixels);
-    for (int y = 0; y < n; ++y) {
-        for (int x = 0; x < n; ++x) {
-            const int dx = x < 16 ? 15 - x : x - 16;
-            const int dy = y < 16 ? 15 - y : y - 16;
-            // Keep the mute glyph visible while marking an active take.
-            if (recording && (x-25)*(x-25) + (y-25)*(y-25) <= 30) {
-                image.pixels[y*n+x] = (x-25)*(x-25) + (y-25)*(y-25) <= 16 ? 0xffff4158 : 0xff15191f;
-                continue;
-            }
-            if (dx + dy > 26) continue;
-            const bool cross = dx < 10 && dy < 10 && dx - dy <= 2 && dy - dx <= 2;
-            const bool wave = (dx < 2 && dy < 11) || (dx >= 6 && dx < 10 && dy < 6);
-            image.pixels[y * n + x] = (muted ? cross : wave) ? 0xff141b20 :
-                (muted ? 0xffff827e : 0xff63e1ba);
-        }
-    }
-    return CreateIconFromResourceEx(reinterpret_cast<BYTE*>(&image), sizeof(image), TRUE,
-        0x00030000, n, n, LR_DEFAULTCOLOR);
+// Only an unambiguous, acknowledged Studio input can show a mute badge.
+constexpr unsigned artwork(bool running, int mute, bool recording, bool failed) noexcept {
+    if (failed) return recording ? TrayIcons::failedRec : TrayIcons::failed;
+    if (!running) return recording ? TrayIcons::stoppedRec : TrayIcons::stopped;
+    if (mute == 1) return recording ? TrayIcons::mutedRec : TrayIcons::muted;
+    return recording ? TrayIcons::plainRec : TrayIcons::plain;
 }
 
 struct Labels {
@@ -71,9 +45,11 @@ bool Tray::publish(HWND hwnd, DWORD operation) const noexcept {
     data.uCallbackMessage = callback;
     const Labels labels(state.running, state.probe, state.zh, state.registered, state.conflicts, state.mute);
     std::swprintf(data.szTip, std::size(data.szTip), L"%ls%ls\n%ls", state.recording ? L"REC | " : L"", labels.status, labels.keys);
-    const auto icon = state.recording || (state.running && state.mute >= 0)
-        ? inputIcon(state.mute == 1, state.recording) : nullptr;
-    data.hIcon = icon ? icon : LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+    const auto module = GetModuleHandleW(nullptr);
+    const auto id = artwork(state.running, state.mute, state.recording, state.failed);
+    const auto icon = static_cast<HICON>(LoadImageW(module, MAKEINTRESOURCEW(id), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+    data.hIcon = icon ? icon : LoadIconW(module, MAKEINTRESOURCEW(TrayIcons::plain));
     const bool added = data.hIcon && Shell_NotifyIconW(operation, &data);
     if (icon) DestroyIcon(icon);
     return added;
@@ -110,8 +86,9 @@ bool Tray::restart(HWND hwnd) noexcept {
     return show(hwnd);
 }
 
-void Tray::update(bool running, bool probe, bool zh, unsigned registered, unsigned conflicts, int mute, bool recording) noexcept {
-    const State next{running, probe, zh, registered, conflicts, mute == 0 || mute == 1 ? mute : -1, recording};
+void Tray::update(bool running, bool probe, bool zh, unsigned registered, unsigned conflicts, int mute,
+                  bool recording, bool failed) noexcept {
+    const State next{running, probe, zh, registered, conflicts, mute == 0 || mute == 1 ? mute : -1, recording, failed};
     if (next == state) return;
     state = next;
     if (visible()) publish(owner, NIM_MODIFY);

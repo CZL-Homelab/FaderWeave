@@ -27,6 +27,8 @@
 
 This preview is **unsigned**. [Verify the ZIP](docs/desktop.md#download-and-verify), extract the entire folder and open `FaderWeave.exe`. Studio uses WebView2 and mixes up to **8 inputs × 8 outputs** at 48 kHz without Node or Hydra. You can also [build from source](docs/desktop.md#build-and-launch).
 
+**Building from source?** Open **? → Help & version** to check the version, build channel and source revision. The [current development version](package.json) is separate from the download above. [How to read the build details](docs/desktop.md#build-identity).
+
 Studio starts stopped. Try **Silent test** first. For real audio, choose **Devices**, manually assign an input and a playback device, enable **A1**, then review and confirm **Start mix**. Press <kbd>F8</kbd> in the app to stop. App capture keeps the original playback. A chat app needs an existing virtual cable or another suitable recording endpoint. [Setup, signal paths and troubleshooting](docs/desktop.md).
 
 **On Linux?** [Try the early PipeWire version](docs/linux.md). Build it from source or as a deb, rpm or AppImage.
