@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "audio/mixer.hpp"
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -443,6 +444,64 @@ void passthroughCapture() {
     check(channel.passthrough(), "passthrough after detector reset");
 }
 
+void peakParity() {
+    // A diagnostic forces the scalar capture path. Swapping the bus uses
+    // the full linked limiter for every frame, including below threshold.
+    const auto same=[](Frame a, Frame b) { return std::memcmp(&a,&b,sizeof(Frame))==0; };
+    constexpr auto inf=std::numeric_limits<float>::infinity();
+    constexpr auto nan=std::numeric_limits<float>::quiet_NaN();
+    constexpr auto tiny=std::numeric_limits<float>::denorm_min();
+    constexpr unsigned sizes[]={1,2,3,17,127,240,479,480,481,511,960,1537,2048};
+    unsigned compared=0;
+    for (unsigned size:sizes) {
+        auto quick=std::make_unique<Mixer>(), full=std::make_unique<Mixer>();
+        Matrix mix;
+        mix.inputs=mix.outputs=1;
+        mix.sends[0][0]={1,1};
+        quick->apply(mix);
+        mix.modes[0]=BusMode::swap;
+        full->apply(mix);
+        full->inspect(1);
+        std::vector<Frame> in(size), a(size), b(size);
+        const auto warmup=2+(Timeline::target+size-1)/size;
+        const auto wrap=warmup+Timeline::capacity/size+3;
+        for (unsigned block=0;block<wrap+warmup+12;++block) {
+            for (unsigned k=0;k<size;++k) {
+                const auto n=block*size+k;
+                in[k]={float(n%173)/256,-float(n%193)/256};
+            }
+            if (block==warmup) in[0]={-0.f,tiny};
+            if (block==warmup+1) in.back()={0.89125094f,-0.89125094f};
+            if (block==wrap) in[size/2]={0.5f,-std::nextafter(0.89125094f,1.f)};
+            if (block==wrap+1) in.back()={nan,-inf};
+            if (block==wrap+2) in[size/2]={inf,nan};
+            if (block==wrap+3) in[0]={-8.5f,9.f};
+            if (block==wrap+4) in.back()={8.f,-8.f};
+            quick->capture(0,in);
+            full->capture(0,in);
+            quick->render(0,a);
+            full->render(0,b);
+            for (unsigned k=0;k<size;++k)
+                check(same(a[k],{b[k].r,b[k].l}),"plain and scalar output differ");
+            compared+=size;
+            if (block%3==2) {
+                const auto x=quick->readMeters(), y=full->readMeters();
+                check(same(x.inputs[0],y.inputs[0]) && same(x.outputs[0],{y.outputs[0].r,y.outputs[0].l}) &&
+                      x.limited==y.limited && x.resyncs==y.resyncs,"plain and scalar peak or flag differs");
+            }
+        }
+        std::vector<Frame> backlog(2*Timeline::capacity+7,Frame{0.25f,-0.125f});
+        backlog[17]={9.f,-7.f};
+        for (auto* current:{quick.get(),full.get()}) {
+            current->readMeters();
+            current->capture(0,backlog);
+            const auto input=current->readMeters().inputs[0];
+            check(input.l==8.f && input.r==7.f,"overwritten peak lost across multiple wraps");
+        }
+    }
+    std::cout<<compared<<" stereo frames matched scalar capture and limiter.\n";
+}
+
 void steadyReads() {
     Timeline line;
     constexpr unsigned start = Timeline::capacity - 23;
@@ -576,6 +635,7 @@ int main(int argc, char** argv) {
     midBlockPeak();
     captureDiagnostics();
     passthroughCapture();
+    peakParity();
     steadyReads();
     silentBus();
     longPeriods();

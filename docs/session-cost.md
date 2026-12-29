@@ -31,6 +31,23 @@ The [return tests](../tests/desktop/return_tests.cpp) queue a pulse immediately 
 
 With high-pass off or only one open send, a new session reserves no extra input history. For an input with multiple high-passed sends, each additional simultaneous destination can require one more history (65,640 bytes in the Windows x64 Release test). Only diverging histories need extra filtering. Six sends reopened together can use one fresh history. The controller keeps allocated slots for reuse until stop. The worst case is seven per input, 56 total. A changed gate or compressor envelope can keep the paths distinct for longer. The standard 2×2 timing above uses one route per input, so it does not measure that case.
 
+## Steady mixing with and without effects
+
+On x64 and SSE2 builds the [mixer](../apps/native/audio/mixer.cpp) handles two stereo frames at a time while copying unprocessed inputs and measuring in-range, unity-limited stereo outputs. It returns to the scalar code at the first pair needing sanitization or limiting. The diagnostic input path, filters, independent output clocks and limiter release keep their original arithmetic. Other targets use the scalar path throughout.
+
+In the [mixer test](../tests/desktop/mixer_tests.cpp) a diagnostic forces scalar capture and a swapped bus forces the full limiter. Compare each stereo frame after undoing the swap, including odd lengths, ring wraps, nonfinite input, out-of-range samples and peaks near the ceiling. Also check accumulated meters, overload flags and resyncs.
+
+Windows x64 MSVC Release, 2026-12-30. The [effect benchmark](../tests/desktop/effects_bench.cpp) used all 64 sends at 48 kHz. Each configuration ran 100 warmup and 500 measured blocks of 480 frames. Five runs of each build alternated in both orders. The table shows median P50 and P99 in microseconds per block, before and after the paired scan. Both builds included the same device exchange, routing and effect code. Output checksums matched and no measured block reached 10 ms.
+
+| Scenario | Prior P50 | Paired P50 | Prior P99 | Paired P99 |
+| --- | ---: | ---: | ---: | ---: |
+| Dry (`--space`) | 25.7 | 11.3 | 42.6 | 23.0 |
+| Echo and short IR | 65.6 | 48.5 | 123.6 | 89.8 |
+| Both with 17 ms on A1 | 68.3 | 51.5 | 142.6 | 85.5 |
+| 64 nodes and 8 histories with 17 ms on A1 (`--alignment`) | 657.7 | 627.5 | 940.2 | 940.3 |
+
+The last case had essentially unchanged P99. These short synthetic runs measure the mixer only. They cannot predict the CPU time of a full desktop session.
+
 ## Isolated endurance and game checks
 
 Use a dedicated machine with no active user session. Start with 600 seconds per phase for a 30-minute run. Use 28,800 per phase for 24 hours or 201,600 for seven days. Standard error reports elapsed time, private memory, working set, handles and cumulative CPU time every minute. Capture it separately from the CSV. Compare like phases after warmup and repeat any persistent growth. Keep raw traces private. Record actual elapsed time and restart after an interruption.

@@ -23,6 +23,33 @@ inline float ramp(float from, float to, float fraction) noexcept {
     return from + (to - from) * fraction;
 }
 
+#if defined(_M_X64) || defined(__SSE2__)
+// Scan two stereo frames at a time up to (but excluding) the first pair
+// needing sanitization or limiting. The scalar path handles both frames of
+// that pair in their original order. The ring need not be SIMD-aligned.
+template<bool copy>
+std::size_t meterPairs(const Frame* src, std::size_t count, Frame& peak, Frame* dst=nullptr) noexcept {
+    const auto sign=_mm_set1_ps(-0.0f);
+    const auto limit=_mm_set1_ps(copy ? 8.0f : ceiling);
+    auto maxima=_mm_setzero_ps();
+    std::size_t n=0;
+    for (;n+1<count;n+=2) {
+        __m128 pair;
+        std::memcpy(&pair,src+n,sizeof(pair));
+        const auto magnitude=_mm_andnot_ps(sign,pair);
+        // The ordered comparison rejects infinities and NaNs too.
+        if (_mm_movemask_ps(_mm_cmple_ps(magnitude,limit))!=15) break;
+        if constexpr (copy) std::memcpy(static_cast<void*>(dst+n),&pair,sizeof(pair));
+        maxima=_mm_max_ps(maxima,magnitude);
+    }
+    const auto both=_mm_max_ps(maxima,_mm_movehl_ps(maxima,maxima));
+    Frame stereo;
+    std::memcpy(static_cast<void*>(&stereo),&both,sizeof(stereo));
+    accumulate(peak,stereo);
+    return n;
+}
+#endif
+
 // One contiguous part of an integer-aligned, constant-gain send. Preserve
 // input order per sample. Neither end of a ring segment needs SIMD alignment.
 void addFrames(Frame* dst, const Frame* src, std::size_t count, Frame gain) noexcept {
@@ -34,7 +61,7 @@ void addFrames(Frame* dst, const Frame* src, std::size_t count, Frame gain) noex
         std::memcpy(&a, src + k, sizeof(a));
         std::memcpy(&b, dst + k, sizeof(b));
         b = _mm_add_ps(b, _mm_mul_ps(a, scale));
-        std::memcpy(dst + k, &b, sizeof(b));
+        std::memcpy(static_cast<void*>(dst + k), &b, sizeof(b));
     }
 #endif
     for (; k < count; ++k) dst[k].add(src[k], gain);
@@ -388,7 +415,20 @@ void Mixer::capture(unsigned input, std::span<const Frame> frames) noexcept {
             push(value);
         }
     } else if (filter.passthrough()) {
+#if defined(_M_X64) || defined(__SSE2__)
+        auto& fifo=sources[input];
+        auto remaining=frames;
+        while (!remaining.empty()) {
+            const auto offset=fifo.head%Timeline::capacity;
+            const auto count=std::min<std::size_t>(remaining.size(),Timeline::capacity-offset);
+            const auto n=meterPairs<true>(remaining.data(),count,meters.inputs[input],fifo.data.data()+offset);
+            fifo.head+=n;
+            for (std::size_t k=n;k<count;++k) push(clean(remaining[k]));
+            remaining=remaining.subspan(count);
+        }
+#else
         for (auto frame : frames) push(clean(frame));
+#endif
     } else {
         for (auto frame : frames) push(filter.process(frame));
     }
@@ -526,6 +566,9 @@ void Mixer::renderBlock(unsigned output, std::span<Frame> frames, Preview* contr
     // Meter that prefix once, then resume the full limiter at the first peak.
     if (gain == 1 && mode == BusMode::stereo) {
         auto& peak = meters.outputs[output];
+#if defined(_M_X64) || defined(__SSE2__)
+        frames=frames.subspan(meterPairs<false>(frames.data(),frames.size(),peak));
+#endif
         std::size_t prefix = 0;
         for (const auto s : frames) {
             if (std::max(std::abs(s.l), std::abs(s.r)) > ceiling) break;
