@@ -20,7 +20,7 @@ export function desktopPanels({post,take,locate,storage,...studio}) {
       loads[Number(extra)]=enabled ? run : undefined;
       if (before!==loads.includes(run)) post({action:'panelLoad',run,enabled});
     }
-    const panel=panelOwner(watch,storage,{load,take,locate:target=>locate(target,extra),second:extra});
+    const panel=panelOwner(watch,storage,{model:studio.model,load,take,locate:target=>locate(target,extra),second:extra});
     return controlLink({...studio,panel,nextRevision,send:data=>post(prefix+':'+JSON.stringify(data))});
   }
   const first=create(false);
@@ -46,8 +46,8 @@ function rackSummary(rack) {
 
 // Lives in Studio, never in the optional phone bridge. Window and layout
 // operations cannot call apply(), open devices or recall a scene.
-export function panelOwner(watch,storage,{load=()=>{},take=()=>null,locate,second=false}={}) {
-  const store = panelLayouts(storage,second);
+export function panelOwner(watch,storage,{model,load=()=>{},take=()=>null,locate,second=false}={}) {
+  const store = panelLayouts(storage,second,model);
   let run, index = -1, locked = false, editing = false, watching = true;
   let selected, loadRun, showingTake = false;
   function demand(meters,observingLoad = false,recording = false) {

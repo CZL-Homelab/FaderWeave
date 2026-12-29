@@ -258,6 +258,7 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
     pending=null;
     model.switching='';
     model.unavailable.clear();
+    model.portChanges?.clear();
     state.binding=0;
     state.swapError='';
     if (!page) return;
@@ -362,6 +363,9 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
       state.binding=data.ticket;
       if (data.buffer) state.buffer=data.buffer;
       model.unavailable.delete(id);
+      // Keep a per-strip identity outside the mix and its undo/scene copies.
+      // Only a different endpoint breaks the binding. A reconnect keeps it.
+      if (entry.key!==from) (model.portChanges ??= new Map()).set(id,Symbol());
       changed(id);
     }
     render();

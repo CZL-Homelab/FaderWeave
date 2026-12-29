@@ -65,7 +65,7 @@ function notice(message) {
   $('#notice').textContent = message || '';
 }
 function drawEditor() {
-  $('main').innerHTML = editor.render(view.rows,view.panel.processors);
+  $('main').innerHTML = editor.render(view.rows,view.panel.processors,view.panel.cards);
   editorStatus();
 }
 function editorStatus() {
@@ -348,7 +348,10 @@ $('main').addEventListener('change',event=>{
   if (event.target.dataset.edit==='short') return;
   if (editor && (event.target.id==='source' || event.target.id==='kind')) {
     const options = editor.choose($('#source').value,$('#kind').value);
-    if (event.target.id==='source') $('#kind').innerHTML = options;
+    if (event.target.id==='source') {
+      $('#kind').innerHTML = options;
+      $('[data-edit=add]').disabled = !editor.canAdd();
+    }
     return;
   }
   if (event.target.dataset.edit || event.target.id==='flow') change(event.target);
