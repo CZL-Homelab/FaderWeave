@@ -62,12 +62,11 @@ ComPtr<IAudioClient> processLoopback(DWORD pid, HANDLE quit) {
     return callback->client;
 }
 
-struct Stream {
+struct Stream final : Backend::Port {
     Handle event, process;
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> capture;
     ComPtr<IAudioRenderClient> render;
-    UINT32 capacity = 0;
     ULONGLONG lastWrite = 0, lastRead = 0;
     bool started = false, received = false;
     ~Stream() { close(); }
@@ -128,6 +127,35 @@ struct Stream {
         require(client->Start());
         started = true;
         lastWrite = GetTickCount64();
+    }
+
+    // Candidate validation runs on the owner, never on the pump. Discard
+    // the first input packet. Output pre-roll contains only digital silence.
+    void prime(HANDLE quit) {
+        HANDLE events[]{quit,event.get()};
+        const auto until = GetTickCount64()+1500;
+        for (unsigned attempt=0; attempt<192; ++attempt) {
+            const auto now = GetTickCount64();
+            if (now>=until || WaitForMultipleObjects(2,events,FALSE,static_cast<DWORD>(until-now))!=WAIT_OBJECT_0+1)
+                throw Fault::stalled;
+            UINT32 size{};
+            if (render) {
+                require(client->GetCurrentPadding(&size));
+                if (size<capacity) return;
+            } else {
+                require(capture->GetNextPacketSize(&size));
+                if (!size) continue;
+                BYTE* data{};
+                DWORD flags{};
+                const auto hr=capture->GetBuffer(&data,&size,&flags,nullptr,nullptr);
+                if (hr==AUDCLNT_S_BUFFER_EMPTY) continue;
+                require(hr);
+                require(capture->ReleaseBuffer(size));
+                if (size>Timeline::capacity) throw Fault::format;
+                if (size) return;
+            }
+        }
+        throw Fault::stalled;
     }
 
     template<class Sink>
@@ -228,12 +256,12 @@ void listenAgain(const Device& device, ReturnAudio& audio, void* stop) {
     }
 }
 
-class Wasapi final : public Backend {
+class Wasapi final : public Backend, private Backend::Exchange {
     Handle quit{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-    std::optional<Apartment> com;
+    std::optional<Apartment> com, pump;
     ComPtr<IMMDeviceEnumerator> catalog;
-    std::array<Stream, maxInputs> ins;
-    std::array<Stream, maxOutputs> outs;
+    std::array<PortPtr, maxInputs> ins;
+    std::array<PortPtr, maxOutputs> outs;
     std::array<Frame, maxBlock> scratch{};
     std::array<HANDLE, 1 + maxInputs + maxOutputs> wake{};
     DWORD count = 1;
@@ -241,12 +269,43 @@ class Wasapi final : public Backend {
     unsigned appSources = 0;
     std::optional<Priority> priority;
 
-    Stream& stream(Side side, unsigned slot) { return side == Side::output ? outs[slot] : ins[slot]; }
+    PortPtr& port(Side side, unsigned slot) { return side==Side::output ? outs[slot] : ins[slot]; }
+    Stream& stream(Side side, unsigned slot) { return static_cast<Stream&>(*port(side,slot)); }
+
+    PortPtr prepare(const Device& device) override {
+        return guarded([&]() -> PortPtr {
+            if (device.kind!=Kind::input && device.kind!=Kind::output) throw Fault::device;
+            const auto stopped=[&] { return WaitForSingleObject(quit.get(),0)!=WAIT_TIMEOUT; };
+            if (stopped()) throw Fault::stalled;
+            auto next=std::make_unique<Stream>();
+            next->setup(enumerator().Get(),device,quit.get());
+            if (stopped()) throw Fault::stalled;
+            next->start();
+            next->prime(quit.get());
+            return next;
+        });
+    }
+    PortPtr exchange(Side side, unsigned slot, PortPtr next) noexcept override {
+        auto& active=port(side,slot);
+        if (active) {
+            const auto event=static_cast<Stream&>(*active).event.get();
+            for (DWORD k=1; k<count; ++k)
+                if (wake[k]==event) { wake[k]=wake[--count]; break; }
+        }
+        next.swap(active);
+        if (active) wake[count++]=static_cast<Stream&>(*active).event.get();
+        return next;
+    }
+    void leavePump() noexcept override {
+        priority.reset();
+        pump.reset();
+    }
 public:
     Wasapi() {
         if (!quit.get()) throw std::runtime_error("Audio stop event");
         wake[0] = quit.get();
     }
+    Backend::Exchange* exchangeService() noexcept override { return this; }
     void enter() override {
         guarded([&] {
             com.emplace();
@@ -255,6 +314,7 @@ public:
     }
     unsigned open(Side side, unsigned slot, const Device& device) override {
         return guarded([&]() -> unsigned {
+            port(side,slot) = std::make_unique<Stream>();
             auto& target = stream(side, slot);
             if (device.kind == Kind::app || device.kind == Kind::loopback) ++appSources;
             if (device.kind == Kind::app) apps[slot] = std::make_unique<AppReturn>(device,discoverApps,listenAgain,quit.get());
@@ -264,12 +324,15 @@ public:
         });
     }
     void start(Side side, unsigned slot) override {
+        // Session opens the entire patch before starting the first port.
+        // Release the initial enumerator here, still on its creating thread.
+        if (catalog) catalog.Reset();
         if (side==Side::input && apps[slot]) apps[slot]->unsafe = appSources!=1;
         guarded([&] { stream(side, slot).start(); });
     }
     AppControl* application(unsigned i) noexcept override { return apps[i].get(); }
     void ready() override {
-        catalog.Reset();
+        guarded([&] { pump.emplace(); });
         priority.emplace();
     }
     void wait(unsigned milliseconds) override {
@@ -278,28 +341,25 @@ public:
     void read(unsigned slot, Feed& feed) override {
         auto* app = apps[slot].get();
         if (app && app->gone) { app->audio.drain(slot,feed); return; }
-        auto& input = ins[slot];
+        auto& input = stream(Side::input,slot);
         try { guarded([&] { input.read(feed,slot,scratch); }); return; }
         catch (Fault fault) { if (!app || fault!=Fault::process) throw; }
         catch (const Failure&) {
             if (!app || WaitForSingleObject(input.process.get(),0)==WAIT_TIMEOUT) throw;
         }
-        // Retire only the dead process. Never leave its signalled event in the wait set.
-        for (DWORD k=1; k<count; ++k)
-            if (wake[k]==input.event.get()) { wake[k]=wake[--count]; break; }
-        input.close();
-        input.process = Handle{};
-        input.event = Handle{};
-        feed.discontinuity(slot);
+        // Keep AppReturn alive. The session detaches the dead stream now
+        // and releases it back on its creating thread.
         app->gone = true;
+        throw Fault::process;
     }
-    void write(unsigned slot, Feed& feed) override { guarded([&] { outs[slot].write(feed, slot, scratch); }); }
+    void write(unsigned slot, Feed& feed) override {
+        guarded([&] { stream(Side::output,slot).write(feed,slot,scratch); });
+    }
     void close() noexcept override {
         // Release every interface on the worker before leaving its apartment.
         SetEvent(quit.get());
-        priority.reset();
-        for (auto& output : outs) output.close();
-        for (auto& input : ins) input.close();
+        outs = {};
+        ins = {};
         catalog.Reset();
         com.reset();
     }

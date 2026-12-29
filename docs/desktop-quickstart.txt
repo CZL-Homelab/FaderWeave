@@ -42,8 +42,12 @@
   4. 点「静音试运行」，用合成信号检查导入的发送，在「宏按钮」里试按按钮。
      按 F8 结束，恢复原稿。试运行期间的调整不会带回原稿。
   5. 在「音频设备」手动补齐其余分配。导入后首次分配保留原有发送。
-     更换或清除已分配的设备会断开相关发送并移除关联按钮。
+     停机重绑或清除设备会断开相关发送并移除关联按钮。
      复核设备、推子和发送后，按 Ctrl+S 保存。需要听到声音时再手动启动。
+
+  Windows 混音中，点调音台或节点上的输入或输出设备名，选新设备，点「核对热切换」。
+  核对接线和静音，再点「确认热切换」。即使静音也会打开输入。原接线、效果和快捷键保留。
+  若设备掉线，重新扫描后可复核「重新连接」。获准控制该路的手机需重新配对。
 
   主要支持 Potato 的 8 路输入、A1 至 A5 和 B1 至 B3。也能识别同格式的 5×5、3×2 布局。
   可迁移名称、增益、静音、独听、单声道、总线左右互换、发送和分层音量。
@@ -127,7 +131,12 @@ before choosing Apply import. A mixer import replaces the draft. A buttons-only 
 replaces the current buttons.
 Check the imported mix in Silent test and try Macros. F8 restores your draft.
 Assign remaining endpoints in Devices.
-First assignment preserves imported sends. Rebinding clears affected sends and buttons.
+First assignment preserves imported sends. Offline reassignment clears linked sends and buttons.
+
+While mixing on Windows, click a bound device on a strip or node and choose a replacement.
+Review live swap shows routes and mute. Confirm live swap opens the new device even if muted.
+Routing, effects and shortcuts stay in place. Reapprove phones controlling that channel.
+If a device disconnects, rescan and review Reconnect.
 Import never starts audio or saves a scene. Use Ctrl+S to keep your changes.
 
 Potato 8 × 8 is the primary layout. Gate processing is approximate. VBAN, proprietary

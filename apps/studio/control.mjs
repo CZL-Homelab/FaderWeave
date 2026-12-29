@@ -58,8 +58,8 @@ export function controlLink({model,state,post,apply,editing,panel,nextRevision,s
   }
   // Owner-only identity. A replacement endpoint may have the exact same
   // label and controls. Invalidate old requests even before the next paint.
-  const identity = ()=>JSON.stringify(channels(model.mix).map(item=>
-    [item.id,item.target,item.role,item.alias,item.pending]));
+  const identity = ()=>JSON.stringify([state.binding,channels(model.mix).map(item=>
+    [item.id,item.target,item.role,item.alias,item.pending])]);
   function sync(force = false,panelResult,reveal) {
     if (!attached) return;
     const view = projection(model,state,panel?.needsRoutes(state.run));
@@ -126,7 +126,9 @@ export function controlLink({model,state,post,apply,editing,panel,nextRevision,s
     if (local) return sync(true,panel.receive(request,model.mix));
     const row = rows.find(entry=>entry.id === request.id);
     const item = channels(model.mix).find(entry=>entry.id === request.id);
-    if (!row || !item?.target || ('gain' in row && row.gain !== item.gain) ||
+    const closed = request.id===model.switching || model.unavailable?.has(request.id);
+    if (!row || !item?.target || (closed && !(request.field==='mute' && request.value===true)) ||
+        ('gain' in row && row.gain !== item.gain) ||
         ('mute' in row && row.mute !== item.mute)) return sync(true);
     const {field,value} = request;
     const mute = field === 'mute' && typeof value === 'boolean' && value !== item.mute;

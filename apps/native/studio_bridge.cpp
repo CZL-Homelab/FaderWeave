@@ -14,6 +14,11 @@ unsigned number(const Value& request, const wchar_t* key, unsigned maximum = 214
     expect(n >= 1 && n <= maximum && n == std::floor(n));
     return static_cast<unsigned>(n);
 }
+const wchar_t* faultName(Fault fault) {
+    constexpr const wchar_t* faults[] = { L"",L"initError",L"captureError",L"renderError",L"deviceBusy",
+        L"denied",L"lostDevice",L"processGone",L"formatError",L"streamError",L"streamStall" };
+    return faults[static_cast<unsigned>(fault)];
+}
 Value message(const wchar_t* type) {
     Value out;
     out.set(L"type", type);
@@ -306,14 +311,16 @@ void StudioBridge::inspect(const Value& request, std::wstring_view action) {
         const auto value=request[L"selection"].number();
         if (value<0 || value>2147483647 || std::floor(value)!=value) return;
         const auto selection=static_cast<unsigned>(value), slotId=selection & 15u;
-        if (!selection || (slotId && slotId<=inputs && (assignedInputs & (1u<<(slotId-1)))))
-            audio.inspect(selection);
+        if (!selection) audio.inspect(0);
+        else if (slotId && slotId<=inputs && (assignedInputs & (1u<<(slotId-1))))
+            audio.inspect(blockedDiagnostic(false,slotId-1) ? 0 : selection);
     } else {
         // Resolve only a reviewed endpoint in this run. Never accept a device path.
         if (test || probe || !running() || !platform.playback || reading.valid() ||
             request.size() != 4 || number(request,L"run") != runId) return;
         readingInput = action == L"captureMute";
         readSlot = number(request,L"slot",readingInput ? inputs : outputs) - 1;
+        if (blockedDiagnostic(!readingInput,readSlot)) return;
         const auto& endpoint=readingInput ? captureIds[readSlot] : playbackIds[readSlot];
         if (endpoint.empty()) return;
         readTicket = number(request,L"ticket");
@@ -323,6 +330,107 @@ void StudioBridge::inspect(const Value& request, std::wstring_view action) {
     }
 }
 
+bool StudioBridge::blockedDiagnostic(bool output, unsigned index) const noexcept {
+    return (unavailable & (1u<<((output ? maxInputs : 0)+index))) ||
+        (transfer.ticket && transfer.output==output && transfer.index==index);
+}
+
+void StudioBridge::swapReply(bool reviewing, unsigned scan, unsigned ticket, const wchar_t* reason) {
+    auto out = message(reviewing ? L"swapReview" : L"swapResult");
+    out.set(L"run",runId);
+    out.set(L"scan",scan);
+    if (!reviewing && !*reason) out.set(L"buffer",replacementBuffer);
+    out.set(L"ticket",ticket);
+    out.set(L"why",reason);
+    publish(out.text().c_str());
+}
+
+void StudioBridge::swapRequest(const Value& msg, std::wstring_view action) {
+    const bool reviewing = action==L"swapReview";
+    unsigned scan = 0, ticket = 0;
+    try {
+        scan = number(msg,L"scan");
+        if (action==L"swapCommit") {
+            ticket=number(msg,L"ticket");
+            // A replay must not resolve an in-flight request as a failure.
+            if (ticket==transfer.ticket && scan==transfer.scan) return;
+        }
+        expect(running() && !test && !probe && !observing && number(msg,L"run")==runId &&
+               scan==scanId && !transfer.ticket);
+        if (action==L"swapCancel") {
+            if (msg.size()==3) review={};
+            return;
+        }
+        expect(canSwap() && audio.supportsSwap() && !takeRun && !waiting && !held && !scanning.valid() &&
+               !hold.speaking && !hold.coughing);
+        if (reviewing) {
+            review={};
+            expect(msg.size()==8 && msg[L"revision"].number()==version);
+            const bool output=msg[L"output"].boolean();
+            const unsigned index=number(msg,L"slot",output ? outputs : inputs)-1;
+            const auto& old=output ? bindings.outputs[index] : bindings.inputs[index];
+            const auto kind=output ? Kind::output : Kind::input;
+            const auto& key=msg[L"to"].string();
+            expect(old.kind==kind && !old.endpoint.empty() && !old.key.empty() &&
+                   msg[L"from"].string()==old.key && !key.empty());
+            const auto sameKey=[&](const Device& item){return item.key==key;};
+            expect(std::count_if(candidates.begin(),candidates.end(),sameKey)==1);
+            const auto& dest=*std::find_if(candidates.begin(),candidates.end(),sameKey);
+            expect(dest.kind==kind && !dest.endpoint.empty());
+            const auto bit=1u << ((output ? maxInputs : 0)+index);
+            if (key==old.key || dest.endpoint==old.endpoint)
+                expect((unavailable & bit) && key==old.key && dest.endpoint==old.endpoint);
+            // Loopback and render have different UI keys for the same endpoint.
+            const auto check=[&](const Device& d) {
+                if (&d!=&old) expect(d.key!=key && d.endpoint!=dest.endpoint);
+            };
+            for (const auto& d : bindings.inputs) check(d);
+            for (const auto& d : bindings.outputs) check(d);
+            review={scan,nextId(),version,index,output,dest,Clock::now()+std::chrono::seconds(30)};
+            return swapReply(true,scan,review.ticket,L"");
+        }
+        expect(action==L"swapCommit" && msg.size()==4 && review.scan==scan && review.ticket==ticket &&
+               review.revision==version && Clock::now()<review.expires);
+        expect(audio.replace(ticket,review.output,review.index,review.candidate));
+        transfer=std::move(review);
+        if (reading.valid() && blockedDiagnostic(!readingInput,readSlot)) readRun=0;
+        review={};
+        scanId=0;
+        candidates.clear();
+    } catch (...) {
+        if (scan && scan==review.scan) review={};
+        if (action!=L"swapCancel") swapReply(reviewing,scan,ticket,L"rejected");
+    }
+}
+
+void StudioBridge::pollSwap(const Status& status) {
+    bool repeatLoss=false;
+    if (status.swapTicket && status.swapTicket==transfer.ticket) {
+        auto done=std::move(transfer);
+        transfer={};
+        if (status.swapFault==Fault::none) {
+            auto& device=done.output ? bindings.outputs[done.index] : bindings.inputs[done.index];
+            // A reconnect can fail again before the next UI poll. Repeat
+            // the loss even if both polls observe the same unavailable mask.
+            repeatLoss=(unavailable & (1u<<((done.output ? maxInputs : 0)+done.index)))!=0;
+            binding=done.ticket;
+            replacementBuffer=status.buffer;
+            device=std::move(done.candidate);
+            (done.output ? playbackIds[done.index] : captureIds[done.index])=device.endpoint;
+        }
+        swapReply(false,done.scan,done.ticket,faultName(status.swapFault));
+    }
+    if (status.phase!=Phase::running || (!repeatLoss && unavailable==status.unavailable)) return;
+    review={};
+    unavailable=status.unavailable;
+    if (reading.valid() && blockedDiagnostic(!readingInput,readSlot)) readRun=0;
+    auto out=message(L"portStatus");
+    out.set(L"run",runId);
+    out.set(L"unavailable",unavailable);
+    if (binding) out.set(L"binding",binding);
+    publish(out.text().c_str());
+}
+
 void StudioBridge::request(std::wstring_view json) noexcept {
     try {
         expect(!json.empty() && json.size() < 32768);
@@ -330,6 +438,9 @@ void StudioBridge::request(std::wstring_view json) noexcept {
         const auto& action = request[L"action"].string();
         if (action == L"stop") {
             stop();
+        } else if (action == L"swapReview" || action == L"swapCommit" || action == L"swapCancel") {
+            // A rejected device request never enters the engine fail-stop path.
+            swapRequest(request,action);
         } else if (action == L"record") {
             // Only the main Studio page reaches this entry point. No raw path,
             // user text, confirmation flag or request from a control pad.
@@ -345,7 +456,9 @@ void StudioBridge::request(std::wstring_view json) noexcept {
                 takeRun = runId;
                 takeSlot = bus;
                 cancelReview = false;
-                if (test || !canReview() || !(assignedOutputs & (1u << bus)))
+                review = {};
+                if (test || !canReview() || transfer.ticket || (unavailable & (1u<<(maxInputs+bus))) ||
+                    !(assignedOutputs & (1u << bus)))
                     publishRecording({RecordPhase::failed, RecordError::unavailable});
                 else publishRecording({RecordPhase::selecting});
             }
@@ -426,6 +539,10 @@ void StudioBridge::request(std::wstring_view json) noexcept {
                     return publish(LR"({"type":"scanFailed"})");
             } catch (const std::invalid_argument&) { return publish(LR"({"type":"scanFailed"})"); }
             browsing=active();
+            browseRun=runId;
+            review={};
+            scanId=0;
+            candidates.clear();
             if (!browsing) devices.clear();
             try { scanning = std::async(std::launch::async, platform.scan); }
             catch (...) { publish(LR"({"type":"scanFailed"})"); }
@@ -463,6 +580,9 @@ void StudioBridge::request(std::wstring_view json) noexcept {
             for (unsigned j = 0; j < outputs; ++j)
                 if (probe || patch.outputs[j].kind == Kind::output) assignedOutputs |= 1u << j;
             for (unsigned j = 0; j < outputs; ++j) playbackIds[j] = patch.outputs[j].endpoint;
+            binding=0;
+            bindings=patch;
+            unavailable=0;
             audio.start(patch, settings, probe);
             current = settings;
             stopping = false;
@@ -534,7 +654,8 @@ void StudioBridge::pollRecording() {
             publishRecording({RecordPhase::cancelled});
             return;
         }
-        if (test || !canReview() || !(assignedOutputs & (1u << takeSlot))) {
+        if (test || !canReview() || !(assignedOutputs & (1u << takeSlot)) ||
+            (unavailable & (1u<<(maxInputs+takeSlot)))) {
             publishRecording({RecordPhase::failed, RecordError::unavailable});
             return;
         }
@@ -561,6 +682,9 @@ void StudioBridge::pollRecording() {
 }
 
 void StudioBridge::stop() {
+    review={};
+    candidates.clear();
+    scanId=0;
     discardComparison(false);
     stopRecording();
     stopping = true;
@@ -579,6 +703,7 @@ void StudioBridge::resetKeys() noexcept {
 }
 
 void StudioBridge::updateAudio() {
+    review={};
     if ((held && slot) || hold.closed()) {
         auto safe = current;
         if (held && slot) safe.sends[slot-1] = {};
@@ -669,6 +794,13 @@ void StudioBridge::poll(bool background) {
                 entries.push_back(std::move(item));
             }
             if (!browsing && !active()) devices=std::move(results);
+            if (browsing && browseRun==runId && running() && canSwap() && !transfer.ticket &&
+                !takeRun && !probe && !test && audio.supportsSwap() && results.size()<=4096) {
+                candidates=std::move(results);
+                scanId=nextId();
+                out.set(L"scan",scanId);
+                out.set(L"run",runId);
+            }
             out.set(L"devices", std::move(entries));
             publish(out.text().c_str());
         } catch (...) {
@@ -678,16 +810,16 @@ void StudioBridge::poll(bool background) {
     }
     if (active()) {
         const auto status = audio.poll();
+        if (review.ticket && (!canSwap() || Clock::now()>=review.expires)) review={};
+        pollSwap(status);
         if (status.phase != last) {
             last = status.phase;
             if (last != Phase::running) { resetHold(); resetKeys(); }
             constexpr const wchar_t* phases[] = { L"idle",L"opening",L"running",L"closing",L"stopped",L"failed" };
-            constexpr const wchar_t* faults[] = { L"",L"initError",L"captureError",L"renderError",L"deviceBusy",
-                L"denied",L"lostDevice",L"processGone",L"formatError",L"streamError",L"streamStall" };
             auto out = message(L"engine");
             out.set(L"run", runId);
             out.set(L"state", phases[static_cast<unsigned>(last)]);
-            out.set(L"why", faults[static_cast<unsigned>(status.fault)]);
+            out.set(L"why", faultName(status.fault));
             out.set(L"slot", status.slot);
             out.set(L"detail", status.detail);
             out.set(L"buffer", status.buffer);
@@ -695,6 +827,10 @@ void StudioBridge::poll(bool background) {
             publish(out.text().c_str());
             if (last == Phase::failed || last == Phase::stopped) {
                 runId = 0;
+                bindings={};
+                review=transfer={};
+                unavailable=scanId=0;
+                candidates.clear();
                 playbackIds = {};
                 captureIds = {};
             }
@@ -719,7 +855,9 @@ void StudioBridge::poll(bool background) {
             }
         }
         if (!background && running() && status.updated) {
-            publish(levels(status.meters, inputs, outputs, runId).text().c_str());
+            auto packet=levels(status.meters, inputs, outputs, runId);
+            if (binding) packet.set(L"binding",binding);
+            publish(packet.text().c_str());
         }
         if (rehearsal && !background && running()) {
             const auto& programme = status.programme;

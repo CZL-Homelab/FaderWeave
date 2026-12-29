@@ -18,8 +18,9 @@ export const snapshotMessages = {
 };
 
 const storage='fw.studio.levels.v1';
-export function mountSnapshots({model,state,panel,apply,editing}) {
+export function mountSnapshots({model,state:session,panel,apply,editing}) {
   const el=selector=>panel.querySelector(selector);
+  const current=()=>({...session,switching:model.switching,unavailable:model.unavailable});
   let saved,selected,preview=[],undo;
   function reset() {
     saved=saved?.filter(item=>!temporary(item));
@@ -44,6 +45,7 @@ export function mountSnapshots({model,state,panel,apply,editing}) {
       try { saved=readLevels(localStorage.getItem(storage)); } catch { saved=[]; }
     }
     const {mix,t}=model;
+    const state=current();
     const choices=[...levelTargets(mix,state).keys()];
     const source=selected || captureLevels(mix,state,'+',choices);
     preview=compareLevels(mix,state,source?.rows ?? []);
@@ -79,6 +81,7 @@ export function mountSnapshots({model,state,panel,apply,editing}) {
   });
   function handle(key,id,button) {
     if (!key.startsWith('snap-')) return false;
+    const state=current();
     const rows=[...panel.querySelectorAll('[data-snapshot]:checked')].map(field=>preview[field.value]);
     if (key==='snap-save') {
       const title=cleanName(el('#snap-name').value);
@@ -108,5 +111,5 @@ export function mountSnapshots({model,state,panel,apply,editing}) {
     } else if (key==='snap-refresh') open();
     return true;
   }
-  return {open,handle,reset};
+  return {open,handle,reset,invalidate(){ undo=null; preview=[]; }};
 }

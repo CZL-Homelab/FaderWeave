@@ -24,7 +24,7 @@ const sceneKey = 'fw.studio.scenes.v1';
 const serialize = mix => JSON.stringify(mix, (key,value) => key === 'src' ? undefined : value);
 const textFiles = new Set(['/LICENSE','/LICENSES/GPL-3.0-only.txt','/LICENSES/WebView2.txt','/THIRD_PARTY_NOTICES.md']);
 
-export function mountStudio({ model, render, receive, apply, changeContext, editing }) {
+export function mountStudio({ model, render, receive, apply, changeContext, editing, bindingChanged }) {
   const post = data => host.postMessage(data);
   const observer = desktopObserver(post);
   const state = { title:'', phase:'idle', error:'', buffer:0, run:0, sync:0 };
@@ -94,7 +94,20 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   const macros = mountMacros({model,panel,apply,show,globals});
   const recorder = recorderTransport({model,state,post,changed:deck.record});
   const picker = devicePicker({model,state,panel,show,close,post,recorder,query,commit:commitDevices,
-    stop:()=>action('stop-engine')});
+    stop:()=>action('stop-engine'),render,revision:()=>{ if (queued) sendMix(); return revision; },
+    changed(id) {
+      // A late drag, stale diagnostic or recall preview cannot restore an
+      // old endpoint. Keep the current layout, controls, hold and alignment.
+      bindingChanged(id);
+      if (panel.open && panel.dataset.form==='signals') close();
+      signals.rebound();
+      remote.rebound(id);
+      editor.levels(null);
+      deck.meters(null);
+      remote.meters(null);
+      model.dirty=baseline!==serialize(model.mix);
+      globals.sync();
+    }});
   function openCard(id) {
     if (!deck.pick(id)) return false;
     post('open-deck');
@@ -196,7 +209,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     show('devices', ui.devicePanel(draft, devices, model.t));
     if (focusSlot) panel.querySelector('[data-slot="' + focusSlot + '"] select')?.focus();
   }
-  function catalog(data) {
+  function catalog(data,scan=0) {
     const request=scanning;
     scanning=null;
     if (!request || request!==waiting) return requestCatalog();
@@ -204,7 +217,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     if (!panel.open || model.live) return;
     const {next}=request;
     const items=sanitizeCatalog(data);
-    if (typeof next==='function') return next(items);
+    if (typeof next==='function') return next(items,scan);
     if (model.inUse) return;
     if (!items) {
       close();
@@ -349,9 +362,11 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   });
   function meters(data) {
     if (data.run !== state.run || !model.inUse || state.phase !== 'running') return;
+    if ((data.binding ?? 0)!==(state.binding ?? 0)) return;
     const levels = {};
     const items = channels(model.mix);
     for (const [i, item] of items.entries()) {
+      if (model.unavailable.has(item.id)) continue;
       const [l,r,limited] = data.values[i];
       const muted = item.kind === 'input' ? inputGate(model.mix,item) !== 'open' : item.mute;
       const fullScale = Number.isSafeInteger(data.fullScale) ? !!(data.fullScale & (1<<i)) : undefined;
@@ -460,7 +475,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       case 'hide-details': drawer(false); break;
       case 'help': show('help',ui.helpPanel(model)); break;
       case 'cancel-panel': close(); break;
-      case 'dismiss-studio': state.error = ''; render(); break;
+      case 'dismiss-studio': state.error = ''; state.swapError=''; render(); break;
       case 'stop-engine':
         if (inUse) {
           state.phase = 'closing';
@@ -501,7 +516,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
         });
         break;
       case 'save': case 'scenes':
-        if (!live && !mix.probe) {
+        if (!live && !mix.probe && !model.switching) {
           show('scenes', ui.scenePanel(scenes,state.title,t,inUse));
           if (key === 'save') $('#scene-title').select();
         }
@@ -545,7 +560,8 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     }
     switch (data.type) {
       case 'hold': case 'application': case 'captureMute': case 'playback': signals.receive(data); break;
-      case 'catalog': catalog(data.devices); break;
+      case 'catalog': catalog(data.devices,data.run===state.run && Number.isSafeInteger(data.scan) && data.scan>0 ? data.scan : 0); break;
+      case 'swapReview': case 'swapResult': case 'portStatus': picker.receive(data); break;
       case 'scanFailed': catalog(null); break;
       case 'engine': advance(data); break;
       case 'hotkeys': case 'hotkey': globals.receive(data); break;
@@ -581,7 +597,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     }
   });
   return {
-    messages:{...messages,...signalMessages}, action, update, canTravel:mix=>recorder.canTravel(mix) &&
+    messages:{...messages,...signalMessages}, action, update, canTravel:mix=>!model.switching && recorder.canTravel(mix) &&
       !mix.macros?.some(button=>model.holdKeys?.includes(button.key)),
     syncDeck() { signals.refresh(); deck.sync(); remote.sync(); editor.refresh(); recorder.refresh(); },
     commit() { sendMix(); globals.sync(); return baseline !== serialize(model.mix); },

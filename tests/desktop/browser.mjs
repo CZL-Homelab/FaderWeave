@@ -15,6 +15,7 @@ import { engineInfo, meterFrame, wire } from '../fixtures.mjs';
 import { signalPreviews } from './signal_previews.mjs';
 import { signalChecks } from './signal_checks.mjs';
 import { meterChecks } from './meter_checks.mjs';
+import { swapChecks } from './swap_checks.mjs';
 
 const output = new URL('../../.private/desktop-review/', import.meta.url);
 await mkdir(output, { recursive:true });
@@ -109,7 +110,12 @@ async function create({padOwner, context, platform, shortcuts = false,second=fal
         queueMicrotask(()=>window.respond({type:'hotkeys',run,epoch:message.epoch,active}));
       }
       window.traffic.push(message);
-      if (action === 'devices' && !window.holdScan) queueMicrotask(()=>window.respond({type:'catalog',devices:items}));
+      if (action === 'devices' && !window.holdScan) queueMicrotask(()=>window.respond({
+        type:'catalog',devices:items,...(window.allowSwap && run ? {run,scan:++window.swapSerial} : {})
+      }));
+      if (action==='swapReview' && window.allowSwap) queueMicrotask(()=>window.respond({
+        type:'swapReview',run,scan:message.scan,ticket:++window.swapSerial,why:''
+      }));
       if (action === 'start') {
         window.activeRun = run;
         queueMicrotask(()=>{
@@ -1291,6 +1297,7 @@ async function run() {
   if (process.argv.includes('--version-only')) return buildIdentity();
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
+  await swapChecks(await create(),screenshot);
   await deviceChecks(await create());
   if (process.argv.includes('--devices-only')) return;
   await signalChecks(await create());

@@ -33,6 +33,8 @@ export const signalMessages = {
   pathProbe:['内存测试，无系统端点','Memory test · no system endpoint'],
   pathRefresh:['只读刷新','Read mute'], pathReady:['混音运行后可查 Windows 静音','Run the mix to check Windows mute'],
   pathUnread:['未读取','Unchecked'], pathReading:['读取中…','Reading…'],
+  pathLost:['设备已断开，请在通道上重新连接或改选。','Device disconnected. Reconnect or replace it on the strip.'],
+  pathChanging:['设备切换中，请等待确认。','Switching device. Wait for confirmation.'],
   pathExpired:['已过期，请刷新','Expired · refresh'], pathTime:['读取时间 · 10 秒有效','Read at · valid for 10 s'],
   path_muted:['Windows 播放端已静音。请检查系统音量。','Windows playback is muted. Check system volume.'],
   path_unmuted:['Windows 播放端未静音','Windows playback is unmuted'],
@@ -95,6 +97,7 @@ export function mountSignals(context) {
     el('[aria-pressed="true"]')?.focus({preventScroll:true});
   }
   const visible = ()=>active() && opened==='pathTitle' && !document.hidden;
+  const unavailable = item=>model.unavailable?.has(item.id)?'pathLost':model.switching===item.id?'pathChanging':'';
   function diagnose() {
     const {mix,t} = model;
     const picker = (key,bank,index) => `<select aria-label="${t(key)}" data-path="${key}">${bank.map((item,k)=>
@@ -111,25 +114,30 @@ export function mountSignals(context) {
     const setup = (key,item) => `<b class="${key==='open'?'':'blocked'}">${t('pathSetup')} · ${t(key)} · ${db(item.gain)} dB</b>`;
     const jump = (key,item) => command('signal-jump','next',t(key),`data-id="${item}"`);
     const row = (title,body,action) => `<section><div><strong>${t(title)}</strong>${body}</div>${action}</section>`;
-    inspect(input.target && state.phase==='running' ? i+1 : 0);
+    const inputFault=unavailable(input), outputFault=unavailable(bus);
+    if (reading && (reading.input ? inputFault : outputFault)) {
+      clearTimeout(timeout);
+      reading=null;
+    }
+    inspect(!inputFault && input.target && state.phase==='running' ? i+1 : 0);
     const captureReady = !mix.probe && platform.name==='windows' && /^[il]:/.test(input.target) && state.phase==='running';
-    const ready = !mix.probe && platform.name==='windows' && bus.target && state.phase==='running';
-    const status = mix.probe ? 'pathProbe' : platform.name!=='windows' ? 'path_unsupported' : !bus.target ?
-      'unassigned' : !ready ? 'pathReady' : reading?.input ? 'pathUnread' : reading?.key ?? 'pathUnread';
+    const ready = !outputFault && !mix.probe && platform.name==='windows' && bus.target && state.phase==='running';
+    const status = outputFault || (mix.probe ? 'pathProbe' : platform.name!=='windows' ? 'path_unsupported' : !bus.target ?
+      'unassigned' : !ready ? 'pathReady' : reading?.input ? 'pathUnread' : reading?.key ?? 'pathUnread');
     const next = !input.target || !bus.target ? (inUse?'pathAssign':'pathCheckDevice') :
       source!=='open' ? 'pathCheckSource' : send==='fxClosed' ? 'pathCheckFX' :
       send!=='open' ? 'pathCheckSend' : output==='fxClosed' ? 'pathCheckFX' :
       output!=='open' ? 'pathCheckBus' : status==='path_muted' ? 'pathCheckWin' : 'pathCheck';
-    el('[data-next]').textContent=t(next);
-    const endpoint = reading?.input ? t(status) : `<b role="status" class="${status==='path_muted'?'blocked':''}">${t(status)}</b>` +
+    el('[data-next]').textContent=t(inputFault || outputFault || next);
+    const endpoint = reading?.input ? t(status) : `<b role="status" class="${outputFault || status==='path_muted'?'blocked':''}">${t(status)}</b>` +
       (reading?.time ? `<small>${t('pathTime')} · ${esc(reading.time)}</small>` : '');
     const assign = !inUse ? jump('devices','devices') : '';
-    const inputStatus=reading?.input ? reading.key : 'pathUnread';
+    const inputStatus=inputFault || (reading?.input ? reading.key : 'pathUnread');
     const busy=reading?.key==='pathReading'?'disabled':'';
     const content = (captureReady ? row('pathCapture',`<small dir="auto">${esc(input.src)}</small>
-        <b role="status" class="${inputStatus==='capture_muted'?'blocked':''}">${t(inputStatus)}</b>`+
+        <b role="status" class="${inputFault || inputStatus==='capture_muted'?'blocked':''}">${t(inputStatus)}</b>`+
         (reading?.input && reading.time ? `<small>${t('pathTime')} · ${esc(reading.time)}</small>` : ''),
-        command('signal-input','reset',t('pathCaptureRead'),busy)) : '')+
+        inputFault ? '' : command('signal-input','reset',t('pathCaptureRead'),busy)) : '')+
       row('pathInput',setup(source,input)+
       '<small data-capture></small>'+
       (state.hold?.slot===i+1 ? '<b data-hold-status>'+t(state.hold.label)+'</b>' : '')+
@@ -160,7 +168,7 @@ export function mountSignals(context) {
       selection && levels && Date.now()-lastPacket>=1500 ? model.t('pathGap') : model.t('pathUnknown');
     if (detail.textContent!==label) detail.textContent=label;
     for (const [key,item] of [['input',model.mix.inputs[i]],['bus',model.mix.buses[j]]]) {
-      const pair = state.phase==='running' && Date.now()-received < 1200 && levels?.[item.id];
+      const pair = !unavailable(item) && state.phase==='running' && Date.now()-received < 1200 && levels?.[item.id];
       const peak = key==='input' && selection ? (fresh ? capture.processed : NaN) :
         pair ? Math.max(pair.l,pair.r) : NaN;
       const value = !Number.isFinite(peak) ? model.t('pathUnknown') : peak<=-60 ? model.t('pathFloor') : db(peak)+' dB';
@@ -170,6 +178,7 @@ export function mountSignals(context) {
   }
   function read(input=false) {
     if (!visible() || platform.name!=='windows' || state.phase!=='running' || model.mix.probe ||
+        unavailable(input ? model.mix.inputs[i] : model.mix.buses[j]) ||
         (input ? !/^[il]:/.test(model.mix.inputs[i].target) : !model.mix.buses[j].target) ||
         reading?.key==='pathReading') return;
     clearTimeout(timeout);
@@ -186,6 +195,7 @@ export function mountSignals(context) {
       return;
     }
     if (!visible() || data.run!==state.run || data.ticket!==ticket || data.slot!==(reading?.input?i:j)+1 ||
+        unavailable(reading?.input ? model.mix.inputs[i] : model.mix.buses[j]) ||
         data.type!==(reading?.input?'captureMute':'playback') ||
         reading?.key!=='pathReading' || Date.now()-reading.start>=3500) return;
     clearTimeout(timeout);
@@ -225,7 +235,9 @@ export function mountSignals(context) {
     } else return false;
     return true;
   }
-  return {handle,clear,receive,refresh,reset() { holds.reset(); sections.snapshots.reset(); },levels(value,stats) {
+  return {handle,clear,receive,refresh,
+    rebound() { clear(); levels=capture=null; sections.snapshots.invalidate(); },
+    reset() { holds.reset(); sections.snapshots.reset(); },levels(value,stats) {
     levels=value;
     received=Date.now();
     if (!value) capture=null;

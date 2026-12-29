@@ -144,6 +144,7 @@ public:
         if (meters.capture.selection != selection) meters.capture = {selection};
     }
     void discontinuity(unsigned input) noexcept;
+    void replacePort(unsigned slot, bool output) noexcept;
     void capture(unsigned input, std::span<const Frame> frames) noexcept;
     void render(unsigned output, std::span<Frame> frames) noexcept;
     // Only a private Interview render supplies this state. A route mismatch

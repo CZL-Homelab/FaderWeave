@@ -24,6 +24,9 @@ public:
 
 protected:
     bool canReview() const noexcept override { return window != nullptr; }
+    bool canSwap() const noexcept override {
+        return !test && window && IsWindowVisible(window) && !IsIconic(window) && GetForegroundWindow()==window;
+    }
     RecordChoice reviewRecording(unsigned busIndex, bool silent, bool chinese) noexcept override {
         return fw::reviewRecording(window, busIndex, silent, chinese);
     }

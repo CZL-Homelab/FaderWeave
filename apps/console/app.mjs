@@ -188,9 +188,15 @@ function focusKey() {
   return prefix + action + (d.id ? `[data-id="${d.id}"]` : '');
 }
 
+function forgetMeter(id) {
+  readings.delete(id);
+  if (levels) delete levels[id];
+}
+
 function render() {
   const { mix, view, lang } = model;
   const t = model.t = translator(lang, studio?.messages);
+  if (model.unavailable?.size) model.unavailable.forEach(forgetMeter);
   studio?.syncDeck();
   document.documentElement.lang = lang === 'zh' ? 'zh-Hans' : 'en';
   const restore = focusKey();
@@ -455,7 +461,14 @@ function changeContext(mix, selected, observer = false) {
 if (embedded) {
   const { mountStudio, mixSnapshot } = await import('../studio/studio.mjs');
   snapshot = mixSnapshot;
-  studio = mountStudio({ model, render, apply, receive, changeContext, editing:()=>Boolean(previewChange) });
+  studio = mountStudio({ model, render, apply, receive, changeContext, editing:()=>Boolean(previewChange),
+    bindingChanged(id) {
+      previewChange=null;
+      model.past.length=model.future.length=0;
+      forgetMeter(id);
+      if (modal.open && modalKind==='matrix') modal.close();
+    }
+  });
 }
 render();
 if (live) listen(receive);

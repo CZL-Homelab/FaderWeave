@@ -87,7 +87,7 @@ Shortcuts work inside Studio by default. For a button you want to use from anoth
 
 **Windows source build** · **−** minimizes to the taskbar. **×** hides Studio in the tray. Mixing and any active recording continue. Left-click the icon to restore Studio. Right-click to stop or exit. Bare <kbd>F8</kbd> stops audio with Studio focused. The older 0.9 download minimizes to the tray and exits on close. [Shortcuts and tray controls](docs/desktop.md#global-shortcuts-and-the-system-tray)
 
-Select a [device on a strip or graph node](docs/desktop.md#change-one-assignment) to browse, filter and review candidates while mixing. Switching stops all channels and rechecks the selection. Reconnect affected routes before restarting. In **Signal path**, compare capture, pre-gate and processed peaks. Check Windows mute separately for the selected input and output.
+Select a [device on a strip or graph node](docs/desktop.md#change-one-assignment) to browse, filter and review candidates while mixing. On Windows, **Review live swap** keeps the channel’s routing, effects and shortcuts. Ordinary reassignment stops the mix and clears affected routes. In **Signal path**, compare capture, pre-gate and processed peaks. Check Windows mute separately for the selected input and output.
 
 ### Browser preview · v0.1.0
 
