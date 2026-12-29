@@ -17,7 +17,7 @@ jobs:
   verify:
     name: Node 24 / Windows
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,7 +38,7 @@ jobs:
         run: npm run test:phone
       - name: Compile the Windows app and run device-free native tests
         shell: pwsh
-        run: ./scripts/build-desktop.ps1
+        run: ./scripts/build-desktop.ps1 -BuildJobs 2
       - name: Build and verify the preview bundle
         run: npm run package
       - name: Keep a tested candidate for maintainers
