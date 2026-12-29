@@ -19,8 +19,8 @@ public:
 
 protected:
     bool canReview() const noexcept override { return window != nullptr; }
-    RecordChoice reviewRecording(unsigned slot, bool probe, bool zh) noexcept override {
-        return fw::reviewRecording(window, slot, probe, zh);
+    RecordChoice reviewRecording(unsigned busIndex, bool silent, bool chinese) noexcept override {
+        return fw::reviewRecording(window, busIndex, silent, chinese);
     }
     void bindKeys(const std::vector<std::wstring>& labels) override { if (window) keys.replace(window, labels); }
     void releaseKeys() noexcept override { keys.clear(); }

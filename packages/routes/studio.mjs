@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { channels, trace } from './mix.mjs';
+import { channels, trace, visitRoutes } from './mix.mjs';
 import { assignRacks, rackPlan } from './workflow.mjs';
 import { cleanMacros, createMacro, rebindMacros } from '../../apps/studio/macros.mjs';
 
@@ -119,11 +119,12 @@ export function routingIssue(mix, available) {
 // The renderer owns route semantics. Native code only accepts a fixed-size
 // matrix of finite, bounded multipliers for the current stream generation.
 export function plan(mix) {
-  const sends = trace(mix).map(path => {
-    if (!path.open) return [0, 0];
-    const level = 10 ** ((path.input.gain + path.gain + path.bus.gain) / 20);
-    const pan = path.input.pan / 100;
-    return [level * Math.min(1, 1 - pan), level * Math.min(1, 1 + pan)];
+  const sends = [];
+  visitRoutes(mix, (edge,input,bus,reason) => {
+    if (reason !== 'open') { sends.push([0,0]); return; }
+    const level = 10 ** ((input.gain + edge.gain + bus.gain) / 20);
+    const pan = input.pan / 100;
+    sends.push([level * Math.min(1, 1 - pan), level * Math.min(1, 1 + pan)]);
   });
   const processing = mix.inputs.map(input => {
     const row = switches.map(key => input[key]);

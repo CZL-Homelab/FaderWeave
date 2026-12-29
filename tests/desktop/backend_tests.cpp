@@ -19,7 +19,7 @@ struct Script {
     std::function<void(const std::string&)> on;
     std::atomic<bool> blocked{false};
     std::atomic<float> level{0}, peak{0};
-    std::atomic<unsigned> made{0}, closed{0};
+    std::atomic<unsigned> made{0}, closed{0}, destroyed{0};
     std::thread::id worker;
 
     void call(const std::string& name) {
@@ -46,6 +46,7 @@ class Fake final : public Backend {
     }
 public:
     Fake() { ++script.made; }
+    ~Fake() override { ++script.destroyed; }
     void enter() override {
         script.worker = std::this_thread::get_id();
         script.call("enter");
@@ -95,7 +96,7 @@ void reset() {
     script.on = nullptr;
     script.blocked = false;
     script.level = script.peak = 0;
-    script.made = script.closed = 0;
+    script.made = script.closed = script.destroyed = 0;
 }
 
 template<class Condition>
@@ -155,6 +156,7 @@ void lifecycle() {
         session.stop();
         check(until(session, ended).phase == Phase::stopped, "Stop reported a failure");
         check(script.made == run && script.closed == run, "Backend reused or not closed on its worker");
+        check(script.destroyed == run, "Stopped backend retained until next start");
     }
 }
 
@@ -187,6 +189,7 @@ void failure(const char* at, std::function<void()> raise, Fault fault, unsigned 
     check(status.phase == Phase::failed && status.fault == fault, "Wrong fault");
     check(status.slot == slot && status.output == output && status.detail == detail, "Wrong fault location");
     check(script.closed == 1, "Failed backend not closed");
+    check(script.destroyed == 1, "Failed backend retained until next start");
 }
 
 void failures() {
@@ -210,6 +213,7 @@ void cancellation() {
     const auto begun = std::chrono::steady_clock::now();
     session.stop();
     check(until(session, ended).phase == Phase::stopped, "A cancelled open became a failure");
+    check(script.destroyed == 1, "Cancelled backend retained until next start");
     check(std::chrono::steady_clock::now() - begun < 2s, "Stop did not interrupt a pending open");
     check(script.setup().find("start:") == std::string::npos && script.closed == 1, "Streams started after cancel");
     {

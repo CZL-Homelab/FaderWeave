@@ -74,6 +74,7 @@ float reduction(const Node& n, float value) noexcept {
 // Protect subsequent processors against pathological cascades of boosts.
 // The final bus limiter, not this internal guard, sets the output ceiling.
 float bounded(float x) noexcept {
+    if (std::abs(x) <= 65536.f) return x;
     return std::isfinite(x) ? std::clamp(x, -65536.f, 65536.f) : 0.f;
 }
 } // namespace
@@ -248,11 +249,16 @@ Frame Engine::denoise(const Node& n, State& state, Frame s) noexcept {
                 b.window = 0;
             }
         }
-        float threshold = n.noise.threshold;
-        if (state.learned == training)
-            threshold = std::clamp(1.8f * b.quietest, threshold * 0.125f, threshold);
         b.envelope = std::max(input, b.envelope * 0.99948f);
-        const float weight = std::clamp(2 * b.envelope / threshold - 1, 0.f, 1.f);
+        // Training can only lower the threshold. Above the user's ceiling
+        // the weight is already saturated. Keep learning and smoothing.
+        float weight = 1;
+        if (b.envelope < n.noise.threshold) {
+            float threshold = n.noise.threshold;
+            if (state.learned == training)
+                threshold = std::clamp(1.8f * b.quietest, threshold * 0.125f, threshold);
+            weight = std::clamp(2 * b.envelope / threshold - 1, 0.f, 1.f);
+        }
         const float wanted = n.noise.floor + (1 - n.noise.floor) * weight;
         b.gain = approach(b.gain, wanted, wanted > b.gain ? 0.04081f : 0.00026f);
         out = sum(out, scale(bands[i], b.gain));

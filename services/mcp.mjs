@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Small, read-only MCP stdio server. Only JSON-RPC messages go to stdout.
-import { createInterface } from 'node:readline';
+import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { demoMix, demoLevels } from '../packages/routes/demo.mjs';
 import { describe, inspectLive } from './inspection.mjs';
@@ -72,6 +72,44 @@ export function createHandler(read) {
   };
 }
 
+// The optional reader receives small JSON requests. Discard a whole oversized
+// line, including fragments split over several reads, before resuming.
+const maxRequest = 128 * 1024;
+async function* requests(input) {
+  let line = '', remaining = maxRequest;
+  for await (const chunk of input) {
+    let start = 0;
+    while (start < chunk.length) {
+      const end = chunk.indexOf('\n', start);
+      const piece = end < 0 ? chunk.slice(start) : chunk.slice(start,end);
+      remaining -= Buffer.byteLength(piece);
+      line = remaining < 0 ? null : line + piece;
+      if (end < 0) break;
+      yield line;
+      line = '';
+      remaining = maxRequest;
+      start = end + 1;
+    }
+  }
+  if (line !== '') yield line;
+}
+
+export async function serve(input, output, handle) {
+  // Pause input and snapshot reads when the client stops draining stdout.
+  input.setEncoding('utf8');
+  await pipeline(input, async function* (source) {
+    for await (const line of requests(source)) {
+      let response;
+      try {
+        response = line === null ? error(null,-32600,'Request too large') : await handle(JSON.parse(line));
+      } catch {
+        response = error(null, -32700, 'Parse error');
+      }
+      if (response) yield JSON.stringify(response) + '\n';
+    }
+  }, output);
+}
+
 async function main() {
   const mode = process.argv[2];
   if (process.argv.length !== 3 || !['--demo', '--live'].includes(mode)) {
@@ -80,15 +118,10 @@ async function main() {
     return;
   }
   const handle = createHandler(mode === '--demo' ? demoInspection : inspectLive);
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  for await (const line of lines) {
-    let response;
-    try {
-      response = await handle(JSON.parse(line));
-    } catch {
-      response = error(null, -32700, 'Parse error');
-    }
-    if (response) process.stdout.write(JSON.stringify(response) + '\n');
+  try {
+    await serve(process.stdin,process.stdout,handle);
+  } catch (cause) {
+    if (!['EPIPE','ERR_STREAM_PREMATURE_CLOSE'].includes(cause.code)) throw cause;
   }
 }
 

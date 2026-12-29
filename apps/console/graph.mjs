@@ -187,6 +187,11 @@ export function mountGraph(context, choose) {
     cable.path.setAttribute('d', `M${x} ${y} C${x+d} ${y} ${endX-d} ${endY} ${endX} ${endY}`);
     cable.path.classList.toggle('removing', Boolean(sink?.classList.contains('patch-remove')));
   }
+  function clearLights() {
+    // Infinite Web Animations may outlive their removed targets.
+    for (const animation of lights.getAnimations({subtree:true})) animation.cancel();
+    lights.replaceChildren();
+  }
   function drawConnections(animate) {
     visiblePaths.clear();
     // A level-only update keeps this canvas mounted. Always read the latest
@@ -237,7 +242,7 @@ export function mountGraph(context, choose) {
           <text text-anchor="middle" y="4" data-edge-gain="${path.id}">${db(path.gain)} dB</text></g>` : ''}
         <path d="${line}" data-source="${path.sourceNode}" class="hit"/></g>`;
     }).join('');
-    lights.replaceChildren();
+    clearLights();
     if (!animate || reduced.matches || !context.motion || document.hidden) return;
     for (const [id, { line, path }] of visiblePaths) {
       const light = document.createElement('i');
@@ -413,7 +418,7 @@ export function mountGraph(context, choose) {
   const cancelPatch = event => { if (event.key === 'Escape') endPatch(); };
   document.addEventListener('keydown', cancelPatch);
   observer.observe(viewport);
-  const redraw = () => drawConnections(true);
+  const redraw = () => document.hidden ? clearLights() : drawConnections(true);
   document.addEventListener('visibilitychange', redraw);
   reduced.addEventListener('change', redraw);
   resize();
@@ -435,6 +440,7 @@ export function mountGraph(context, choose) {
   }
   return () => {
     endPatch();
+    clearLights();
     document.removeEventListener('keydown', cancelPatch);
     if (positions === context.positions) context.scroll = { x: viewport.scrollLeft, y: viewport.scrollTop };
     observer.disconnect();

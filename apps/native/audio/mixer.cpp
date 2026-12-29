@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "mixer.hpp"
+#include <cstring>
 #include <numbers>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <xmmintrin.h>
+#endif
 
 namespace fw {
 namespace {
@@ -8,10 +12,29 @@ constexpr float ceiling = 0.89125094f; // -1 dBFS sample ceiling.
 constexpr unsigned slew = rate / 200; // 5 ms for opening paths and gain changes.
 constexpr bool open(Frame gain) noexcept { return gain.l > 0 || gain.r > 0; }
 inline float clean(float x) noexcept {
+    if (std::abs(x) <= 8) return x;
     return std::isfinite(x) ? std::clamp(x, -8.0f, 8.0f) : 0;
 }
+inline Frame clean(Frame s) noexcept { return {clean(s.l), clean(s.r)}; }
 inline float ramp(float from, float to, float fraction) noexcept {
     return from + (to - from) * fraction;
+}
+
+// One contiguous part of an integer-aligned, constant-gain send. Preserve
+// input order per sample. Neither end of a ring segment needs SIMD alignment.
+void addFrames(Frame* dst, const Frame* src, std::size_t count, Frame gain) noexcept {
+    std::size_t k = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+    const auto scale = _mm_set_ps(gain.r, gain.l, gain.r, gain.l);
+    for (; k + 1 < count; k += 2) {
+        __m128 a, b;
+        std::memcpy(&a, src + k, sizeof(a));
+        std::memcpy(&b, dst + k, sizeof(b));
+        b = _mm_add_ps(b, _mm_mul_ps(a, scale));
+        std::memcpy(dst + k, &b, sizeof(b));
+    }
+#endif
+    for (; k < count; ++k) dst[k].add(src[k], gain);
 }
 bool rewired(const Matrix& before, const Matrix& after, unsigned i, unsigned j) noexcept {
     return fx::rewired(before.effects.rack(i, j), after.effects.rack(i, j));
@@ -44,7 +67,7 @@ void Channel::configure(Processing next) noexcept {
 }
 
 Frame Channel::process(Frame s) noexcept {
-    s = { clean(s.l), clean(s.r) };
+    s = clean(s);
     if (switches.mono) s.fold();
     if (switches.invert) s = {-s.l, -s.r};
     if (switches.highPass) {
@@ -111,8 +134,9 @@ void Timeline::read(Cursor& cursor, std::span<Frame> destination, Frame& current
     if (!changing && step == 1.0 && available > need && cursor.at == std::floor(cursor.at)) {
         const auto offset = static_cast<std::uint64_t>(cursor.at) % capacity;
         const auto first = std::min<std::size_t>(destination.size(), capacity - offset);
-        for (std::size_t k = 0; k < first; ++k) destination[k].add(data[offset + k], wanted);
-        for (std::size_t k = first; k < destination.size(); ++k) destination[k].add(data[k - first], wanted);
+        addFrames(destination.data(), data.data() + offset, first, wanted);
+        if (first < destination.size())
+            addFrames(destination.data() + first, data.data(), destination.size() - first, wanted);
         cursor.at += need;
         return;
     }
@@ -206,10 +230,15 @@ void Mixer::discontinuity(unsigned input) noexcept {
 }
 
 void Mixer::capture(unsigned input, std::span<const Frame> frames) noexcept {
-    for (auto raw : frames) {
-        auto value = filters[input].process(raw);
+    auto& filter = filters[input];
+    const auto push = [&](Frame value) {
         accumulate(meters.inputs[input], value);
         sources[input].put(value);
+    };
+    if (filter.passthrough()) {
+        for (auto frame : frames) push(clean(frame));
+    } else {
+        for (auto frame : frames) push(filter.process(frame));
     }
 }
 

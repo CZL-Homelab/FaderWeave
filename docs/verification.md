@@ -16,6 +16,8 @@ Select affected scenarios from [the engineering principles](principles.md#eviden
 
 The [mixer benchmark](#optional-mixer-benchmark) and [effects benchmark](#desktop-checks) cover specific parts of this comparison. Label missing metrics as unmeasured. A passing build alone does not establish uptime or latency.
 
+See the [runtime audit](runtime-audit.md) · [常驻性能审查与实测](runtime-audit.zh-CN.md) for paired measurements. Run `node tests/desktop/browser.mjs --meter-bench` after installing test dependencies to count writes on steady, changing and hidden meters.
+
 ## Run locally
 
 ```sh

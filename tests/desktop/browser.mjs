@@ -7,6 +7,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { engineInfo, meterFrame, wire } from '../fixtures.mjs';
+import { meterChecks } from './meter_checks.mjs';
 
 const output = new URL('../../.private/desktop-review/', import.meta.url);
 await mkdir(output, { recursive:true });
@@ -998,21 +999,25 @@ async function previews() {
   await page.close();
 }
 
-try {
+async function run() {
+  if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
   if (!process.argv.includes('--record-only')) await workflow();
   await recording();
-  if (!process.argv.includes('--effects-only') && !process.argv.includes('--record-only')) {
+  if (process.argv.includes('--effects-only') || process.argv.includes('--record-only')) return;
   await pairing();
   await interview();
+  await meterChecks(await create());
   await hostWording('linux','PipeWire');
   await hostWording('macos','Core Audio');
   await linuxShortcuts();
   await imports();
   await exercise();
   if (process.argv.includes('--previews')) await previews();
-  }
+}
+try {
+  await run();
   assert.deepEqual(errors,[]);
-  console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
+  if (!process.argv.includes('--meter-bench')) console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
 } catch (error) {
   console.error(errors);
   throw error;

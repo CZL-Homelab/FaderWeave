@@ -5,9 +5,10 @@ import { readFile, mkdtemp, rmdir, access, writeFile, unlink } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { snapshot, status, meters } from '../adapters/hydra/protocol.mjs';
-import { createHandler, demoInspection } from '../services/mcp.mjs';
+import { createHandler, demoInspection, serve } from '../services/mcp.mjs';
 import { inspectLive, registerReader } from '../services/inspection.mjs';
 import { startLocal } from '../services/local.mjs';
 import { wire, engineInfo, meterFrame } from './fixtures.mjs';
@@ -19,6 +20,37 @@ const ready = { jsonrpc:'2.0', method:'notifications/initialized' };
 const list = { jsonrpc:'2.0', method:'tools/list', id:2 };
 const call = (name, args = {}) => ({ jsonrpc:'2.0', id:3, method:'tools/call', params:{ name, arguments:args } });
 const value = response => JSON.parse(response.result.content[0].text);
+
+test('MCP respects a slow reader and recovers at the next complete UTF-8 request', async()=>{
+  const input = new PassThrough();
+  const replies = [];
+  let resume, handled = 0;
+  const output = new Writable({
+    highWaterMark:1,
+    write(chunk, encoding, done) {
+      replies.push(JSON.parse(chunk.toString()));
+      if (replies.length === 1) resume = done;
+      else done();
+    }
+  });
+  const handle = createHandler(demoInspection);
+  const serving = serve(input,output,request=>{ ++handled; return handle(request); });
+  const ping = id=>JSON.stringify({jsonrpc:'2.0',id,method:'ping'});
+  input.write((ping(1)+'\r\n').repeat(64));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(handled,1);
+  resume();
+  input.write(' '.repeat(100000));
+  input.write(' '.repeat(40000)+ping('skipped')+'\n');
+  const final = Buffer.from(ping('音乐'));
+  const split = final.indexOf('音')+1;
+  input.write(final.subarray(0,split));
+  input.end(final.subarray(split));
+  await serving;
+  assert.equal(replies.length,66);
+  assert.equal(replies[64].error.code,-32600);
+  assert.equal(replies[65].id,'音乐');
+});
 
 test('MCP initialization and tool list. Unknown methods, writes and extra arguments are refused', async () => {
   const handle = createHandler(demoInspection);

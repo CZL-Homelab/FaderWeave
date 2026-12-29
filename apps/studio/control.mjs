@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { channels, trace } from '../../packages/routes/mix.mjs';
+import { channels, visitRoutes } from '../../packages/routes/mix.mjs';
 import { tag } from '../console/ui.mjs';
 
 // The auxiliary window is local to the host. Limit its view to assigned
@@ -8,13 +8,20 @@ export function projection(model,state) {
   const {mix,lang,t} = model;
   const idle = {lang,mode:'idle',rows:[]};
   if (model.live || !model.inUse || !mix || state.phase !== 'running') return idle;
-  const paths = trace(mix);
-  const rows = channels(mix).filter(item=>item.target).map(item=>{
-    const input = item.kind === 'input';
-    const sends = paths.filter(path=>path.enabled &&
-      (input ? path.sourceNode : path.destinationNode) === item.id);
-    return {id:item.id,tag:tag(item),input,label:item.alias || t(item.titleKey),role:item.role,
-      gain:item.gain,mute:item.mute,open:sends.filter(path=>path.open).length,total:sends.length};
+  const rows = channels(mix).filter(item=>item.target).map(item=>({
+    id:item.id,tag:tag(item),input:item.kind==='input',label:item.alias || t(item.titleKey),role:item.role,
+    gain:item.gain,mute:item.mute,open:0,total:0
+  }));
+  const byId = new Map(rows.map(row=>[row.id,row]));
+  function count(row,open) {
+    if (!row) return;
+    ++row.total;
+    if (open) ++row.open;
+  }
+  visitRoutes(mix,(edge,input,bus,reason)=>{
+    if (!edge.enabled) return;
+    count(byId.get(input.id),reason==='open');
+    count(byId.get(bus.id),reason==='open');
   });
   return {lang,mode:mix.probe ? 'probe' : 'mix',run:state.run,rows};
 }

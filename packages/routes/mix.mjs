@@ -42,23 +42,32 @@ export const hasSoloConflict = input => Boolean(!input.local && input.mute && in
 
 // Signal gates in Hydra v0.8.8. This predicts the strip/bus settings only.
 // A configured path is not proof of end-to-end audio or of privacy.
+const soloActive = mix => mix.inputs.some(other => other.solo && (!other.local || other.target));
 export function inputGate(mix, input) {
+  return gateFor(input, soloActive(mix));
+}
+
+function gateFor(input, solo) {
   if (input.local && !input.target) return 'unassigned';
   // In our own engine a solo may narrow a mix, but can never reopen a mute.
   // Keep the observer faithful to the different upstream behavior.
   if (input.local && input.mute) return 'muted';
-  if (mix.inputs.some(other => other.solo && (!other.local || other.target))) {
+  if (solo) {
     if (!input.solo) return 'otherSolo';
   } else if (input.mute) return 'muted';
   return input.gain <= -60 ? 'faderOff' : 'open';
 }
 
-export function trace(mix) {
-  const nodes = new Map(channels(mix).map(item => [item.id, item]));
-  return mix.edges.map(edge => {
-    const input = nodes.get(edge.sourceNode);
-    const bus = nodes.get(edge.destinationNode);
-    const gate = inputGate(mix, input);
+// Compute gates once per strip. Keep them local to this pass because a mix
+// can change in place between two fader events, even within a single frame.
+export function visitRoutes(mix, visit) {
+  const solo = soloActive(mix);
+  const inputs = new Map(), buses = new Map();
+  for (const input of mix.inputs) inputs.set(input.id,{input,gate:gateFor(input,solo)});
+  for (const bus of mix.buses) buses.set(bus.id,bus);
+  for (const edge of mix.edges) {
+    const {input,gate} = inputs.get(edge.sourceNode);
+    const bus = buses.get(edge.destinationNode);
     let reason = 'open';
     if (!edge.enabled) reason = 'disconnected';
     else if (gate !== 'open') reason = gate;
@@ -67,8 +76,16 @@ export function trace(mix) {
     else if (bus.mute) reason = 'busMuted';
     else if (bus.gain <= -60) reason = 'busOff';
     else if (input.local && (edge.rackClosed || bus.rackClosed)) reason = 'fxClosed';
-    return { ...edge, input, bus, reason, open: reason === 'open' };
+    visit(edge,input,bus,reason);
+  }
+}
+
+export function trace(mix) {
+  const paths = [];
+  visitRoutes(mix, (edge,input,bus,reason) => {
+    paths.push({ ...edge, input, bus, reason, open: reason === 'open' });
   });
+  return paths;
 }
 
 export function warnings(mix) {
@@ -81,10 +98,11 @@ export function warnings(mix) {
     if (hasSoloConflict(input)) items.push({ kind: 'soloConflict', id: input.id });
   }
   // Only the sandbox carries an explicit call-return role. Never infer it from a real app name.
-  for (const path of trace(mix)) {
-    if (!path.input.local && path.enabled && path.input.role === 'return' && path.bus.role === 'chat') {
-      items.push({ kind: 'echoRisk', id: path.input.id });
-    }
+  if (mix.inputs.some(input => !input.local && input.role === 'return')) {
+    visitRoutes(mix,(edge,input,bus)=>{
+      if (!input.local && edge.enabled && input.role === 'return' && bus.role === 'chat')
+        items.push({ kind: 'echoRisk', id: input.id });
+    });
   }
   return items;
 }

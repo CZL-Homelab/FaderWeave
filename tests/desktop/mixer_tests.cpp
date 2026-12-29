@@ -220,6 +220,35 @@ void midBlockPeak() {
           "peak meter spans prefix and limited suffix");
 }
 
+void passthroughCapture() {
+    auto mixer = std::make_unique<Mixer>();
+    Matrix mix;
+    mix.inputs = mix.outputs = 1;
+    mix.sends[0][0] = {0.0625f, 0.03125f};
+    mixer->apply(mix);
+    Block input{}, out{};
+    input[0] = {std::numeric_limits<float>::quiet_NaN(), -std::numeric_limits<float>::infinity()};
+    input[1] = {9, -10};
+    input.back() = {0.5f, -0.5f};
+    for (int n = 0; n < 5; ++n) {
+        mixer->capture(0,input);
+        mixer->render(0,out);
+    }
+    const auto peak = mixer->readMeters().inputs[0];
+    check(peak.l == 8 && peak.r == 8, "plain input meters see sanitized samples");
+    check(out[0].l == 0 && out[0].r == 0 && out[1].l == 0.5f && out[1].r == -0.25f,
+          "plain input rejects nonfinite values and clamps before gain");
+    check(out.back().l == 0.03125f && out.back().r == -0.015625f, "stereo gain order");
+
+    Channel channel;
+    channel.configure({false,true,false});
+    channel.process({1,1});
+    channel.configure({});
+    check(!channel.passthrough(), "previous detector must be cleared first");
+    channel.process({});
+    check(channel.passthrough(), "passthrough after detector reset");
+}
+
 void steadyReads() {
     Timeline line;
     constexpr unsigned start = Timeline::capacity - 23;
@@ -243,6 +272,20 @@ void steadyReads() {
         }
         check(cursor.at == start + period + fraction && !resyncs, "steady clock position");
     }
+    // Offset and odd length inside a larger buffer. Check both guard frames.
+    Timeline::Cursor cursor{start + 8, true};
+    Frame gain{0.5f, 0.75f};
+    unsigned resyncs = 0;
+    Block dest{};
+    dest.fill({0.5f, 0.25f});
+    auto span = std::span(dest).subspan(1, period - 9);
+    line.read(cursor, span, gain, gain, resyncs);
+    for (unsigned i = 0; i < dest.size(); ++i) {
+        Frame expected{0.5f, 0.25f};
+        if (i > 0 && i <= span.size()) expected.add(value(start + 7 + i),gain);
+        check(dest[i].l == expected.l && dest[i].r == expected.r, "odd wrapped span and guards");
+    }
+    check(!resyncs && cursor.at == start + period - 1, "odd span cursor");
 }
 
 void silentBus() {
@@ -335,6 +378,7 @@ int main(int argc, char** argv) {
     gateSettings();
     protection();
     midBlockPeak();
+    passthroughCapture();
     steadyReads();
     silentBus();
     longPeriods();

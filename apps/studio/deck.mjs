@@ -79,7 +79,8 @@ function levels(peaks) {
   for (const {bar,index} of meters) {
     const peak = peaks?.[index];
     const scale = Number.isFinite(peak) ? Math.min(1,Math.max(0,(peak+60)/66)) : 0;
-    bar.style.transform = 'scaleX('+scale.toFixed(3)+')';
+    const transform = 'scaleX('+Number(scale.toFixed(3))+')';
+    if (bar.style.transform !== transform) bar.style.transform = transform;
   }
 }
 function standby() {
@@ -102,7 +103,7 @@ host.addEventListener('message',({data})=>{
     }
     view = packet;
     paint();
-  } else if (packet.type === 'meters' && packet.revision === view?.revision) {
+  } else if (packet.type === 'meters' && !document.hidden && packet.revision === view?.revision) {
     levels(packet.peaks);
     clearTimeout(expiry);
     expiry = setTimeout(()=>levels(null),1250);
@@ -133,7 +134,10 @@ $('main').addEventListener('click',event=>{
   host.postMessage(JSON.stringify({revision:view.revision,time:Date.now(),id,field:mute?'mute':'gain',value}));
 });
 document.addEventListener('visibilitychange',()=>{
-  if (document.hidden) levels(null);
+  if (document.hidden) {
+    clearTimeout(expiry);
+    levels(null);
+  }
   else host.postMessage('ready');
 });
 standby();
