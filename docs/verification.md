@@ -47,7 +47,7 @@ The browser suite covers both views at 320, 390, 768, 1024, 1280 and 1440 pixels
 
 ## Desktop checks
 
-See the [listener checks](listener-submix.md) and [dynamic EQ tests](dynamic-eq.md) for synthetic comparisons. The `--panel-pair` test switches two open pads from Silent test to Interview. It verifies that the previous slot binding expires and the locked pad cannot mute. Muting the phone guest on the second pad leaves other sends intact and invalidates the displayed comparison. A late reply cannot replace a new pending preview. Unmuting restores the original matrix.
+See the [listener checks](listener-submix.md) and [dynamic EQ tests](dynamic-eq.md) for synthetic comparisons. The `--panel-pair` test switches two open pads from Silent test to Interview. It verifies that the previous slot binding expires and the locked pad cannot mute. Muting the phone guest on the second pad leaves other sends intact and invalidates the displayed comparison. A late reply cannot replace a new pending preview. A paired phone cannot edit a stale revision or an unapproved channel. Its approved unmute restores the matrix on both pads. Stopping the test ends the grant and the meter subscription.
 
 After a Release build, run `cmake --build .private/windows-x64 --config Release --target fw_effects_bench` and `.private/windows-x64/Release/fw_effects_bench.exe` to time the synthetic mixer. Compare percentiles and checksums on the same machine. The benchmark excludes driver and endpoint latency.
 
@@ -63,6 +63,16 @@ CTest exercises stereo mixing, filters, mute, limiter, stream lifecycle, native 
 The [simulation test](virtual-testing.md) compares bus samples for a game, meeting and interview. On Windows the hidden app opens a second isolated WebView2 controller, picks guest mute, stereo and load, waits for native readings, enters compact mode and mutes the synthetic guest. It then closes the EQ canvas and locates band 3 gain through the saved card in the other WebView. It locks the first pad, opens a second, checks native bounds through compact and expand, saves eight named cards and mutes another synthetic input. Foreground activation stays disabled in the self-test. The headless paired-page test exercises touch sizes, locking, favorites, undo, graph edits and draft recovery. Run `node --test tests/control.test.mjs tests/panel-control.test.mjs tests/panel-layout.test.mjs tests/panel-windows.test.mjs` for request validation, stale bindings, storage, the ten-second synthetic meter budget and the interview matrix.
 
 Run `npm run test:studio -- --devices-only` for the synthetic picker, including keyboard selection, review, stale candidates, cancellation, stop and manual restart. In the native suite, `ducking` compares aligned and unaligned sends with a 553-frame offset, then closes and reopens the key. The private comparison drops all session delay storage. The Windows hidden self-test bypasses the shell tray. Check the taskbar, tray recovery after shell restart, icon failure and explicit exit separately on an isolated desktop.
+
+For a bitwise comparison of two alignment-capable mixer revisions, export the trusted reference source to an empty `.private/parity-reference` folder. Build the current desktop as above. Use the same x64 MSVC toolchain for the [offline fixture](../tests/desktop/output-parity/compare.cpp) and the reference. The fixture checks four outputs with alignment and effects independently enabled or disabled, including hard mute, recovery and a check for unexpected clock resynchronization. Neither build opens a device.
+
+```powershell
+cmake -S .private/parity-reference/apps/windows -B .private/parity-reference/build -A x64 -DFW_DESKTOP=OFF
+cmake --build .private/parity-reference/build --config Release --target fw_mix --parallel 1
+cmake -S tests/desktop/output-parity -B .private/parity-build -A x64 "-DFW_REFERENCE=$PWD/.private/parity-reference"
+cmake --build .private/parity-build --config Release --parallel 1
+.private/parity-build/Release/fw_output_parity.exe
+```
 
 Run `npm run test:studio -- --panel-only` for the [quick panel scenarios](../tests/desktop/panel_checks.mjs). Use `--panel-pair --pair-bench --images` for simultaneous Windows pads, narrow controls, names, sizes and confirmed mute timing on pad 2 in the simulated host. Use `--panel-nodes` for the inspector, stereo, clipping, recording, send status and load subscription. Use `--panel-bench` separately for synthetic click-to-confirmation timing. The suite also checks drag and arrow reordering, layout isolation, narrow horizontal scrolling and locking. Headless window messages simulate pinning and resizing. The Windows placement test checks work-area and DPI calculations without creating a window. Focus, tray restoration, unplugging a second display and actual window stacking still require an isolated desktop.
 

@@ -516,7 +516,7 @@ export async function checkProcessorPanel({browser,create,click,screenshot}) {
   await context.close();
 }
 
-export async function checkPanelPair({browser,create,click,screenshot}) {
+export async function checkPanelPair({browser,create,click,screenshot,rehearseWithPhone}) {
   const context=await browser.newContext({reducedMotion:'reduce',locale:'zh-CN'});
   const page=await create({context});
   await click(page,'probe');
@@ -586,12 +586,30 @@ export async function checkPanelPair({browser,create,click,screenshot}) {
   assert.ok(await second.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   if (process.argv.includes('--pair-bench')) await measureMute(second);
   await second.click('#compact');
+  await second.waitForSelector('body:not(.compact)');
   await second.setViewportSize({width:340,height:640});
-  await page.evaluate(()=>window.respond({type:'levels',run:1,resyncs:0,workerLoad:7.25,
-    values:Array.from({length:6},()=>[-10,-15,false])}));
-  for (const pad of [first,second]) await pad.locator('.peak').filter({hasText:'7.3 %'}).waitFor();
-  await screenshot(first,'pair-first');
-  await screenshot(second,'pair-second');
+  // One synthetic producer for both pads. A single sample can miss the
+  // 100 ms throttle or expire while the other WebView is settling.
+  const feed=await page.evaluate(()=>{
+    const sample={type:'levels',run:window.activeRun,resyncs:0,workerLoad:7.25,
+      values:Array.from({length:6},()=>[-10,-15,false])};
+    let remaining=32;
+    const timer=setInterval(()=>{
+      window.respond(sample);
+      if (!--remaining) clearInterval(timer);
+    },125);
+    return timer;
+  });
+  const readings=hasText=>Promise.all([first,second].map(pad=>
+    pad.locator('[data-field=load] .peak').filter({hasText}).waitFor()));
+  try {
+    await readings('7.3 %');
+    await screenshot(first,'pair-first');
+    await screenshot(second,'pair-second');
+  } finally {
+    await page.evaluate(timer=>clearInterval(timer),feed);
+  }
+  await readings('无数据');
   await page.evaluate(()=>window.respond('control2:off'));
   assert.deepEqual(await loads(),[true]);
   await second.reload();
@@ -621,19 +639,28 @@ export async function checkPanelPair({browser,create,click,screenshot}) {
   await second.waitForSelector('[data-id=in2][data-size=l]');
   assert.doesNotMatch(await second.locator('main').textContent(),/伴奏/);
   await click(page,'stop-engine');
-  await checkGuestPads({page,first,second,add,click,screenshot});
+  await checkGuestPads({page,first,second,add,click,screenshot,rehearseWithPhone});
   await context.close();
 }
 
 // Reuse the two open pads across Silent test → Interview. Slot in2 now
 // identifies the phone guest, not the source bound by the preceding test.
-async function checkGuestPads({page,first,second,add,click,screenshot}) {
+async function checkGuestPads({page,first,second,add,click,screenshot,rehearseWithPhone}) {
   const pads=[first,second];
   for (const pad of pads) await pad.waitForSelector('[data-mode=idle]');
-  await click(page,'rehearse');
+  const remote=await rehearseWithPhone(page);
+  await page.keyboard.press('Escape');
   for (const pad of pads) await pad.waitForSelector('[data-mode=probe]');
   const start=await page.evaluate(()=>window.traffic.find(m=>m.action==='start' && m.run===window.activeRun));
   assert.ok(start.probe && start.rehearsal);
+  assert.equal(remote.run,start.run);
+  async function phoneMute(seq,revision,id,value,ok) {
+    const {send,last,device,epoch,run}=remote;
+    await send({type:'edit',device,epoch,run,revision,seq,id,field:'mute',value,time:Date.now()});
+    const ack=await last('ack');
+    assert.equal(ack.seq,seq);
+    assert.equal(ack.ok,ok);
+  }
   const traffic=action=>page.evaluate(action=>window.traffic.filter(m=>m.run===window.activeRun &&
     m.action===action),action);
   await second.click('[data-layout="2"]');
@@ -681,6 +708,12 @@ async function checkGuestPads({page,first,second,add,click,screenshot}) {
   const changes=await traffic('mix');
   assert.equal(changes.length,1);
   assert.deepEqual(changes[0].plan.sends,start.plan.sends.map((pair,i)=>i>=4 && i<8 ? [0,0] : pair));
+  const muted=await remote.last('view');
+  assert.ok(muted.revision>remote.view.revision && muted.rows.find(r=>r.id==='in2').mute);
+  assert.deepEqual(Object.keys(muted).sort(),['epoch','lang','mode','revision','rows','run','type']);
+  await phoneMute(1,remote.view.revision,'in2',false,false);
+  await phoneMute(2,muted.revision,'in3',true,false);
+  assert.equal((await traffic('mix')).length,1);
   await respond(tablet);
   assert.equal(await root.locator('.submix-results').count(),0);
   assert.equal(await root.locator('[data-duck-result]').count(),0);
@@ -697,15 +730,20 @@ async function checkGuestPads({page,first,second,add,click,screenshot}) {
   await root.locator('[data-duck-result]').waitFor();
   assert.equal(await first.getAttribute('#lock','aria-pressed'),'true');
   await screenshot(page,'guest-two-pads');
-  await second.click('[data-cmd=mute]');
+  // An approved edit at the current revision updates both pads, including
+  // the locked display. Neither stale nor out-of-scope edits did so.
+  await phoneMute(3,muted.revision,'in2',false,true);
   await page.waitForSelector('.audition[data-state=changed]');
   for (const pad of pads) await pad.waitForSelector('[data-id=in2] [data-cmd=mute][aria-pressed=false]');
   const restored=await traffic('mix');
   assert.equal(restored.length,2);
   assert.deepEqual(restored[1].plan.sends,start.plan.sends);
+  assert.equal((await remote.last('view')).rows.find(r=>r.id==='in2').mute,false);
   await click(page,'stop-engine');
   for (const pad of pads) await pad.waitForSelector('[data-mode=idle]');
   assert.equal(await root.count(),0);
+  assert.equal((await remote.last('stop')).epoch,remote.epoch);
+  assert.equal(await page.evaluate(()=>window.watching),false);
 }
 
 // The same renderer also runs in Qt and WKWebView. These simulated hosts

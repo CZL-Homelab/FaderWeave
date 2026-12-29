@@ -222,6 +222,19 @@ try {
     await state('closed');
     assert.equal(await $('#code').textContent(),'');
   }
+  await open();
+  await page.evaluate(()=>{
+    fixture.view.revision++;
+    fixture.view.rows.reverse();
+    fixture.send(fixture.view);
+    fixture.send({type:'meters',revision:5,peaks:[null,null,null,null,-20,-7]});
+  });
+  await $('[data-row=in1] meter[value="-7"]').waitFor();
+  assert.ok(await action('mute').isEnabled());
+  assert.ok(await action('mute','in2').isDisabled());
+  await page.evaluate(()=>fixture.send({type:'meters',revision:5,peaks:Array(6).fill(null),voiceKeys:3}));
+  await state('closed');
+  assert.equal(await $('article').count(),0);
   for (const change of [{run:9},{revision:0},{duckReduction:5},{row:{total:9}},
       {row:{tag:'IN 01'}},{row:{role:['phone']}},{row:{writable:true}}]) {
     await open();

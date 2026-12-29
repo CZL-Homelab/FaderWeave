@@ -914,9 +914,7 @@ async function workflow() {
   await page.close();
 }
 
-async function pairing() {
-  const page=await create();
-  await page.setViewportSize({width:800,height:560});
+async function rehearseWithPhone(page) {
   const send=data=>page.evaluate(data=>window.respond('remote:'+JSON.stringify(data)),data);
   const last=type=>page.evaluate(type=>window.remote.findLast(m=>m.type===type),type);
   await click(page,'remote');
@@ -943,6 +941,13 @@ async function pairing() {
   await click(page,'remote-approve');
   assert.deepEqual((await last('approve')).ids,['in2']);
   assert.equal(await page.evaluate(()=>window.watching),true);
+  return {send,last,device,epoch,run,view};
+}
+
+async function pairing() {
+  const page=await create();
+  await page.setViewportSize({width:800,height:560});
+  const {send,last,device,epoch,run,view}=await rehearseWithPhone(page);
   const edit={type:'edit',device,epoch,run,revision:view.revision,field:'mute',value:true};
   for (const [seq,id,ok] of [[1,'in1',false],[2,'in2',true],[2,'in2',false]]) {
     await send({...edit,seq,id,time:Date.now()});
@@ -1113,7 +1118,7 @@ async function previews() {
 
 const panelMode = ['--panel-bench','--panel-nodes','--panel-fx','--panel-hosts','--panel-pair','--panel-only'].find(arg=>process.argv.includes(arg));
 async function panels() {
-  const fixture = {browser,create,click,screenshot};
+  const fixture = {browser,create,click,screenshot,rehearseWithPhone};
   if (panelMode==='--panel-pair') return checkPanelPair(fixture);
   if (panelMode==='--panel-hosts') return checkPanelHosts(fixture);
   if (panelMode==='--panel-fx') return checkProcessorPanel(fixture);

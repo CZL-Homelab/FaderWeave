@@ -47,6 +47,8 @@ Version 0.6 reuses the [local control pad](../apps/studio/control.mjs) projectio
 - Give each request an ID, session, stable target ID, expected revision and absolute value such as **set muted to true**. Deduplicate retries. Reject stale or rebound targets and resync after a disconnect. Never replay queued gestures.
 - Return the accepted value and new revision to authorized viewers. Coalesce fader motion and drop stale meter frames first. Keep network work off the audio thread. Exclude scripts, raw macros, device paths, engine start and Hydra writes.
 
+The [offline v1 checks](control-api.md#offline-checks-for-web-and-native-clients) exercise two independent grants, revocation during concurrent edits and projection of meter data while a guest preview is active. Android app behavior, OS permissions and Wi-Fi or USB networking still need device tests.
+
 ## Five sources, one interview
 
 Use [AudioRelay’s phone microphone workflow](https://audiorelay.net/docs/windows/use-your-phone-as-a-mic-for-windows) as a reference. Give each sender a separate strip, connection indicator and explicit assignment. The proposed PC graph groups sources on the left and destinations on the right. Moving a node only changes layout. Highlight the selected path, mark blocked sends and flag self-returns before applying a patch.

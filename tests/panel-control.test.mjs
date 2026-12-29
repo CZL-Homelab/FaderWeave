@@ -255,8 +255,19 @@ test('Single mute, edit and off stop panel meters. Only resolved peaks are sent 
   now += 100;
   link.meters({in2:levels.in2});
   assert.deepEqual(messages.at(-1).peaks,[null,-8]);
+  now += 1200;
   link.meters(null);
   assert.deepEqual(messages.at(-1).peaks,[null,null]);
+  // The first real frame may arrive in the very same tick as expiry.
+  link.meters(levels);
+  assert.deepEqual(messages.at(-1).peaks,[-6,-8]);
+  before = messages.length;
+  now += 99;
+  link.meters({in2:levels.in2});
+  assert.equal(messages.length,before);
+  now++;
+  link.meters({in2:levels.in2});
+  assert.deepEqual(messages.at(-1).peaks,[null,-8]);
   panel('edit');
   assert.equal(watching(),false);
   before = messages.length;

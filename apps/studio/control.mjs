@@ -150,8 +150,9 @@ export function controlLink({model,state,post,apply,editing,panel,nextRevision,s
     if (!attached || !watched.length || state.run !== run || state.phase !== 'running') return;
     const now = performance.now();
     for (const entry of warnings) entry.value = clipState(entry,levels?.[entry.id],now);
+    // Clearing stale data must not consume the next real sample's time slot.
     if (levels && now-lastMeter < 100) return;
-    lastMeter = now;
+    if (levels) lastMeter = now;
     let warning = 0;
     const peaks = watched.map(({id,field})=>{
       if (field==='load') return levels && Number.isFinite(load) && load>=0 && load<=100 ? load : null;

@@ -75,9 +75,11 @@ constexpr wchar_t remoteSmoke[] = LR"JS(
     await wait(() => action('rehearse'));
     action('rehearse').click();
     step = 2;
-    await wait(() => document.querySelectorAll('.node').length === 9 && find('#alerts .trial') && action('remote'));
-    // Only in this isolated host, leave a real tablet preview open. The
-    // phone can change its own strip, never the tablet's detector settings.
+    await wait(() => document.querySelectorAll('.node').length === 9 && find('#alerts .trial') &&
+        action('remote') && action('audition-open'));
+    // The graph can appear before the probe is running. Prepare the tablet
+    // preview before pairing so the phone edit must retire a live result.
+    step = 7;
     action('audition-open').click();
     const candidate = find('.audition [data-candidate]');
     candidate.value = 'submix';
@@ -87,6 +89,7 @@ constexpr wchar_t remoteSmoke[] = LR"JS(
     listener.dispatchEvent(new Event('input',{bubbles:true}));
     find('.audition [data-duck]').click();
     action('audition-prepare').click();
+    step = 8;
     await wait(() => parseFloat(find('[data-duck-result] b')?.textContent)>0);
     action('remote').click();
     step = 3;

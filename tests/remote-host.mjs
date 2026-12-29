@@ -38,23 +38,32 @@ try {
   phone.setDefaultTimeout(5500);
   const views=[],acks=[],errors=[];
   let grant,frames=0,unexpected=false;
+  const allowed={
+    ready:'epoch,type',start:'epoch,run,type',stop:'epoch,type',
+    approve:'device,epoch,ids,run,type',ack:'device,epoch,ok,seq,type',
+    view:'epoch,lang,mode,revision,rows,run,type',meters:'epoch,peaks,revision,type'
+  };
   const invitation=Promise.withResolvers();
   stage='isolated host';
   host=launch({bind,port,cert,key},{isolated:true,observe(direction,data){
     if (direction==='in' && data.type==='invitation') invitation.resolve(data.url);
     if (direction!=='out') return;
+    if (Object.keys(data).sort().join()!==allowed[data.type]) unexpected=true;
     if (data.type==='approve') grant=data.ids;
     if (data.type==='view') views.push(data);
     if (data.type==='ack') acks.push(data.ok);
     if (data.type==='meters') {
       frames++;
-      if (Object.keys(data).sort().join()!=='epoch,peaks,revision,type' || data.peaks.length!==9 ||
+      if (!Array.isArray(data.peaks) || data.peaks.length!==9 ||
           !data.peaks.every(n=>n===null || Number.isFinite(n))) unexpected=true;
     }
-    if (!['ready','start','view','approve','meters','ack','stop'].includes(data.type)) unexpected=true;
   }});
-  const url=await Promise.race([invitation.promise,host.done.then(()=>{throw Error();}),
+  const url=await Promise.race([invitation.promise,host.done,
     new Promise((_,reject)=>setTimeout(reject,15000).unref())]);
+  if (typeof url==='number') {
+    stage='isolated host exit '+url;
+    throw Error();
+  }
   assert.equal(new URL(url).origin,'https://'+bind+':'+port);
   stage='QR round trip';
   if (process.argv.includes('--decode')) {
@@ -106,13 +115,14 @@ try {
   stage='isolated mute';
   await button('mute').tap();
   assert.equal(await host.done,0);
+  stage='companion projection';
   assert.equal(views.at(-1).mode,'probe');
   assert.equal(views[0].rows.length,9);
   // A ducked guest preview was active during approval. No preview values,
   // PCM, assignments or panel-only state may enter the companion pipe.
   assert.equal(unexpected,false);
   for (const view of views) {
-    assert.equal(Object.keys(view).sort().join(),'epoch,lang,mode,revision,rows,run,type');
+    assert.equal(view.rows.length,9);
     for (const row of view.rows)
       assert.equal(Object.keys(row).sort().join(),'gain,id,input,label,mute,open,role,tag,total');
   }
