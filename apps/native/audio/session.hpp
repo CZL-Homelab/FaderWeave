@@ -58,6 +58,9 @@ class Session {
     const BackendFactory create;
     std::unique_ptr<Backend> backend; // Absent during a silent test.
     std::atomic<bool> quit{false};
+    // Hint only. External producers set it under mutex. Only the pump
+    // clears the hint, under that same lock after a successful try-lock.
+    std::atomic<bool> controlPending{false};
     std::atomic<unsigned> diagnostic{0};
     std::atomic<unsigned> loadEpoch{0}; // Odd while the local panel requests timing.
     std::condition_variable wake;

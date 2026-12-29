@@ -6,6 +6,17 @@
 
 using namespace fw;
 using namespace std::chrono_literals;
+// Delay host polling until the worker has reached an exact boundary.
+// Looking at the report under its lock must not consume an acknowledgement.
+namespace fw {
+struct Simulation {
+    static Status peek(StudioBridge& host) {
+        std::lock_guard lock(host.audio.mutex);
+        return host.audio.report;
+    }
+};
+} // namespace fw
+
 namespace {
 void check(bool ok, const char* reason) { if (!ok) throw std::runtime_error(reason); }
 struct Evidence {
@@ -16,6 +27,7 @@ struct Evidence {
     std::atomic<unsigned> muteQueries{};
     std::atomic<bool> openingSink{}, holdSink{};
     std::atomic<bool> holdOpen{}, preparing{}, unplugMic{}, unplugOutput{}, mustMute{};
+    std::atomic<bool> holdClose{}, closing{}, failWait{};
 } seen;
 
 // Hold a disposable destination open while its physical output disappears.
@@ -39,6 +51,14 @@ struct SimulatedPort final : Backend::Port {
     }
     ~SimulatedPort() override {
         if (owner!=std::this_thread::get_id()) ++seen.errors;
+        if (id==L"mic" && seen.holdClose) {
+            seen.closing=true;
+            const auto deadline=std::chrono::steady_clock::now()+3s;
+            while (seen.holdClose && std::chrono::steady_clock::now()<deadline)
+                std::this_thread::sleep_for(1ms);
+            if (seen.holdClose) ++seen.errors;
+            seen.closing=false;
+        }
         ++seen.destroyed;
     }
 };
@@ -60,7 +80,10 @@ public:
     }
     void start(Side,unsigned) override {}
     void ready() override { if (owner==std::this_thread::get_id()) ++seen.errors; }
-    void wait(unsigned) override { std::this_thread::sleep_for(2ms); }
+    void wait(unsigned) override {
+        if (seen.failWait.exchange(false)) throw Failure{Fault::stream,731};
+        std::this_thread::sleep_for(2ms);
+    }
     void read(unsigned i,Feed& feed) override {
         if (i==1 && seen.unplugMic.exchange(false)) throw Failure{Fault::device};
         if (i==2 && seen.appExit.exchange(false)) throw Fault::process;
@@ -144,18 +167,27 @@ struct Host final : StudioBridge {
     bool foreground=true;
     unsigned catalog=0, scanId=0, reply=0, ticket=0, loss=0, keys=0, registrations=0;
     unsigned diagnostics=0, gaps=0;
-    std::wstring why, recording, reason;
+    std::wstring why, recording, reason, phase, fault;
+    unsigned detail=0, accepted=0;
     std::unique_ptr<RecordSink> sink;
     Host() : StudioBridge([this](const wchar_t* text){
         const auto m=json::Value::parse(text);
         const auto& kind=m[L"type"].string();
-        if (kind==L"catalog") {
+        if (kind==L"engine") {
+            phase=m[L"state"].string();
+            fault=m[L"why"].string();
+            detail=static_cast<unsigned>(m[L"detail"].number());
+        } else if (kind==L"catalog") {
             ++catalog;
             scanId=m.find(L"scan") ? static_cast<unsigned>(m[L"scan"].number()) : 0;
         } else if (kind==L"swapReview" || kind==L"swapResult") {
             ++reply;
             why=m[L"why"].string();
             ticket=static_cast<unsigned>(m[L"ticket"].number());
+            if (kind==L"swapResult" && why.empty()) {
+                if (phase==L"stopped" || phase==L"failed" || m[L"buffer"].number()!=period) ++seen.errors;
+                ++accepted;
+            }
         } else if (kind==L"record") {
             recording=m[L"phase"].string();
             reason=m[L"reason"].string();
@@ -224,10 +256,9 @@ struct Host final : StudioBridge {
         }
     }
 };
-} // namespace
-
-int main() try {
-    Host h;
+void startMix(Host& h) {
+    seen.voice=0;
+    seen.mustMute=false;
     h.browse();
     h.request(LR"({"action":"start","run":1,"probe":false,"inputs":["music","mic","app"],
       "outputs":["phones","","","","","cable"],"plan":{"syncMs":[10,0,0,0,0,20],
@@ -235,6 +266,64 @@ int main() try {
                [0,0],[0,0],[0,0],[0,0],[0,0],[0,0]],
       "processing":[[false,false,false],[false,false,false],[false,false,false]],"racks":[[1,5,[["gain",0,0,-6]]]]}})");
     h.until([&]{return h.running() && seen.voice==62;});
+}
+
+enum class Ending { polled, unpolled, output, preparing, busy, fatal, fatalThenStop };
+bool finishSwap(Ending ending) {
+    Host h;
+    startMix(h);
+    const auto changes=seen.changes.load();
+    const bool fatal=ending==Ending::fatal || ending==Ending::fatalThenStop;
+    const bool blocked=ending==Ending::preparing || fatal;
+    seen.holdOpen=blocked;
+    h.browse();
+    if (ending==Ending::output) h.review(L"cable",L"speaker",true);
+    else h.review(L"mic",ending==Ending::busy?L"busy":L"next");
+    const unsigned ticket=h.ticket;
+    check(ticket && h.why.empty(),"ending review");
+    h.commit();
+    auto waitFor=[&](auto done) {
+        const auto until=std::chrono::steady_clock::now()+2s;
+        while (std::chrono::steady_clock::now()<until) {
+            if (done(Simulation::peek(h))) return true;
+            std::this_thread::sleep_for(1ms);
+        }
+        return false;
+    };
+    check(waitFor([&](const Status& s) {return blocked ? seen.preparing.load() : s.swapTicket==ticket;}),
+          "ending did not reach boundary");
+    if (ending==Ending::polled) h.poll();
+    if (fatal) {
+        seen.holdClose=ending==Ending::fatalThenStop;
+        seen.failWait=true;
+        if (ending==Ending::fatalThenStop) {
+            // The pump has failed and the owner is releasing the original
+            // mic. A subsequent F8 must not erase the earlier fault.
+            const bool closing=waitFor([](const Status&) {return seen.closing.load();});
+            h.request(LR"({"action":"stop"})");
+            seen.holdClose=false;
+            check(closing,"pump failure did not unblock the owner");
+        }
+    } else h.request(LR"({"action":"stop"})"); // F8 uses this same stop request.
+    const bool ended=waitFor([](const Status& s) {
+        return s.phase==Phase::failed || s.phase==Phase::stopped;
+    });
+    if (!ended) h.stop(); // Bound failure even if the blocked opener was never cancelled.
+    h.until([&]{return !h.active();});
+    h.poll();
+    seen.holdOpen=false;
+    const bool applied=!blocked && ending!=Ending::busy;
+    if (!ended || seen.changes!=changes+unsigned(applied) || h.accepted!=unsigned(applied) ||
+        h.reply!=(blocked?1u:2u) || h.ticket!=ticket) return false;
+    if (ending==Ending::busy && h.why!=L"deviceBusy") return false;
+    if (fatal) return h.phase==L"failed" && h.fault==L"streamError" && h.detail==731;
+    return h.phase==L"stopped" && h.fault.empty();
+}
+} // namespace
+
+int main() try {
+    Host h;
+    startMix(h);
     h.request(LR"({"action":"hotkeys","run":1,"epoch":1,"keys":["Ctrl+F8"],"slot":2,"toggle":"Ctrl+F8","muted":false})");
     h.browse();
     h.ticket=1;
@@ -361,13 +450,21 @@ int main() try {
     h.review(L"cable",L"cable",true);
     h.commit(L"");
     h.until([&]{return !h.loss;});
+    // A slow close owns the previous port, never the pump or its mutex.
+    // Queue the next approved swap before the owner can go back to sleep.
+    seen.holdClose=true;
     h.browse();
     h.review(L"mic",L"next");
     h.commit(L"");
+    h.until([]{return seen.closing.load();});
     seen.holdOpen=true;
     h.browse();
     h.review(L"next",L"mic");
     h.commit();
+    const auto progress=seen.blocks+6;
+    h.until([&]{return seen.blocks>=progress;});
+    check(seen.closing && !seen.preparing && h.running(),"old port did not close independently");
+    seen.holdClose=false;
     h.until([]{return seen.preparing.load();});
     // A PTT transition during preparation must close the very first
     // replacement frame, even if the regular plan was open when reviewed.
@@ -412,6 +509,16 @@ int main() try {
           "continuity, gate, owner, registration or cleanup");
     std::cout<<"Exact independent stereo frames "<<seen.frames<<", ports released "<<seen.destroyed
              <<", blocks during preparation "<<seen.duringOpen<<"\n";
+    const bool fatal=finishSwap(Ending::fatal), stopped=finishSwap(Ending::fatalThenStop);
+    const bool output=finishSwap(Ending::output);
+    const bool polled=finishSwap(Ending::polled), late=finishSwap(Ending::unpolled);
+    const bool cancelled=finishSwap(Ending::preparing), busy=finishSwap(Ending::busy);
+    std::cout<<"Cancel blocked prepare on fault "<<fatal<<", keep first fault "<<stopped
+             <<", output "<<output<<", swap before stop (polled / delayed) "
+             <<polled<<" / "<<late<<", stop pending "<<cancelled<<", reject busy "<<busy<<'\n';
+    check(fatal && stopped && output && polled && late && cancelled && busy &&
+          !seen.errors && seen.created==seen.destroyed,
+          "terminal swap outcome or cleanup");
     return 0;
 } catch (const std::exception& e) {
     std::cerr<<e.what()<<" frames="<<seen.frames<<" mismatches="<<seen.errors<<" voice="<<seen.voice<<'\n';

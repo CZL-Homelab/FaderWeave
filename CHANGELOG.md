@@ -8,6 +8,7 @@ User-visible changes are grouped by version. Preview builds can change before th
 - The [Windows tray](docs/desktop.md#global-shortcuts-and-the-system-tray) keeps the FaderWeave mark when you mute. Separate corner badges show input mute, recording, stop and engine failure.
 - [Swap a Windows recording or playback device](docs/routing-controls.md#change-a-device-on-a-strip-or-node) on one running channel after review. Keep its routes, processing, levels, mute, timing and shortcuts. Other channels continue if that device disconnects.
 - [Both Windows panels](docs/quick-panel.md) keep their own normal and compact sizes when a display disappears. The remaining screen's scale and window borders determine the restored content area.
+- The mixer skips idle exchange checks and disconnected hardware. Stopping retains a completed device change, and reconnecting applications keep queued samples out of a newly opened route. [Synthetic session checks](docs/session-cost.md) compare background and visible operation.
 
 ## [0.9.0-dev](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev) · Windows desktop preview
 
