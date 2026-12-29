@@ -22,6 +22,36 @@ test('Interview mix-minus excludes guest returns and never loops OBS',()=>{
   assert.deepEqual(returnsToSelf(studioMix(5,4,true)),[]);
 });
 
+test('Dense sends, trace and pad agree after in-place gate and assignment changes',()=>{
+  const mix = studioMix(8,8,true);
+  for (const edge of mix.edges) edge.enabled = true;
+  const model = {mix,inUse:true,lang:'en',t:key=>key};
+  const check = expected=>{
+    const paths = trace(mix);
+    const sends = plan(mix).sends;
+    const {rows} = projection(model,{phase:'running',run:1});
+    assert.equal(paths.filter(path=>path.open).length,expected);
+    assert.deepEqual(sends.map(pair=>pair.some(value=>value>0)),paths.map(path=>path.open));
+    assert.equal(rows.length,[...mix.inputs,...mix.buses].filter(item=>item.target).length);
+    for (const row of rows) {
+      const active = paths.filter(path=>path.enabled && (row.input ? path.input : path.bus).id===row.id);
+      assert.equal(row.total,active.length);
+      assert.equal(row.open,active.filter(path=>path.open).length);
+    }
+  };
+  check(64);
+  mix.inputs[0].solo = true;
+  mix.buses[0].mute = true;
+  mix.edges[1].enabled = false;
+  mix.edges[2].rackClosed = true;
+  mix.buses[3].target = '';
+  check(4);
+  mix.inputs[0].mute = true;
+  check(0);
+  mix.inputs[0].target = '';
+  check(7*6);
+});
+
 function setup() {
   const model={mix:interviewMix(),inUse:true,lang:'en',t:key=>key};
   const state={phase:'running',run:1};

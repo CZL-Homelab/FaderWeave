@@ -69,6 +69,11 @@ class Channel {
 public:
     void configure(Processing next) noexcept;
     void clearAudio() noexcept { previous = high = {}; }
+    bool passthrough() const noexcept {
+        // Let process() clear any old detector on the first block after bypass.
+        return detector == 0 && !switches.highPass && !switches.gate &&
+            !switches.compressor && !switches.mono && !switches.invert;
+    }
     Frame process(Frame sample) noexcept;
 };
 

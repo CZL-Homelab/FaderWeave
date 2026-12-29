@@ -277,6 +277,23 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     macros.refresh();
     render();
   }
+  function showMeterStatus() {
+    const indicator = $('#limited'), sync = $('#sync-count');
+    const quiet = limitedUntil < performance.now();
+    if (indicator.hidden !== quiet) indicator.hidden = quiet;
+    if (!quiet && indicator.textContent !== model.t('limiter')) indicator.textContent = model.t('limiter');
+    if (sync.hidden !== !state.sync) sync.hidden = !state.sync;
+    if (state.sync) {
+      const text = model.t('sync') + ' ' + state.sync;
+      if (sync.textContent !== text) sync.textContent = text;
+    }
+  }
+  document.addEventListener('visibilitychange',()=>{
+    if (!document.hidden && state.phase === 'running') {
+      showMeterStatus();
+      editor.levels(null);
+    }
+  });
   function meters(data) {
     if (data.run !== state.run || !model.inUse || state.phase !== 'running') return;
     const levels = {};
@@ -288,15 +305,14 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       if (limited) limitedUntil = performance.now() + 1200;
     }
     state.sync += data.resyncs;
-    const indicator = $('#limited'), sync = $('#sync-count');
-    indicator.hidden = limitedUntil < performance.now();
-    if (!indicator.hidden && indicator.textContent !== model.t('limiter')) indicator.textContent = model.t('limiter');
-    sync.hidden = !state.sync;
-    if (state.sync && (data.resyncs || !sync.textContent)) sync.textContent = model.t('sync') + ' ' + state.sync;
-    receive({type:'meters',levels});
+    if (!document.hidden) {
+      showMeterStatus();
+      receive({type:'meters',levels});
+      editor.levels(levels);
+    }
+    // A visible pad or phone can still watch a mix running in the tray.
     deck.meters(levels);
     remote.meters(levels);
-    editor.levels(levels);
     clearTimeout(stale);
     stale = setTimeout(() => {
       receive({type:'meters', levels:null});

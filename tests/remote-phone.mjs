@@ -145,6 +145,23 @@ try {
     return writes;
   });
   assert.equal(changes,0,'Steady levels produce no meter attribute writes');
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+    fixture.send({type:'meters',revision:4,peaks:[-1,-2,-3,null,-6,-60]});
+    // This view change is a barrier on the same stream. Control updates
+    // still apply, but must not repopulate hidden meter readings.
+    fixture.send({...fixture.view,rows:fixture.view.rows.map(row=>row.id==='in1'?{...row,label:'Hidden mic'}:row)});
+  });
+  await page.getByText('Hidden mic',{exact:true}).waitFor();
+  assert.equal(await page.locator('meter[value]').count(),0);
+  await page.evaluate(()=>{
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    fixture.send(fixture.view);
+    fixture.send({type:'meters',revision:4,peaks:[-12,-19,-24,null,-6,-60]});
+  });
+  await $('[data-row=in1] meter[value="-12"]').waitFor();
   await $('#lang').tap();
   assert.equal(await $('html').getAttribute('lang'),'en');
   for (const [width,height] of [[320,568],[390,844],[430,932],[768,1024],[1024,768],[1320,900]]) {

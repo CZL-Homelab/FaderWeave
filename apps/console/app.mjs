@@ -23,7 +23,7 @@ try {
 const modal = $('#modal');
 let phase = { phase: 'connecting' };
 let info, levels, unmount, modalKind, previewChange, generation, framePending;
-let meterNodes = [], lightNodes = [], peakOutput;
+let meterNodes = [], peakOutput;
 const maxHistory = 40;
 const readings = new Map();
 const reviewBuses = new Set();
@@ -48,16 +48,22 @@ function sampleHistory(now) {
   }
 }
 
+const chartX = Array.from({length:81}, (_,i)=>(3.2*i).toFixed(1));
 function drawHistory(now) {
   const chart = $('.history');
   if (!chart) return;
   const history = readings.get(model.selected) ?? [];
   const origin = Math.floor(now / 50) - 80;
-  const points = history.map(({ bucket, peak }) =>
-    [(3.2 * (bucket - origin)).toFixed(1), (66 - (peak + 60) * 0.96).toFixed(1)].join(' '));
-  const d = points.length ? 'M' + points.join(' L') : '';
-  chart.querySelector('.chart-line').setAttribute('d', d);
-  const x = points[0]?.split(' ')[0];
+  let d = '', x;
+  for (const {bucket,peak} of history) {
+    const at = chartX[bucket - origin];
+    if (at === undefined) continue;
+    x ??= at;
+    d += (d ? ' L' : 'M') + at + ' ' + (66 - (peak + 60) * 0.96).toFixed(1);
+  }
+  const line = chart.querySelector('.chart-line');
+  if (line.getAttribute('d') === d) return;
+  line.setAttribute('d', d);
   chart.querySelector('.chart-area').setAttribute('d', d ? d + ' L256 68 L' + x + ' 68 Z' : '');
 }
 
@@ -93,22 +99,35 @@ function renderFooter() {
 function refreshMeters() {
   framePending = false;
   if (document.hidden || !model.mix) return;
-  for (const el of meterNodes) {
-    const pair = levels?.[el.dataset.meter];
-    el.classList.toggle('quiet', Boolean(pair?.muted));
-    el.children[0].style.setProperty('--extent', (pair ? faderPosition(pair.l) * 100 : 0) + '%');
-    el.children[1].style.setProperty('--extent', (pair ? faderPosition(pair.r) * 100 : 0) + '%');
+  for (const meter of meterNodes) {
+    const pair = levels?.[meter.id];
+    const muted = Boolean(pair?.muted);
+    if (meter.muted !== muted) {
+      meter.muted = muted;
+      meter.el.classList.toggle('quiet', muted);
+    }
+    const l = pair?.l ?? null, r = pair?.r ?? null;
+    if (meter.l !== l) {
+      meter.l = l;
+      meter.left.setProperty('--extent', (l === null ? 0 : faderPosition(l)*100) + '%');
+    }
+    if (meter.r !== r) {
+      meter.r = r;
+      meter.right.setProperty('--extent', (r === null ? 0 : faderPosition(r)*100) + '%');
+    }
   }
   if (peakOutput) {
     const pair = levels?.[model.selected];
-    peakOutput.textContent = pair ? db(Math.max(pair.l, pair.r)) + ' dB' : '—';
+    const label = pair ? db(Math.max(pair.l, pair.r)) + ' dB' : '—';
+    if (peakOutput.textContent !== label) peakOutput.textContent = label;
     drawHistory(performance.now());
   }
   if (model.view === 'graph') {
-    lightNodes = document.querySelectorAll('.lights i');
-    for (const light of lightNodes) {
+    // Graph redraws replace the lights. Never keep a detached graph alive.
+    for (const light of document.querySelectorAll('.lights i')) {
       const pair = levels?.[light.dataset.input];
-      light.hidden = !pair || pair.muted || Math.max(pair.l,pair.r) <= -60 || info?.audio === false;
+      const hidden = !pair || pair.muted || Math.max(pair.l,pair.r) <= -60 || info?.audio === false;
+      if (light.hidden !== hidden) light.hidden = hidden;
     }
   }
 }
@@ -204,7 +223,9 @@ function render() {
     }
     $('aside').scrollTop = asideTop;
     syncValues();
-    meterNodes = document.querySelectorAll('.meter');
+    meterNodes = Array.from(workspace.querySelectorAll('.meter'), el=>({
+      el, id:el.dataset.meter, left:el.children[0].style, right:el.children[1].style
+    }));
     peakOutput = $('[data-peak]');
     if (!live && !studio) levels = demoLevels(mix, performance.now() / 1000);
     scheduleMeters();
@@ -381,6 +402,7 @@ function structure(mix) {
 
 function receive(event) {
   if (event.type === 'meters') {
+    if (document.hidden) return;
     levels = event.levels;
     sampleHistory(performance.now());
     scheduleMeters();
@@ -435,13 +457,24 @@ if (embedded) {
 }
 render();
 if (live) listen(receive);
-else if (!studio) setInterval(() => {
-  if (document.hidden) return;
-  levels = demoLevels(model.mix, performance.now() / 1000);
-  sampleHistory(performance.now());
-  scheduleMeters();
-}, 65);
+else if (!studio) {
+  let timer;
+  function demoClock() {
+    clearInterval(timer);
+    if (!document.hidden) timer = setInterval(()=>{
+      const now = performance.now();
+      levels = demoLevels(model.mix, now / 1000);
+      sampleHistory(now);
+      scheduleMeters();
+    },65);
+  }
+  document.addEventListener('visibilitychange', demoClock);
+  demoClock();
+}
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) readings.clear();
+  if (document.hidden) {
+    readings.clear();
+    levels = null;
+  }
   else scheduleMeters();
 });

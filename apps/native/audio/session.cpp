@@ -51,9 +51,9 @@ void Session::cancel() noexcept {
         // Pair with the silent test's wait so a stop cannot fall between its check and sleep.
         std::lock_guard lock(mutex);
         quit = true;
+        if (backend) backend->cancel();
     }
     wake.notify_all();
-    if (backend) backend->cancel();
 }
 
 void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
@@ -68,7 +68,13 @@ void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
     report = {Phase::opening};
     changed = false;
     pending = matrix;
-    worker = std::thread(&Session::run, this, patch, probe);
+    try {
+        worker = std::thread(&Session::run, this, patch, probe);
+    } catch (...) {
+        backend.reset();
+        report = {};
+        throw;
+    }
 }
 void Session::apply(const Matrix& matrix) {
     std::lock_guard lock(mutex);
@@ -95,7 +101,13 @@ Status Session::poll() {
         report.updated = false;
         report.meters = {};
     }
-    if (worker.joinable() && (result.phase == Phase::stopped || result.phase == Phase::failed)) worker.join();
+    if (worker.joinable() && (result.phase == Phase::stopped || result.phase == Phase::failed)) {
+        worker.join();
+        // close() releases streams on the worker. Drop the owner-side buffers
+        // and wake handles now too, even if Studio stays idle until exit.
+        std::lock_guard lock(mutex);
+        backend.reset();
+    }
     return result;
 }
 

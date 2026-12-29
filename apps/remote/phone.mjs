@@ -274,6 +274,8 @@ function packet(peer,data) {
     if (!peer.view || data.revision !== peer.view.revision) return;
     guard(Array.isArray(data.peaks) && data.peaks.length === peer.view.rows.length &&
       data.peaks.every(n=>n === null || Number.isFinite(n)));
+    // Keep the connection watchdog active without painting a suspended tab.
+    if (document.hidden) return pulse(peer);
     peer.peaks = data.peaks;
     levels(peer.peaks);
     clearTimeout(peer.meterExpiry);
@@ -404,7 +406,11 @@ grid.onclick = event => {
 };
 document.addEventListener('visibilitychange',()=>{
   if (!fresh(session)) return;
-  if (document.hidden) { session.peaks = null; levels(null); }
+  if (document.hidden) {
+    clearTimeout(session.meterExpiry);
+    session.peaks = null;
+    levels(null);
+  }
 });
 window.addEventListener('pagehide',()=>disconnect());
 window.addEventListener('hashchange',()=>{

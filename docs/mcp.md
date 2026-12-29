@@ -44,6 +44,8 @@ Each tool takes an empty object. Results contain JSON in text content. Extra arg
 
 ## Access and recovery
 
+The reader accepts one JSON request per line, up to 128 KiB in UTF-8 before the newline. A longer request receives a single error and the next line is handled normally. Read replies as you send requests. A slow client pauses further reads until it drains the output.
+
 The console creates a fresh reader key in `.private/mcp-session.json`. The reader uses a local named pipe on Windows and a Unix domain socket on other systems. Each request sends a random challenge. The console returns one redacted snapshot encrypted with AES-256-GCM and bound to that challenge. The reader key stays off the wire. The browser has no HTTP inspection endpoint. The upstream code, browser key, source descriptions, channel and scene names, machine names, media, device paths and audio samples are excluded from tool results.
 
 Keep the checkout private to your OS account. A process that can read the session file can query these values. Your MCP client can store or forward results. No user profile or client settings are changed by the project.
