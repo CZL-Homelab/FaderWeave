@@ -208,7 +208,7 @@ void InputBranches::prepare(const Matrix& matrix) {
         for (unsigned j=0; j<matrix.outputs; ++j)
             if (open(matrix.sends[i][j])) ++connected;
         for (unsigned n=1; n<connected; ++n) {
-            auto& slot=slots[i][n-1];
+            auto& slot=histories[i][n-1];
             if (!slot) slot=std::make_unique<InputBranch>();
         }
     }

@@ -131,11 +131,11 @@ struct InputBranch {
 // Control-side ownership only. Slots grow with the number of simultaneous
 // high-passed sends. Published slots do not move during a session.
 class InputBranches {
-    std::array<std::array<std::unique_ptr<InputBranch>,maxOutputs-1>,maxInputs> slots{};
+    std::array<std::array<std::unique_ptr<InputBranch>,maxOutputs-1>,maxInputs> histories{};
 public:
     void prepare(const Matrix&);
     InputBranch* get(unsigned input, unsigned index) const noexcept {
-        return slots[input][index].get();
+        return histories[input][index].get();
     }
 };
 
