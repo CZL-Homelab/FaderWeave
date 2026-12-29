@@ -59,7 +59,7 @@ function decode(raw) {
       layout.cards.every(storedCard) && unique(layout.cards))) return value.layouts;
 }
 
-function candidates(mix,run) {
+function candidates(mix,run,model) {
   const rows = new Map();
   if (!Number.isSafeInteger(run) || run <= 0 || typeof mix?.probe !== 'boolean' ||
       !Array.isArray(mix.inputs) || !Array.isArray(mix.buses) ||
@@ -87,8 +87,11 @@ function candidates(mix,run) {
       const mode = mix.rehearsal ? 'interview' : 'silent';
       const source = mode + ':' + mix.layout + ':' + mix.inputs.length + 'x' + mix.buses.length + ':' + target;
       rows.set(id,{id,role,source});
-    } else if (device(input,target)) rows.set(id,{id,role,source:target});
-    else if (input && /^a:\d{1,10}:\d{1,20}$/.test(target)) rows.set(id,{id,role,source:{run,target}});
+    } else if (device(input,target)) {
+      // A symbol never enters the saved JSON. A -> B -> A must not revive
+      // an earlier card in this run, even on a hidden pad or another layout.
+      rows.set(id,{id,role,source:target,change:model.portChanges?.get(id)});
+    } else if (input && /^a:\d{1,10}:\d{1,20}$/.test(target)) rows.set(id,{id,role,source:{run,target}});
   }
   for (const id of duplicate) rows.delete(id);
   rows.set('studio',{id:'studio'});
@@ -110,23 +113,27 @@ function matches(card,row) {
     card.fx.scope===row.fx.scope && card.fx.node===row.fx.node && matches(card.binding,row.binding);
   if (card.id==='studio') return !!row;
   if (send(card.id)) return row && matches(card.from,row.from) && matches(card.to,row.to);
-  if (!row || row.role !== card.role || !card.source) return false;
+  if (!row || row.role !== card.role || !card.source || (row.change && card.change!==row.change)) return false;
   if (typeof card.source === 'string') return card.source === row.source;
   return row.source.run === card.source.run && row.source.target === card.source.target;
 }
 
 // Collect only when editing or showing a processor. No meter callback walks
 // a graph. The operator sees the cable address but it cannot bind a card.
-function collectProcessors(rows,mix,run) {
+function collectProcessors(rows,mix,run,model) {
+  const blocked = item=>item.id===model.switching || model.unavailable?.has(item.id);
   const ambiguous=new Set();
   for (const [scope,graph] of Object.entries(mix.racks ?? {})) {
     const binding=resolve(rows,mix,scope);
     if (!binding || !accepts('effects',scope)) continue;
+    // A bus belongs to its output. A send depends on both endpoints. Keep
+    // the original card intact until the host reports success or failure.
+    const paused=binding.from ? blocked(binding.from) || blocked(binding.to) : blocked(binding);
     for (const node of graph.nodes) {
       const id=processorId(node);
       if (!id) continue;
       if (rows.has(id)) ambiguous.add(id);
-      rows.set(id,{id,fx:{scope,node:node.id,kind:node.kind},binding,run});
+      rows.set(id,{id,fx:{scope,node:node.id,kind:node.kind},binding,run,paused});
     }
   }
   for (const id of ambiguous) rows.delete(id);
@@ -138,7 +145,7 @@ function placeholder({fx,field,look}) {
   return {id:null,fx,field,readOnly:true,look};
 }
 
-export function panelLayouts(storage,second=false) {
+export function panelLayouts(storage,second=false,model={}) {
   const key=second ? 'fw.studio.panel.2.v1' : 'fw.studio.panel.v1';
   let layouts, persistent = false;
   function load() {
@@ -153,16 +160,22 @@ export function panelLayouts(storage,second=false) {
   }
   function snapshot(mix,run,active,editing=false) {
     load();
-    const rows = candidates(mix,run);
+    const rows = candidates(mix,run,model);
     const selected=active===undefined ? layouts : [layouts[active]];
-    if (editing || selected.some(layout=>layout.cards.some(card=>card.fx && card.id))) collectProcessors(rows,mix,run);
-    const result={layouts:layouts.map(({flow,cards},index)=>active!==undefined && index!==active ? null :
-      {flow,cards:cards.map(card=>({
-        id:matches(card,resolve(rows,mix,card.id)) ? card.id : null, field:card.field, readOnly:card.readOnly,
+    if (editing || selected.some(layout=>layout.cards.some(card=>card.fx && card.id))) collectProcessors(rows,mix,run,model);
+    function project(card) {
+      const row=resolve(rows,mix,card.id);
+      const current=matches(card,row);
+      return {
+        id:current && !row.paused ? card.id : null, field:card.field, readOnly:card.readOnly,
+        ...(current && row.paused ? {paused:true} : {}),
         ...(card.look ? {look:card.look.slice()} : {}),
         ...(card.fx ? {fx:card.fx} : {})
-      }))}),persistent};
-    if (editing) result.processors=[...rows.values()].filter(row=>row.fx).map(({id,fx})=>({id,...fx}));
+      };
+    }
+    const result={layouts:layouts.map(({flow,cards},index)=>active!==undefined && index!==active ? null :
+      {flow,cards:cards.map(project)}),persistent};
+    if (editing) result.processors=[...rows.values()].filter(row=>row.fx && !row.paused).map(({id,fx})=>({id,...fx}));
     return result;
   }
   // [slot, field, readOnly] explicitly binds a currently assigned control.
@@ -171,8 +184,8 @@ export function panelLayouts(storage,second=false) {
     if (!Number.isInteger(index) || index < 0 || index >= profiles || !validFlow(flow) ||
         !Array.isArray(entries) || entries.length > capacity) return false;
     load();
-    const rows = candidates(mix,run), cards = [], retained=new Set();
-    if (entries.some(entry=>processor(entry?.[0]))) collectProcessors(rows,mix,run);
+    const rows = candidates(mix,run,model), cards = [], retained=new Set();
+    if (entries.some(entry=>processor(entry?.[0]))) collectProcessors(rows,mix,run,model);
     for (const entry of entries) {
       if (!Array.isArray(entry) || (entry.length!==3 && !(entry.length===4 && validLook(entry[3])))) return false;
       const [ref,field,readOnly,style] = entry;
@@ -189,7 +202,7 @@ export function panelLayouts(storage,second=false) {
         }
       }
       if (!binding || !accepts(field,binding.id) || (previous && binding.field !== field)) return false;
-      if (binding.fx && !parameter(field,binding.fx.kind)) return false;
+      if (binding.fx && (binding.paused || !parameter(field,binding.fx.kind))) return false;
       cards.push({...binding,field,readOnly:readOnly || !fields[field].write,look});
     }
     if (!unique(cards)) return false;

@@ -24,6 +24,12 @@ Studio keeps layouts locally and indicates when storage fails. Stopping clears F
 
 *This concept illustrates future options. Start from a channel inspector in Studio or the pad editor.*
 
+## Changing a device during a mix
+
+While Windows switches a device or reports it offline, both pads show **Waiting for device** on affected processor cards. A send depends on its input and output. A bus depends on its output. Locate and new processor bindings pause on those paths. You can still mute the affected channel, and unrelated controls keep working.
+
+If the switch fails or the same device reconnects, Studio rechecks the original cards when the device is ready. Switching to a different device expires the affected channel, send and processor cards in every layout for this run, even if you switch back. Choose **Edit** to bind them again. The regular Inputs and Outputs views still control the current channels. At the next start, Studio checks saved channel and send assignments again.
+
 ## Watch one processor setting
 
 Choose **Silent test → FX canvas**. Pick an assigned send or bus, apply **EQ · Six bands** and select the third band. Choose **Add to panel**. On the pad, choose the frequency field and press **+**. Do the same for gain and choose **Done**. In the panel editor, try `A1 n3 EQ` to search by bus, node number and type. Labels and units come from the [effect definitions](../packages/routes/workflow.mjs).

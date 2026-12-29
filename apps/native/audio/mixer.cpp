@@ -2,6 +2,7 @@
 #include "mixer.hpp"
 #include "ambience.hpp"
 #include "programme.hpp"
+#include <bit>
 #include <cstring>
 #include <numbers>
 #if defined(_M_X64) || defined(__SSE2__)
@@ -66,6 +67,15 @@ void Channel::configure(Processing next) noexcept {
     }
     if (switches.compressor != next.compressor) gain = 1;
     switches = next;
+}
+
+bool Channel::sameState(const Channel& other) const noexcept {
+    // Both channels always have the same configuration. Ignore inactive
+    // envelope state that configure() will reset before the next use.
+    return previous.l==other.previous.l && previous.r==other.previous.r &&
+           high.l==other.high.l && high.r==other.high.r &&
+           detector==other.detector && (!switches.compressor || gain==other.gain) &&
+           (!switches.gate || (envelope==other.envelope && hold==other.hold));
 }
 
 Frame Channel::process(Frame s, CapturePeaks* peaks) noexcept {
@@ -189,6 +199,88 @@ void Matrix::replace(const Matrix& next) noexcept {
     effects = next.effects;
 }
 
+void InputBranches::prepare(const Matrix& matrix) {
+    // Only the controller creates slots. Writes are to new slots only,
+    // before handing the plan to the pump under the session mutex.
+    for (unsigned i=0; i<matrix.inputs; ++i) {
+        if (!matrix.processing[i].highPass) continue;
+        unsigned connected=0;
+        for (unsigned j=0; j<matrix.outputs; ++j)
+            if (open(matrix.sends[i][j])) ++connected;
+        for (unsigned n=1; n<connected; ++n) {
+            auto& slot=histories[i][n-1];
+            if (!slot) slot=std::make_unique<InputBranch>();
+        }
+    }
+}
+
+// All timelines have the same capture clock. Continuing sends keep both
+// their cursor and their filter. Sends crossing the same boundary share
+// one fresh filter. An output clock never advances another output's state.
+void Mixer::separate(unsigned input, const Matrix& next, unsigned fresh) noexcept {
+    auto& active=activeBranches[input];
+    fresh &= ~missingOutputs;
+    unsigned continuing=0;
+    for (unsigned j=0;j<next.outputs;++j) {
+        const unsigned bit=1u<<j;
+        if (!((fresh|missingOutputs) & bit) && open(next.sends[input][j])) continuing|=bit;
+        else paths[input][j].branch=nullptr;
+    }
+    unsigned primary=continuing;
+    for (auto bits=active;bits;bits&=bits-1) {
+        const auto index=std::countr_zero(bits);
+        auto& branch=*branches->get(input,index);
+        branch.destinations &= continuing;
+        if (!branch.destinations) active &= ~(1u<<index);
+        else {
+            primary &= ~branch.destinations;
+            branch.filter.configure(next.processing[input]);
+        }
+    }
+    auto& filter=filters[input];
+    if (!fresh || !filter.hasAudio()) return;
+    // A continuing primary and the fresh group each own at least one
+    // send. Thus one of the first connected-1 slots must be free. A
+    // standalone renderer without storage can still cut the source.
+    const auto index=std::countr_zero(~active);
+    auto* slot=primary && branches ? branches->get(input,index) : nullptr;
+    if (!slot) {
+        filter.clearAudio();
+        for (auto bits=active;bits;bits&=bits-1)
+            branches->get(input,std::countr_zero(bits))->sharedAt=0;
+        return;
+    }
+    auto& branch=*slot;
+    active|=1u<<index;
+    branch.filter=filter;
+    branch.filter.clearAudio();
+    branch.queue.head=sources[input].end();
+    branch.destinations=fresh;
+    branch.sharedAt=0;
+    for (auto bits=fresh;bits;bits&=bits-1)
+        paths[input][std::countr_zero(bits)].branch=&branch.queue;
+}
+
+void Mixer::captureBranches(unsigned input, std::span<const Frame> frames) noexcept {
+    auto& active=activeBranches[input];
+    for (auto bits=active;bits;bits&=bits-1) {
+        const auto index=std::countr_zero(bits);
+        auto& branch=*branches->get(input,index);
+        for (auto sample:frames) branch.queue.put(branch.filter.process(sample));
+        // Wait for an entire ring of identical samples. This also covers a
+        // slow destination or a fractional cursor reading the previous frame.
+        if (branch.sharedAt) {
+            if (branch.queue.end()<branch.sharedAt) continue;
+            for (auto mask=branch.destinations;mask;mask&=mask-1)
+                paths[input][std::countr_zero(mask)].branch=nullptr;
+            branch.destinations=0;
+            active &= ~(1u<<index);
+        } else if (branch.filter.sameState(filters[input])) {
+            branch.sharedAt=branch.queue.end()+Timeline::capacity;
+        }
+    }
+}
+
 void Mixer::apply(const Matrix& next) noexcept {
     std::array<bool, maxOutputs> resetBus{};
     for (unsigned j = 0; j < next.outputs; ++j) {
@@ -200,6 +292,7 @@ void Mixer::apply(const Matrix& next) noexcept {
     auto clearBus = resetBus;
     for (unsigned i = 0; i < next.inputs; ++i) {
         filters[i].configure(next.processing[i]);
+        unsigned fresh=0;
         for (unsigned j = 0; j < next.outputs; ++j) {
             auto& path = paths[i][j];
             const auto before = mix.effects.rack(i, j), after = next.effects.rack(i, j);
@@ -212,9 +305,7 @@ void Mixer::apply(const Matrix& next) noexcept {
                 path.gain = {};
                 path.cursor.skip(sources[i].end());
                 path.clearDelay();
-                // The legacy high-pass sits before the FIFO. Its previous
-                // sample must not seed the first frame after reopening.
-                if (open(next.sends[i][j])) filters[i].clearAudio();
+                if (open(next.sends[i][j])) fresh|=1u<<j;
                 if (changed) effects.clear(before);
                 effects.clear(after);
                 // Do not keep flushing a shared return just because some
@@ -222,6 +313,7 @@ void Mixer::apply(const Matrix& next) noexcept {
                 if (wasOpen) clearBus[j] = true;
             } else if (relocated(before, after)) effects.clear(after);
         }
+        if (fresh || activeBranches[i]) separate(i,next,fresh);
     }
     for (unsigned j = 0; j < next.outputs; ++j)
         if (clearBus[j]) effects.clear(next.effects.rack(fx::bus, j));
@@ -233,28 +325,42 @@ void Mixer::discontinuity(unsigned input) noexcept {
     ++meters.resyncs;
 }
 
+void Mixer::disconnectOutput(unsigned bus) noexcept {
+    missingOutputs |= 1u<<bus;
+    resetOutput(bus);
+}
+
+void Mixer::resetOutput(unsigned bus) noexcept {
+    for (unsigned i=0; i<mix.inputs; ++i) {
+        auto& path = paths[i][bus];
+        path.cursor.skip(sources[i].end());
+        path.gain = {};
+        path.clearDelay();
+        effects.clear(mix.effects.rack(i,bus));
+        if (open(mix.sends[i][bus])) separate(i,mix,1u<<bus);
+    }
+    effects.clear(mix.effects.rack(fx::bus,bus));
+    meters.outputs[bus] = {};
+    meters.limited[bus] = false;
+    limiter[bus] = 1;
+}
+
 void Mixer::replacePort(unsigned input, bool output) noexcept {
     if (output) {
-        const auto bus = input;
-        for (unsigned i=0; i<mix.inputs; ++i) {
-            auto& path = paths[i][bus];
-            path.cursor.skip(sources[i].end());
-            path.gain = {};
-            path.clearDelay();
-            effects.clear(mix.effects.rack(i,bus));
-        }
-        effects.clear(mix.effects.rack(fx::bus,bus));
-        meters.outputs[bus] = {};
-        meters.limited[bus] = false;
-        limiter[bus] = 1;
+        missingOutputs &= ~(1u<<input);
+        resetOutput(input);
         return;
     }
     meters.inputs[input] = {};
     if ((meters.capture.selection & 15u)==input+1) meters.capture={meters.capture.selection};
     filters[input] = {};
     filters[input].configure(mix.processing[input]);
+    for (auto bits=activeBranches[input];bits;bits&=bits-1)
+        branches->get(input,std::countr_zero(bits))->destinations=0;
+    activeBranches[input]=0;
     for (unsigned j = 0; j < mix.outputs; ++j) {
         auto& path = paths[input][j];
+        path.branch=nullptr;
         path.gain = {};
         path.cursor.skip(sources[input].end());
         path.clearDelay();
@@ -282,6 +388,7 @@ void Mixer::capture(unsigned input, std::span<const Frame> frames) noexcept {
     } else {
         for (auto frame : frames) push(filter.process(frame));
     }
+    if (activeBranches[input]) captureBranches(input,frames);
 }
 
 void Mixer::Path::delay(const Alignment& setting, unsigned input, std::span<Frame> part) noexcept {
@@ -325,7 +432,7 @@ template<bool preview>
 void Mixer::renderBlock(unsigned output, std::span<Frame> frames, audition::MusicDuck* controller,
                         audition::Ambience* room) noexcept {
     std::fill(frames.begin(), frames.end(), Frame{});
-    if (frames.empty()) return;
+    if (frames.empty() || (missingOutputs & (1u<<output))) return;
     const auto bus = mix.effects.rack(fx::bus, output);
     const auto& alignment = mix.alignment[output];
     bool connected = false;
@@ -335,9 +442,10 @@ void Mixer::renderBlock(unsigned output, std::span<Frame> frames, audition::Musi
         if (open(wanted)) {
             connected = true;
             const auto send = mix.effects.rack(i, output);
+            const auto& source = path.branch ? *path.branch : sources[i];
             if constexpr (!preview) {
                 if (send.empty() && bus.empty() && !alignment.frames) {
-                    sources[i].read(path.cursor, frames, path.gain, wanted, meters.resyncs);
+                    source.read(path.cursor, frames, path.gain, wanted, meters.resyncs);
                     continue;
                 }
             }
@@ -357,7 +465,7 @@ void Mixer::renderBlock(unsigned output, std::span<Frame> frames, audition::Musi
             const unsigned prior = meters.resyncs;
             if constexpr (preview)
                 if (room && !path.cursor.primed) room->resetSource(i,effects);
-            sources[i].read(path.cursor, part, path.gain, wanted, meters.resyncs);
+            source.read(path.cursor, part, path.gain, wanted, meters.resyncs);
             if (prior != meters.resyncs) {
                 path.clearDelay();
                 if constexpr (preview)

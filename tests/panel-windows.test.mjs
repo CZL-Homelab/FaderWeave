@@ -3,10 +3,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { desktopPanels } from '../apps/studio/panel-owner.mjs';
 import { interviewMix } from '../apps/studio/interview.mjs';
-import { assignRacks, makePreset, processorId } from '../packages/routes/workflow.mjs';
+import { devicePicker } from '../apps/studio/devices.mjs';
+import { createMacro, runMacro } from '../apps/studio/macros.mjs';
+import { layoutEditor, quickCards } from '../apps/studio/panel-view.mjs';
+import { studioMix } from '../packages/routes/studio.mjs';
+import { assignRacks, catalog, createNode, emptyGraph, makePreset, processorId, mixSnapshot } from '../packages/routes/workflow.mjs';
 
-function setup() {
-  const model={mix:interviewMix(),inUse:true,lang:'en',t:key=>key};
+function setup(mix=interviewMix()) {
+  const model={mix,inUse:true,lang:'en',t:key=>key};
   const state={phase:'running',run:1};
   const packets=[[],[]], storage=new Map(), loads=[], watch=[true,true], located=[];
   const deck=desktopPanels({model,state,editing:()=>false,apply:fn=>{fn();deck.sync();},
@@ -41,6 +45,258 @@ function setup() {
   b.receive('ready');
   return {a,b,deck,state,model,storage,watch,loads,located};
 }
+
+// Exercise review, ticket confirmation and result against a two-entry memory
+// catalog. No browser, native messages, shortcut registrations or devices.
+function hardwarePads() {
+  const mix=studioMix(2,2);
+  const input='in1', output='bus.A1', send='in1:A1', other='in2:A2';
+  const key=(id,digit)=>(id===input?'i:':'o:')+digit.repeat(64);
+  for (const [i,item] of [...mix.inputs,...mix.buses].entries())
+    item.target=(i<2?'i:':'o:')+String(i+1).repeat(64);
+  for (const edge of mix.edges) edge.enabled=true;
+  mix.macros=[createMacro(mix,{title:'Silence',key:'Ctrl+F6',request:'Strip[0].Mute=1;'})];
+  assignRacks(mix,{[send]:makePreset('echo'),[output]:makePreset('room'),[other]:makePreset('echo')});
+  const node=scope=>processorId(mix.racks[scope].nodes.find(n=>n.id==='n2'));
+  const pads=setup(mix);
+  const {model,state,deck}=pads;
+  const events={}, panel={dataset:{},addEventListener:(type,fn)=>{events[type]=fn;},
+    querySelector:()=>({lastChild:{},focus(){}}),
+    querySelectorAll:selector=>selector==='.device-option'?list.map(d=>({textContent:d.title})):[]};
+  let list,scan=0,posted;
+  const picker=devicePicker({model,state,panel,recorder:{busy:()=>false},
+    query:reply=>reply(list,++scan),revision:()=>1,post:data=>{posted=data;},
+    show:form=>{panel.open=true;panel.dataset.form=form;},close:()=>{picker.cancel();panel.open=false;},
+    changed:()=>deck.meters(null),render:deck.sync});
+  function swap(id,digit) {
+    const item=(id===input?model.mix.inputs:model.mix.buses)[0];
+    const to=key(id,digit);
+    list=[{key:item.target,title:'A'}];
+    if (to!==item.target) list.push({key:to,title:'B'});
+    picker.handle('pick-device',id);
+    if (list.length>1) events.change({target:{name:'device-choice',value:1}});
+    picker.handle('review-device');
+    assert.equal(posted.action,'swapReview');
+    const token={scan,run:state.run,ticket:scan+10};
+    picker.receive({type:'swapReview',...token,why:''});
+    picker.handle('confirm-device');
+    assert.deepEqual(posted,{action:'swapCommit',...token});
+    assert.equal(model.switching,id);
+    return (why='')=>picker.receive({type:'swapResult',...token,why});
+  }
+  return {...pads,swap,picker,input,output,send,echo:node(send),room:node(output),independent:node(other)};
+}
+
+const jump=(id,field='param0')=>({panel:'locate',id,field});
+const ids=pad=>pad.view().panel.cards.map(card=>card.id);
+
+test('Pending hardware changes suspend only dependent FX on both pads and failure restores them',()=>{
+  const {a,b,model,deck,located,input,output,echo,room,independent,swap}=hardwarePads();
+  const [mic,peer]=model.mix.inputs;
+  a.edit([[echo,'v2'],[room,'v0'],[input,'m'],[input,'g']]);
+  b.edit([[echo,'v0'],[independent,'v1'],['in2','g'],['in2','m']]);
+  const old=a.view().revision;
+  const fail=swap(input,'5');
+  a.send({...jump(echo,'param2'),revision:old});
+  b.send(jump(echo));
+  assert.equal(located.length,0);
+  assert.deepEqual(ids(a),[null,room,input,input]);
+  assert.deepEqual(ids(b),[null,independent,'in2','in2']);
+  assert.equal(deck.pick(echo),false);
+  assert.ok(!a.view().rows.some(row=>row.id===echo));
+  for (const [lang,title] of [[0,'等待设备就绪'],[1,'Waiting for device']]) {
+    const html=quickCards(a.view(),(...labels)=>labels[lang]);
+    assert.ok(html.includes(title));
+    assert.equal(html.match(/data-locate/g).length,1);
+  }
+  a.send(jump(room));
+  b.send(jump(independent,'param1'));
+  assert.deepEqual(located.map(([target,second])=>[target.id,target.index,second]),[[room,0,false],[independent,1,true]]);
+  const gain=mic.gain;
+  a.send({id:input,field:'gain',value:gain+1});
+  a.send({id:input,field:'mute',value:true});
+  a.send({id:input,field:'mute',value:false});
+  assert.deepEqual([mic.gain,mic.mute],[gain,true]);
+  b.send({id:'in2',field:'gain',value:peer.gain+1});
+  b.send({id:'in2',field:'mute',value:true});
+  assert.deepEqual([peer.gain,peer.mute],[gain+1,true]);
+  b.send({panel:'edit'});
+  assert.deepEqual([...new Set(b.view().panel.processors.map(p=>p.scope))].sort(),[output,'in2:A2'].sort());
+  b.send({panel:'save',flow:'list',cards:[[echo,'v0']]});
+  assert.equal(b.view().panelResult,false);
+  b.send({panel:'cancel'});
+  fail('deviceBusy');
+  assert.deepEqual(ids(a),[echo,room,input,input]);
+  assert.deepEqual(ids(b),[echo,independent,'in2','in2']);
+  a.send({...jump(echo,'param2'),revision:old});
+  assert.equal(a.view().reveal,'stale');
+  a.send(jump(echo,'param2'));
+  b.send(jump(echo));
+  assert.equal(located.length,4);
+  a.send({id:input,field:'gain',value:gain+1});
+  assert.deepEqual([mic.gain,mic.mute],[gain+1,true]);
+});
+
+test('A round trip cannot revive saved cards, even offscreen, after undo or on the other pad',()=>{
+  const {a,b,deck,model,storage,located,input,output,send,echo,room,independent,swap}=hardwarePads();
+  const original=model.mix.buses[0].target;
+  a.edit([[echo,'v0'],[room,'v0'],[independent,'v0'],[output,'g'],[send,'t']]);
+  b.edit([[room,'v1'],[echo,'v2'],[input,'m']]);
+  b.send({panel:'select',index:1});
+  b.edit([[room,'v1'],[echo,'v1'],[independent,'v0']]);
+  b.receive('off');
+  const saved=[...storage.values()];
+  const commit=swap(output,'5');
+  assert.deepEqual(ids(a),[null,null,independent,output,send]);
+  a.send(jump(echo)); a.send(jump(room));
+  assert.equal(located.length,0);
+  commit();
+  assert.deepEqual(ids(a),[null,null,independent,null,null]);
+  swap(output,'3')();
+  assert.equal(model.mix.buses[0].target,original);
+  model.mix=mixSnapshot(model.mix);
+  deck.sync();
+  b.receive('ready');
+  assert.deepEqual(ids(a),[null,null,independent,null,null]);
+  assert.deepEqual(ids(b),[null,null,independent]);
+  b.send({panel:'select',index:0});
+  assert.deepEqual(ids(b),[null,null,input]);
+  a.send(jump(echo)); b.send(jump(room,'param1'));
+  const gain=model.mix.buses[0].gain;
+  a.send({id:output,field:'gain',value:gain+1});
+  assert.equal(model.mix.buses[0].gain,gain);
+  assert.equal(located.length,0);
+  assert.deepEqual([...storage.values()],saved);
+  a.edit([[echo,'v0'],[1,'v0'],[2,'v0'],[output,'g'],[4,'t']]);
+  a.send(jump(echo));
+  assert.equal(located.length,1);
+  assert.deepEqual(ids(a),[echo,null,independent,output,null]);
+  assert.deepEqual(ids(b),[null,null,input]);
+  a.send({id:output,field:'gain',value:gain+1});
+  assert.equal(model.mix.buses[0].gain,gain+1);
+});
+
+test('Input replacement preserves logical shortcuts and does not revoke a bus or an unrelated send',()=>{
+  const {a,b,model,deck,input,echo,room,independent,swap}=hardwarePads();
+  a.edit([[echo,'v1'],[input,'m'],[room,'v0']]);
+  b.edit([[echo,'v0'],[independent,'v1']]);
+  swap(input,'5')();
+  assert.deepEqual(ids(a),[null,null,room]);
+  const mix=model.mix;
+  assert.equal(mix.macros[0].key,'Ctrl+F6');
+  runMacro(mix,mix.macros[0]);
+  assert.equal(mix.inputs[0].mute,true);
+  swap(input,'1')();
+  assert.deepEqual(ids(a),[null,null,room]);
+  assert.deepEqual(ids(b),[null,independent]);
+  a.send({id:input,field:'mute',value:false});
+  assert.equal(mix.inputs[0].mute,true);
+  a.send({panel:'select',index:-1});
+  a.send({id:input,field:'mute',value:false});
+  assert.equal(mix.inputs[0].mute,false);
+  b.send(jump(independent,'param1'));
+  assert.equal(b.view().reveal,'located');
+  assert.ok(deck.pick(echo));
+});
+
+test('An open draft never falls back to a channel mute while a processor is unavailable',()=>{
+  const {a,b,deck,echo,room,swap,input}=hardwarePads();
+  b.edit([[echo,'v1'],[room,'v0']]);
+  assert.ok(deck.pick(echo));
+  const draft=layoutEditor(a.view().panel,new Set(),(zh,en)=>en);
+  const render=()=>draft.render(a.view().rows,a.view().panel.processors);
+  render();
+  draft.choose(echo,'param2');
+  const fail=swap(input,'5');
+  assert.match(render(),/Original node unavailable/);
+  assert.equal(draft.canAdd(),false);
+  draft.change({dataset:{edit:'add'},closest:()=>null},'','');
+  assert.deepEqual(draft.save().cards,[]);
+  b.send({panel:'edit'});
+  const other=layoutEditor(b.view().panel,new Set(),(zh,en)=>en);
+  const refresh=()=>other.render(b.view().rows,b.view().panel.processors,b.view().panel.cards);
+  assert.match(refresh(),/Waiting for device/);
+  other.change({dataset:{edit:'later'},closest:()=>({dataset:{pos:0}})});
+  fail('deviceBusy');
+  assert.doesNotMatch(refresh(),/Waiting for device|Rebind in Edit/);
+  assert.deepEqual(other.save().cards,[[1,'v0'],[0,'v1']]);
+  b.send({panel:'save',...other.save()});
+  assert.deepEqual(ids(b),[room,echo]);
+  const restored=render();
+  assert.ok(restored.includes('value="'+echo+'" selected'));
+  assert.ok(restored.includes('value="param2" selected'));
+  assert.equal(draft.canAdd(),true);
+  const retry=swap(input,'5');
+  render();
+  draft.choose(room,'param0');
+  assert.equal(draft.canAdd(),true);
+  retry('rejected');
+  assert.ok(render().includes('value="'+room+'" selected'));
+});
+
+test('Reconnecting the same port preserves cards. Stopping restores ordinary saved channel checks',()=>{
+  const {a,b,state,model,deck,picker,input,echo,room,swap}=hardwarePads();
+  a.edit([[echo,'v0'],[input,'m']]);
+  b.edit([[room,'v0']]);
+  const lost=()=>picker.receive({type:'portStatus',run:state.run,binding:state.binding??0,unavailable:1});
+  lost();
+  assert.deepEqual(ids(a),[null,input]);
+  assert.deepEqual(ids(b),[room]);
+  swap(input,'1')('deviceBusy');
+  assert.deepEqual(ids(a),[null,input]);
+  swap(input,'1')();
+  assert.deepEqual(ids(a),[echo,input]);
+  swap(input,'5')();
+  a.edit([[echo,'v0'],[input,'m']]);
+  lost();
+  swap(input,'5')();
+  assert.deepEqual(ids(a),[echo,input]);
+  swap(input,'1')();
+  swap(input,'5')();
+  assert.deepEqual(ids(a),[null,null]);
+  model.inUse=false;
+  picker.ended(true);
+  deck.sync();
+  state.run++;
+  model.inUse=true;
+  deck.sync();
+  a.send({panel:'select',index:0});
+  assert.deepEqual(ids(a),[null,input]);
+});
+
+test('Every catalog parameter locates the original send or bus on recovery, in both languages',()=>{
+  for (const [kind,spec] of Object.entries(catalog)) {
+    if (!spec.params.length) continue;
+    const {a,b,model,output,send,swap,located}=hardwarePads();
+    const scopes=[send,output], racks={};
+    for (const scope of scopes) {
+      const graph=racks[scope]=emptyGraph();
+      const node=createNode(graph,kind,100,100);
+      graph.nodes.push(node);
+      graph.links[0].from=node.id;
+      graph.links.push({from:'src',to:node.id,port:0});
+    }
+    assignRacks(model.mix,racks);
+    const ids=scopes.map(scope=>processorId(racks[scope].nodes[2]));
+    const pads=[a,b];
+    pads.forEach((pad,i)=>pad.edit(spec.params.map((_,index)=>[ids[i],'v'+index])));
+    const cancel=swap(output,'5');
+    pads.forEach((pad,i)=>pad.send(jump(ids[i])));
+    assert.equal(located.length,0,kind);
+    cancel('deviceBusy');
+    pads.forEach((pad,i)=>{
+      for (const [index,param] of spec.params.entries()) {
+        for (const lang of [0,1]) {
+          const html=quickCards(pad.view(),(...pair)=>pair[lang]);
+          assert.ok(html.includes(spec.label[lang]+' · '+param.label[lang]),kind);
+        }
+        pad.send(jump(ids[i],'param'+index));
+        assert.equal(pad.view().reveal,'located',kind);
+        assert.deepEqual(located.at(-1),[{id:ids[i],scope:scopes[i],node:'n1',kind,index},!!i]);
+      }
+    });
+  }
+});
 
 test('Each window owns its layout, drafts, lock and revision, even for the same channel',()=>{
   const {a,b,deck,model,storage}=setup();

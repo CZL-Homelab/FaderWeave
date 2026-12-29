@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "session.hpp"
+#include <bit>
 #include <chrono>
 #include <new>
 #include <stdexcept>
@@ -11,8 +12,6 @@ namespace fw {
 namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
-constexpr unsigned maxBlock = 2048;
-static_assert(period <= maxBlock);
 
 // Decaying filters and echoes must not slow the worker with denormal numbers.
 void flushDenormals() noexcept {
@@ -65,11 +64,12 @@ void Session::cancel() noexcept {
     wake.notify_all();
 }
 
-void Session::prepareAlignment(const Matrix& matrix) {
+void Session::prepareStorage(const Matrix& matrix) {
     for (unsigned j=0; j<matrix.outputs; ++j) {
         if (matrix.alignment[j].frames>maxSyncFrames) throw std::invalid_argument("Output delay");
         if (matrix.alignment[j].frames && !syncStorage[j]) syncStorage[j]=std::make_unique<SyncBank>();
     }
+    branchStorage.prepare(matrix);
 }
 
 void Session::attachAlignment() noexcept {
@@ -80,7 +80,7 @@ void Session::attachAlignment() noexcept {
 void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
     if (worker.joinable() || recorder.pending() || !matrix.inputs || matrix.inputs > maxInputs ||
         !matrix.outputs || matrix.outputs > maxOutputs || (!probe && !create)) throw std::logic_error("Audio session state");
-    prepareAlignment(matrix);
+    prepareStorage(matrix);
     backend = probe ? nullptr : create();
     if (!probe && !backend) throw std::runtime_error("Audio backend");
     quit = false;
@@ -95,6 +95,7 @@ void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
     requestedMeter.reset();
     meterChanged = false;
     changed = false;
+    controlPending.store(false,std::memory_order_relaxed);
     pending = matrix;
     attachAlignment();
     try {
@@ -106,13 +107,14 @@ void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
     }
 }
 void Session::apply(const Matrix& matrix) {
-    if (matrix.outputs>maxOutputs) throw std::invalid_argument("Output count");
-    prepareAlignment(matrix);
+    if (matrix.inputs>maxInputs || matrix.outputs>maxOutputs) throw std::invalid_argument("Channel count");
+    prepareStorage(matrix);
     std::lock_guard lock(mutex);
     if (matrix.inputs != pending.inputs || matrix.outputs != pending.outputs) throw std::logic_error("Audio shape");
     pending.replace(matrix);
     attachAlignment();
     changed = true;
+    controlPending.store(true,std::memory_order_release);
 }
 std::optional<Matrix> Session::rehearsalPlan() {
     // Snapshot gated sends, including temporary closures, from the effective
@@ -198,6 +200,7 @@ Status Session::poll() {
         requestedMeter.reset();
         backend.reset();
         syncStorage = {};
+        branchStorage = {};
         pending.alignment = {};
     }
     return result;
@@ -213,12 +216,13 @@ struct Session::PortChanges {
     Backend::Exchange* service;
     Mixer& mixer;
     std::array<unsigned,maxOutputs> sizes{};
-    unsigned silent = 0, detached = 0;
+    std::array<Kind,maxInputs+maxOutputs> kinds{};
+    unsigned assigned = 0, silent = 0, detached = 0, returning = 0;
     Ports failed{}; // Pump only, until the next successful try-lock.
 
     // Mailboxes protected by the session mutex.
     Ports retired{};
-    bool collect = false, ready = false, finished = false;
+    bool collect = false, deferred = false, ready = false, finished = false;
     Request change{};
     Backend::PortPtr standby;
     std::exception_ptr exception;
@@ -227,11 +231,19 @@ struct Session::PortChanges {
 
     static unsigned port(bool output, unsigned index) { return (output ? maxInputs : 0)+index; }
 
+    void opened(bool output, unsigned index, Kind kind, unsigned capacity) noexcept {
+        const auto p=port(output,index);
+        kinds[p]=kind;
+        assigned |= 1u<<p;
+        if (output) sizes[index]=capacity;
+    }
+
     // Called by the pump with the control lock already held.
-    void boundary() noexcept {
+    void boundary(unsigned& swappedOutput) noexcept {
         if (!service) return;
         auto& status = session.report;
-        if (detached) {
+        const bool loss = detached!=0;
+        if (loss) {
             // Report every loss even if the owner is still opening a new port
             // and has not picked up the previous batch. Serialize admission
             // and interruption of a take under the same control lock.
@@ -244,14 +256,18 @@ struct Session::PortChanges {
                 status.unavailable = silent;
                 status.buffer = *std::max_element(sizes.begin(),sizes.end());
             }
-            if (collect) return;
+            // A slow open may own the first batch. Let its pickup re-arm
+            // the pump once, instead of retrying the lock on every block.
+            if (collect) { deferred=true; return; }
             for (unsigned p=0; p<failed.size(); ++p) if (detached & (1u<<p))
                 retired[p].swap(failed[p]);
             detached = 0;
             collect = true;
-            session.wake.notify_one();
         }
-        if (!ready || session.quit || status.phase!=Phase::running) return;
+        if (!ready || session.quit || status.phase!=Phase::running) {
+            if (loss) session.wake.notify_one();
+            return;
+        }
         const auto i = change.slot;
         const bool output = change.output;
         if (Clock::now() >= change.expires) status.swapFault = Fault::stalled;
@@ -267,52 +283,84 @@ struct Session::PortChanges {
             status.updated = false;
             mixer.readMeters();
             standby = service->exchange(output ? Side::output : Side::input,i,std::move(standby));
-            mixer.replacePort(i,output);
+            // The output cursor must skip queued application frames too.
+            // Leave that work to the pump after releasing the control lock.
+            if (output) swappedOutput=i;
+            else mixer.replacePort(i,false);
             silent &= ~(1u<<port(output,i));
             status.unavailable = silent;
         }
         status.swapTicket = change.ticket;
         ready = session.replacing = false;
-        session.wake.notify_one();
+        // A reconnect can have no old port to release.
+        if (loss || standby) session.wake.notify_one();
     }
 
-    void transfer(bool output, unsigned i, Kind kind, Feed& feed) {
-        const unsigned p=port(output,i), bit=1u<<p;
-        if (silent & bit) return;
-        try {
-            if (output) session.backend->write(i,feed);
-            else session.backend->read(i,feed);
-            return;
-        } catch (Fault fault) {
-            if (!service || (kind!=Kind::input && kind!=Kind::output &&
-                !(kind==Kind::app && fault==Fault::process))) throw;
-        } catch (const Failure&) {
-            if (!service || (kind!=Kind::input && kind!=Kind::output)) throw;
+    // Visit only assigned, connected ports in capture-then-render order.
+    // Keep the exception handler outside the normal per-port loop. On loss
+    // resume at the next bit, never repeat an earlier capture or write.
+    void transfer(unsigned remaining, Feed& feed, unsigned& errorSlot, bool& errorOutput) {
+        unsigned p=0;
+        // Only a fatal port error has a slot. A later wait failure belongs
+        // to the backend as a whole, never to the last successful output.
+        const auto locate = [&] {
+            errorOutput=p>=maxInputs;
+            errorSlot=errorOutput ? p-maxInputs : p;
+        };
+        while (remaining) {
+            try {
+                do {
+                    p=std::countr_zero(remaining);
+                    remaining &= remaining-1;
+                    if (p>=maxInputs) session.backend->write(p-maxInputs,feed);
+                    else session.backend->read(p,feed);
+                } while (remaining);
+                return;
+            } catch (Fault fault) {
+                if (!service || (kinds[p]!=Kind::input && kinds[p]!=Kind::output &&
+                    !(kinds[p]==Kind::app && fault==Fault::process))) { locate(); throw; }
+            } catch (const Failure&) {
+                if (!service || (kinds[p]!=Kind::input && kinds[p]!=Kind::output)) { locate(); throw; }
+            } catch (...) { locate(); throw; }
+            const bool output=p>=maxInputs;
+            const auto slot=output ? p-maxInputs : p;
+            failed[p] = service->exchange(output ? Side::output : Side::input,slot,{});
+            detached |= 1u<<p;
+            session.controlPending.store(true,std::memory_order_relaxed);
+            if (output) sizes[slot]=0;
+            // Keep AppReturn draining after the old process exits.
+            if (kinds[p]==Kind::app) {
+                returning |= 1u<<p;
+                feed.discontinuity(slot);
+            } else {
+                silent |= 1u<<p;
+                if (output) mixer.disconnectOutput(slot);
+                else mixer.replacePort(slot,false);
+            }
         }
-        // A terminated application keeps its existing AppReturn feed. Only
-        // the old process stream retires. Physical loss needs a new review.
-        failed[p] = service->exchange(output ? Side::output : Side::input,i,{});
-        detached |= bit;
-        if (kind!=Kind::app) silent |= bit;
-        if (output) sizes[i]=0;
-        if (kind==Kind::app) feed.discontinuity(i);
-        else mixer.replacePort(i,output);
     }
 
     // Run on the original stream owner, including every service release.
     void serve() {
+        Ports disposal;
         for (;;) {
-            Ports disposal;
             Backend::PortPtr previous;
-            bool open = false;
+            bool open = false, dispose = false;
             {
                 std::unique_lock lock(session.mutex);
                 session.wake.wait(lock,[&] {
                     return finished || collect || (!ready && (standby || session.request.ticket));
                 });
                 if (finished) return;
-                disposal.swap(retired);
-                collect = false;
+                if (collect) {
+                    disposal.swap(retired);
+                    dispose = true;
+                    collect = false;
+                    if (deferred) {
+                        deferred = false;
+                        session.controlPending.store(true,std::memory_order_release);
+                    }
+                }
                 if (!ready) {
                     previous.swap(standby);
                     if (session.request.ticket && !session.quit) {
@@ -324,7 +372,7 @@ struct Session::PortChanges {
                 }
             }
             previous.reset();
-            disposal = {};
+            if (dispose) disposal = {};
             if (!open) continue;
             Backend::PortPtr candidate;
             Fault fault = Fault::none;
@@ -340,6 +388,7 @@ struct Session::PortChanges {
             if (fault==Fault::none) {
                 standby.swap(candidate);
                 ready = true;
+                session.controlPending.store(true,std::memory_order_release);
             } else {
                 session.report.swapTicket = change.ticket;
                 session.report.swapFault = fault;
@@ -349,15 +398,24 @@ struct Session::PortChanges {
     }
 
     template<class Pump>
-    void run(Pump pump) {
+    void run(Pump pump, bool& pumpFailed) {
         if (!service) return pump();
         std::thread io([&] {
             try { flushDenormals(); pump(); }
             catch (...) { exception = std::current_exception(); }
-            service->leavePump();
-            std::lock_guard lock(session.mutex);
-            finished = true;
+            {
+                std::lock_guard lock(session.mutex);
+                finished = true;
+                // Serialize the first failure with an explicit stop. A stop
+                // during driver cleanup must not hide an earlier fault.
+                pumpFailed = exception && !session.quit;
+                if (pumpFailed) session.report.phase = Phase::closing;
+            }
+            // The owner may be inside prepare(), outside the condition wait.
+            // Interrupt the backend directly without signalling a user stop.
+            if (pumpFailed) session.backend->cancel();
             session.wake.notify_one();
+            service->leavePump();
         });
         try { serve(); }
         catch (...) { session.cancel(); io.join(); throw; }
@@ -371,29 +429,29 @@ void Session::run(Patch patch, bool probe) noexcept {
     Fault error = Fault::none, stage = Fault::init;
     std::uint32_t detail = 0;
     unsigned slot = 0;
-    bool writing = false;
+    bool writing = false, pumpFailed = false;
     try {
         flushDenormals();
-        auto mixer = std::make_unique<Mixer>();
-        Matrix setup;
+        auto mixer = std::make_unique<Mixer>(&branchStorage);
+        Matrix next; // Reuse startup storage for later control updates.
         {
             std::lock_guard lock(mutex);
-            setup = pending;
+            next = pending;
         }
-        mixer->apply(setup);
+        mixer->apply(next);
         Probe source;
         std::unique_ptr<ProgrammeMeter> programme;
         Feed feed(*mixer, recorder);
-        std::array<Frame, maxBlock> scratch{};
+        std::array<Frame,period> scratch;
         unsigned buffer = 0;
         const auto inputs = [&](auto action) {
             writing = false;
-            for (slot = 0; slot < setup.inputs; ++slot)
+            for (slot = 0; slot < next.inputs; ++slot)
                 if (patch.inputs[slot].kind != Kind::empty) action(patch.inputs[slot]);
         };
         const auto outputs = [&](auto action) {
             writing = true;
-            for (slot = 0; slot < setup.outputs; ++slot)
+            for (slot = 0; slot < next.outputs; ++slot)
                 if (patch.outputs[slot].kind != Kind::empty) action(patch.outputs[slot]);
         };
         const Closer closer{backend.get()}; // Release streams before reporting the outcome.
@@ -404,7 +462,7 @@ void Session::run(Patch patch, bool probe) noexcept {
                 if (quit) throw Fault::none;
                 stage = device.kind == Kind::app ? Fault::process : writing ? Fault::render : Fault::capture;
                 const auto capacity = backend->open(writing ? Side::output : Side::input, slot, device);
-                if (writing) ports.sizes[slot]=capacity;
+                ports.opened(writing,slot,device.kind,capacity);
                 buffer = std::max(buffer,capacity);
             };
             outputs(open);
@@ -414,6 +472,7 @@ void Session::run(Patch patch, bool probe) noexcept {
             const auto start = [&](const Device&) { backend->start(writing ? Side::output : Side::input, slot); };
             inputs(start);
             outputs(start);
+            patch = {}; // The pump needs only kinds and assigned bits.
         }
         {
             std::lock_guard lock(mutex);
@@ -422,7 +481,6 @@ void Session::run(Patch patch, bool probe) noexcept {
         }
         const auto process = [&] {
             if (!probe) backend->ready();
-            Matrix next; // Reuse fixed graph storage between control updates.
             auto lastPublication = Clock::now();
             auto lastTick = lastPublication;
             WorkerLoad load;
@@ -442,9 +500,13 @@ void Session::run(Patch patch, bool probe) noexcept {
                 const bool measure = (epoch & 1u) != 0;
                 const auto began = measure ? Clock::now() : Clock::time_point{};
                 bool update = false;
-                {
+                unsigned swappedOutput = maxOutputs;
+                if (controlPending.load(std::memory_order_acquire)) {
                     std::unique_lock lock(mutex, std::try_to_lock);
-                    if (lock) ports.boundary();
+                    if (lock) {
+                        controlPending.store(false,std::memory_order_relaxed);
+                        ports.boundary(swappedOutput);
+                    }
                     if (lock && changed) {
                         next = pending;
                         pending.restart = {};
@@ -453,17 +515,26 @@ void Session::run(Patch patch, bool probe) noexcept {
                         update = true;
                     }
                 }
-                if (update) mixer->apply(next);
                 mixer->inspect(diagnostic.load(std::memory_order_relaxed));
+                auto remaining = ports.assigned & ~ports.silent;
+                if (update || swappedOutput!=maxOutputs) {
+                    // Put the already published return queue on the old timeline.
+                    // Only reset paths skip those frames. Other outputs keep their
+                    // own cursors, and no input is read twice in this block.
+                    const auto early = remaining & ports.returning;
+                    if (early) {
+                        ports.transfer(early,feed,slot,writing);
+                        remaining &= ~early;
+                    }
+                    if (swappedOutput!=maxOutputs) mixer->replacePort(swappedOutput,true);
+                    if (update) mixer->apply(next);
+                }
                 if (probe) {
                     const auto take = recorder.ticket();
-                    auto output = std::span(scratch).first(period);
-                    source.tick(*mixer, setup.inputs, setup.outputs, take.slot, output, programme.get());
-                    if (take.slot < setup.outputs) recorder.push(take, take.slot, output);
-                } else {
-                    inputs([&](const Device& d) { ports.transfer(false,slot,d.kind,feed); });
-                    outputs([&](const Device& d) { ports.transfer(true,slot,d.kind,feed); });
-                }
+                    auto output = std::span(scratch);
+                    source.tick(*mixer, next.inputs, next.outputs, take.slot, output, programme.get());
+                    if (take.slot < next.outputs) recorder.push(take, take.slot, output);
+                } else ports.transfer(remaining,feed,slot,writing);
                 const auto now = Clock::now();
                 if (measure) {
                     if (epoch == load.epoch) load.add(epoch, now - began, now - lastTick);
@@ -491,18 +562,27 @@ void Session::run(Patch patch, bool probe) noexcept {
                 }
             }
         };
-        ports.run(process);
+        ports.run(process,pumpFailed);
     } catch (Fault failure) { error = failure; }
       catch (const Failure& failure) {
         detail = failure.detail;
         error = failure.fault == Fault::none ? stage : failure.fault;
     } catch (...) { error = Fault::init; }
-    if (quit) error = Fault::none;
     std::lock_guard lock(mutex);
+    if (quit && !pumpFailed) error = Fault::none;
     recorder.stop(error == Fault::none ? RecordError::none : RecordError::interrupted);
-    report = {error == Fault::none ? Phase::stopped : Phase::failed, error};
-    report.slot = slot;
-    report.output = writing;
-    report.detail = detail;
+    Status terminal{error == Fault::none ? Phase::stopped : Phase::failed, error};
+    terminal.slot = slot;
+    terminal.output = writing;
+    terminal.detail = detail;
+    // The pump may have committed the port before the host's next poll.
+    // Preserve that one unread outcome for pollSwap(), which runs before
+    // the terminal engine event. A pending open has no result ticket.
+    if (report.swapTicket) {
+        terminal.swapTicket = report.swapTicket;
+        terminal.swapFault = report.swapFault;
+        terminal.buffer = report.buffer;
+    }
+    report = terminal;
 }
 } // namespace fw

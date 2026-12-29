@@ -106,6 +106,9 @@ public:
     virtual void ready() = 0;
     // Return on stream activity, cancellation or after the timeout.
     virtual void wait(unsigned milliseconds) = 0;
+    // On exchange backends, after an app raises Fault::process and detaches,
+    // read only drains its bounded return queue. The pump may do this before
+    // applying a control change, still at most once per iteration.
     virtual void read(unsigned slot, Feed& feed) = 0;
     virtual void write(unsigned slot, Feed& feed) = 0;
     // Always called once, including after a failed or partial enter().

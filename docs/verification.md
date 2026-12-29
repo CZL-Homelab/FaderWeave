@@ -162,6 +162,12 @@ node --test --test-concurrency=1 tests/control.test.mjs tests/panel-control.test
 
 Use an isolated Windows desktop to verify actual frame metrics, message order during unplug and reconnect, focus, z-order and tray recovery.
 
+### Windows session cost
+
+Use the [synthetic session benchmark](session-cost.md) · [中文步骤](session-cost.zh-CN.md) to compare visible, hidden and restored polling with and without live device replacement. It uses an in-memory backend, has no device or sound output and is excluded from normal builds. Reserve long runs and interference tests for a separate, idle test machine.
+
+Use the [application return fixture](../tests/desktop/return_tests.cpp) to reproduce a full queue wrap during a confirmed output change, rapid mute and reopen, and output alignment. No running application is captured. To verify blocked candidate cancellation and the last completed swap at stop, run the [scripted exchange tests](../tests/desktop/swap_tests.cpp).
+
 ### Optional mixer benchmark
 
 The [synthetic mixer benchmark](../tests/desktop/mixer_bench.cpp) is excluded from default builds and CTest. After configuring the Windows build above, run these commands from the repository root with CMake on PATH.

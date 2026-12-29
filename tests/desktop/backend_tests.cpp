@@ -64,6 +64,7 @@ public:
     void start(Side side, unsigned slot) override { script.call(name("start", side, slot)); }
     void ready() override { script.call("ready"); }
     void wait(unsigned) override {
+        if (script.on) script.on("wait");
         std::unique_lock lock(mutex);
         wake.wait_for(lock, 2ms, [&] { return cancelled; });
     }
@@ -202,6 +203,7 @@ void failures() {
     failure("open:out1", [] { throw Failure{Fault::busy, 7}; }, Fault::busy, 1, true, 7);
     failure("read:in1", [] { throw Fault::device; }, Fault::device, 1, false, 0);
     failure("ready", [] { throw std::runtime_error("other"); }, Fault::init, 3, true, 0);
+    failure("wait", [pass=0]() mutable { if (++pass==2) throw Fault::stream; }, Fault::stream, 3, true, 0);
 }
 
 void cancellation() {

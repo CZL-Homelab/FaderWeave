@@ -2,7 +2,7 @@
 import { icon, db, esc } from '../console/ui.mjs';
 
 import { catalog } from '../../packages/routes/workflow.mjs';
-import { accepts, encodeCard, fields, send, parameter, validLook } from './panel-fields.mjs';
+import { accepts, encodeCard, fields, send, parameter, processor, validLook } from './panel-fields.mjs';
 
 const names = (field,t,fx)=>t(...(fx ? parameter(field,fx.kind).label : fields[field].name));
 const label = row=>esc(row.tag)+' · '+esc(row.label);
@@ -16,10 +16,14 @@ function missing(title,fx,locked,t) {
       t('在「编辑」中重新选择节点或移除此卡。','Choose a node in Edit or remove this card.')}</small></article>`;
 }
 
+const waiting = t=>t('等待设备就绪','Waiting for device');
 function parameterCard(card,row,t,locked) {
   const {fx,field,id}=card;
   const title=processorName(fx,t)+' · '+names(field,t,fx);
   const source=processorTag(fx);
+  if (card.paused) return `<article class="quick missing"><span>${title} · ${source}</span>
+    <strong>${waiting(t)}</strong>
+    <small>${t('设备就绪后会自动核对原节点。','Studio will recheck this node when the device is ready.')}</small></article>`;
   if (!row) return missing(title+' · '+source,true,locked,t);
   const status=row.rackBypass ? t('整链旁通','Rack bypassed') : row.bypass ? t('节点旁通','Bypassed') : t('设定值','Setting');
   const value=row[field], spec=parameter(field,fx.kind);
@@ -118,6 +122,7 @@ export function layoutEditor(panel,favorites,t) {
   const duplicate = (id,field)=>state.cards.some(c=>c.id===id && c.field===field);
   let starred, source = panel.pick, kind, processors = [], nodes=[], query='', typing;
   const find = id=>processors.find(node=>node.id===id);
+  const canAdd = ()=>state.cards.length<8 && !!source && (!processor(source) || !!find(source));
   function kinds(id) {
     const fx=find(id);
     const list = Object.keys(fields).filter(field=>accepts(field,id) && (!fx || parameter(field,fx.kind)));
@@ -132,16 +137,22 @@ export function layoutEditor(panel,favorites,t) {
   function options(list,id) {
     return list.map(r=>`<option value="${r.id}" ${selected(id===r.id)}>${label(r)}</option>`).join('');
   }
-  function filter(value) {
+  function filter(value,refresh=false) {
     query=value.slice(0,64);
     const words=query.trim().toLowerCase().split(/\s+/);
     const list=nodes.filter(row=>words.every(word=>row.search.includes(word)));
+    // On a host refresh, never turn a suspended processor selection into
+    // the first channel's mute. A new search or explicit selection can move it.
+    if (refresh && processor(source) && !find(source)) return {
+      empty:!list.length,disabled:true,kinds:'',
+      source:`<option value="" selected disabled>${t('原节点暂不可用','Original node unavailable')}</option>`+options(list,source)
+    };
     if (!list.some(node=>node.id===source)) source=list[0]?.id;
     const empty=!list.length;
     return {empty,source:empty ? `<option value="">${t('没有匹配节点','No matches')}</option>` : options(list,source),
-      kinds:empty ? '' : kinds(source),disabled:empty || state.cards.length>=8};
+      kinds:empty ? '' : kinds(source),disabled:!canAdd()};
   }
-  function render(rows,choices=[]) {
+  function render(rows,choices=[],saved=panel.cards) {
     processors=choices;
     starred = rows.filter(r=>favorites.has(r.id));
     nodes = [...rows.map(({id,tag,label})=>({id,tag,label})),{id:'studio',tag:'Studio',label:t('全局状态','Status')}];
@@ -152,9 +163,15 @@ export function layoutEditor(panel,favorites,t) {
     }
     for (const fx of processors) nodes.push({id:fx.id,tag:processorTag(fx),label:processorName(fx,t),kind:fx.kind});
     for (const row of nodes) row.search=[row.tag,row.label,row.kind,...(row.kind ? catalog[row.kind].label : [])].join(' ').toLowerCase();
-    const matches=filter(query);
+    const matches=filter(query,true);
     const bindings=(id,field,fx)=>options(nodes.filter(node=>accepts(field,node.id) && (!fx || fx.kind===node.kind)),id);
     const {flow,cards} = state;
+    // Even if Edit opened during a swap, recheck retained cards by their
+    // original index. Do not replace local choices, order or undo history.
+    for (const card of cards) if (card.fx && Number.isInteger(card.ref)) {
+      card.id=saved[card.ref]?.id ?? null;
+      card.paused=saved[card.ref]?.paused;
+    }
     const full = cards.length >= 8;
     const up = t('上移','Move up'), down = t('下移','Move down'), remove = t('移除','Remove');
     return `<div id="editor">
@@ -173,10 +190,10 @@ export function layoutEditor(panel,favorites,t) {
           <option value="grid" ${selected(flow==='grid')}>${t('网格','Grid')}</option>
         </select>
       </div>
-      <ol>${cards.map(({id,field,readOnly,fx,look=['','m']},i)=>`<li data-pos="${i}">
+      <ol>${cards.map(({id,field,readOnly,fx,paused,look=['','m']},i)=>`<li data-pos="${i}">
         <div class="binding"><strong draggable="${cards.length>1}" title="${t('拖动换序，也可使用上下箭头','Drag to reorder or use the arrows')}">${i+1} · ${names(field,t,fx)}</strong>
           <select aria-label="${i+1} · ${names(field,t,fx)}" data-edit="bind" ${disabled(id==='studio')}>
-            ${id && (!fx || find(id)) ? '' : `<option value="" selected disabled>${t('待重新绑定','Rebind in Edit')}${fx ? ' · '+processorName(fx,t)+' '+processorTag(fx) : ''}</option>`}${bindings(id,field,fx)}
+            ${id && (!fx || find(id)) ? '' : `<option value="" selected disabled>${paused ? waiting(t) : t('待重新绑定','Rebind in Edit')}${fx ? ' · '+processorName(fx,t)+' '+processorTag(fx) : ''}</option>`}${bindings(id,field,fx)}
           </select>
         </div>
         <div class="card-look">
@@ -218,7 +235,10 @@ export function layoutEditor(panel,favorites,t) {
       if (i===destination || !cards[i] || !cards[destination]) return;
       cards.splice(destination,0,cards.splice(i,1)[0]);
     }
-    else if (cmd === 'add') add(source,kind);
+    else if (cmd === 'add') {
+      if (!canAdd()) return;
+      add(source,kind);
+    }
     else if (cmd === 'stars') starred.forEach(r=>add(r.id,'mute'));
     else if (el.id === 'flow') next.flow = el.value;
     else if (cmd === 'remove') cards.splice(i,1);
@@ -247,5 +267,5 @@ export function layoutEditor(panel,favorites,t) {
     return {flow:state.flow,cards:state.cards.map(encodeCard)};
   }
   const valid=()=>state.cards.every(card=>!card.look || validLook(card.look));
-  return {render,filter,choose,change,save,valid,canUndo:()=>history.length>0};
+  return {render,filter,choose,change,save,valid,canAdd,canUndo:()=>history.length>0};
 }
