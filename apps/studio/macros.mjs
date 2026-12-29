@@ -333,7 +333,7 @@ export function mountMacros({model,apply,show,panel,globals}) {
       }
     } else if (key === 'macro-save') {
       const key = field('key').value;
-      if (key && buttons.some((b,i)=>i !== editing && b.key === key)) {
+      if (key && (model.holdKeys?.includes(key) || buttons.some((b,i)=>i !== editing && b.key === key))) {
         error(text('快捷键已被其他按钮占用。','Another button uses this shortcut.'));
         return true;
       }

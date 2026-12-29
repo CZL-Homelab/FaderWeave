@@ -35,12 +35,23 @@ struct Processing {
 
 enum class BusMode { stereo, mono, swap };
 
+// One output setting, isolated histories per contributing input. The
+// session owns storage on the control thread only while delay is enabled.
+inline constexpr unsigned maxSyncMs = 250, maxSyncFrames = maxSyncMs * (rate/1000);
+using SyncBank = std::array<std::array<Frame,maxSyncFrames>,maxInputs>;
+struct Alignment {
+    unsigned frames = 0;
+    SyncBank* storage = nullptr;
+    bool reset = false;
+};
+
 struct Matrix {
     // Input-major coefficients. Zero on both sides closes a path immediately.
     std::array<std::array<Frame, maxOutputs>, maxInputs> sends{};
     std::array<Processing, maxInputs> processing{};
     std::array<BusMode, maxOutputs> modes{};
     fx::Plan effects{};
+    std::array<Alignment,maxOutputs> alignment{};
     // Preserve a closed gate even when a later update reopens it before the
     // audio thread has consumed the first one.
     std::array<std::array<bool, maxOutputs>, maxInputs> restart{};
@@ -48,7 +59,16 @@ struct Matrix {
     unsigned inputs = 0, outputs = 0;
 };
 
+// A single local diagnostic subscription. Low four bits select a one-based
+// input. The generation distinguishes two visits to the same input.
+struct CapturePeaks {
+    unsigned selection = 0;
+    bool packet = false;
+    Frame raw{}, preGate{}, processed{};
+};
+
 struct Meters {
+    CapturePeaks capture{};
     std::array<Frame, maxInputs> inputs{};
     std::array<Frame, maxOutputs> outputs{};
     std::array<bool, maxOutputs> limited{};
@@ -74,7 +94,7 @@ public:
         return detector == 0 && !switches.highPass && !switches.gate &&
             !switches.compressor && !switches.mono && !switches.invert;
     }
-    Frame process(Frame sample) noexcept;
+    Frame process(Frame sample, CapturePeaks* peaks = nullptr) noexcept;
 };
 
 // One writer and one independent read position per output clock. The entire
@@ -97,10 +117,15 @@ private:
     std::uint64_t head = 0;
 };
 
+namespace audition { class MusicDuck; class Ambience; }
+
 class Mixer {
     struct Path {
         Timeline::Cursor cursor;
         Frame gain{};
+        unsigned cursorSync = 0, filled = 0;
+        void clearDelay() noexcept { cursorSync = filled = 0; }
+        void delay(const Alignment&, unsigned input, std::span<Frame> part) noexcept;
     };
     std::array<Timeline, maxInputs> sources{};
     std::array<Channel, maxInputs> filters{};
@@ -110,12 +135,22 @@ class Mixer {
     std::array<Frame, Timeline::capacity> scratch{};
     Matrix mix{};
     Meters meters{};
+    template<bool preview> void renderBlock(unsigned output, std::span<Frame> frames,
+        audition::MusicDuck* controller, audition::Ambience* room) noexcept;
 public:
     Mixer() { limiter.fill(1); }
     void apply(const Matrix& next) noexcept;
+    void inspect(unsigned selection) noexcept {
+        if (meters.capture.selection != selection) meters.capture = {selection};
+    }
     void discontinuity(unsigned input) noexcept;
     void capture(unsigned input, std::span<const Frame> frames) noexcept;
     void render(unsigned output, std::span<Frame> frames) noexcept;
+    // Only a private Interview render supplies this state. A route mismatch
+    // yields silence and false, never an unguarded render.
+    bool renderDucked(unsigned output, std::span<Frame> frames, audition::MusicDuck& controller) noexcept;
+    bool renderPreview(unsigned output, std::span<Frame> frames, audition::MusicDuck* controller,
+                       audition::Ambience* room) noexcept;
     Meters readMeters() noexcept {
         const auto snapshot = meters;
         meters = {};
@@ -123,12 +158,15 @@ public:
     }
 };
 
+class ProgrammeMeter;
 // An isolated, in-memory test source. Never exposed as a device in the real graph.
 class Probe {
     std::array<double, maxInputs> phase{};
     std::uint64_t clock = 0;
 public:
+    // Reuse the caller's period buffer. Every frame is overwritten before capture.
+    void feed(Mixer& mixer, unsigned inputs, std::span<Frame,period> block) noexcept;
     void tick(Mixer& mixer, unsigned inputs, unsigned outputs, unsigned selected = maxOutputs,
-              std::span<Frame> tap = {}) noexcept;
+              std::span<Frame> tap = {}, ProgrammeMeter* programme = nullptr) noexcept;
 };
 } // namespace fw

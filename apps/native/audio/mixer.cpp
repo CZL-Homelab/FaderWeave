@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "mixer.hpp"
+#include "ambience.hpp"
+#include "programme.hpp"
 #include <cstring>
 #include <numbers>
 #if defined(_M_X64) || defined(__SSE2__)
@@ -66,8 +68,9 @@ void Channel::configure(Processing next) noexcept {
     switches = next;
 }
 
-Frame Channel::process(Frame s) noexcept {
+Frame Channel::process(Frame s, CapturePeaks* peaks) noexcept {
     s = clean(s);
+    if (peaks) accumulate(peaks->raw,s);
     if (switches.mono) s.fold();
     if (switches.invert) s = {-s.l, -s.r};
     if (switches.highPass) {
@@ -77,6 +80,7 @@ Frame Channel::process(Frame s) noexcept {
         previous = s;
         s = high;
     }
+    if (peaks) accumulate(peaks->preGate,s);
     if (!switches.compressor && !switches.gate) { detector = 0; return s; }
     const float peak = std::max(std::abs(s.l), std::abs(s.r));
     detector += (peak - detector) * (peak > detector ? 0.01036f : 0.00026f);
@@ -167,6 +171,11 @@ void Timeline::read(Cursor& cursor, std::span<Frame> destination, Frame& current
 
 void Matrix::replace(const Matrix& next) noexcept {
     modes = next.modes;
+    for (unsigned j=0; j<outputs; ++j) {
+        const bool reset = alignment[j].reset || alignment[j].frames != next.alignment[j].frames;
+        alignment[j] = next.alignment[j];
+        alignment[j].reset |= reset;
+    }
     for (unsigned i = 0; i < inputs; ++i) {
         processing[i] = next.processing[i];
         for (unsigned j = 0; j < outputs; ++j) {
@@ -195,11 +204,14 @@ void Mixer::apply(const Matrix& next) noexcept {
             auto& path = paths[i][j];
             const auto before = mix.effects.rack(i, j), after = next.effects.rack(i, j);
             const bool wasOpen = open(mix.sends[i][j]);
+            if (next.alignment[j].reset || next.alignment[j].frames != mix.alignment[j].frames)
+                path.clearDelay();
             const bool changed = fx::rewired(before, after);
             if (next.restart[i][j] || !open(next.sends[i][j]) || !wasOpen ||
                 resetBus[j] || changed) {
                 path.gain = {};
                 path.cursor.skip(sources[i].end());
+                path.clearDelay();
                 // The legacy high-pass sits before the FIFO. Its previous
                 // sample must not seed the first frame after reopening.
                 if (open(next.sends[i][j])) filters[i].clearAudio();
@@ -217,12 +229,14 @@ void Mixer::apply(const Matrix& next) noexcept {
 }
 
 void Mixer::discontinuity(unsigned input) noexcept {
+    if ((meters.capture.selection & 15u)==input+1) meters.capture={meters.capture.selection};
     filters[input] = {};
     filters[input].configure(mix.processing[input]);
     for (unsigned j = 0; j < mix.outputs; ++j) {
         auto& path = paths[input][j];
         path.gain = {};
         path.cursor.skip(sources[input].end());
+        path.clearDelay();
         effects.clear(mix.effects.rack(input, j));
         if (open(mix.sends[input][j])) effects.clear(mix.effects.rack(fx::bus, j));
     }
@@ -235,17 +249,65 @@ void Mixer::capture(unsigned input, std::span<const Frame> frames) noexcept {
         accumulate(meters.inputs[input], value);
         sources[input].put(value);
     };
-    if (filter.passthrough()) {
+    auto& peaks = meters.capture;
+    if ((peaks.selection & 15u)==input+1) {
+        peaks.packet |= !frames.empty();
+        for (auto frame : frames) {
+            const auto value = filter.process(frame,&peaks);
+            accumulate(peaks.processed,value);
+            push(value);
+        }
+    } else if (filter.passthrough()) {
         for (auto frame : frames) push(clean(frame));
     } else {
         for (auto frame : frames) push(filter.process(frame));
     }
 }
 
+void Mixer::Path::delay(const Alignment& setting, unsigned input, std::span<Frame> part) noexcept {
+    const auto length = setting.frames;
+    if (!setting.storage || length>maxSyncFrames) {
+        std::fill(part.begin(),part.end(),Frame{});
+        return;
+    }
+    auto& history = (*setting.storage)[input];
+    for (auto& sample : part) {
+        // A reset changes two counters. No stale frame is read before a full
+        // warm-up, and no buffer-sized clear can run on the render thread.
+        const auto incoming=sample;
+        if (filled<length) { sample={}; ++filled; }
+        else sample=history[cursorSync];
+        history[cursorSync]=incoming;
+        if (++cursorSync==length) cursorSync=0;
+    }
+}
+
 void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
+    renderBlock<false>(output,frames,nullptr,nullptr);
+}
+
+bool Mixer::renderDucked(unsigned output, std::span<Frame> frames, audition::MusicDuck& controller) noexcept {
+    return renderPreview(output,frames,&controller,nullptr);
+}
+
+bool Mixer::renderPreview(unsigned output, std::span<Frame> frames, audition::MusicDuck* controller,
+                          audition::Ambience* room) noexcept {
+    if ((!controller && !room) || (controller && !controller->begin(mix,output,frames.size())) ||
+        (room && !room->begin(mix,output,frames.size(),effects))) {
+        std::fill(frames.begin(),frames.end(),Frame{});
+        return false;
+    }
+    renderBlock<true>(output,frames,controller,room);
+    return true;
+}
+
+template<bool preview>
+void Mixer::renderBlock(unsigned output, std::span<Frame> frames, audition::MusicDuck* controller,
+                        audition::Ambience* room) noexcept {
     std::fill(frames.begin(), frames.end(), Frame{});
     if (frames.empty()) return;
     const auto bus = mix.effects.rack(fx::bus, output);
+    const auto& alignment = mix.alignment[output];
     bool connected = false;
     for (unsigned i = 0; i < mix.inputs; ++i) {
         auto& path = paths[i][output];
@@ -253,15 +315,18 @@ void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
         if (open(wanted)) {
             connected = true;
             const auto send = mix.effects.rack(i, output);
-            if (send.empty() && bus.empty()) {
-                sources[i].read(path.cursor, frames, path.gain, wanted, meters.resyncs);
-                continue;
+            if constexpr (!preview) {
+                if (send.empty() && bus.empty() && !alignment.frames) {
+                    sources[i].read(path.cursor, frames, path.gain, wanted, meters.resyncs);
+                    continue;
+                }
             }
             // Read once at this output's clock and gain. Never add the dry
             // signal around a rack, including on underrun or invalid blocks.
             if (frames.size() > scratch.size()) {
                 path.cursor.skip(sources[i].end());
                 path.gain = {};
+                path.clearDelay();
                 effects.clear(send);
                 effects.clear(bus);
                 ++meters.resyncs;
@@ -270,16 +335,30 @@ void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
             auto part = std::span(scratch).first(frames.size());
             std::fill(part.begin(), part.end(), Frame{});
             const unsigned prior = meters.resyncs;
+            if constexpr (preview)
+                if (room && !path.cursor.primed) room->resetSource(i,effects);
             sources[i].read(path.cursor, part, path.gain, wanted, meters.resyncs);
             if (prior != meters.resyncs) {
+                path.clearDelay();
+                if constexpr (preview)
+                    if (room) room->resetSource(i,effects);
                 effects.clear(send);
                 effects.clear(bus);
             }
             if (!path.cursor.primed) continue;
             if (!send.empty()) effects.process(send, part);
+            if (alignment.frames) path.delay(alignment,i,part);
+            // Voice sends precede the player. The detector, wet return
+            // and dry signal share the same post-insert, aligned samples.
+            if constexpr (preview) {
+                if (controller) controller->process(i,part);
+                if (room) room->tap(i,part);
+            }
             for (std::size_t k = 0; k < part.size(); ++k) frames[k].add(part[k], {1, 1});
         }
     }
+    if constexpr (preview)
+        if (room) room->finish(effects,frames);
     float& gain = limiter[output];
     // An empty bus is already silent. A recovering limiter must still advance.
     if (!connected && gain == 1) return;
@@ -314,9 +393,7 @@ void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
     }
 }
 
-void Probe::tick(Mixer& mixer, unsigned inputs, unsigned outputs, unsigned selected,
-                 std::span<Frame> tap) noexcept {
-    std::array<Frame, period> block;
+void Probe::feed(Mixer& mixer, unsigned inputs, std::span<Frame,period> block) noexcept {
     for (unsigned i = 0; i < inputs; ++i) {
         const double step = (213 + 83 * i) * 2 * std::numbers::pi / rate;
         for (unsigned n = 0; n < period; ++n) {
@@ -328,9 +405,18 @@ void Probe::tick(Mixer& mixer, unsigned inputs, unsigned outputs, unsigned selec
         }
         mixer.capture(i, block);
     }
-    for (unsigned j = 0; j < outputs; ++j) {
-        mixer.render(j, j == selected && tap.size() == period ? tap : std::span<Frame>(block));
-    }
     clock += period;
+}
+
+void Probe::tick(Mixer& mixer, unsigned inputs, unsigned outputs, unsigned selected,
+                 std::span<Frame> tap, ProgrammeMeter* programme) noexcept {
+    const auto at = clock;
+    std::array<Frame,period> block;
+    feed(mixer,inputs,block);
+    for (unsigned j = 0; j < outputs; ++j) {
+        const auto rendered = j == selected && tap.size() == period ? tap : std::span<Frame>(block);
+        mixer.render(j, rendered);
+        if (programme && j == ProgrammeMeter::bus) programme->consume(rendered, at);
+    }
 }
 } // namespace fw

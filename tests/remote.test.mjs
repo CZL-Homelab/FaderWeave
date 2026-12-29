@@ -159,6 +159,69 @@ test('one invite, explicit grant, read-only peer, minimal payload and acknowledg
   assert.equal(events.at(-1).type,'stopped');
 });
 
+test('two native-style clients keep separate grants and acknowledgements during guest preview',async t=>{
+  // No browser Origin, no cookies. All requests stay on the disposable IPv4 listener.
+  const {handle,events,phone,last}=await rig(t);
+  const second={...source,id:'in3',label:'Tablet',role:'tablet'};
+  const preview={voiceKeys:5,duckReduction:8,programme:{listener:3},pcm:[1,-1]};
+  const update=(revision,gain)=>handle({...view,revision,...preview,rows:[
+    {...source,...preview,role:['mic'],writable:true},{...second,gain},{...output,panel:'secondary'}
+  ]});
+  const expected=(writer,revision=4,gain=-6)=>({type:'view',mode:'probe',run,revision,rows:[
+    {...source,tag:'IN 02',role:'input',writable:writer==='in2'},
+    {...second,tag:'IN 03',gain,writable:writer==='in3'},
+    {...output,tag:'A1',writable:false}
+  ]});
+  update(4,-6);
+  const a=await phone(['in2']);
+  assert.deepEqual(await a.read(),expected('in2'));
+  handle({type:'invite'});
+  const b=await phone(['in3']);
+  assert.deepEqual(await b.read(),expected('in3'));
+  b.approve(['in2','in3','bus.A1']); // A grant is immutable until a fresh pairing.
+  const meters={type:'meters',revision:4,peaks:[-8,null,-4]};
+  handle({...meters,...preview});
+  for (const peer of [a,b]) assert.deepEqual(await peer.read(),meters);
+  assert.equal((await a.control({revision:4,id:'in3'})).status,403);
+  assert.equal((await b.control({revision:4})).status,403);
+  assert.equal((await b.control({revision:4,id:'bus.A1'})).status,403);
+  for (const field of ['duck','audition','record','route','panel','start','writable']) {
+    assert.equal((await a.control({revision:4,field})).status,400);
+  }
+  const stale=await a.control();
+  assert.equal(stale.status,409);
+  assert.deepEqual(await stale.json(),{ok:false,seq:1});
+  assert.deepEqual(await a.read(),expected('in2'));
+  const edits=()=>events.filter(m=>m.type==='edit');
+  assert.equal(edits().length,0);
+
+  // Same sequence on both devices. A late ack for the revoked device must
+  // never confirm the other device's in-flight request.
+  const first=a.control({revision:4,seq:2});
+  const other=b.control({revision:4,seq:2,id:'in3',field:'gain',value:-5});
+  for (let i=0;i<200 && edits().length<2;i++) await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(edits().length,2);
+  assert.ok(edits().some(m=>m.seq===2 && m.device===a.device && m.id==='in2'));
+  assert.ok(edits().some(m=>m.seq===2 && m.device===b.device && m.id==='in3'));
+  handle({type:'revoke',device:a.device});
+  const revoked=await first;
+  assert.equal(revoked.status,401);
+  assert.deepEqual(await revoked.json(),{ok:false,seq:2});
+  assert.deepEqual(await a.read(),{type:'closed'});
+  handle({type:'ack',device:a.device,seq:2,ok:true});
+  assert.equal((await b.control({revision:4,seq:3,id:'in3'})).status,409);
+  assert.deepEqual(await b.read(),expected('in3'));
+  update(5,-5);
+  handle({type:'ack',device:b.device,seq:2,ok:true});
+  const accepted=await other;
+  assert.equal(accepted.status,200);
+  assert.deepEqual(await accepted.json(),{ok:true,seq:2});
+  assert.deepEqual(await b.read(),expected('in3',5,-5));
+  assert.equal((await a.control({revision:5,seq:3})).status,401);
+  assert.equal(edits().length,2);
+  assert.ok(last('removed').device===a.device);
+});
+
 test('generation mismatch and stale Studio fail closed while the browser is connected',async t=>{
   const {server,handle,phone,advance,events}=await rig(t);
   const a=await phone(['in2']);

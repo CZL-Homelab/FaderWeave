@@ -14,6 +14,8 @@ export async function meterChecks(page, reportOnly = false) {
   }));
   await animations.dispose();
 
+  if (reportOnly && process.argv.includes('--path-open'))
+    await page.locator('[data-action="signals"]').first().click();
   const results = await page.evaluate(async()=>{
     // Let the initial render finish before taking ownership of future frames.
     await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())));

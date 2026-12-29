@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-#tools [data-enabled=true] { color:var(--a); background:#183832; }
+#tools [data-enabled=true] { color:var(--a); background:var(--a-bg); }
 @media (max-width:1180px) {
   #tools .tool[data-action=remote] { font-size:0; gap:0; }
 }
@@ -16,15 +16,15 @@
 .remote-qr code,.remote-origin { display:block; margin-top:8px; user-select:text; font:13px var(--mono); color:var(--a); overflow-wrap:anywhere; }
 .remote-hint { color:var(--warn); }
 [data-form=remote] time { font:14px var(--mono); color:var(--b); }
-.remote-verify { padding:16px; border-radius:12px; background:#12171a; border:1px solid #353e43; }
+.remote-verify { padding:16px; border-radius:12px; background:var(--well); border:1px solid var(--border); }
 .remote-verify strong,.remote-client small { display:block; margin-top:5px; }
 .remote-verify b { font:600 28px var(--mono); color:var(--a); letter-spacing:.08em; }
 #studio-panel[data-form=remote] fieldset { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border:0; padding:0; gap:6px; margin:16px 0; }
 [data-form=remote] legend { color:var(--sub); font-size:13px; margin-bottom:10px; }
-[data-form=remote] label { display:flex; align-items:center; padding:8px; border:1px solid #353a40; gap:8px; border-radius:8px; cursor:pointer; }
-[data-form=remote] label:has(:checked) { border-color:var(--a); background:#213731; }
+[data-form=remote] label { display:flex; align-items:center; padding:8px; border:1px solid var(--border); gap:8px; border-radius:8px; cursor:pointer; }
+[data-form=remote] label:has(:checked) { border-color:var(--a); background:var(--a-bg); }
 #studio-panel[data-form=remote] input[type=checkbox] { height:18px; width:18px; min-height:18px; flex:none; }
 [data-form=remote] label span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 [data-form=remote] label small { white-space:nowrap; font-family:var(--mono); }
 .remote-choices { justify-content:flex-end; }
-#studio-panel[data-form=remote] .remote-stop { margin-right:auto; color:#ffaebe; }
+#studio-panel[data-form=remote] .remote-stop { margin-right:auto; color:var(--danger); }

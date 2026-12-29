@@ -5,8 +5,14 @@ import { chromium } from 'playwright-core';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { programmeChecks } from './programme_checks.mjs';
+import { auditionChecks } from './audition_checks.mjs';
 import assert from 'node:assert/strict';
+import { checkPadTheme } from '../themes.mjs';
+import { checkNodePanel, checkPanel, checkPanelHosts, checkProcessorPanel, checkPanelPair } from './panel_checks.mjs';
 import { engineInfo, meterFrame, wire } from '../fixtures.mjs';
+import { signalPreviews } from './signal_previews.mjs';
+import { signalChecks } from './signal_checks.mjs';
 import { meterChecks } from './meter_checks.mjs';
 
 const output = new URL('../../.private/desktop-review/', import.meta.url);
@@ -35,15 +41,17 @@ const browser = await chromium.launch({
 const errors = [];
 const dev = (prefix, digit) => prefix + ':' + String(digit).repeat(64);
 const fixtures = [
-  {key:dev('i',1),title:'Studio mic · USB'}, {key:dev('i',2),title:'Line in · USB'},
+  {key:dev('i',1),title:'Studio mic · USB'}, {key:dev('i',2),title:'Line in · USB',preferred:true,hz:48000,channels:2},
   {key:'a:932:123456',title:'Demo.exe  ·  PID 932'}, {key:'a:860:123456',title:'Player.exe  ·  PID 860'},
   {key:dev('l',4),title:'Studio headphones'}, {key:dev('l',6),title:'Desktop mix'},
   {key:dev('o',4),title:'Studio headphones'}, {key:dev('o',5),title:'Virtual cable · send'},
   {key:dev('o',7),title:'<img src=x onerror=bad()> " Lab'}
 ];
-async function create(padOwner, platform, shortcuts = false) {
+async function create({padOwner, context, platform, shortcuts = false,second=false} = {}) {
   const viewport = padOwner ? {width:394,height:906} : {width:1440,height:900};
-  const page = await browser.newPage({viewport,reducedMotion:'reduce',locale:'zh-CN'});
+  // The two WebView2 controllers share a profile and origin.
+  const page = context ? await context.newPage() : await browser.newPage({viewport,reducedMotion:'reduce',locale:'zh-CN'});
+  if (context) await page.setViewportSize(viewport);
   page.setDefaultTimeout(15000); // Shared CI machines can pause for several seconds.
   page.on('pageerror',e=>errors.push(e.stack));
   page.on('console',msg=>{ if (msg.type()==='error') errors.push(msg.text()); });
@@ -54,23 +62,41 @@ async function create(padOwner, platform, shortcuts = false) {
     return route.abort();
   });
   if (padOwner) {
-    await padOwner.exposeFunction('sendToPad',data=>page.evaluate(data=>window.respond(data),data));
-    await page.exposeFunction('control',data=>padOwner.evaluate(data=>window.respond('control:'+data),data));
+    await padOwner.exposeFunction(second?'sendToSecond':'sendToPad',data=>page.evaluate(data=>window.respond(data),data));
+    await page.exposeFunction('control',data=>padOwner.evaluate(data=>window.respond(data),(second?'control2:':'control:')+data));
   }
-  await page.addInitScript(({items,platform,shortcuts}) => {
+  await page.addInitScript(({items,platform,shortcuts,second}) => {
     const host = new EventTarget();
     if (platform) window.faderweave = Object.assign(host,{platform,shortcuts});
     else window.chrome.webview = host;
     window.traffic = [];
+    window.panelReveals = 0;
+    const pad = {type:'window',slot:second?2:1,pinned:false,compact:false};
+    window.secondWatch=true;
+    window.deckWatch = true;
     window.respond = data => host.dispatchEvent(new MessageEvent('message',{data}));
     host.postMessage = message => {
       if (typeof message === 'string') {
         if (message==='remote-listening') { window.remote=[]; return; }
         if (message.startsWith('remote:')) return window.remote.push(JSON.parse(message.slice(7)));
         if (message.startsWith('remote-watch:')) { window.watching=message.endsWith(':on'); return; }
-        if (window.control) return window.control(message);
+        if (message.startsWith('deck-watch:')) { window.deckWatch=message.endsWith(':on'); return; }
+        if (message.startsWith('deck2-watch:')) { window.secondWatch=message.endsWith(':on'); return; }
+        if (window.control) {
+          if (!platform && (message === 'ready' || message.startsWith('panel:'))) {
+            if (message==='panel:peer') { window.peerRequested=true; return; }
+            if (message === 'panel:pin' || message === 'panel:unpin') pad.pinned = message === 'panel:pin';
+            if (message === 'panel:compact' || message === 'panel:expand') pad.compact = message === 'panel:compact';
+            window.respond(JSON.stringify(pad));
+            if (message !== 'ready') return;
+          }
+          return window.control(message);
+        }
         if (message.startsWith('deck:')) return window.sendToPad(message.slice(5));
+        if (message.startsWith('deck2:')) return window.sendToSecond(message.slice(6));
         if (message === 'open-deck') { window.padRequested = true; return; }
+        if (message === 'reveal-studio') { window.panelReveals++; return; }
+        if (message === 'reveal-studio2') { window.secondReveals=(window.secondReveals||0)+1; return; }
         throw Error('Unexpected studio command');
       }
       const {action,run} = message;
@@ -90,7 +116,7 @@ async function create(padOwner, platform, shortcuts = false) {
       }
       if (action === 'stop') queueMicrotask(()=>window.respond({type:'engine',run:window.activeRun,state:'stopped'}));
     };
-  },{items:fixtures,platform,shortcuts});
+  },{items:fixtures,platform,shortcuts,second});
   if (padOwner) {
     await page.goto(origin+'/apps/studio/deck.html');
     return page;
@@ -172,8 +198,12 @@ async function exercise() {
   assert.equal(await page.locator('.wire').count(),6);
   await click(page,'redo');
   assert.equal(await page.locator('.wire').count(),5);
+  await page.locator('#appearance').click();
+  await page.keyboard.press('ArrowRight');
   await page.keyboard.press('F8');
   await action(page,'probe').waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'graphite');
   await click(page,'devices');
   await pick(page,'in1').selectOption(dev('l',4));
   await pick(page,'bus.A1').selectOption(dev('o',4));
@@ -212,6 +242,64 @@ async function exercise() {
   assert.ok(!packet.probe);
   assert.equal(packet.inputs.length,4);
   assert.deepEqual(packet.plan.processing[0],[false,true,true]);
+  await click(page,'signals');
+  await page.selectOption('[data-path="inputs"]','0');
+  await page.selectOption('[data-path="buses"]','1');
+  assert.match(await page.locator('.signal-route').innerText(),/噪声门[\s\S]*其他已接通输入 · 1/);
+  await click(page,'signal-read');
+  await page.evaluate(()=>{
+    const request = window.traffic.at(-1);
+    const {selection}=window.traffic.filter(item=>item.action==='inspectInput').at(-1);
+    window.respond({type:'levels',run:request.run,resyncs:0,values:Array(6).fill([-14,-20,false]),
+      capture:{selection,packet:true,raw:-7,preGate:-8,processed:-14}});
+    const timer=window.setTimeout;
+    window.setTimeout=(fn,ms,...args)=>{
+      if (ms!==10000) return timer(fn,ms,...args);
+      window.expirePlayback=fn;
+      return 0;
+    };
+    window.respond({...request,type:'playback',state:'muted'});
+    window.setTimeout=timer;
+  });
+  assert.match(await page.locator('.signal-route').innerText(),/14.0 dB[\s\S]*Windows 播放端已静音/);
+  assert.match(await page.locator('[data-capture]').innerText(),/7.0 dB.*8.0 dB/);
+  await page.evaluate(()=>window.expirePlayback());
+  assert.match(await page.locator('.signal-route').innerText(),/已过期/);
+  await click(page,'signal-read');
+  await page.evaluate(()=>{
+    const request=window.traffic.at(-1);
+    window.respond({...request,type:'playback',state:'denied'});
+    window.respond({...request,type:'playback',state:'muted',ticket:request.ticket-1});
+  });
+  assert.match(await page.locator('.signal-route').innerText(),/被拒绝/);
+  await click(page,'signal-input');
+  await page.evaluate(()=>{
+    const req=window.traffic.at(-1);
+    window.respond({...req,type:'captureMute',state:'muted'});
+  });
+  assert.match(await page.locator('.signal-route').innerText(),/所选输入源已静音/);
+  await page.selectOption('[data-path="buses"]','0');
+  assert.doesNotMatch(await page.locator('.signal-route').innerText(),/Windows 播放端已静音/);
+  await page.keyboard.press('Escape');
+  assert.equal(await count(page,'playback'),2);
+  assert.equal(await page.evaluate(()=>window.traffic.filter(item=>item.action==='inspectInput').at(-1).selection),0);
+  const appState = (state,enabled,waiting,choices=[])=>page.evaluate(info=>window.respond({
+    type:'application',slot:2,run:2,review:6,...info
+  }),{state,enabled,waiting,choices});
+  await appState('original',false,false);
+  await click(page,'signals');
+  await page.click('[data-action="signal-tab"][data-id="appTitle"]');
+  await click(page,'follow-enable');
+  assert.deepEqual(await page.evaluate(()=>window.traffic.at(-1)),{action:'application',slot:2,run:2,op:'enable'});
+  await appState('review',true,true,['Demo · 1','Demo · 2']);
+  await page.selectOption('[data-review="1"]','2');
+  await click(page,'follow-pick');
+  assert.deepEqual(await page.evaluate(()=>window.traffic.at(-1)),{action:'application',slot:2,run:2,op:'pick',choice:2,review:6});
+  assert.match(await page.locator('.signal-page').innerText(),/自动跟随将关闭/);
+  await appState('returned',false,false);
+  assert.match(await page.locator('.signal-page').innerText(),/下次退出后静候/);
+  await click(page,'follow-cancel');
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Control+s');
   await action(page,'save-scene').waitFor();
   assert.equal(await page.locator('[data-action="load-scene"]').count(),0);
@@ -298,7 +386,7 @@ const foreign = {
   macos:/Windows|WASAPI|WebView|Hydra|PipeWire|Linux|托盘|tray/i
 };
 async function hostWording(name, engine) {
-  const page = await create(null,name);
+  const page = await create({platform:name});
   const shortcuts = name === 'macos';
   const plain = async where => {
     const text = await page.evaluate(()=>document.body.innerText + [...document.querySelectorAll('[title],[aria-label]')]
@@ -341,7 +429,7 @@ async function hostWording(name, engine) {
 
 async function linuxShortcuts() {
   // A desktop with system shortcuts. It can enable a key late or take it away.
-  const keys = await create(null,'linux',true);
+  const keys = await create({platform:'linux',shortcuts:true});
   await click(keys,'macros');
   await click(keys,'macro-starter');
   await click(keys,'macro-edit');
@@ -471,6 +559,10 @@ async function imports() {
   await pick(page,'bus.B3').selectOption(dev('o',5));
   await click(page,'apply-devices');
   assert.equal(await page.locator('.send-pad[aria-pressed=true]').count(),2);
+  assert.equal(await page.locator('.assign').count(),16);
+  await click(page,'graph');
+  assert.equal(await page.locator('.node .assign').count(),16);
+  await click(page,'mixer');
   await click(page,'save');
   await page.locator('#scene-title').fill('Imported');
   await click(page,'save-scene');
@@ -497,8 +589,14 @@ async function imports() {
   await click(page,'macro-edit');
   await page.locator('#macro-key').press('Control+F8');
   await click(page,'macro-save');
+  // Clearing the device must not lift the hard mute. The newly created
+  // local macro still toggles both ways without restoring the old route.
+  const starter=page.locator('.macro-pad').first();
+  assert.equal(await starter.getAttribute('aria-pressed'),'true');
   await page.keyboard.press('Control+F8');
-  assert.equal(await page.locator('.macro-pad').first().getAttribute('aria-pressed'),'true');
+  assert.equal(await starter.getAttribute('aria-pressed'),'false');
+  await page.keyboard.press('Control+F8');
+  assert.equal(await starter.getAttribute('aria-pressed'),'true');
   await page.close();
 
   const plain = await create();
@@ -634,6 +732,17 @@ async function recording() {
   await wf('rec-start');
   await reply('recording',1);
   await wf('close');
+  const sent = await page.evaluate(()=>window.traffic.length);
+  await page.locator('#appearance').click();
+  await page.locator('[data-palette=amber]').click();
+  await page.locator('#appearance').click();
+  await page.locator('[data-choice=custom]').click();
+  await page.fill('#theme-hex','#96d5ff');
+  await page.locator('[data-choice=apply]').click();
+  assert.equal(await page.evaluate(()=>window.traffic.length),sent);
+  await reply('recording',48000);
+  assert.equal(await status.getAttribute('data-phase'),'recording');
+  assert.equal(await status.locator('time').textContent(),'00:00:01');
   await status.locator('button').click();
   assert.equal(await count(page,'stop'),0);
   await reply('failed',48000,'overflow');
@@ -669,6 +778,7 @@ async function recording() {
 }
 
 async function workflow() {
+  if (panelMode) return;
   const page=await create();
   page.setDefaultTimeout(15000);
   const wf=key=>page.locator('[data-wf="'+key+'"]').first().click();
@@ -804,9 +914,7 @@ async function workflow() {
   await page.close();
 }
 
-async function pairing() {
-  const page=await create();
-  await page.setViewportSize({width:800,height:560});
+async function rehearseWithPhone(page) {
   const send=data=>page.evaluate(data=>window.respond('remote:'+JSON.stringify(data)),data);
   const last=type=>page.evaluate(type=>window.remote.findLast(m=>m.type===type),type);
   await click(page,'remote');
@@ -833,6 +941,13 @@ async function pairing() {
   await click(page,'remote-approve');
   assert.deepEqual((await last('approve')).ids,['in2']);
   assert.equal(await page.evaluate(()=>window.watching),true);
+  return {send,last,device,epoch,run,view};
+}
+
+async function pairing() {
+  const page=await create();
+  await page.setViewportSize({width:800,height:560});
+  const {send,last,device,epoch,run,view}=await rehearseWithPhone(page);
   const edit={type:'edit',device,epoch,run,revision:view.revision,field:'mute',value:true};
   for (const [seq,id,ok] of [[1,'in1',false],[2,'in2',true],[2,'in2',false]]) {
     await send({...edit,seq,id,time:Date.now()});
@@ -856,10 +971,11 @@ async function pairing() {
 }
 
 async function interview() {
-  const page = await create();
+  const context = await browser.newContext({reducedMotion:'reduce',locale:'zh-CN'});
+  const page = await create({context});
   await click(page,'deck');
   assert.ok(await page.evaluate(()=>window.padRequested));
-  const pad = await create(page);
+  const pad = await create({context,padOwner:page});
   await pad.waitForSelector('body[data-mode=idle]');
   // Rehearsal must leave even unsaved changes and the undo stack untouched.
   await strip(page,'in4').locator('.mute').click();
@@ -875,8 +991,10 @@ async function interview() {
   const mic = pad.locator('article[data-id=in2]');
   const mute = mic.locator('[data-cmd=mute]');
   await pad.waitForFunction(()=>document.querySelector('.level i').style.transform !== 'scaleX(0)');
+  await checkPadTheme(page,pad,screenshot);
+  await pad.waitForSelector('#lock[aria-pressed=false]');
   await pad.locator('#lock').click();
-  assert.equal(await pad.locator('main').getAttribute('inert'),'');
+  await pad.waitForSelector('main[inert]');
   await pad.locator('#lock').click();
   await mute.click();
   await page.locator('[data-node=in2] .node-flag').waitFor();
@@ -965,8 +1083,7 @@ async function interview() {
   await click(page,'undo');
   assert.equal(await strip(page,'in4').locator('.mute').getAttribute('aria-pressed'),'false');
   await page.evaluate(()=>window.respond('control:off'));
-  await pad.close();
-  await page.close();
+  await context.close();
 }
 
 // The public preview never opens the device dialog or displays endpoint labels.
@@ -999,14 +1116,154 @@ async function previews() {
   await page.close();
 }
 
+const panelMode = ['--panel-bench','--panel-nodes','--panel-fx','--panel-hosts','--panel-pair','--panel-only'].find(arg=>process.argv.includes(arg));
+async function panels() {
+  const fixture = {browser,create,click,screenshot,rehearseWithPhone};
+  if (panelMode==='--panel-pair') return checkPanelPair(fixture);
+  if (panelMode==='--panel-hosts') return checkPanelHosts(fixture);
+  if (panelMode==='--panel-fx') return checkProcessorPanel(fixture);
+  if (panelMode!=='--panel-nodes') await checkPanel(fixture);
+  if (panelMode==='--panel-bench') return;
+  await checkNodePanel(fixture);
+  if (panelMode==='--panel-nodes') return;
+  await checkProcessorPanel(fixture);
+  await checkPanelPair(fixture);
+  await checkPanelHosts(fixture);
+}
+
+async function deviceChecks(page) {
+  const button=id=>page.locator('.assign[data-id="'+id+'"]');
+  const choose=text=>page.locator('.device-option').filter({hasText:text}).click();
+  const review=()=>click(page,'review-device');
+  const confirm=()=>click(page,'confirm-device');
+  const cancel=()=>page.keyboard.press('Escape');
+  const menu=page.locator('#studio-panel');
+  const search=page.locator('#device-search');
+  assert.equal(await page.locator('.assign').count(),6);
+  // A response to a cancelled scan must never populate another slot.
+  await page.evaluate(()=>{window.holdScan=true;});
+  await button('in2').click();
+  await cancel();
+  await button('in1').click();
+  assert.equal(await count(page,'devices'),1);
+  await page.evaluate(()=>{window.holdScan=false;window.respond({type:'catalog',devices:[]});});
+  await search.waitFor();
+  assert.equal(await count(page,'devices'),2);
+  await page.click('[data-kind="a"]');
+  assert.equal(await page.locator('.device-option:visible').count(),2);
+  await page.click('[data-kind="i"]');
+  await search.fill('USB 48000');
+  assert.equal(await page.locator('.device-option:visible').count(),1);
+  const badge=page.locator('.device-option:visible .device-badges');
+  await badge.waitFor();
+  assert.match(await badge.textContent(),/系统默认/);
+  await search.press('ArrowDown');
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Enter');
+  await action(page,'back-device').waitFor();
+  await click(page,'back-device');
+  await click(page,'rescan-device');
+  assert.equal(await search.inputValue(),'USB 48000');
+  await cancel();
+  await click(page,'graph');
+  assert.equal(await page.locator('.node .assign').count(),6);
+  await button('bus.A1').click();
+  assert.equal(await page.locator('.device-option img').count(),0);
+  await choose('Studio headphones');
+  await review();
+  await confirm();
+  await click(page,'mixer');
+  await button('in1').click();
+  assert.ok(await page.locator('.device-option').filter({hasText:'Studio headphones'}).locator('input').isDisabled());
+  await choose('Studio mic');
+  await review();
+  await confirm();
+  await page.locator('.strip [data-id="in1:A1"]').click();
+  await strip(page,'in1').locator('.mute').click();
+  await click(page,'run-audio');
+  await click(page,'confirm-start');
+  await click(page,'graph');
+  await button('in1').click();
+  await choose('Line in');
+  await review();
+  assert.match(await menu.innerText(),/已静音[\s\S]*清除关联发送/);
+  await cancel();
+  assert.equal(await count(page,'stop'),0);
+  assert.equal(await count(page,'mix'),0);
+  await click(page,'mixer');
+  await button('in1').click();
+  await choose('Line in');
+  await review();
+  // Simulate a concurrent local edit behind the modal.
+  await strip(page,'in1').locator('.mute').evaluate(el=>el.click());
+  await confirm();
+  assert.match(await menu.innerText(),/重新核对/);
+  assert.equal(await count(page,'stop'),0);
+  await cancel();
+  await strip(page,'in1').locator('.mute').click();
+  // Renderer-only take. There is no recorder, file dialog or audio device.
+  const wf=key=>page.locator('[data-wf="'+key+'"]').first().click();
+  await click(page,'workflow');
+  await page.locator('#wf-scope').selectOption('bus.A1');
+  await wf('recorder');
+  await wf('rec-start');
+  await wf('close');
+  await button('in1').click();
+  assert.match(await menu.innerText(),/只能浏览/);
+  assert.equal(await page.locator('.device-option input:enabled').count(),0);
+  assert.ok(await action(page,'review-device').isDisabled());
+  await cancel();
+  await page.evaluate(()=>window.respond({type:'record',run:1,slot:0,phase:'cancelled',frames:0,reason:'none'}));
+  await click(page,'graph');
+  await click(page,'lang');
+  await page.setViewportSize({width:800,height:560});
+  await button('in1').click();
+  assert.ok(await menu.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await choose('Line in');
+  await review();
+  assert.match(await menu.innerText(),/Stop all and recheck/);
+  await page.evaluate(()=>{ window.holdScan=true; });
+  await confirm();
+  await page.waitForFunction(()=>window.traffic.at(-1).action==='devices' && !window.traffic.at(-1).run);
+  assert.equal(await count(page,'stop'),1);
+  await page.evaluate(()=>{window.holdScan=false;window.respond({type:'catalog',devices:[]});});
+  assert.match(await menu.innerText(),/changed/);
+  await cancel();
+  assert.match(await button('in1').innerText(),/Studio mic/);
+  await click(page,'run-audio');
+  await click(page,'confirm-start');
+  await button('in1').click();
+  await choose('Line in');
+  await review();
+  await confirm();
+  await action(page,'probe').waitFor();
+  assert.equal(await count(page,'stop'),2);
+  assert.equal(await count(page,'start'),2);
+  assert.match(await button('in1').innerText(),/Line in/);
+  await click(page,'mixer');
+  assert.equal(await strip(page,'in1').locator('.mute').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('.send-pad[aria-pressed=true]').count(),0);
+  assert.ok(await action(page,'undo').isDisabled());
+  await page.close();
+}
+
 async function run() {
+  if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
+  await deviceChecks(await create());
+  if (process.argv.includes('--devices-only')) return;
+  await signalChecks(await create());
+  if (process.argv.includes('--signals-only')) return;
   if (!process.argv.includes('--record-only')) await workflow();
+  if (panelMode) return panels();
   await recording();
   if (process.argv.includes('--effects-only') || process.argv.includes('--record-only')) return;
   await pairing();
   await interview();
+  await panels();
   await meterChecks(await create());
+  await programmeChecks(await create(),screenshot);
+  await auditionChecks(await create(),screenshot);
   await hostWording('linux','PipeWire');
   await hostWording('macos','Core Audio');
   await linuxShortcuts();
@@ -1015,9 +1272,14 @@ async function run() {
   if (process.argv.includes('--previews')) await previews();
 }
 try {
-  await run();
+  if (process.argv.includes('--imports-only')) await imports();
+  else if (process.argv.includes('--audition-only')) await auditionChecks(await create(),screenshot);
+  else if (process.argv.includes('--programme-only')) await programmeChecks(await create(),screenshot);
+  else await run();
   assert.deepEqual(errors,[]);
-  if (!process.argv.includes('--meter-bench')) console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
+  if (process.argv.includes('--audition-only')) console.log('Interview audition UI passed.');
+  else if (process.argv.includes('--programme-only')) console.log('Interview programme meter UI passed.');
+  else if (!process.argv.includes('--meter-bench')) console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
 } catch (error) {
   console.error(errors);
   throw error;

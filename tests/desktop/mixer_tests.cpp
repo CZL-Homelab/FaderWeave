@@ -83,6 +83,126 @@ void signalPaths() {
     check(headphones.back().l == 0, "reset after discontinuity");
 }
 
+void outputAlignment() {
+    // Both outputs receive the same impulses. Exercise sub-block, nonintegral
+    // block and maximum delays, with no displacement of the other endpoint.
+    for (const unsigned ms : {0u,1u,17u,maxSyncMs}) {
+        auto mixer = std::make_unique<Mixer>();
+        auto storage = std::make_unique<SyncBank>();
+        Matrix m;
+        m.inputs=1; m.outputs=2;
+        m.sends[0][0]=m.sends[0][1]={1,1};
+        const unsigned offset=ms*(rate/1000);
+        m.alignment[0]={offset,storage.get()};
+        mixer->apply(m);
+        Block input{},left{},right{};
+        unsigned hits=0;
+        for (unsigned n=0; n<36; ++n) {
+            input.fill({});
+            if (n==5) input[211]={.25f,-.125f};
+            mixer->capture(0,input);
+            mixer->render(0,left);
+            mixer->render(1,right);
+            for (unsigned k=0; k<period; ++k) {
+                const unsigned pos=n*period+k;
+                const unsigned expected=7*period+211;
+                const bool live=pos==expected+offset;
+                check(left[k].l==(live?.25f:0.f) && left[k].r==(live?-.125f:0.f),"wrong sync offset");
+                check(right[k].l==(pos==expected?.25f:0.f),"unselected output moved");
+                hits+=live;
+            }
+        }
+        check(hits==1 && !mixer->readMeters().resyncs,"sync clock reset");
+    }
+    auto mixer=std::make_unique<Mixer>();
+    auto storage=std::make_unique<SyncBank>();
+    Matrix m;
+    m.inputs=m.outputs=2;
+    m.sends[0][0]={1,0};
+    m.sends[1][0]=m.sends[1][1]={0,1};
+    m.alignment[0]={period*3+1,storage.get()};
+    mixer->apply(m);
+    Block mic{},music{},bus{},other{};
+    mic.fill({.25f,0});
+    music.fill({0,.125f});
+    const auto tick=[&] {
+        mixer->capture(0,mic);
+        mixer->capture(1,music);
+        mixer->render(0,bus);
+        mixer->render(1,other);
+    };
+    for (int n=0;n<10;++n) tick();
+    check(bus.front().l==.25f,"delayed microphone missing");
+    auto muted=m;
+    muted.sends[0][0]={};
+    mixer->apply(muted);
+    const auto onlyMusic=[&] {
+        tick();
+        for (unsigned k=0;k<period;++k) {
+            check(bus[k].l==0 && bus[k].r==.125f,"muted mic leaked or music interrupted");
+            check(other[k].r==.125f,"unrelated endpoint interrupted");
+        }
+    };
+    onlyMusic();
+    mic.fill({});
+    mixer->apply(m);
+    for (int n=0;n<9;++n) onlyMusic();
+    mic.fill({.25f,0});
+    for (int n=0;n<9;++n) tick();
+    auto combined=m;
+    combined.replace(muted);
+    combined.replace(m);
+    mixer->apply(combined);
+    mic.fill({});
+    for (int n=0;n<9;++n) onlyMusic();
+    mic.fill({.25f,0});
+    for (int n=0;n<9;++n) tick();
+    mixer->discontinuity(0);
+    mic.fill({});
+    for (int n=0;n<9;++n) onlyMusic();
+    // Compare every changing sample with the independently rendered bus.
+    // No duplicated packet, silent gap or phase jump at the mic mute.
+    std::vector<float> reference;
+    mic.fill({.25f,0});
+    for (unsigned n=0;n<19;++n) {
+        if (n==9) mixer->apply(muted);
+        if (n==11) { mic.fill({}); mixer->apply(m); }
+        for (unsigned k=0;k<period;++k)
+            music[k].r=static_cast<float>(1+(n*period+k)%251)/1024;
+        tick();
+        for (unsigned k=0;k<period;++k) {
+            const auto pos=n*period+k;
+            if (pos>=2*period) check(other[k].r==static_cast<float>(1+(pos-2*period)%251)/1024,
+                                     "reference music changed");
+            reference.push_back(other[k].r);
+            if (pos>=m.alignment[0].frames)
+                check(bus[k].r==reference[pos-m.alignment[0].frames],"music shifted on microphone mute");
+            if (n>=9) check(bus[k].l==0,"speech from before mute replayed");
+        }
+    }
+    music.fill({0,.125f});
+    for (int n=0;n<6;++n) tick();
+    auto off=m;
+    off.alignment[0]={};
+    mixer->apply(off);
+    onlyMusic();
+    auto bounced=m;
+    bounced.replace(off);
+    bounced.replace(m);
+    mixer->apply(bounced);
+    tick();
+    check(bus.back().r==0 && other.back().r==.125f,"coalesced sync reset replayed history");
+    auto busMute=m;
+    busMute.sends[0][0]=busMute.sends[1][0]={};
+    mixer->apply(busMute);
+    music.fill({});
+    mixer->apply(m);
+    for (int n=0;n<9;++n) {
+        tick();
+        for (auto s : bus) check(!s.l && !s.r,"old bus replayed");
+    }
+}
+
 void channelModes() {
     static_assert(maxInputs == 8 && maxOutputs == 8);
     Channel input;
@@ -218,6 +338,33 @@ void midBlockPeak() {
     check(output.back().l < 0.25f && output.back().l > output[202].l, "release within packet");
     check(meter.limited[0] && meter.outputs[0].l == 0.75f && near(meter.outputs[0].r,0.89125094f),
           "peak meter spans prefix and limited suffix");
+}
+
+void captureDiagnostics() {
+    Matrix mix;
+    mix.inputs=mix.outputs=1;
+    mix.processing[0].mono=true;
+    auto mixer=std::make_unique<Mixer>();
+    mixer->apply(mix);
+    Block input{};
+    input.fill({0.5f,-0.5f});
+    mixer->inspect(17);
+    mixer->capture(0,input);
+    auto a=mixer->readMeters();
+    check(a.capture.packet && a.capture.raw.l==0.5f && !a.capture.preGate.l &&
+          !a.capture.processed.r && !a.inputs[0].l,"mono before gate");
+    mixer->inspect(33);
+    check(!mixer->readMeters().capture.packet,"missing input labelled silent");
+    mix.processing[0].gate=true;
+    mixer->apply(mix);
+    mixer->inspect(49);
+    input.fill({0.002f,0.002f});
+    mixer->capture(0,input);
+    a=mixer->readMeters();
+    check(a.capture.preGate.r>0 && !a.capture.processed.l && !a.inputs[0].r,"gate stage");
+    mixer->inspect(0);
+    mixer->capture(0,input);
+    check(!mixer->readMeters().capture.packet,"disabled diagnostics");
 }
 
 void passthroughCapture() {
@@ -374,10 +521,12 @@ void clocks(unsigned blocks) {
 
 int main(int argc, char** argv) {
     signalPaths();
+    outputAlignment();
     channelModes();
     gateSettings();
     protection();
     midBlockPeak();
+    captureDiagnostics();
     passthroughCapture();
     steadyReads();
     silentBus();

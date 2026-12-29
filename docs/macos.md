@@ -2,7 +2,9 @@
 
 [Home](../README.md) · [简体中文](macos.zh-CN.md) · [Signal path](architecture.md#platform-backends) · [Tests](verification.md#macos-checks)
 
-An early version of Studio with Core Audio and a native window. It mixes up to 8 inputs × 8 outputs at 48 kHz, with the same mixer, effects, scenes, control pad and recorder as on Windows. Automated tests use simulated devices. Real devices have hardly been tried, so start with low headphone volume.
+An early version of Studio with Core Audio and a native window. It mixes up to 8 inputs × 8 outputs at 48 kHz, with the same mixer, effects, scenes and recorder as on Windows. Automated tests use simulated devices. Real devices have hardly been tried, so start with low headphone volume.
+
+Open **Control pad → Panel** to [edit a layout](quick-panel.md) and lock its controls on macOS. Built-in pinning, compact mode and recovery from the tray are currently Windows-only.
 
 ## Build
 

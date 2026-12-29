@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { channels, inputGate } from '../../packages/routes/mix.mjs';
+export { mixSnapshot } from '../../packages/routes/workflow.mjs';
 import { cleanName, configure, limits, loadScene, plan, readScenes, routingIssue, saveScene, studioMix, targets, testMix } from '../../packages/routes/studio.mjs';
 import { mountMacros } from './macros.mjs';
+import { programmeMeter } from './programme.mjs';
 import { globalShortcuts } from './shortcuts.mjs';
 import { mountImport } from './import.mjs';
 import { esc, tag } from '../console/ui.mjs';
 import { desktopObserver } from './observer.mjs';
 import { messages } from './messages.mjs';
-import { controlLink } from './control.mjs';
+import { desktopPanels } from './panel-owner.mjs';
 import { interviewMix } from './interview.mjs';
 import { mountRemote } from './remote.mjs';
 import { recorderTransport } from './recorder.mjs';
 import { workflowHost } from './workflow-host.mjs';
 import { host } from './host.mjs';
+import { devicePicker, sanitizeCatalog } from './devices.mjs';
+import { mountSignals, signalMessages } from './signals.mjs';
 import * as ui from './view.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -24,9 +28,14 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   const post = data => host.postMessage(data);
   const observer = desktopObserver(post);
   const state = { title:'', phase:'idle', error:'', buffer:0, run:0, sync:0 };
-  const deck = controlLink({model,state,post,apply,editing});
-  let devices = [], scenes = [], previous, draft, focusSlot, waiting, secondClick;
+  const deck = desktopPanels({model,state,post,apply,editing,take:run=>recorder.summary(run),locate(target,second) {
+    const result=editor.locate(target);
+    if (result==='located') post(second?'reveal-studio2':'reveal-studio');
+    return result;
+  }});
+  let devices = [], scenes = [], previous, draft, focusSlot, waiting, scanning, secondClick;
   let revision = 0, queued, lastPlan, stale, limitedUntil = 0;
+  const programme = programmeMeter({model,state,post,flush:()=>{ if (queued) sendMix(); return revision; }});
   const main = studioMix();
   let baseline = serialize(main);
   const panel = document.createElement('dialog');
@@ -34,7 +43,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   panel.setAttribute('aria-labelledby', 'panel-title');
   document.body.append(panel);
   try { scenes = readScenes(localStorage.getItem(sceneKey)); } catch { /* Saving will report errors. */ }
-  model.processing = ui.processing;
+  model.processing = (item,t)=>ui.processing(item,t,state.phase==='running' && !!item.target);
   model.patch = (source, target) => {
     if (model.live || !model.mix) return;
     const edge = model.mix.edges.find(e => e.sourceNode === source && e.destinationNode === target);
@@ -71,17 +80,27 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     panel.scrollTop = 0;
   }
   function close() {
+    signals.clear();
+    picker.cancel();
     macros.cancel();
     importer.cancel();
     waiting = draft = focusSlot = null;
     if (panel.open) panel.close();
     panel.replaceChildren();
   }
+  const signals = mountSignals({model,state,panel,show,close,render,drawer,post,apply,editing,sendMix,workflow:id=>editor.open(id)});
   const globals = globalShortcuts({model,state,post,fire:button=>macros.fireGlobal(button),
     refresh() { macros.refresh(); render(); }});
   const macros = mountMacros({model,panel,apply,show,globals});
-  const recorder = recorderTransport({model,state,post});
-  const editor = workflowHost({model,apply,render,recorder});
+  const recorder = recorderTransport({model,state,post,changed:deck.record});
+  const picker = devicePicker({model,state,panel,show,close,post,recorder,query,commit:commitDevices,
+    stop:()=>action('stop-engine')});
+  function openCard(id) {
+    if (!deck.pick(id)) return false;
+    post('open-deck');
+    return true;
+  }
+  const editor = workflowHost({model,apply,render,recorder,openCard});
   const remote = mountRemote({model,panel,apply,show,post,state,render,editing});
   const importer = mountImport({model,panel,show,scan,accept(next,preset) {
     if (!preset) {
@@ -157,10 +176,20 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   }
   function scan(next, id) {
     Object.assign(state,{ error:'', slot:'', detail:'' });
-    waiting = next;
     focusSlot = id;
     show('scan', ui.panel(model.t('devices'),model.t,'<p>' + model.t('scanning') + '</p>'));
-    post({action:'devices'});
+    query(next);
+  }
+  // A cancelled dialog cannot consume a later scan or lend its results to
+  // another dialog. Keep only the newest request while one is in flight.
+  function query(next) {
+    waiting={next};
+    requestCatalog();
+  }
+  function requestCatalog() {
+    if (scanning || !waiting) return;
+    scanning=waiting;
+    post({action:'devices',...(model.inUse?{run:state.run}:{})});
   }
   function showDevices() {
     draft ??= structuredClone(model.mix);
@@ -168,11 +197,21 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     if (focusSlot) panel.querySelector('[data-slot="' + focusSlot + '"] select')?.focus();
   }
   function catalog(data) {
-    if (!waiting || !panel.open || model.live || model.inUse) return;
-    devices = data.map(({key, title}) => ({key, title:String(title)
-      .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu,' ').trim().slice(0,260)}));
-    const next = waiting;
-    waiting = null;
+    const request=scanning;
+    scanning=null;
+    if (!request || request!==waiting) return requestCatalog();
+    waiting=null;
+    if (!panel.open || model.live) return;
+    const {next}=request;
+    const items=sanitizeCatalog(data);
+    if (typeof next==='function') return next(items);
+    if (model.inUse) return;
+    if (!items) {
+      close();
+      state.error='initError';
+      return render();
+    }
+    devices=items;
     if (next === 'import') return importer.catalog(devices);
     if (next === 'devices') return showDevices();
     labelDevices(model.mix);
@@ -194,8 +233,12 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     if (issue && !['needDevices','needSend'].includes(issue)) return warning(issue);
     const current = model.selected;
     const selection = channels(next).find(item => item.id === focusSlot || (!focusSlot && item.id === current));
+    commitDevices(next,selection?.id ?? 'in1');
+  }
+  function commitDevices(next,id) {
+    if (model.inUse || model.live || recorder.busy()) return;
     // A device rebind is a hard boundary. Undo must never restore old endpoint IDs.
-    changeContext(next, selection?.id ?? 'in1');
+    changeContext(next,id);
     model.dirty = baseline !== serialize(next);
     state.error = '';
     close();
@@ -231,7 +274,8 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     Object.assign(state, { error:'', slot:'', detail:'', phase:'opening', sync:0, buffer:0, run:state.run + 1 });
     const config = plan(model.mix);
     lastPlan = JSON.stringify(config);
-    post({action:'start', run:state.run, probe, zh:model.lang === 'zh', ...targets(model.mix), plan:config});
+    post({action:'start', run:state.run, probe, zh:model.lang === 'zh', ...targets(model.mix), plan:config,
+      ...(interview ? {rehearsal:true} : {})});
     render();
   }
   function sendMix() {
@@ -239,9 +283,11 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     queued = null;
     if (!model.inUse || state.phase === 'closing') return;
     const patch = plan(model.mix);
+    if (state.alignment?.some(Boolean)) patch.syncMs=[...state.alignment];
     const key = JSON.stringify(patch);
     if (lastPlan === key) return;
     lastPlan = key;
+    programme.audition.invalidate();
     post({action:'mix', run:state.run, revision:++revision, plan:patch});
   }
   function update() {
@@ -252,6 +298,12 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     cancelAnimationFrame(queued);
     queued = null;
     clearTimeout(stale);
+    signals.reset();
+    state.alignment=null;
+    state.apps=null;
+    state.appWaiting=false;
+    signals.levels(null);
+    if (panel.open && panel.dataset.form==='signals') close();
     recorder.ending();
     editor.close();
     model.inUse = false;
@@ -264,6 +316,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     state.slot = slot && state.error ? tag(slot) : '';
     receive({type:'meters', levels:null});
     if (panel.open && (data.why || panel.dataset.form === 'macros')) close();
+    picker.ended(data.state==='stopped' && !data.why);
     if (model.mix?.probe) restore();
     render();
   }
@@ -301,23 +354,28 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     for (const [i, item] of items.entries()) {
       const [l,r,limited] = data.values[i];
       const muted = item.kind === 'input' ? inputGate(model.mix,item) !== 'open' : item.mute;
-      levels[item.id] = { l,r,muted };
+      const fullScale = Number.isSafeInteger(data.fullScale) ? !!(data.fullScale & (1<<i)) : undefined;
+      levels[item.id] = { l,r,muted,fullScale,limited };
       if (limited) limitedUntil = performance.now() + 1200;
     }
     state.sync += data.resyncs;
     if (!document.hidden) {
       showMeterStatus();
+      programme.check();
       receive({type:'meters',levels});
       editor.levels(levels);
+      signals.levels(levels,data.capture);
     }
     // A visible pad or phone can still watch a mix running in the tray.
-    deck.meters(levels);
+    deck.meters(levels,data.workerLoad);
     remote.meters(levels);
     clearTimeout(stale);
     stale = setTimeout(() => {
       receive({type:'meters', levels:null});
       deck.meters(null);
+      programme.expire();
       remote.meters(null);
+      signals.levels(null);
       editor.levels(null);
     }, 1200);
   }
@@ -384,7 +442,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
 
   function action(key, id, button) {
     const { t, mix, inUse, live } = model;
-    if (remote.handle(key,id) || importer.handle(key,id) || macros.handle(key,id,button)) return true;
+    if (picker.handle(key,id,button) || signals.handle(key,id,button) || remote.handle(key,id) || importer.handle(key,id) || macros.handle(key,id,button)) return true;
     switch (key) {
       case 'lang': post({action:'language',zh:model.lang !== 'zh'}); return false;
       case 'jump-bank': {
@@ -397,6 +455,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
         break;
       }
       case 'workflow': if (!live) editor.open(id); break;
+      case 'panel-pick': openCard(id); break;
       case 'details': drawer(!document.body.classList.contains('inspecting')); break;
       case 'hide-details': drawer(false); break;
       case 'help': show('help',ui.helpPanel(model)); break;
@@ -412,6 +471,10 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
         break;
       case 'probe': begin(true); break;
       case 'rehearse': begin(true,true); break;
+      case 'programme-toggle': programme.command(true); break;
+      case 'programme-reset': programme.command(false); break;
+      case 'audition-open': case 'audition-close': case 'audition-prepare': case 'audition-select':
+        programme.audition.handle(key,button); break;
       case 'deck': if (!live) post('open-deck'); break;
       case 'run-audio': {
         if (inUse || live) break;
@@ -476,20 +539,21 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       deck.receive(data.slice(8));
       return;
     }
+    if (typeof data === 'string' && data.startsWith('control2:')) {
+      deck.receive(data.slice(9),true);
+      return;
+    }
     switch (data.type) {
+      case 'hold': case 'application': case 'captureMute': case 'playback': signals.receive(data); break;
       case 'catalog': catalog(data.devices); break;
-      case 'scanFailed':
-        if (waiting && panel.open && !model.live && !model.inUse) {
-          close();
-          state.error = 'initError';
-          render();
-        }
-        break;
+      case 'scanFailed': catalog(null); break;
       case 'engine': advance(data); break;
       case 'hotkeys': case 'hotkey': globals.receive(data); break;
       case 'shortcutTimeout': state.timeout = true; break;
       case 'record': recorder.receive(data); break;
       case 'levels': meters(data); break;
+      case 'programme': programme.receive(data); break;
+      case 'audition': programme.audition.receive(data); break;
       case 'wire': if (model.live) observer.accept(data); break;
       case 'rejected':
         if (model.live) disconnect();
@@ -517,10 +581,12 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     }
   });
   return {
-    messages, action, update, canTravel:recorder.canTravel,
-    syncDeck() { deck.sync(); remote.sync(); editor.refresh(); recorder.refresh(); },
+    messages:{...messages,...signalMessages}, action, update, canTravel:mix=>recorder.canTravel(mix) &&
+      !mix.macros?.some(button=>model.holdKeys?.includes(button.key)),
+    syncDeck() { signals.refresh(); deck.sync(); remote.sync(); editor.refresh(); recorder.refresh(); },
     commit() { sendMix(); globals.sync(); return baseline !== serialize(model.mix); },
     notice:() => ui.notice(model,state), tools:() => ui.tools(model,state),
-    toolbar:() => ui.toolbar(model,state), footer:() => ui.footer(model,state)
+    toolbar() { programme.sync(); return ui.toolbar(model,state); },
+    footer:() => ui.footer(model,state)
   };
 }

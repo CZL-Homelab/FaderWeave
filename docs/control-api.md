@@ -48,6 +48,14 @@ For mute, send `"field":"mute","value":true`. Never send a toggle. A gain step m
 
 An invitation works once for 90 seconds. Open the stream within 12 seconds. Loss of the stream permits no edits and expires the token after 12 seconds at most. A grant cannot outlive the current four-hour listener or mix. Up to four pending and approved clients count toward the limit. Revoke and pair again to change grants.
 
+## Offline checks for web and native clients
+
+Run `node --test --test-concurrency=1 tests/remote-contract.test.mjs tests/remote.test.mjs` with Node 24. The loopback test pairs two clients without a browser Origin and gives them different writable inputs. Both submit the same sequence number. Revoking one rejects its pending edit with 401. Its late acknowledgement cannot complete the other edit. A second approval cannot widen the original grant. The test also checks the exact public rows and meter fields while synthetic guest preview data is present on the desktop side.
+
+The contract test simulates a slow reader. Meter updates can be dropped while a write is blocked. Losing a full view closes the stream and prevents edits until a new stream receives the current snapshot. A native client that reopens the stream within the grace period must match grants by channel ID even when rows move. Discard any pending gestures.
+
+Run `npm run test:phone` to check the browser client. It validates the six-digit string, channel IDs and tags, bounded path counts and per-channel grants. Both 200 and 409 acknowledgements must echo the request sequence with the matching boolean. A malformed reply clears the session. These checks cover the v1 contract for a future Android client. No APK, Android permissions, microphone or LAN connection is involved.
+
 ## Boundaries and tests
 
 The remote companion uses a separate socket and a private child-process pipe. The browser observer remains loopback only. TLS and HTTP parsing stay outside the audio process. See [the protocol tests](../tests/remote.test.mjs), [contract checks](../tests/remote-contract.test.mjs), [phone simulator](../tests/remote-phone.mjs) and [isolated integration test](../tests/remote-host.mjs). The design follows the [OWASP REST guidance](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html) and uses [Node HTTPS](https://nodejs.org/api/https.html).

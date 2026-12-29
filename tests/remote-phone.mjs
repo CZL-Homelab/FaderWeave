@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { checkPhoneTheme } from './themes.mjs';
 
 const origin = 'https://phone.faderweave.invalid';
 const output = new URL('../.private/lan-qa/',import.meta.url);
@@ -13,6 +14,8 @@ const files = new Map([
   ['/', ['remote/index.html','text/html']],
   ['/phone.mjs', ['remote/phone.mjs','text/javascript']],
   ['/phone.css', ['remote/phone.css','text/css']],
+  ['/theme.js', ['console/theme.js','text/javascript']],
+  ['/themes.css', ['console/themes.css','text/css']],
   ['/mark.svg', ['console/mark.svg','image/svg+xml']]
 ]);
 
@@ -25,6 +28,7 @@ function fixture() {
   }));
   let stream;
   const remote = window.fixture = {
+    pairing:{code:'004312',token:'A'.repeat(43)},
     requests:[], view:{type:'view',rows,mode:'probe',revision:4,run:8},
     send(data) {
       const bytes = new TextEncoder().encode(JSON.stringify(data)+'\r\n');
@@ -39,9 +43,9 @@ function fixture() {
     if (options.credentials!=='omit' || options.redirect!=='error' || options.mode!=='same-origin') throw Error('Request options');
     if (endpoint==='/api/v1/pair') {
       if (data.invite!=='A'.repeat(32) || !data.name || options.headers.Authorization) throw Error('Pairing');
-      return Response.json({code:'004312',token:'fixture-only'},{status:201});
+      return Response.json(remote.pairing,{status:201});
     }
-    if (options.headers.Authorization!=='Bearer fixture-only') throw Error('Missing authorization');
+    if (options.headers.Authorization!=='Bearer '+remote.pairing.token) throw Error('Missing authorization');
     if (endpoint==='/api/v1/events') {
       return new Response(new ReadableStream({start(controller) {
         stream = controller;
@@ -53,7 +57,7 @@ function fixture() {
     if (endpoint==='/api/v1/control') {
       remote.requests.push(data);
       return new Promise(resolve=>{
-        remote.reply = status=>resolve(Response.json({ok:true,seq:data.seq},{status}));
+        remote.reply = (status,changes)=>resolve(Response.json({ok:status===200,seq:data.seq,...changes},{status}));
       });
     }
     if (endpoint==='/api/v1/leave') { remote.left = true; return Response.json({}); }
@@ -88,14 +92,18 @@ try {
   const state = value=>$('body[data-state='+value+']').waitFor();
   const capture = name=>page.screenshot({path:fileURLToPath(new URL('phone-'+name+'.png',output))});
   const action = (cmd,id='in1')=>$('[data-row="'+id+'"] [data-action="'+cmd+'"]');
-  async function open(review=false) {
+  async function begin(review=false,changes={}) {
     await page.goto('about:blank');
     await page.goto(origin+'/#'+'A'.repeat(32));
     await page.waitForURL(origin+'/');
     assert.ok(await $('#invite').isHidden());
     if (review) await capture('pair');
+    await page.evaluate(changes=>Object.assign(fixture.pairing,changes),changes);
     await $('#device-name').fill('Demo');
     await $('#pair').tap();
+  }
+  async function open(review=false) {
+    await begin(review);
     await state('pending');
     assert.equal(await $('#code').innerText(),'004312');
     assert.equal(await $('article').count(),0);
@@ -200,6 +208,8 @@ try {
   assert.equal(await $('article').count(),2);
   await $('#lock').tap();
   assert.ok(await action('mute').isDisabled());
+  await checkPhoneTheme(page);
+  assert.ok(await action('mute').isDisabled());
   await $('#unlock').tap();
   assert.ok(await action('mute').isEnabled());
   await $('#leave').tap();
@@ -207,9 +217,45 @@ try {
   assert.equal(await page.evaluate(()=>fixture.left),true);
   assert.equal(await $('article').count(),0);
 
+  for (const changes of [{token:'short'},{code:4312}]) {
+    await begin(false,changes);
+    await state('closed');
+    assert.equal(await $('#code').textContent(),'');
+  }
   await open();
-  await page.evaluate(()=>fixture.send({...fixture.view,run:9}));
+  await page.evaluate(()=>{
+    fixture.view.revision++;
+    fixture.view.rows.reverse();
+    fixture.send(fixture.view);
+    fixture.send({type:'meters',revision:5,peaks:[null,null,null,null,-20,-7]});
+  });
+  await $('[data-row=in1] meter[value="-7"]').waitFor();
+  assert.ok(await action('mute').isEnabled());
+  assert.ok(await action('mute','in2').isDisabled());
+  await page.evaluate(()=>fixture.send({type:'meters',revision:5,peaks:Array(6).fill(null),voiceKeys:3}));
   await state('closed');
+  assert.equal(await $('article').count(),0);
+  for (const change of [{run:9},{revision:0},{duckReduction:5},{row:{total:9}},
+      {row:{tag:'IN 01'}},{row:{role:['phone']}},{row:{writable:true}}]) {
+    await open();
+    await page.evaluate(({row,...view})=>{
+      Object.assign(fixture.view.rows[1],row);
+      fixture.send({...fixture.view,...view});
+    },change);
+    await state('closed');
+    assert.equal(await $('article').count(),0);
+    assert.equal(await page.evaluate(()=>fixture.requests.length),0);
+  }
+  for (const changes of [{ok:true},{seq:2}]) {
+    await open();
+    await action('mute').tap();
+    await page.evaluate(changes=>{
+      fixture.send(fixture.view);
+      fixture.reply(409,changes);
+    },changes);
+    await state('closed');
+    assert.equal(await page.evaluate(()=>fixture.requests.length),1);
+  }
   await open();
   await action('down').tap();
   await ack(401);

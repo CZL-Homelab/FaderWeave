@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { esc, icon } from '../console/ui.mjs';
 import { catalog, createNode, validateGraph, compileGraph, presets, makePreset, arrange,
-  withRecorder, withoutRecorder } from '../../packages/routes/workflow.mjs';
+  withRecorder, withoutRecorder, editGraph, sameGraph, processorId } from '../../packages/routes/workflow.mjs';
 import { isBand, padMarkup, paintPad, padPoint } from './curves.mjs';
 
 const W = 200, H = 128;
@@ -99,7 +99,7 @@ export function mountWorkflow(root,api) {
     const items = api.scopes.filter(item=>item.kind===kind);
     return items.length ? `<optgroup label="${kind==='bus' ? tr('总线','Buses') : tr('发送','Sends')}">${items.map(option).join('')}</optgroup>` : '';
   }).join('');
-  let graph = structuredClone(api.graph);
+  let graph = editGraph(api.graph);
   let selected = '', edgeId = '', gesture, armed, hover, timer;
   let tx = 0, ty = 0, scale = 1, fitted = true;
   const count = ()=>graph.nodes.filter(n=>catalog[n.kind] && n.kind!=='note').length;
@@ -434,6 +434,7 @@ export function mountWorkflow(root,api) {
       const def = catalog[node.kind];
       const actions = def ? `<p>${esc(local(def.hint))}</p>
         ${control('bypass',bypass,'power',`aria-pressed="${node.bypass}"`,true)}
+        ${api.pick && def.params.length ? control('panel',tr('添加到悬浮窗','Add to panel'),'plus','class="wf-major"',true) : ''}
         ${padMarkup(graph,node,tr)}
         <div class="wf-params">${def.params.map((p,i)=>parameter(node,p,i)).join('')}</div>` :
         `<p dir="auto">${esc(node.kind==='source'?scope.source:scope.output)}</p>`;
@@ -467,8 +468,8 @@ export function mountWorkflow(root,api) {
       message(tr('无法保存。请检查环路、参数和节点数量。','Check for cycles, invalid settings or too many nodes.'));
       return false;
     }
-    if (JSON.stringify(next)===JSON.stringify(graph)) return true;
-    if (!api.save(structuredClone(next),scope.id)) {
+    if (sameGraph(next,graph)) return true;
+    if (!api.save(editGraph(next),scope.id)) {
       paint();
       message(tr('未应用改动，请检查工作流容量。','Edit not applied. Check the workflow limits.'));
       return false;
@@ -483,13 +484,13 @@ export function mountWorkflow(root,api) {
     return true;
   }
   function editNode(id,fn,keep=false) {
-    const next = structuredClone(graph);
+    const next = editGraph(graph);
     fn(nodeIn(next,id));
     commit(next,id,keep);
   }
   function add(kind) {
     if (!Object.hasOwn(catalog,kind)) return;
-    const next = structuredClone(graph);
+    const next = editGraph(graph);
     const note = kind==='note';
     const anchor = byId(selected);
     const right = outputsOf(graph,selected).filter(edge=>edge.to!=='rec');
@@ -520,7 +521,7 @@ export function mountWorkflow(root,api) {
       if (bus && !busy(state) && !state.canStop && commit(withoutRecorder(graph),'')) fit();
       return;
     }
-    const next = structuredClone(graph);
+    const next = editGraph(graph);
     if (edge) next.links = next.links.filter(link=>linkId(link)!==edgeId);
     else if (node && catalog[node.kind]) {
       // Removing an insert reconnects its previous input to every destination.
@@ -534,7 +535,7 @@ export function mountWorkflow(root,api) {
   }
   function parallel(node) {
     if (!parallelReady(node)) return;
-    const next = structuredClone(graph);
+    const next = editGraph(graph);
     const after = outputsOf(next,node.id);
     const pos = between(next,after[0]);
     const mixer = createNode(next,'mix',pos.x,pos.y);
@@ -550,7 +551,7 @@ export function mountWorkflow(root,api) {
   function reorder(node,later) {
     const neighbor = adjacent(node,later);
     if (!neighbor) return;
-    const next = structuredClone(graph);
+    const next = editGraph(graph);
     const swap = id=>id===node.id ? neighbor.id : id===neighbor.id ? node.id : id;
     for (const edge of next.links) {
       edge.from = swap(edge.from);
@@ -565,7 +566,7 @@ export function mountWorkflow(root,api) {
   }
   function connect(from,to,port) {
     if (to==='rec' || from==='out' || from==='rec') return;
-    const next = structuredClone(graph);
+    const next = editGraph(graph);
     next.links = next.links.filter(l=>l.to!==to || l.port!==port);
     if (from) next.links.push({from,to,port});
     commit(next,to);
@@ -660,6 +661,33 @@ export function mountWorkflow(root,api) {
       if (locate) center(byId(id));
     }
   }
+  api.busy=()=>{
+    if (gesture || armed) return true;
+    const active=document.activeElement;
+    if (!inspector.contains(active)) return false;
+    const node=byId(selected);
+    if (active.id==='wf-text') return active.value!==node?.text;
+    const i=active.dataset.wfNumber ?? active.dataset.wfRange;
+    return i!==undefined && active.valueAsNumber!==node?.values?.[i];
+  };
+  api.reveal=target=>{
+    const node=byId(target.node);
+    if (!node || target.scope!==scope.id || processorId(node)!==target.id ||
+        node.kind!==target.kind || !catalog[node.kind].params[target.index]) return false;
+    if (small()) side(library,false);
+    scale=Math.max(scale,.8);
+    chooseNode(node.id,true);
+    if (floating()) { tx-=inspector.offsetWidth/2; transform(); }
+    const input=inspector.querySelector('[data-wf-number="'+target.index+'"]');
+    const item=input.closest('.wf-param');
+    item.tabIndex=-1;
+    item.setAttribute('role','group');
+    item.setAttribute('aria-label',name(node)+' · '+input.getAttribute('aria-label'));
+    item.scrollIntoView({block:'nearest',inline:'nearest'});
+    // Land on the group. Arrow keys should not adjust a live knob on arrival.
+    item.focus({preventScroll:true});
+    return true;
+  };
   const attachRecorder=next=>positionRecorder(next,byId('rec'));
   function recordControl(key) {
     if (!bus) return;
@@ -703,6 +731,9 @@ export function mountWorkflow(root,api) {
         break;
       }
       case 'note': add('note'); break;
+      case 'panel':
+        if (!api.pick?.(node)) message(tr('请先核对当前通道和效果节点。','Check channel assignments and the current processor.'));
+        break;
       case 'bypass': if (node && catalog[node.kind] && node.kind!=='note') editNode(selected,n=>{ n.bypass=!n.bypass; }); break;
       case 'deselect': select(); break;
       case 'delete': remove(); break;
@@ -796,7 +827,7 @@ export function mountWorkflow(root,api) {
     if (!g.moved && Math.hypot(dx,dy)<4) return;
     if (!g.moved) {
       if (g.port) arm(g.port);
-      else if (g.card) { g.original = graph; graph = structuredClone(graph); }
+      else if (g.card) { g.original = graph; graph = editGraph(graph); }
       g.moved = true;
     }
     if (g.port) ghost(e);

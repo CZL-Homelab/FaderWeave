@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "hotkeys.hpp"
+#include "studio_bridge.hpp"
 #include <iostream>
 #include <set>
 
@@ -12,6 +13,43 @@ BOOL WINAPI fakeInstall(HWND, int id, UINT mods, UINT key) {
     return installed.insert(id).second;
 }
 BOOL WINAPI fakeRelease(HWND, int id) { return installed.erase(id) == 1; }
+
+// No backend or system calls. Exercise the same registration and release
+// checks that the Windows owner runs while the main view is hidden.
+struct SimHold final : fw::StudioBridge {
+    fw::Hotkeys keys{fakeInstall,fakeRelease,true};
+    bool pressed = false, closed = false;
+    SimHold() : StudioBridge([this](const wchar_t* data) {
+        const auto event = fw::json::Value::parse(data);
+        if (event[L"type"].string()==L"hold") closed=event[L"closed"].boolean();
+    },{}) {}
+    bool bindHold(const std::vector<std::wstring>& labels) override {
+        keys.replace(nullptr,labels);
+        return keys.count()==labels.size();
+    }
+    void releaseHold() noexcept override { keys.clear(); }
+    bool stillPressed(std::wstring_view) const noexcept override { return pressed; }
+    void press() { holdKey(keys.lookup(*installed.begin(),MAKELPARAM(MOD_CONTROL,VK_F7)),true); }
+};
+
+bool releaseTest() {
+    SimHold app;
+    app.request(LR"({"action":"start","run":1,"probe":true,"inputs":["a"],"outputs":["x"],
+        "plan":{"sends":[[1,1]],"processing":[[false,false,false]]}})");
+    for (int i=0; i<300 && !app.probing(); ++i) { Sleep(5); app.poll(true); }
+    app.request(LR"({"action":"hold","run":1,"epoch":1,"op":"arm","slot":1,"talk":"Ctrl+F7","cough":"","global":true})");
+    if (!app.closed || installed.size()!=1) return false;
+    app.pressed=true;
+    app.press();
+    if (app.closed || app.timer(true)!=35) return false;
+    app.pressed=false;
+    app.poll(true);
+    if (!app.closed || app.timer(true)!=250) return false;
+    app.press(); // queued notification after physical release
+    if (!app.closed) return false;
+    app.stop();
+    return installed.empty();
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -51,5 +89,11 @@ int wmain(int argc, wchar_t** argv) {
         catch (const std::invalid_argument&) {}
         if (!keys.owns(L"Ctrl+F8")) return 7;
     }
-    return installed.empty() ? 0 : 8;
+    {
+        fw::Hotkeys holds(fakeInstall,fakeRelease,true);
+        holds.replace(nullptr,{L"Ctrl+F7",L"Ctrl+F6"});
+        if (holds.count()!=1 || *installed.begin()<0x8000 ||
+            holds.lookup(*installed.begin(),MAKELPARAM(MOD_CONTROL,VK_F7))!=L"Ctrl+F7") return 9;
+    }
+    return installed.empty() && releaseTest() ? 0 : 8;
 }

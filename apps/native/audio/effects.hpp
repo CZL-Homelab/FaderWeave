@@ -77,6 +77,8 @@ class Plan {
     unsigned used = 0, racks = 0, histories = 0;
 public:
     bool attach(unsigned input, unsigned output, const Draft& draft) noexcept;
+    // Rebuild a single output's send inserts into an empty, independent plan.
+    bool copySends(const Plan& source, unsigned output) noexcept;
     Rack rack(unsigned input, unsigned output) const noexcept {
         const auto range = ranges[input][output];
         return {nodes.data() + range.start, range.count};

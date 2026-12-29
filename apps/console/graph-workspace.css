@@ -5,12 +5,12 @@
 .graph-workspace .legend { gap:12px; white-space:nowrap }
 .graph-workspace .legend span { font-variant-numeric:tabular-nums }
 .graph-workspace .graph-hint { color:var(--muted); font-size:12px; margin-left:auto }
-#graph-isolate { border:1px solid #40464d; white-space:nowrap }
-#graph-isolate[aria-pressed=true] { border-color:#466c61 }
+#graph-isolate { border:1px solid var(--line); white-space:nowrap }
+#graph-isolate[aria-pressed=true] { border-color:var(--a-line) }
 .graph-workspace #zoom {
   height:32px; min-width:48px; padding:3px; border-radius:6px; color:var(--sub); font:12px var(--mono);
 }
-.graph-workspace #zoom:hover { background:#2b3036; color:var(--ink) }
+.graph-workspace #zoom:hover { background:var(--hover); color:var(--ink) }
 .graph-workspace .viewport { cursor:grab; touch-action:none; overscroll-behavior:contain; background-attachment:local }
 .graph-workspace .viewport.panning { cursor:grabbing; user-select:none }
 .graph-workspace .viewport.panning * { pointer-events:none }
@@ -22,7 +22,7 @@
 .graph-workspace .node.paired:not([aria-pressed=true],.patch-hover,.patch-remove) { border-color:var(--accent) }
 .graph-workspace .wire.current .line { stroke-width:4px; opacity:1 }
 .graph-workspace .wire.current.gated .line { stroke:var(--warn); stroke-dasharray:8 6 }
-.graph-workspace .wire.current .edge-label rect { stroke:var(--accent); fill:#13191a }
+.graph-workspace .wire.current .edge-label rect { stroke:var(--accent); fill:var(--well) }
 .graph-workspace .wire.dim:not(:hover) { opacity:.34 }
 .graph-workspace .wire:hover { opacity:1 }
 .graph-workspace .wire .edge-label { cursor:pointer }
@@ -33,28 +33,27 @@
 }
 .graph-route > svg { color:var(--muted) }
 .graph-route select,.graph-route button {
-  background:#131619; border:1px solid #3a4149; color:var(--ink); padding:6px 9px;
+  background:var(--well); border:1px solid var(--line); color:var(--ink); padding:6px 9px;
   font:inherit; font-size:13px; height:34px; min-width:0; text-overflow:ellipsis; border-radius:7px;
 }
 .graph-route select { width:100%; cursor:pointer }
 .graph-route select:hover,.graph-route button:hover { border-color:var(--sub) }
 #graph-link { min-width:102px; white-space:nowrap; font-weight:600; color:var(--sub) }
 #graph-link i {
-  display:flex; width:23px; height:13px; border-radius:8px; background:#515860; padding:2px;
+  display:flex; width:23px; height:13px; border-radius:8px; background:var(--line); padding:2px;
 }
-#graph-link i::after { content:""; width:9px; height:9px; border-radius:50%; background:var(--ink) }
+#graph-link i::after { content:""; width:9px; height:9px; border-radius:50%; background:var(--on-accent) }
 #graph-link[aria-pressed=true] i { justify-content:flex-end; background:currentColor }
-#graph-link[aria-pressed=true] i::after { background:var(--bg) }
-#graph-link[aria-pressed=true] { color:var(--warn); background:#362d22; border-color:#695239 }
-#graph-link[data-status=open] { color:var(--a); background:#1c3832; border-color:#366559 }
+#graph-link[aria-pressed=true] { color:var(--warn); background:var(--warn-bg); border-color:var(--warn-line) }
+#graph-link[data-status=open] { color:var(--a); background:var(--a-bg); border-color:var(--a-line) }
 #graph-link:hover { border-color:currentColor }
 .graph-route .level-line { margin:0; min-width:0 }
 #graph-send {
   flex:1; appearance:none; min-width:0; width:0; height:20px; margin:0; border-radius:6px;
-  cursor:pointer; background:linear-gradient(to right,var(--a) var(--pos),#424850 var(--pos)) center / 100% 4px no-repeat;
+  cursor:pointer; background:linear-gradient(to right,var(--a) var(--pos),var(--line) var(--pos)) center / 100% 4px no-repeat;
 }
 #graph-send::-webkit-slider-thumb {
-  appearance:none; width:13px; height:13px; border-radius:50%; background:var(--a); border:2px solid #181a1d;
+  appearance:none; width:13px; height:13px; border-radius:50%; background:var(--a); border:2px solid var(--raised);
   box-shadow:0 0 0 1px var(--a);
 }
 #graph-send:disabled { opacity:.4; filter:grayscale(1); cursor:default }
@@ -67,4 +66,10 @@
   .graph-workspace .legend { display:none }
   .graph-route { gap:7px; padding:9px; grid-template-columns:minmax(0,1fr) 15px minmax(0,1fr) auto }
   .graph-route .level-line { grid-column:1 / -1 }
+}
+
+@media (forced-colors:active) {
+  .graph-workspace .wire.dim:not(:hover) { opacity:1 }
+  .graph-workspace .wire.current.gated .line { stroke:CanvasText }
+  .graph-workspace .wire.current .edge-label rect { fill:Canvas; stroke:CanvasText }
 }

@@ -19,6 +19,7 @@ export function globalShortcuts({model, state, post, fire, refresh}) {
     state.busy = [];
     state.globalCount = 0;
     state.unassignedKeys = false;
+    state.checkingKeys = false;
   }
   function report(ack) {
     const muted = slot ? model.mix.inputs[slot-1].mute : false;
@@ -37,6 +38,7 @@ export function globalShortcuts({model, state, post, fire, refresh}) {
     if (!force && lastBank === bank) { report(); return; }
     lastBank = bank;
     keys = selected.map(b=>b.key);
+    state.checkingKeys = keys.length > 0;
     active = null;
     state.globalCount = 0;
     state.busy = [];
@@ -54,6 +56,7 @@ export function globalShortcuts({model, state, post, fire, refresh}) {
       // The desktop can add or remove a key later in the same registration.
       if (!Array.isArray(data.active) || !keys.length) return;
       active = new Set(keys.filter(key=>data.active.includes(key)));
+      state.checkingKeys = false;
       state.busy = keys.filter(key=>!active.has(key));
       state.globalCount = active.size;
       refresh();

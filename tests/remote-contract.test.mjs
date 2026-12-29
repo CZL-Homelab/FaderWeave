@@ -103,6 +103,10 @@ test('NDJSON discloses only the approved view and revision-indexed peak values',
   assert.deepEqual(schemas.View.properties.mode.enum,['mix','probe']);
   const rows=schemas.View.properties.rows;
   closed(resolve(rows.items),['id','input','tag','label','role','gain','mute','open','total','writable']);
+  const row=schemas.Row.properties;
+  assert.equal(resolve(row.id),schemas.ChannelId);
+  assert.equal(row.label.maxLength,80);
+  for (const count of [row.open,row.total]) assert.deepEqual([count.minimum,count.maximum],[0,8]);
   assert.equal(schemas.Row.properties.writable.readOnly,true);
   assert.equal(schemas.Row.properties.writable.type,'boolean');
   closed(schemas.Meters,['type','revision','peaks']);
@@ -148,12 +152,13 @@ test('wire records match the contract for a reader and a single-channel controll
         closed(schema,Object.keys(frame));
         frames.push(frame);
       },
-      end(body){ if (body) this.body=JSON.parse(body); }
+      end(body){ if (body) this.body=JSON.parse(body); },
+      destroy(){ this.destroyed=true; this.emit('close'); }
     });
     await route(req,res);
     assert.equal(res.status,status);
     assert.ok(resolve(operation(name).responses[status]).content[res.media]);
-    if (res.media===ndjson) return frames;
+    if (res.media===ndjson) return {frames,stream:res};
     closed(response(name,status),Object.keys(res.body));
     return res.body;
   };
@@ -173,12 +178,18 @@ test('wire records match the contract for a reader and a single-channel controll
       assert.equal(schemas.PairResult.properties[key].pattern,format.source);
       assert.ok(format.test(pair[key]));
     }
-    const frames=await call('events',200,pair.token);
+    let {frames,stream}=await call('events',200,pair.token);
     assert.equal(frames[0].type,'pending');
     await call('control',403,pair.token,edit);
     send({type:'approve',device,ids:writable?[input.id]:[]});
     const {rows}=frames.at(-1);
-    for (const row of rows) closed(schemas.Row,Object.keys(row));
+    for (const row of rows) {
+      closed(schemas.Row,Object.keys(row));
+      for (const key of ['id','tag','role']) {
+        assert.equal(typeof row[key],'string');
+        assert.match(row[key],new RegExp(resolve(schemas.Row.properties[key]).pattern));
+      }
+    }
     assert.deepEqual(rows.map(r=>[r.label,r.writable]),[['Host',writable],['Program',false]]);
     send({type:'meters',revision:1,peaks:[-10,null]});
     assert.deepEqual(frames.at(-1).peaks,[-10,null]);
@@ -190,6 +201,25 @@ test('wire records match the contract for a reader and a single-channel controll
       assert.deepEqual(await call('control',200,pair.token,edit),{ok:true,seq:1});
       assert.deepEqual(await call('control',409,pair.token,edit),{ok:false,seq:1});
       await call('control',200,pair.token,{...edit,seq:2,field:'gain',value:-4});
+      // Simulate Node backpressure without ever filling a socket. Drop
+      // old meter frames, but never silently lose a permission-bearing view.
+      stream.writableNeedDrain=true;
+      const size=frames.length;
+      for (let i=0;i<32;i++) send({type:'meters',revision:1,peaks:[-i,null]});
+      assert.equal(frames.length,size);
+      stream.writableNeedDrain=false;
+      send({type:'meters',revision:1,peaks:[-3,null]});
+      assert.equal(frames.length,size+1);
+      assert.deepEqual(frames.at(-1).peaks,[-3,null]);
+      stream.writableNeedDrain=true;
+      send({type:'view',mode:'probe',revision:2,rows:[output,{...input,gain:-4}]});
+      assert.ok(stream.destroyed);
+      assert.deepEqual(await call('control',409,pair.token,{...edit,revision:2,seq:3}),{ok:false,seq:3});
+      ({frames}=await call('events',200,pair.token));
+      assert.equal(frames.length,1);
+      assert.equal(frames[0].revision,2);
+      assert.deepEqual(frames[0].rows.map(r=>[r.id,r.writable]),[[output.id,false],[input.id,true]]);
+      await call('control',403,pair.token,{...edit,revision:2,seq:4,id:output.id});
     } else await call('control',403,pair.token,edit);
     await call('leave',200,pair.token,{});
     assert.equal(frames.at(-1).type,'closed');

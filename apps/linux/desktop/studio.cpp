@@ -3,6 +3,7 @@
 #include "audio/pipewire.hpp"
 #include "record_file.hpp"
 #include "self_test.hpp"
+#include "panel_request.hpp"
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDateTime>
@@ -205,6 +206,9 @@ void Studio::receive(const QString& json) {
 }
 void Studio::control(const QString& text) {
     if (text == QLatin1String("open-deck")) openPad();
+    else if (text == QLatin1String("reveal-studio") && !test && bridge.running() && pad && pad->active()) present();
+    else if (text.size() <= 14 && text.startsWith(QLatin1String("deck-watch:")) &&
+             padMeters.receive(text.toStdWString(), pad && pad->active())) refresh();
     else if (text.startsWith(QLatin1String("deck:")) && text.size() <= 16384) {
         if (pad && pad->active()) pad->document()->sendText(text.mid(5));
     } else if (test && text == QLatin1String("test-tray-toggle") && bridge.probing() && bridge.muted() == 0) {
@@ -240,10 +244,11 @@ void Studio::receivePad(const QString& json) {
         testingPad = true;
         background(true);
     }
-    if (ready || (bridge.running() && text.startsWith(u'{') && text.size() <= 256)) forward(text);
+    if (ready || (bridge.running() && text.size() <= 512 && fw::panelRequest(text.toStdWString()))) forward(text);
     refresh();
 }
 void Studio::forward(const QString& text) {
+    if (text == QLatin1String("off")) padMeters.reset();
     if (!closing) page->sendText(QStringLiteral("control:") + text);
 }
 
@@ -251,7 +256,7 @@ void Studio::background(bool value) {
     hidden = value;
     refresh();
 }
-void Studio::poll() { act([this] { bridge.poll(hidden && !(pad && pad->active())); }); }
+void Studio::poll() { act([this] { bridge.poll(hidden && !padMeters.watching(pad && pad->active())); }); }
 void Studio::act(const std::function<void()>& action) {
     if (closing) return;
     try {
@@ -262,8 +267,7 @@ void Studio::act(const std::function<void()>& action) {
 void Studio::refresh() {
     if (closing) return;
     updateTray();
-    auto next = bridge.timer(hidden);
-    if (next == 250 && pad && pad->active()) next = 125;
+    const auto next = padMeters.interval(bridge.timer(hidden), pad && pad->active());
     if (!next) clock.stop();
     else if (!clock.isActive() || clock.interval() != static_cast<int>(next)) clock.start(static_cast<int>(next));
 }

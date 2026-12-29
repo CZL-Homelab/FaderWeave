@@ -22,7 +22,7 @@ Demo tab ── synthetic mix ── same views, local undo and redo
 
 ## Native Windows mixer
 
-The [desktop host](../apps/windows/main.cpp) loads bundled resources into WebView2 without a listening server. [Studio](../apps/studio/) reuses the console and [translates its gates](../packages/routes/studio.mjs) into a bounded matrix of left and right gains. The [shared bridge](../apps/native/studio_bridge.cpp) parses messages with a [strict, bounded reader](../apps/native/json.cpp), resolves catalog keys, validates dimensions and values, and accepts mix changes only for the current run and increasing revision. Changing devices requires a stop, a fresh catalog and explicit review. A saved scene cannot start streams.
+The [desktop host](../apps/windows/main.cpp) loads bundled resources into WebView2 without a listening server. [Studio](../apps/studio/) reuses the console and [translates its gates](../packages/routes/studio.mjs) into a bounded matrix of left and right gains. The [shared bridge](../apps/native/studio_bridge.cpp) parses messages with a [strict, bounded reader](../apps/native/json.cpp), resolves catalog keys, validates dimensions and values, and accepts mix changes only for the current run and increasing revision. A [single-slot picker](../apps/studio/devices.mjs) can browse during a mix. Its live catalog cannot authorize a start. Changing devices requires a stop, a fresh catalog and explicit review. A saved scene cannot start streams.
 
 ```text
 Recording endpoint ─┐
@@ -86,13 +86,25 @@ An imported slot begins unassigned. The user can request an exact match for a ph
 
 When exactly one selected button toggles a single input mute, Studio shares its slot and mute state with the host. The [tray](../apps/windows/tray.cpp) and shortcut can both trigger that action. The bridge closes the input’s sends while waiting for Studio to acknowledge the change. If an action times out, the host stops the mix. The mute control affects Studio routing only.
 
-While minimized, the host hides WebView2, skips local meter delivery and checks steady-state mix status less often. The audio worker continues independently. The host stops its polling timer when idle. The [optional benchmark](verification.md#optional-mixer-benchmark) exercises the mixer core separately from the UI and devices.
+When minimized to the taskbar or hidden in the Windows tray, the host hides WebView2, skips local meter delivery and checks steady-state mix status less often. The audio worker continues independently. The host stops its polling timer when idle. The [optional benchmark](verification.md#optional-mixer-benchmark) exercises the mixer core separately from the UI and devices.
 
-### Second window
+The public executable has no login trigger or machine-specific profile loader. Launch, import and recall all leave the mixer stopped. Keep personal startup automation, local scenes, keys and endpoint mappings outside the source tree and distribution. They do not grant permission to start audio. Desktop resources come from the [explicit asset list](../scripts/desktop-assets.mjs).
 
-[Pad](../apps/windows/pad.cpp) owns an optional second WebView2 controller in the same environment. Both pages load from the embedded resource table. Each accepts its own fixed navigation URI. The pad cannot send a native mixer request. The host forwards short control messages to [the owner](../apps/studio/control.mjs), which verifies current run state, revision, timestamp, assignment and requested change. Accepted edits follow the same history and audio path as local controls. Starting or stopping, device selection, routing, solo, scripts and Hydra writes are outside this protocol.
+### Local control pads
 
-The pad receives assigned channel aliases, gain, mute, path counts and peaks. No endpoint identity, transport credential or macro data crosses to it. Visible pad meters are capped at 10 updates per second. A hidden main window keeps the slower status check when both windows are hidden, and checks every 125 ms for a visible pad during steady mixing. The [multi-device proposal](multi-device.md) describes separate future pairing and media transports.
+Each open [Windows pad](../apps/windows/pad.cpp) owns one WebView2 controller in Studio’s environment. Windows limits the session to two pads, created on demand and released on close. All pages load from the embedded resource table. Each accepts its own fixed navigation URI. The pad cannot send a native mixer request. The host forwards short control messages to [the owner](../apps/studio/control.mjs), which verifies current run state, revision, timestamp, assignment and requested change. Accepted edits follow the same history and audio path as local controls. Starting or stopping, device selection, routing, solo, scripts and Hydra writes are outside this protocol.
+
+The channel banks receive assigned channel aliases, gain, mute, path counts and peaks. The [quick panel owner](../apps/studio/panel-owner.mjs) narrows this projection to selected fields. It checks the active layout, editor, lock and read-only flags on every edit. [Saved bindings](../apps/studio/panel-layout.mjs) are local to Studio. No endpoint identity, transport credential or macro data crosses to the pad. The phone link does not install a panel owner.
+
+Windows selects the message route from the owning WebView. Both links allocate from a shared revision counter and keep separate locks, drafts and layout storage. The host admits up to 512 characters only for a local layout save. The owner rechecks the parsed operation. Other requests stay capped at 256. A short caption or card size cannot grant access.
+
+The [field list](../apps/studio/panel-fields.mjs) limits cards to channels, sends, rack summaries, read-only effect parameters and Studio status. Sends bind both endpoints. Studio sends recording phase, bus code and whole seconds separately from the control revision so a clock update cannot cancel a mute. Stereo peaks and full-scale flags use the existing meter snapshot. A visible load card opts into audio worker timing for one run. Both pads share one meter poll and worker subscription. Timing ends when the last visible load card disappears or its pad enters Edit. The phone keeps its original control schema.
+
+Processor identity lives in a [weak map](../packages/routes/workflow.mjs). Explicit edit and history copies retain the original node references. A new processor, scene, preset or paste starts with new identities. Node numbers can be reused for cables. Panel resolution checks the instance, run, scope, type and endpoint assignments before showing a setting. Stored processor cards are inert descriptions. Processor identities, knob values and graph annotations stay out of the layout file.
+
+**Locate** accepts only a visible, saved parameter card on the unlocked local pad. Studio checks the revision, run and time, resolves the binding again and verifies the live instance in the editor before selecting a node. The request contains no scope or node number. A new pad handshake invalidates previous requests. Pending edits or another modal block the jump. Only a successful selection requests foreground activation, which is suppressed during hidden tests.
+
+Pad meters are capped at 10 updates per second. Steady readings use a heartbeat and a stalled feed clears after 1.25 seconds. During steady mixing with Studio hidden, [all desktop hosts](../apps/native/panel_meters.hpp) poll every 125 ms when a visible pad needs meters. An approved phone can independently request meters on Windows. Without demand Studio checks status every 250 ms. No audio worker depends on this timer.
 
 ## One-way Hydra connection
 
@@ -148,9 +160,10 @@ Studio launches stopped. After an explicit invite, Studio sends projected views 
 | Node studio, 0.7 | [Edit stereo effect graphs](node-studio.md), split, mix, compare, annotate and recall them. |
 | Effect library, 0.8 | Combine 24 processor types with bounded history and monitor the final bus peak. |
 | Recording, 0.9 | Record one post-limiter output after local confirmation. A worker drains a bounded 65,536-frame queue into a new WAV. |
-| Custom quick panel, proposed after 0.9 | [Pick individual controls and readings](quick-panel.md) across nodes. Start with a single local window, reversible pinning, independent lock and saved layouts that revalidate targets without recalling audio state. |
-| Themes and appearance, proposed after 0.9 | [Preview and switch themes](themes.md) without changing the mix. Start with four palettes and a system option. Keep signal states readable in forced colors, allow per-window choices and validate custom palettes locally. |
+| Custom quick panel, in source after 0.9 | [Arrange channel, send, processor and status cards](quick-panel.md) in three saved layouts. Windows supports compact mode, reversible pinning and tray recovery. Use Locate to return to the original processor and parameter. Two Windows pads can use independent layouts, locks and window bounds. All pads support short names and sizes. |
+| Themes and appearance, in source after 0.9 | [Preview four palettes, customize an accent or select palettes for system light and dark modes](themes.md). Studio, pad and console support validated local JSON. The pad can follow Studio or choose its own theme. The phone keeps a separate built-in preference. |
 | Sound and routing, proposed after 0.9 | Start with [read-only loudness and true-peak meters](sound-and-routing.md) that leave audio unchanged. Compare speech processing at matched loudness, isolate sidechains and guest returns, then package reusable subgraphs and synchronized recording taps. |
+| Routing and live controls, Stage 3 | [Diagnose paths, follow apps, hold keys, recall levels and align outputs](routing-controls.md) with synthetic recovery tests. |
 | Android, later proposal | Reuse the control contract and test [multi-device operation](multi-device.md) on Wi-Fi and USB. Treat phone audio as a separate capability. |
 | Hardware validation | Check the receiving endpoint, unplug and restore a device, switch sample rates and compare the results with the observer. Record only synthetic, reproducible cases. |
 | Device compatibility | Exercise more capture and render formats, overlapping process trees and driver clock combinations before broad distribution. |

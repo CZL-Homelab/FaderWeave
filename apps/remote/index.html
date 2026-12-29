@@ -9,6 +9,8 @@
   <meta http-equiv="x-dns-prefetch-control" content="off">
   <title>FaderWeave · Remote</title>
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <script src="/theme.js" data-surface="phone"></script>
+  <link rel="stylesheet" href="/themes.css">
   <link rel="stylesheet" href="/phone.css">
   <script type="module" src="/phone.mjs"></script>
 </head>
@@ -33,15 +35,15 @@
     <section class="sheet" id="welcome" hidden>
       <svg class="pair-art" viewBox="0 0 180 82" aria-hidden="true">
         <g stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path stroke="#7a8996" fill="#161c22" d="M6 20q0-6 6-6h70q6 0 6 6v39H6zM1 61h92l-5 5H6z"/>
-          <path stroke="#46555f" d="M26 24v25m14-25v25m14-25v25m14-25v25"/>
-          <path stroke="#65e1bb" stroke-width="5" d="M23 38h6m8-8h6m8 14h6"/>
-          <path stroke="#bea6ff" stroke-width="5" d="M65 34h6"/>
-          <path stroke="#65e1bb" stroke-dasharray="2 6" d="M98 40h32"/>
-          <path stroke="#7a8996" fill="#161c22" d="M140 13q0-6 6-6h25q6 0 6 6v54q0 6-6 6h-25q-6 0-6-6z"/>
-          <path stroke="#7a8996" d="M155 13h7m-8 54h9"/>
-          <path stroke="#65e1bb" stroke-width="3" d="M148 28h13m-13 6h21"/>
-          <path stroke="#bea6ff" stroke-width="3" d="M148 46h18m-18 6h9"/>
+          <path stroke="var(--muted)" fill="var(--well)" d="M6 20q0-6 6-6h70q6 0 6 6v39H6zM1 61h92l-5 5H6z"/>
+          <path stroke="var(--line)" d="M26 24v25m14-25v25m14-25v25m14-25v25"/>
+          <path stroke="var(--a)" stroke-width="5" d="M23 38h6m8-8h6m8 14h6"/>
+          <path stroke="var(--b)" stroke-width="5" d="M65 34h6"/>
+          <path stroke="var(--a)" stroke-dasharray="2 6" d="M98 40h32"/>
+          <path stroke="var(--muted)" fill="var(--well)" d="M140 13q0-6 6-6h25q6 0 6 6v54q0 6-6 6h-25q-6 0-6-6z"/>
+          <path stroke="var(--muted)" d="M155 13h7m-8 54h9"/>
+          <path stroke="var(--a)" stroke-width="3" d="M148 28h13m-13 6h21"/>
+          <path stroke="var(--b)" stroke-width="3" d="M148 46h18m-18 6h9"/>
         </g>
       </svg>
       <h1 data-copy="pairTitle"></h1>
@@ -81,6 +83,7 @@
   </main>
   <footer>
     <small id="hint" hidden></small>
+    <button id="appearance" type="button" aria-haspopup="dialog" data-copy="appearance"></button>
     <a href="https://github.com/CZL-Homelab/FaderWeave" target="_blank" rel="noreferrer" data-copy="source"></a>
   </footer>
   <template id="card">

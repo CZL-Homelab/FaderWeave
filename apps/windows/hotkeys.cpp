@@ -39,7 +39,7 @@ void Hotkeys::replace(HWND target, const std::vector<std::wstring>& labels) {
         if (!chord.key || std::any_of(fresh.begin(),fresh.end(),[&](const Binding& b){return b.label == label;}))
             throw std::invalid_argument("Invalid shortcut");
         // A late WM_HOTKEY can never address a later registration in this window.
-        if (next <= 0xbfff) fresh.push_back({label,chord,next++});
+        if (next <= limit) fresh.push_back({label,chord,next++});
     }
     clear();
     window = target;

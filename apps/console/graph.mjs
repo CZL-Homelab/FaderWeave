@@ -3,7 +3,7 @@ import { smartLayout } from '../../third_party/audiorouter/layout.mjs';
 import { relatedNodeIds } from '../../third_party/audiorouter/related.mjs';
 import { bezierLength, cometKeyframes } from '../../third_party/audiorouter/motion.mjs';
 import { graph, trace } from '../../packages/routes/mix.mjs';
-import { btn, db, icon, meter, name, pic, role, tag, secondaryLabel } from './ui.mjs';
+import { btn, db, deviceButton, icon, meter, name, pic, role, tag, secondaryLabel } from './ui.mjs';
 
 // Presentation state follows the layout, never the saved or live mix.
 const workspaces = new WeakMap();
@@ -86,7 +86,7 @@ export function mountGraph(context, choose) {
   const dense = session.edges.length > 48;
   if (!state && dense) document.querySelector('.legend').textContent = t('dense');
   const packed = state && Math.max(mix.inputs.length,mix.buses.length) > 4;
-  const height = packed ? 70 : 98;
+  const height = packed ? (mix.probe ? 70 : 86) : 98;
   if (packed) root.classList.add('packed');
   const sizes = Object.fromEntries(session.nodes.map(item => [item.id, { width: 230, height }]));
   // Keep patch points in strip order even when an edit changes components.
@@ -108,15 +108,18 @@ export function mountGraph(context, choose) {
     const input = item.kind === 'input';
     const focused = item.id === context.selected;
     const secondary = secondaryLabel(item, t);
-    return `<button data-node="${item.id}" data-role="${role(item)}" aria-pressed="${focused}"
-      title="${name(item,t)} · ${secondary}" class="node ${input ? 'src' : 'sink'} ${related.size && !related.has(item.id) ? 'unrelated' : ''}">
-      <span class="node-id">${pic(item)}<span class="node-copy">
-        <strong dir="auto">${name(item,t)}</strong><small dir="auto">${secondary}</small></span>
-        <span class="tag">${tag(item)}</span></span>
+    const assign = deviceButton(item,context);
+    const outer = assign ? 'div' : 'button', heading = assign ? 'button' : 'span';
+    return `<${outer} data-node="${item.id}" data-role="${role(item)}" ${assign ? '' : 'aria-pressed="'+focused+'"'}
+      title="${name(item,t)} · ${secondary}" class="node ${assign ? 'device-node' : ''} ${input ? 'src' : 'sink'} ${related.size && !related.has(item.id) ? 'unrelated' : ''}">
+      <${heading} class="node-id" ${assign ? 'type="button" id="node-'+item.id.replace('.','-')+'" aria-pressed="'+focused+'"' : ''}>${pic(item)}<span class="node-copy">
+        <strong dir="auto">${name(item,t)}</strong>${assign ? '' : `<small dir="auto">${secondary}</small>`}</span>
+        <span class="tag">${tag(item)}</span></${heading}>
+      ${assign}
       <div class="node-lower">${meter(item)}<output data-gain="${item.id}">${db(item.gain)}</output><small>dB</small></div>
       ${input && item.local ? `<span class="patch-jack" data-plug="${item.id}" title="${t('wiring')}" aria-hidden="true"></span>` : ''}
       ${item.mute || item.solo ? `<span class="node-flag">${item.mute ? 'M' : ''}${item.solo ? 'S' : ''}</span>` : ''}
-    </button>`;
+    </${outer}>`;
   }).join('');
 
   const elements = new Map([...nodes.children].map(element => [element.dataset.node, element]));
@@ -305,6 +308,7 @@ export function mountGraph(context, choose) {
   }
 
   nodes.onpointerdown = event => {
+    if (event.target.closest('.assign')) return;
     const node = event.target.closest('[data-node]');
     if (!node || event.button !== 0 || drag || cable || pan) return;
     suppressClick = false;
@@ -343,6 +347,7 @@ export function mountGraph(context, choose) {
     if (suppressClick) drawConnections(true);
   };
   nodes.onclick = event => {
+    if (event.target.closest('.assign')) return;
     const node = event.target.closest('[data-node]');
     if (node && (!suppressClick || event.detail === 0)) choose(node.dataset.node);
     suppressClick = false;

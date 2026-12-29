@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { btn, db, esc, icon, name, tag } from '../console/ui.mjs';
+import { btn, db, esc, icon, name, tag, utilities } from '../console/ui.mjs';
 import { trace } from '../../packages/routes/mix.mjs';
 import { limits } from '../../packages/routes/studio.mjs';
 import { returnsToSelf } from './interview.mjs';
@@ -18,8 +18,7 @@ export function tools({ t, lang, live, inUse, mix }, state) {
   const interview = !live && !inUse ? btn('rehearse','mic',t('demoInterview'),t('rehearse')) : '';
   const remote = live || !platform.remote ? '' : btn('remote','phone',t('phoneTitle'),state.remoteLabel || t('phone'),
     `data-enabled="${Boolean(state.remoteLabel)}"`);
-  return interview + remote + deck + imports + mode + `<button class="lang" data-action="lang" title="${lang === 'zh' ? 'English' : '简体中文'}">${lang === 'zh' ? 'EN' : '中'}</button>`
-    + btn('help','help',t('help'));
+  return interview + remote + deck + imports + mode + utilities(t,lang);
 }
 
 export function toolbar({ t, mix, inUse, past, future, dirty }, state) {
@@ -32,10 +31,11 @@ export function toolbar({ t, mix, inUse, past, future, dirty }, state) {
       ${btn('undo','undo',t('undo'),'',past.length ? '' : 'disabled')}
       ${btn('redo','redo',t('redo'),'',future.length ? '' : 'disabled')}</div>
     <div class="actions">
+      ${btn('signals','pulse',t('signals')+' · '+t('pathTitle'),t('signals'))}
       ${btn('workflow','graph',t('workflowTitle'),t('workflows')+(mix.racks?' · '+Object.keys(mix.racks).length:''))}
       ${btn('macros','spark',t('macros'),t('macros') + (mix.macros?.length ? ' · ' + mix.macros.length : ''))}
       ${btn('matrix','matrix',t('matrix'),t('matrix'))}
-      ${inUse ? '' : btn('devices','cable',t('devices'),t('devices'))}
+      ${mix.probe ? '' : btn(inUse?'pick-device':'devices','cable',t('devices'),t('devices'))}
       <i class="separator"></i>
       ${inUse
         ? command('stop-engine','stop',t(mix.probe ? 'stopTest' : 'stop'), 'class="end-engine" title="' + t('emergency') + '"' + (state.phase === 'closing' ? ' disabled' : ''))
@@ -43,11 +43,12 @@ export function toolbar({ t, mix, inUse, past, future, dirty }, state) {
     </div>`;
 }
 
-export function processing(item, t) {
+export function processing(item, t, pick) {
   const keys = item.kind === 'input' ? ['highPass','gate','compressor','mono'] : ['mono','swap'];
   return `<div class="fx" role="group" aria-label="${t('effects')}">${keys.map(key =>
     `<button data-action="fx" data-id="${item.id}" data-fx="${key}" title="${key === 'gate' && item.gateParams ? item.gateParams.threshold + ' dB' : t(key + 'Tip')}" aria-pressed="${item[key]}">
-      <i></i>${t(key)}</button>`).join('')}</div>`;
+      <i></i>${t(key)}</button>`).join('')}</div>` +
+    (pick ? command('panel-pick','deck',t('pickPanel'),`data-id="${item.id}" class="pick-panel"`) : '');
 }
 
 export function notice(model, state) {
@@ -62,6 +63,9 @@ export function notice(model, state) {
     return `<button class="warning" data-action="macros">${icon('alert',17)}
       <b>${esc(state.busy?.join(' · ') ?? '')}</b>${t(state.busy?.length ? 'keyConflict' : 'keyMissing')}</button>`;
   }
+  if (state.appWaiting) return command('app-waiting','alert',t('appPaused'),'class="warning"');
+  if (state.hold) return `<button class="guide" data-action="hold-status">${icon('mic',16)}
+    ${tag(mix.inputs[state.hold.slot-1])} · ${t('holdTitle')}<b data-hold-status>${t(state.hold.label)}</b></button>`;
   if (mix.rehearsal) {
     const risks = returnsToSelf(mix);
     if (risks.length) return `<button class="warning" data-action="matrix">${icon('alert',17)}<span>${t('rehearsalRisk')}</span>

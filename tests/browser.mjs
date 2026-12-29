@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { buildDemo } from '../scripts/build-demo.mjs';
+import { checkCustomTheme, checkThemes } from './themes.mjs';
 import { startLocal } from '../services/local.mjs';
 import { wire, meterFrame, engineInfo } from './fixtures.mjs';
 import { snapshot, update, meters, status } from '../adapters/hydra/protocol.mjs';
@@ -267,6 +268,11 @@ async function standalone() {
   assert.equal(await page.locator('.wire').count(),5);
   await action(page,'help').click();
   assert.equal(await page.locator('dialog a[download]').count(),3);
+  await page.keyboard.press('Escape');
+  await page.locator('#appearance').click();
+  await page.locator('[data-palette=daylight]').click();
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'daylight');
+  await checkCustomTheme(page,true);
   await page.close();
   console.log('Standalone HTML: loads without a server, both views and three license downloads passed');
 }
@@ -276,6 +282,16 @@ try {
   await sizes();
   await readOnly();
   await standalone();
+  const appearance = await createPage(1280,720);
+  await appearance.goto(offline.url);
+  await checkThemes(appearance);
+  await appearance.close();
+  const custom = await createPage(1000,820);
+  await custom.goto(offline.url);
+  await custom.waitForSelector('.strip');
+  await checkCustomTheme(custom);
+  await custom.close();
+  console.log('Themes: preview, focus, system changes, storage, reset, no network, forced colors and offline switching passed');
   if (process.argv.includes('--previews')) await previews();
   assert.deepEqual(problems, []);
 } finally {

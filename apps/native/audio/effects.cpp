@@ -187,6 +187,19 @@ bool Plan::attach(unsigned input, unsigned output, const Draft& draft) noexcept 
     return true;
 }
 
+bool Plan::copySends(const Plan& source, unsigned output) noexcept {
+    if (output >= maxOutputs || used) return false;
+    for (unsigned i = 0; i < maxInputs; ++i) {
+        const auto rack = source.rack(i,output);
+        if (rack.empty()) continue;
+        Draft draft;
+        draft.count = static_cast<unsigned>(rack.size());
+        std::copy(rack.begin(), rack.end(), draft.nodes.begin());
+        if (!attach(i,output,draft)) return false;
+    }
+    return true;
+}
+
 bool rewired(Rack before, Rack after) noexcept {
     if (before.size() != after.size()) return true;
     for (std::size_t i = 0; i < before.size(); ++i) {

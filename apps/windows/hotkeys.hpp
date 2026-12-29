@@ -18,8 +18,8 @@ class Hotkeys {
 public:
     using Register = BOOL (WINAPI *)(HWND, int, UINT, UINT);
     using Release = BOOL (WINAPI *)(HWND, int);
-    explicit Hotkeys(Register install = RegisterHotKey, Release remove = UnregisterHotKey)
-        : install(install), remove(remove) {}
+    explicit Hotkeys(Register install = RegisterHotKey, Release remove = UnregisterHotKey, bool momentary = false)
+        : install(install), remove(remove), next(momentary ? 0x8000 : 1), limit(momentary ? 0xbfff : 0x7fff) {}
     Hotkeys(const Hotkeys&) = delete;
     Hotkeys& operator=(const Hotkeys&) = delete;
     ~Hotkeys() { clear(); }
@@ -37,7 +37,7 @@ private:
     Release remove;
     HWND window{};
     std::vector<Binding> bindings;
-    int next = 1;
+    int next, limit;
 };
 
 } // namespace fw

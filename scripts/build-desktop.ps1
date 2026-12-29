@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [CmdletBinding()]
-param([switch]$SelfTest)
+param(
+    [switch]$SelfTest,
+    [ValidateRange(1, 2)][int]$BuildJobs = 1
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root '.private\windows-x64'
@@ -18,7 +21,7 @@ if ($command) {
 $ctest = Join-Path (Split-Path $cmake) 'ctest.exe'
 & $cmake -S (Join-Path $root 'apps\windows') -B $build -A x64 "-DFW_SDK_CACHE=$cache"
 if ($LASTEXITCODE) { throw 'Desktop configuration failed' }
-& $cmake --build $build --config Release --parallel 1
+& $cmake --build $build --config Release --parallel $BuildJobs
 if ($LASTEXITCODE) { throw 'Desktop build failed' }
 & $ctest --test-dir $build -C Release --output-on-failure
 if ($LASTEXITCODE) { throw 'Native tests failed' }

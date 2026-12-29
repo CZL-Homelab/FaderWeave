@@ -73,7 +73,9 @@ test('Changing devices resets only affected sends. Merely renaming a strip prese
   for (const edge of mix.edges) { edge.enabled = true; edge.gain = -12; }
   mix = configure(mix,[bind(endpoint('i',1),'Mic'),bind('a:500:2000')],mix.buses);
   assert.ok(mix.edges.every(edge => edge.enabled));
+  mix.inputs[1].mute = mix.buses[1].mute = true;
   mix = configure(mix,[mix.inputs[0],bind('a:500:2001')],[mix.buses[0],bind(endpoint('o',4))]);
+  assert.ok(mix.inputs[1].mute && mix.buses[1].mute);
   assert.deepEqual(mix.edges.map(edge => edge.enabled),[true,false,false,false]);
   assert.deepEqual(mix.edges.map(edge => edge.gain),[-12,0,0,0]);
 });

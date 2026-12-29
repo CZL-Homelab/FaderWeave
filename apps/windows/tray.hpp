@@ -7,7 +7,7 @@ namespace fw::desktop {
 // All calls, including destruction, belong to the top-level window's UI thread.
 class Tray {
 public:
-    enum class Command { none, restore, stop, exit, toggle, stopRecording };
+    enum class Command { none, restore, stop, exit, toggle, stopRecording, panel, secondPanel };
     static constexpr UINT callback = WM_APP + 70;
 
     Tray() = default;
@@ -18,7 +18,7 @@ public:
     bool show(HWND hwnd) noexcept;
     void hide() noexcept;
     bool visible() const noexcept { return owner != nullptr; }
-    bool restart() noexcept;
+    bool restart(HWND hwnd) noexcept;
     // mute describes a single Studio input, or -1 if there is no unique target.
     void update(bool running, bool probe, bool zh, unsigned registered, unsigned conflicts, int mute, bool recording) noexcept;
     Command event(WPARAM, LPARAM) noexcept;

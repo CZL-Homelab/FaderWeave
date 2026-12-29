@@ -2,6 +2,7 @@
 #include "studio.hpp"
 #include "record_file.hpp"
 #include "self_test.hpp"
+#include "panel_request.hpp"
 #include "text.hpp"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <thread>
@@ -205,6 +206,8 @@ void Studio::receive(const std::wstring& json) {
 }
 void Studio::control(const std::wstring& text) {
     if (text == L"open-deck") openPad();
+    else if (text == L"reveal-studio" && !options.isolated && !options.concealed && bridge.running() && padActive()) present();
+    else if (text.starts_with(L"deck-watch:") && padMeters.receive(text, padActive())) refresh();
     else if (text.starts_with(L"deck:") && text.size() <= 16384) {
         if (padActive()) pad->page.sendText(text.substr(5));
     } else if (options.isolated && text == L"test-tray-toggle" && bridge.probing() && bridge.muted() == 0) {
@@ -251,10 +254,11 @@ void Studio::receivePad(const std::wstring& json) {
         testingPad = true;
         background(true);
     }
-    if (ready || (bridge.running() && text.starts_with(L'{') && text.size() <= 256)) forward(text);
+    if (ready || (bridge.running() && fw::panelRequest(text))) forward(text);
     refresh();
 }
 void Studio::forward(const std::wstring& text) {
+    if (text == L"off") padMeters.reset();
     if (!closing) page.sendText(L"control:" + text);
 }
 
@@ -285,9 +289,7 @@ void Studio::refresh() {
         [NSProcessInfo.processInfo endActivity:activity];
         activity = nil;
     }
-    auto next = bridge.timer(hidden);
-    if (next == 250 && padActive()) next = 125;
-    schedule(next);
+    schedule(padMeters.interval(bridge.timer(hidden), padActive()));
 }
 void Studio::schedule(unsigned milliseconds) {
     if (interval == milliseconds) return;
@@ -296,7 +298,7 @@ void Studio::schedule(unsigned milliseconds) {
     clock = nil;
     if (!milliseconds) return;
     clock = [NSTimer timerWithTimeInterval:milliseconds / 1000. repeats:YES block:^(NSTimer*) {
-        act([this] { bridge.poll(hidden && !padActive()); });
+        act([this] { bridge.poll(hidden && !padMeters.watching(padActive())); });
     }];
     clock.tolerance = milliseconds / 10000.;
     // Also while a menu or the save dialog is open.

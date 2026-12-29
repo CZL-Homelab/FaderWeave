@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include <windows.h>
+#include <initguid.h>
 #include "devices.hpp"
 #include <audiopolicy.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <bcrypt.h>
 #include <memory>
+#include <cstring>
+#include <mmreg.h>
 #include <map>
 #include <set>
 
@@ -41,6 +45,20 @@ Handle applicationHandle(DWORD pid) {
     return Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
 }
 
+// The path stays on this stack. Pair its fingerprint with the file identity
+// so a different executable at the same location cannot silently take over.
+std::wstring imageIdentity(const std::wstring& path) {
+    const auto raw = CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
+    if (raw == INVALID_HANDLE_VALUE) return {};
+    Handle file(raw);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file.get(),&info) || !(info.nFileIndexHigh || info.nFileIndexLow)) return {};
+    return fingerprint(path + L"|" + std::to_wstring(info.dwVolumeSerialNumber) + L"|" +
+        std::to_wstring(info.nFileIndexHigh) + L"|" + std::to_wstring(info.nFileIndexLow) + L"|" +
+        std::to_wstring(info.ftLastWriteTime.dwHighDateTime) + L"|" + std::to_wstring(info.ftLastWriteTime.dwLowDateTime));
+}
+
 void applicationStreams(IMMDevice* endpoint, Catalog& list, std::set<DWORD>& seen) {
     ComPtr<IAudioSessionManager2> manager;
     ComPtr<IAudioSessionEnumerator> sessions;
@@ -67,11 +85,21 @@ void applicationStreams(IMMDevice* endpoint, Catalog& list, std::set<DWORD>& see
         if (_wcsicmp(app.c_str(), L"FaderWeave.exe") == 0) continue;
         seen.insert(pid);
         list.push_back({ Kind::app, L"a:" + std::to_wstring(pid) + L":" + std::to_wstring(birth),
-            app + L"  ·  PID " + std::to_wstring(pid), {}, pid, birth });
+            app + L"  ·  PID " + std::to_wstring(pid), imageIdentity(file), pid, birth });
     }
 }
 
-void addEndpoint(IMMDevice* device, EDataFlow flow, Catalog& list, std::set<DWORD>& seen) {
+std::wstring defaultEndpoint(IMMDeviceEnumerator* devices, EDataFlow flow) {
+    ComPtr<IMMDevice> device;
+    LPWSTR raw = nullptr;
+    if (FAILED(devices->GetDefaultAudioEndpoint(flow, eMultimedia, &device)) ||
+        FAILED(device->GetId(&raw))) return {};
+    std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> cleanup(raw, CoTaskMemFree);
+    return raw;
+}
+
+void addEndpoint(IMMDevice* device, EDataFlow flow, Catalog& list, std::set<DWORD>& seen,
+                 const std::wstring& preferred) {
     LPWSTR raw = nullptr;
     require(device->GetId(&raw));
     std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> cleanup(raw, CoTaskMemFree);
@@ -84,11 +112,26 @@ void addEndpoint(IMMDevice* device, EDataFlow flow, Catalog& list, std::set<DWOR
     std::wstring title = name.vt == VT_LPWSTR && name.pwszVal ? name.pwszVal : L"";
     PropVariantClear(&name);
     if (title.empty()) return;
-    if (flow == eCapture) {
-        list.push_back({Kind::input, L"i:" + key, title, id});
-    } else {
-        list.push_back({Kind::output, L"o:" + key, title, id});
-        list.push_back({Kind::loopback, L"l:" + key, title, id});
+    // Read shared-mode format metadata only. Never activate an audio client to browse.
+    Device item{flow == eCapture ? Kind::input : Kind::output,
+                (flow == eCapture ? L"i:" : L"o:") + key, title, id};
+    item.preferred = id == preferred;
+    PROPVARIANT format{};
+    if (SUCCEEDED(properties->GetValue(PKEY_AudioEngine_DeviceFormat, &format)) &&
+        format.vt == VT_BLOB && format.blob.pBlobData && format.blob.cbSize >= sizeof(WAVEFORMATEX)) {
+        WAVEFORMATEX info{};
+        std::memcpy(&info, format.blob.pBlobData, sizeof(info));
+        if (info.nSamplesPerSec && info.nChannels) {
+            item.hz = info.nSamplesPerSec;
+            item.channels = info.nChannels;
+        }
+    }
+    PropVariantClear(&format);
+    list.push_back(item);
+    if (flow == eRender) {
+        item.kind = Kind::loopback;
+        item.key[0] = L'l';
+        list.push_back(item);
         applicationStreams(device, list, seen);
     }
 }
@@ -99,6 +142,7 @@ Catalog enumerateDevices() {
     Catalog list;
     std::set<DWORD> seen;
     for (const auto flow : { eCapture, eRender }) {
+        const auto preferred = defaultEndpoint(devices.Get(),flow);
         ComPtr<IMMDeviceCollection> endpoints;
         require(devices->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &endpoints));
         UINT count = 0;
@@ -106,7 +150,7 @@ Catalog enumerateDevices() {
         for (UINT i = 0; i < count; ++i) {
             ComPtr<IMMDevice> device;
             if (SUCCEEDED(endpoints->Item(i, &device))) {
-                try { addEndpoint(device.Get(), flow, list, seen); }
+                try { addEndpoint(device.Get(), flow, list, seen, preferred); }
                 catch (HRESULT) { /* Endpoint disappeared during enumeration. */ }
             }
         }

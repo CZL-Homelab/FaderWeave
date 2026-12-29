@@ -2,7 +2,9 @@
 
 [首页](../README.zh-CN.md) · [English](macos.md) · [信号路径](architecture.md#platform-backends) · [测试](verification.md#macos-checks)
 
-这是基于 Core Audio 和原生窗口的早期版本。支持 8 路输入 × 8 路输出、48 kHz，混音器、效果、场景、副屏控制和录音机与 Windows 版相同。自动测试只使用模拟设备，真实设备还几乎没有试过，初次使用请先调低耳机音量。
+这是基于 Core Audio 和原生窗口的早期版本。支持 8 路输入 × 8 路输出、48 kHz，混音器、效果、场景和录音机与 Windows 版相同。自动测试只使用模拟设备，真实设备还几乎没有试过，初次使用请先调低耳机音量。
+
+在 macOS 上打开 **副屏控制 → 悬浮窗**，可以[编辑布局](quick-panel.zh-CN.md)和锁定控制。内置置顶、紧凑模式和托盘找回目前仅限 Windows 版。
 
 ## 构建
 

@@ -105,9 +105,7 @@ void Tray::hide() noexcept {
     }
 }
 
-bool Tray::restart() noexcept {
-    if (!visible()) return true;
-    const auto hwnd = owner;
+bool Tray::restart(HWND hwnd) noexcept {
     hide();
     return show(hwnd);
 }
@@ -154,6 +152,8 @@ Tray::Command Tray::event(WPARAM, LPARAM l) noexcept {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     add(Command::restore, zh ? L"打开织声台(&O)" : L"&Open FaderWeave");
     SetMenuDefaultItem(menu, static_cast<UINT>(Command::restore), FALSE);
+    add(Command::panel, zh ? L"找回副屏控制(&P)" : L"Show control &pad");
+    add(Command::secondPanel, zh ? L"找回副屏 2(&2)" : L"Show control pad &2");
     add(Command::toggle, before.mute == 1 ? (zh ? L"取消输入静音(&M)" : L"Un&mute Studio input") :
         (zh ? L"静音输入(&M)" : L"&Mute Studio input"), before.running && before.mute >= 0);
     if (before.recording) add(Command::stopRecording, zh ? L"停止录音(&R)" : L"Stop &recording");

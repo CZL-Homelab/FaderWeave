@@ -3,6 +3,7 @@
 #import <AppKit/AppKit.h>
 #include "hotkeys.hpp"
 #include "page.hpp"
+#include "panel_meters.hpp"
 #include "studio_bridge.hpp"
 
 @class FWEvents;
@@ -95,6 +96,7 @@ private:
     const Options options;
     const std::shared_ptr<bool> alive = std::make_shared<bool>(true);
     bool hidden = false, closing = false, testingPad = false;
+    PanelMeters padMeters;
     Frame main;
     Hotkeys keys;
     MacBridge bridge;

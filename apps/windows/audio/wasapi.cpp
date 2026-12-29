@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "devices.hpp"
+#include "follow.hpp"
 #include <audioclient.h>
 #include <audioclientactivationparams.h>
 #include <avrt.h>
@@ -129,7 +130,8 @@ struct Stream {
         lastWrite = GetTickCount64();
     }
 
-    void read(Feed& feed, unsigned index, std::span<Frame> scratch) {
+    template<class Sink>
+    void read(Sink& feed, unsigned index, std::span<Frame> scratch) {
         if (!capture) return;
         if (process.get() && WaitForSingleObject(process.get(), 0) != WAIT_TIMEOUT) throw Fault::process;
         // Bound a bad driver's drain loop so other clocks and the stop event run.
@@ -203,6 +205,29 @@ decltype(auto) guarded(Action action) {
     catch (HRESULT hr) { throw Failure{classify(hr), static_cast<std::uint32_t>(hr)}; }
 }
 
+Catalog discoverApps() {
+    Apartment com;
+    return enumerateDevices();
+}
+
+void listenAgain(const Device& device, ReturnAudio& audio, void* stop) {
+    Apartment com;
+    Stream stream;
+    stream.setup(nullptr,device,stop);
+    if (audio.cancel || WaitForSingleObject(stop,0)!=WAIT_TIMEOUT) return;
+    stream.start();
+    audio.live = true;
+    HANDLE events[]{stop,stream.event.get(),stream.process.get()};
+    std::array<Frame,maxBlock> scratch{};
+    while (!audio.cancel) {
+        const auto result = WaitForMultipleObjects(3,events,FALSE,50);
+        if (result == WAIT_TIMEOUT) continue;
+        if (result != WAIT_OBJECT_0+1) break;
+        try { stream.read(audio,0,scratch); }
+        catch (Fault fault) { if (fault!=Fault::process) throw; break; }
+    }
+}
+
 class Wasapi final : public Backend {
     Handle quit{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
     std::optional<Apartment> com;
@@ -212,6 +237,8 @@ class Wasapi final : public Backend {
     std::array<Frame, maxBlock> scratch{};
     std::array<HANDLE, 1 + maxInputs + maxOutputs> wake{};
     DWORD count = 1;
+    std::array<std::unique_ptr<AppReturn>,maxInputs> apps;
+    unsigned appSources = 0;
     std::optional<Priority> priority;
 
     Stream& stream(Side side, unsigned slot) { return side == Side::output ? outs[slot] : ins[slot]; }
@@ -229,12 +256,18 @@ public:
     unsigned open(Side side, unsigned slot, const Device& device) override {
         return guarded([&]() -> unsigned {
             auto& target = stream(side, slot);
+            if (device.kind == Kind::app || device.kind == Kind::loopback) ++appSources;
+            if (device.kind == Kind::app) apps[slot] = std::make_unique<AppReturn>(device,discoverApps,listenAgain,quit.get());
             target.setup(catalog.Get(), device, quit.get());
             wake[count++] = target.event.get();
             return target.capacity;
         });
     }
-    void start(Side side, unsigned slot) override { guarded([&] { stream(side, slot).start(); }); }
+    void start(Side side, unsigned slot) override {
+        if (side==Side::input && apps[slot]) apps[slot]->unsafe = appSources!=1;
+        guarded([&] { stream(side, slot).start(); });
+    }
+    AppControl* application(unsigned i) noexcept override { return apps[i].get(); }
     void ready() override {
         catalog.Reset();
         priority.emplace();
@@ -242,10 +275,28 @@ public:
     void wait(unsigned milliseconds) override {
         if (WaitForMultipleObjects(count, wake.data(), FALSE, milliseconds) == WAIT_FAILED) throw Fault::stream;
     }
-    void read(unsigned slot, Feed& feed) override { guarded([&] { ins[slot].read(feed, slot, scratch); }); }
+    void read(unsigned slot, Feed& feed) override {
+        auto* app = apps[slot].get();
+        if (app && app->gone) { app->audio.drain(slot,feed); return; }
+        auto& input = ins[slot];
+        try { guarded([&] { input.read(feed,slot,scratch); }); return; }
+        catch (Fault fault) { if (!app || fault!=Fault::process) throw; }
+        catch (const Failure&) {
+            if (!app || WaitForSingleObject(input.process.get(),0)==WAIT_TIMEOUT) throw;
+        }
+        // Retire only the dead process. Never leave its signalled event in the wait set.
+        for (DWORD k=1; k<count; ++k)
+            if (wake[k]==input.event.get()) { wake[k]=wake[--count]; break; }
+        input.close();
+        input.process = Handle{};
+        input.event = Handle{};
+        feed.discontinuity(slot);
+        app->gone = true;
+    }
     void write(unsigned slot, Feed& feed) override { guarded([&] { outs[slot].write(feed, slot, scratch); }); }
     void close() noexcept override {
         // Release every interface on the worker before leaving its apartment.
+        SetEvent(quit.get());
         priority.reset();
         for (auto& output : outs) output.close();
         for (auto& input : ins) input.close();

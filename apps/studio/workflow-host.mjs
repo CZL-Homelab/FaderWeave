@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { tag } from '../console/ui.mjs';
-import { emptyGraph, assignRacks, withoutRecorder } from '../../packages/routes/workflow.mjs';
+import { emptyGraph, assignRacks, withoutRecorder, editGraph, processorId, sameGraph } from '../../packages/routes/workflow.mjs';
 import { mountWorkflow, positionRecorder } from './workflow.mjs';
 
-export function workflowHost({model,apply,render,recorder}) {
+export function workflowHost({model,apply,render,recorder,openCard}) {
   const root=document.createElement('dialog');
   root.id='workflow';
   document.body.append(root);
@@ -45,7 +45,8 @@ export function workflowHost({model,apply,render,recorder}) {
   function mount() {
     dispose?.();
     root.replaceChildren();
-    api={lang:model.lang,scopes:scopes(),scope,graph:structuredClone(current()),close,
+    api={lang:model.lang,scopes:scopes(),scope,graph:editGraph(current()),close,
+      pick:model.inUse && openCard ? node=>openCard(processorId(node)) : undefined,
       record:()=>recorder.status(scope), startRecord:()=>recorder.start(scope), stopRecord:()=>recorder.stop(scope),
       canUndo:!!past.length,canRedo:!!future.length,
       select(id) {
@@ -56,7 +57,7 @@ export function workflowHost({model,apply,render,recorder}) {
       save(graph,id=scope) {
         if (!root.open || id!==scope || model.live || !recorder.allowed(scope,graph)) return false;
         const before=current();
-        if (JSON.stringify(before)===JSON.stringify(graph)) return true;
+        if (sameGraph(before,graph)) return true;
         try { replace(graph); } catch { return false; }
         past.push({scope,graph:before});
         if (past.length>64) past.shift();
@@ -88,7 +89,9 @@ export function workflowHost({model,apply,render,recorder}) {
     paste.onclick=()=>{
       if (!copied) return;
       const rec=current().nodes.find(n=>n.id==='rec');
-      if (api.save(rec?positionRecorder(copied,rec):copied,scope)) mount();
+      // Each paste creates new processor instances, even back into its source.
+      const fresh=structuredClone(copied);
+      if (api.save(rec?positionRecorder(fresh,rec):fresh,scope)) mount();
       else paste.textContent=zh?'容量已满':'Limit reached';
     };
     tools.append(copy,paste);
@@ -127,9 +130,27 @@ export function workflowHost({model,apply,render,recorder}) {
     scope=choices.find(item=>item.id===id)?.id ||
       model.mix.buses.find(b=>b.id===model.selected)?.id ||
       own.find(e=>model.mix.racks?.[e.id])?.id || own.find(e=>e.enabled)?.id || own[0]?.id || choices[0].id;
-    root.setAttribute('aria-label',model.t('workflowTitle'));
-    root.showModal();
+    showScope(scope);
+  }
+  function showScope(id) {
+    scope=id;
+    if (!root.open) {
+      root.setAttribute('aria-label',model.t('workflowTitle'));
+      root.showModal();
+    }
     mount();
+  }
+  function locate(target) {
+    if (model.live || !model.inUse) return 'stale';
+    const graph=model.mix?.racks?.[target.scope];
+    const node=graph?.nodes.find(n=>n.id===target.node);
+    if (!node || node.kind!==target.kind || processorId(node)!==target.id ||
+        !Number.isFinite(node.values[target.index])) return 'stale';
+    if (document.querySelector('dialog[open]:not(#workflow)') || (root.open && api.busy())) return 'busy';
+    // No default scope or selection fallback. Reuse the current window and
+    // retain the editor's undo/redo stacks across a scope change.
+    if (!root.open || scope!==target.scope) showScope(target.scope);
+    return api.reveal(target) ? 'located' : 'stale';
   }
   function close() {
     if (!root.open) return;
@@ -155,5 +176,5 @@ export function workflowHost({model,apply,render,recorder}) {
     row.active=active;
     root.dispatchEvent(new Event('routechange'));
   }
-  return {open,close,levels,refresh};
+  return {open,locate,close,levels,refresh};
 }

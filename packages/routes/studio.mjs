@@ -78,7 +78,11 @@ export function configure(mix, inputs, buses) {
     guard(validTarget(item, target));
     const previous = old.get(item.id);
     if (previous?.target === target || (previous?.pending && !previous.target)) Object.assign(item, previous);
-    else altered.add(item.id);
+    else {
+      altered.add(item.id);
+      // Rebinding clears routes and controls. Never lift a user's hard mute.
+      if (previous?.mute) item.mute = true;
+    }
     if (target) delete item.pending;
     item.target = target;
     item.alias = cleanName(alias);
