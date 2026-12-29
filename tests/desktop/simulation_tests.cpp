@@ -216,6 +216,42 @@ void run(const Scene& scene) {
     render.muted = false;
     render.prime();
     render.packets();
+    bridge.request(LR"({"action":"hold","op":"arm","run":1,"epoch":1,"slot":2,"talk":"Ctrl+F6","cough":"Ctrl+F9","global":false})");
+    const auto gate = [&](bool closed) {
+        const auto matrix = Simulation::snapshot(bridge);
+        for (unsigned i=0; i<inputs; ++i) for (unsigned j=0; j<scene.outputs; ++j) {
+            const bool enabled = (scene.sends[i] & (1u<<j)) && !(i==mic2 && closed);
+            check((matrix.sends[i][j].l>0)==enabled,"hold crossed strip boundary");
+        }
+    };
+    gate(true);
+    const auto talk = LR"({"action":"hold","op":"key","run":1,"epoch":1,"key":"Ctrl+F6","down":true})";
+    const auto cough = LR"({"action":"hold","op":"key","run":1,"epoch":1,"key":"Ctrl+F9","down":true})";
+    const auto releaseCough = LR"({"action":"hold","op":"key","run":1,"epoch":1,"key":"Ctrl+F9","down":false})";
+    bridge.request(talk);
+    bridge.request(talk);
+    gate(false);
+    bridge.request(cough);
+    gate(true);
+    bridge.loseHold();
+    bridge.request(releaseCough);
+    bridge.request(talk);
+    gate(true); // Focus loss latched cough. A late up cannot undo it.
+    bridge.request(cough);
+    bridge.request(releaseCough);
+    gate(false);
+    bridge.loseHold();
+    gate(true);
+    bridge.request(talk);
+    bridge.request(cough);
+    bridge.request(LR"({"action":"mix","run":1,"revision":3,"plan":)" + plan(scene,true) + L"}");
+    bridge.request(releaseCough);
+    gate(true);
+    bridge.request(LR"({"action":"hold","op":"clear","run":1,"epoch":1})");
+    bridge.request(LR"({"action":"hold","op":"arm","run":1,"epoch":2,"slot":2,"talk":"","cough":"Ctrl+F9","global":true})");
+    bridge.request(LR"({"action":"mix","run":1,"revision":4,"plan":)" + plan(scene,false) + L"}");
+    bridge.request(talk); // stale epoch and refused registration stay closed
+    gate(true);
     bridge.request(LR"({"action":"stop"})");
     for (int i = 0; i < 400 && bridge.active(); ++i) { Sleep(5); bridge.poll(true); }
     bridge.key(id,chord);

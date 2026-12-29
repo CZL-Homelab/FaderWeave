@@ -3,6 +3,8 @@ import { channels, faderPosition, hasSoloConflict, inputGate, trace } from '../.
 
 // Fixed paths, drawn on a 24 × 24 grid.
 const paths = {
+  pin: 'M14 3l7 7-3 1-4 4-1 5-9-9 5-1 4-4zM9 15l-6 6',
+  palette: 'M12 2a10 10 0 1 0 0 20c2 0 3-1.5 2-3.5S14 15 16 15h2c3 0 4-2 4-4C22 6 17.5 2 12 2zM6.5 12h.7m.8-4h.7M12 6.5h.7M16 9h.7',
   deck: 'M3 4h18v16H3zM7 8v4m0 3v1m5-8v1m0 3v4m5-8v5m0 3h.1M5 12h4m1-3h4m1 4h4',
   phone: 'M7 2h10v20H7zM11 18h2',
   tablet: 'M3 5h18v14H3zM17 11v2',
@@ -64,11 +66,15 @@ export const btn = (action, glyph, title, label = '', attrs = '') =>
 export const pic = (item, size = 20) => `<span class="pic" data-role="${role(item)}">${icon(role(item), size)}</span>`;
 export const meter = item => `<div class="meter" data-meter="${item.id}" aria-hidden="true"><i></i><i></i></div>`;
 
-export function navigation({ t, live, view, lang }) {
-  const views = ['mixer', 'graph'].map(key => btn(key, key, t(key), t(key), `aria-pressed="${view === key}"`)).join('');
-  const tools = `<button class="mode" data-action="help">${live ? icon('lock', 14) : '<i class="dot"></i>'}${live ? 'Hydra · ' + t('readOnly') : t('demo')}</button>
+export function utilities(t, lang) {
+  return `<button type="button" id="appearance" class="tool" title="${t('appearance')}" aria-label="${t('appearance')}" aria-haspopup="dialog">${icon('palette')}</button>
     <button class="lang" data-action="lang" title="${lang === 'zh' ? 'English' : '简体中文'}">${lang === 'zh' ? 'EN' : '中'}</button>
     ${btn('help', 'help', t('help'))}`;
+}
+
+export function navigation({ t, live, view, lang }) {
+  const views = ['mixer', 'graph'].map(key => btn(key, key, t(key), t(key), `aria-pressed="${view === key}"`)).join('');
+  const tools = `<button class="mode" data-action="help">${live ? icon('lock', 14) : '<i class="dot"></i>'}${live ? 'Hydra · ' + t('readOnly') : t('demo')}</button>` + utilities(t,lang);
   return { views, tools };
 }
 
@@ -87,6 +93,14 @@ export function toolbar({ t, mix, live, past, future, dirty }) {
     </div>`;
 }
 
+export function deviceButton(item,{mix,t,live}) {
+  if (!item.local || live || mix.probe) return '';
+  const text=item.target ? secondaryLabel(item,t) : t('chooseDevice');
+  return `<button type="button" class="assign" data-state="${item.target?'assigned':'empty'}"
+    title="${text} · ${t('devices')}" aria-label="${tag(item)} · ${t('chooseDevice')} · ${text}"
+    data-action="pick-device" data-id="${item.id}"><span dir="auto">${text}</span>${icon('down',13)}</button>`;
+}
+
 function strip(item, context, paths) {
   const { mix, t, live, selected } = context;
   const input = item.kind === 'input';
@@ -103,8 +117,7 @@ function strip(item, context, paths) {
       <span class="identity">${pic(item)}<span class="tag">${tag(item)}</span></span>
       <strong dir="auto">${title}</strong>${item.local && !mix.probe ? '' : `<small dir="auto">${secondary || '—'}</small>`}
     </button>
-    ${item.local && !mix.probe ? `<button class="assign" title="${secondary} · ${t('devices')}" data-action="devices" data-id="${key}" ${context.inUse ? 'disabled' : ''}>
-      <span dir="auto">${secondary}</span>${context.inUse ? '' : icon('down', 13)}</button>` : ''}
+    ${deviceButton(item,context)}
     <div class="rack">
       <div class="fader">
         <div class="rail"><div class="fill"></div><div class="thumb"><i></i></div></div>

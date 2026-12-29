@@ -13,6 +13,7 @@ const body = document.body, grid = $('#channels');
 let zh = navigator.language.toLowerCase().startsWith('zh');
 const text = (chinese,english)=>zh ? chinese : english;
 const copy = {
+  appearance:['外观','Appearance'],
   pairTitle:['连接织声台','Pair with Studio'],
   pairHint:['给这台设备取个名字，方便在电脑上确认连接。','Name this device so you can recognize it on your computer.'],
   invite:['邀请码','Invitation code'],
@@ -199,17 +200,27 @@ function request(peer,route,body) {
 }
 const guard = ok => { if (!ok) throw Error('Invalid response'); };
 const integer = n => Number.isSafeInteger(n) && n >= 0;
-function validView(data) {
+const fields = (value,keys) => value && Object.keys(value).length === keys.length &&
+  keys.every(key=>Object.hasOwn(value,key));
+const rowFields = ['id','input','tag','label','role','gain','mute','open','total','writable'];
+function validView(data,previous) {
   const ids = new Set();
-  guard(integer(data.run) && integer(data.revision) && ['mix','probe'].includes(data.mode));
+  guard(fields(data,['type','run','revision','mode','rows']));
+  guard(integer(data.run) && data.run > 0 && integer(data.revision) && data.revision > 0);
+  guard(['mix','probe'].includes(data.mode));
   guard(Array.isArray(data.rows) && data.rows.length > 0 && data.rows.length <= 16);
   for (const row of data.rows) {
-    guard([row.id,row.label,row.tag,row.role].every(value=>typeof value === 'string' && value.length <= 160));
-    guard(row.id && !ids.has(row.id));
+    guard(fields(row,rowFields) && typeof row.id === 'string' && !ids.has(row.id));
     ids.add(row.id);
     guard([row.input,row.mute,row.writable].every(value=>typeof value === 'boolean'));
+    guard((row.input ? /^in[1-8]$/ : /^bus\.[AB][1-8]$/).test(row.id));
+    guard(row.tag === (row.input ? 'IN 0'+row.id.slice(2) : row.id.slice(4)));
+    guard(typeof row.label === 'string' && row.label.length <= 80);
+    guard(typeof row.role === 'string' && /^[a-zA-Z]{1,24}$/.test(row.role));
     guard(Number.isFinite(row.gain) && row.gain >= -60 && row.gain <= 12);
-    guard(integer(row.open) && integer(row.total) && row.open <= row.total);
+    guard(integer(row.open) && integer(row.total) && row.open <= row.total && row.total <= 8);
+    // A wider desktop grant requires a new pairing, even after a reorder.
+    if (previous && row.writable) guard(previous.rows.some(old=>old.id === row.id && old.writable));
   }
 }
 function disconnect(message='ended',pair=false) {
@@ -260,8 +271,8 @@ function settle(peer) {
 function packet(peer,data) {
   if (data.type === 'closed') { disconnect(); return; }
   if (data.type === 'view') {
-    validView(data);
     const old = peer.view;
+    validView(data,old);
     if (old) guard(old.run === data.run && old.mode === data.mode && old.revision <= data.revision);
     else bank = data.rows.some(row=>row.input) ? 'inputs' : 'outputs';
     if (old?.revision !== data.revision) peer.peaks = null;
@@ -271,6 +282,7 @@ function packet(peer,data) {
     settle(peer);
     paint();
   } else if (data.type === 'meters') {
+    guard(fields(data,['type','revision','peaks']) && integer(data.revision) && data.revision > 0);
     if (!peer.view || data.revision !== peer.view.revision) return;
     guard(Array.isArray(data.peaks) && data.peaks.length === peer.view.rows.length &&
       data.peaks.every(n=>n === null || Number.isFinite(n)));
@@ -282,7 +294,7 @@ function packet(peer,data) {
     peer.meterExpiry = setTimeout(()=>{
       if (session === peer) { peer.peaks = null; levels(null); }
     },1350);
-  } else guard(data.type === 'ping' || (data.type === 'pending' && !peer.view));
+  } else guard(fields(data,['type']) && (data.type === 'ping' || (data.type === 'pending' && !peer.view)));
   pulse(peer);
 }
 async function stream(peer) {
@@ -328,13 +340,14 @@ async function pair(event) {
       disconnect(response.status === 429 ? 'limit' : 'denied',true);
       return;
     }
-    const {token,code} = await response.json();
+    const result = await response.json();
     if (!fresh(peer)) return;
-    guard(typeof token === 'string' && token.length > 0 && token.length <= 512 && !/\s/.test(token));
-    const digits = integer(code) ? String(code).padStart(6,'0') : code;
-    guard(typeof digits === 'string' && /^\d{6}$/.test(digits));
+    guard(fields(result,['token','code']));
+    const {token,code} = result;
+    guard(typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token));
+    guard(typeof code === 'string' && /^\d{6}$/.test(code));
     peer.token = token;
-    $('#code').textContent = digits;
+    $('#code').textContent = code;
     $('#invite').value = $('#device-name').value = invite = '';
     pulse(peer);
     paint();
@@ -363,11 +376,10 @@ async function control(peer,row,action) {
     const result = await request(peer,'control',{seq,run,revision,id:row.id,field,value});
     if (!fresh(peer)) return;
     if (result.status === 401 || result.status === 403) { disconnect(); return; }
-    if (result.status === 200) {
-      const ack = await result.json();
-      if (!fresh(peer)) return;
-      guard(ack.ok === true && ack.seq === seq);
-    } else guard(result.status === 409);
+    guard(result.status === 200 || result.status === 409);
+    const ack = await result.json();
+    if (!fresh(peer)) return;
+    guard(fields(ack,['ok','seq']) && ack.ok === (result.status === 200) && ack.seq === seq);
     edit.answer = result.status;
     settle(peer);
     paint();

@@ -10,7 +10,7 @@
 | 0.5 development build | **Interview** uses synthetic signals. **Control pad** opens a second window on the same PC for mute and gain. No real phone, OBS session or microphone is needed to rehearse. |
 | 0.6 development build | [Pair a browser](remote.md) on a trusted LAN with per-channel grants. Isolated testing precedes the real-device pilot. |
 | 0.7 to 0.9 | [Node studio](node-studio.md) for send and bus effects, parallel reverb within one graph, one bus recording and notes. |
-| Proposed desktop work after 0.9 | [Custom quick panel](quick-panel.md) for individual controls and readings, normal or pinned windows and reusable local layouts. The first stage can proceed independently of audio and phone work. |
+| Desktop source after 0.9 | [Quick panel](quick-panel.md) with three local layouts. Each holds up to eight channel, send or Studio cards. Only mute and gain can be writable. Windows also supports pinning, compact mode and recovery from the tray. |
 | Proposed audio work after 0.9 | [Sound and routing roadmap](sound-and-routing.md) for independent monitor mixes, shared effects that respect guest exclusions and synchronized tracks. |
 | After 0.9 | Reuse the contract in Android. Treat mobile microphones and return audio as separate permissions and test stages. |
 
@@ -26,7 +26,9 @@ A future optional driver should create a configurable number of paired playback 
 
 Choose **Interview** in Studio and open **Control pad**. Star an input and an output to group them in **Favorites**. Choose **Lock** to prevent accidental edits. The pad continues to work when the main window is minimized. Clicking a separate Windows window can change game focus. Use global shortcuts to avoid that focus change. This preview uses synthetic levels.
 
-Start with pinned strips for voice, game, chat and player. Keep mute, a fader with a dB readout, small gain steps and the destination meter together. Show **pending**, **confirmed** or **offline** in text. A lost link should blank meters and disable edits while the PC keeps mixing. Keep local stop available. The remote should never need PC focus.
+For a smaller set of controls, open **Panel → Game → Edit** on the unlocked pad. Add mic mute, game gain and an output peak, then choose **Done**. Switching layouts leaves the mix and phone permissions unchanged.
+
+On the phone, start with pinned strips for voice, game, chat and player. Keep mute, a fader with a dB readout, small gain steps and the destination meter together. Show **pending**, **confirmed** or **offline** in text. A lost link should blank meters and disable edits while the PC keeps mixing. Keep local stop available. The remote should never need PC focus.
 
 Use one column in portrait and several strips on a tablet. Aim for [44 × 44 CSS pixel touch targets](https://www.w3.org/WAI/WCAG22/Understanding/target-size-enhanced.html), visible keyboard focus and reduced motion. Offer tap-to-select source and destination plus the matrix as [alternatives to dragging](https://www.w3.org/WAI/WCAG22/Understanding/dragging-movements.html). Keep device selection and topology changes on the PC during a show.
 

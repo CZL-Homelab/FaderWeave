@@ -41,7 +41,9 @@ Choose **Interview → FX canvas**, select a send and apply **Parallel · Warmth
 
 To record one bus, select **A2 → Recorder**. Confirm a new file locally. [Recording controls and limits](docs/node-studio.md)
 
-**After 0.9** · The [sound and routing roadmap](docs/sound-and-routing.md) starts with loudness-matched listening, then explores clearer speech, music ducking on stream alone and a separate return for each guest.
+**From source** · In Interview, check [programme loudness and true peak](docs/programme-meter.md), compare [matched synthetic clips](docs/audition.md) and preview [one listener](docs/listener-submix.md) at a time. [Music ducking](docs/music-ducking.md) uses that listener’s voice sends on the B copy only. Choose broadband attenuation or [500 Hz dynamic EQ](docs/dynamic-eq.md). This silent comparison leaves live audio and recording untouched. [Sound and routing roadmap](docs/sound-and-routing.md)
+
+[Routing and live controls](docs/routing-controls.md) · Trace a silent path, follow a restarting app, hold to talk, recall selected levels and align outputs.
 
 #### Run an interview from a second display
 
@@ -51,7 +53,9 @@ With audio stopped, choose **Interview** to rehearse a host mic, phone, tablet, 
 
 Zoom with the wheel, drag the canvas to pan and click a cable to adjust its send. **Trace selection** filters the drawing without changing the mix.
 
-**On the roadmap** · [Build your own quick panel](docs/quick-panel.md) with just the controls and readings you need. Keep a single mic mute button in view or pin a mix of widgets above other windows. [Switch themes](docs/themes.md) across the mixer or give the panel its own high-contrast look.
+**Available from source** · During a mix or rehearsal, choose **Add to panel** on a selected channel or open **Control pad → Panel → Meeting → Edit**. Pair mic mute and 1 dB gain controls with stereo levels, clip risk, paths, sends, effects, recording time, shortcut status or engine load. Choose **Done** to save. Use **Locate** on a parameter card to return to its processor in the FX canvas. On Windows you can [pin the panel, shrink it or bring it back from the tray](docs/quick-panel.md). Choose **Open pad 2** in the expanded Windows pad for a second layout with its own lock.
+
+Open **Appearance** beside the language button to [preview four themes, customize an accent or choose light and dark system palettes](docs/themes.md). Confirm a theme with Enter or cancel with Esc. The pad follows Studio by default. Use its palette to choose a separate theme or **Follow Studio** again. The phone keeps its own built-in theme choice at the bottom of the page.
 
 #### Keep the game in focus
 
@@ -79,7 +83,9 @@ The importer targets Potato’s 8 × 8 layout. [Check the supported settings and
 
 Shortcuts work inside Studio by default. For a button you want to use from another app, enable **Global** in the import preview or **Macros**, then save the scene. During mixing or a silent test, check for **Active**. If another app owns the shortcut, release it there and choose **Retry**, or pick a different key.
 
-**Minimize** to keep mixing in the Windows system tray. Left-click the icon to restore Studio. Right-click to stop or exit. **Close** exits the app. Bare <kbd>F8</kbd> stops audio only while Studio has focus. [Global shortcuts and tray controls](docs/desktop.md#global-shortcuts-and-the-system-tray) affect the Studio mix only.
+**Windows source build** · **−** minimizes to the taskbar. **×** hides Studio in the tray. Mixing and any active recording continue. Left-click the icon to restore Studio. Right-click to stop or exit. Bare <kbd>F8</kbd> stops audio with Studio focused. The older 0.9 download minimizes to the tray and exits on close. [Shortcuts and tray controls](docs/desktop.md#global-shortcuts-and-the-system-tray)
+
+Select a [device on a strip or graph node](docs/desktop.md#change-one-assignment) to browse, filter and review candidates while mixing. Switching stops all channels and rechecks the selection. Reconnect affected routes before restarting. In **Signal path**, compare capture, pre-gate and processed peaks. Check Windows mute separately for the selected input and output.
 
 ### Browser preview · v0.1.0
 

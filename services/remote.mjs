@@ -33,6 +33,7 @@ const reply = (res,status,data={})=>{
 function assets() {
   return new Map([
     ['/','remote/index.html','text/html'],['/phone.css','remote/phone.css','text/css'],
+    ['/theme.js','console/theme.js','text/javascript'],['/themes.css','console/themes.css','text/css'],
     ['/phone.mjs','remote/phone.mjs','text/javascript'],['/mark.svg','console/mark.svg','image/svg+xml']
   ].map(([route,file,type])=>[route,{type,body:readFileSync(new URL('../apps/'+file,import.meta.url))}]));
 }
@@ -68,7 +69,7 @@ function snapshot(data,run) {
         !Number.isInteger(item.open) || item.open<0 || item.open>item.total || item.total>8) return;
     const {id,input,label,gain,mute,open,total}=item;
     const tag=input?'IN '+id.slice(2).padStart(2,'0'):id.slice(4);
-    const role=/^[a-zA-Z]{1,24}$/.test(item.role) ? item.role : 'input';
+    const role=typeof item.role==='string' && /^[a-zA-Z]{1,24}$/.test(item.role) ? item.role : 'input';
     rows.push({id,input,tag,label,role,gain,mute,open,total});
     ids.add(id);
   }

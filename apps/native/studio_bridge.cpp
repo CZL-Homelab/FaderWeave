@@ -20,6 +20,23 @@ Value message(const wchar_t* type) {
     return out;
 }
 
+Value programmeMessage(const ProgrammeReading& reading, unsigned id) {
+    auto out = message(L"programme");
+    out.set(L"run", id);
+    out.set(L"epoch", reading.epoch);
+    out.set(L"ticks", double(reading.ticks));
+    out.set(L"incomplete", reading.incomplete);
+    const auto db = [](std::optional<double> value) {
+        return value ? Value(std::round(*value * 100) / 100) : Value{};
+    };
+    out.set(L"sample", db(reading.sample));
+    out.set(L"truePeak", db(reading.truePeak));
+    out.set(L"momentary", db(reading.momentary));
+    out.set(L"shortTerm", db(reading.shortTerm));
+    out.set(L"integrated", db(reading.integrated));
+    return out;
+}
+
 Processing processing(const Value& row) {
     expect(row.size() == 3 || row.size() == 5 || row.size() == 6);
     Processing input{row.at(0).boolean(), row.at(1).boolean(), row.at(2).boolean()};
@@ -40,6 +57,19 @@ Processing processing(const Value& row) {
     return input;
 }
 
+fx::Draft decodeInsert(const Value& rows) {
+    expect(rows.size() > 0 && rows.size() <= fx::maxLength);
+    fx::Draft draft;
+    for (const auto& row : rows.array()) {
+        expect(row.size() >= 3 && row.size() <= 3 + fx::maxParams);
+        std::array<double, fx::maxParams> params{};
+        for (unsigned p = 3; p < row.size(); ++p) params[p - 3] = row.at(p).number();
+        expect(draft.append(row.at(0).string(), row.at(1).number(), row.at(2).number(),
+                            std::span(params).first(row.size() - 3)));
+    }
+    return draft;
+}
+
 void decodeRacks(Matrix& matrix, const Value& racks) {
     expect(racks.array().size() <= fx::maxRacks);
     for (const auto& rack : racks.array()) {
@@ -47,16 +77,7 @@ void decodeRacks(Matrix& matrix, const Value& racks) {
         const double input = rack.at(0).number(), output = rack.at(1).number();
         expect(input >= -1 && input < matrix.inputs && std::floor(input) == input);
         expect(output >= 0 && output < matrix.outputs && std::floor(output) == output);
-        const auto& rows = rack.at(2);
-        expect(rows.size() > 0 && rows.size() <= fx::maxLength);
-        fx::Draft draft;
-        for (const auto& row : rows.array()) {
-            expect(row.size() >= 3 && row.size() <= 3 + fx::maxParams);
-            std::array<double, fx::maxParams> params{};
-            for (unsigned p = 3; p < row.size(); ++p) params[p - 3] = row.at(p).number();
-            expect(draft.append(row.at(0).string(), row.at(1).number(), row.at(2).number(),
-                                std::span(params).first(row.size() - 3)));
-        }
+        const auto draft = decodeInsert(rack.at(2));
         expect(matrix.effects.attach(input == -1 ? fx::bus : static_cast<unsigned>(input),
                                      static_cast<unsigned>(output), draft));
     }
@@ -80,6 +101,14 @@ Matrix decode(const Value& plan, unsigned n, unsigned m) {
     };
     setModes(L"busMono", BusMode::mono);
     setModes(L"busSwap", BusMode::swap);
+    if (const auto delays = plan.find(L"syncMs")) {
+        expect(delays->array().size()==m);
+        for (unsigned j=0; j<m; ++j) {
+            const auto value=delays->at(j).number();
+            expect(value>=0 && value<=maxSyncMs && value==std::floor(value));
+            matrix.alignment[j].frames=static_cast<unsigned>(value)*(rate/1000);
+        }
+    }
     if (plan.find(L"racks")) decodeRacks(matrix, plan[L"racks"]);
     auto gain = [](double x) {
         expect(x >= 0 && x <= 63.10); // maximum of three +12 dB stages
@@ -94,6 +123,51 @@ Matrix decode(const Value& plan, unsigned n, unsigned m) {
         }
     }
     return matrix;
+}
+
+// Rendering knows only independent tone slots, direct sends and local inserts.
+// An extension with new signal paths needs an explicit isolation policy first.
+bool knownInterviewPlan(const Value& plan) {
+    try {
+        for (const auto& [name,value] : plan.object()) {
+            if (name == L"sends" || name == L"processing" || name == L"racks" ||
+                name == L"busMono" || name == L"busSwap") continue;
+            // Output alignment is downstream of the comparison tap.
+            if (name != L"syncMs" || value.array().size() != 4) return false;
+            for (const auto& item : value.array()) {
+                const double ms = item.number();
+                if (!(ms >= 0 && ms <= 250 && ms == std::floor(ms))) return false;
+            }
+        }
+        return true;
+    } catch (const std::invalid_argument&) { return false; }
+}
+
+audition::Submix decodeSubmix(const Value& settings) {
+    audition::Submix branch;
+    const auto& levels = settings[L"levels"];
+    const bool explicitListener = settings.find(L"listener") != nullptr;
+    const auto duck = settings.find(L"duck");
+    const auto hz = settings.find(L"duckHz");
+    expect(settings.size() == 2u + explicitListener + (duck!=nullptr) + (hz!=nullptr) &&
+           levels.size() == branch.levels.size());
+    if (duck) {
+        expect(explicitListener);
+        if (duck->boolean()) branch.duck = audition::DuckMode::full;
+    }
+    if (hz) {
+        expect(branch.duck==audition::DuckMode::full && hz->number()==audition::VoiceBand::hz);
+        branch.duck = audition::DuckMode::mid500;
+    }
+    if (explicitListener) branch.listener = number(settings,L"listener",4);
+    branch.protect = settings[L"protect"].boolean();
+    expect(!branch.protect || branch.listener == ProgrammeMeter::bus+1);
+    for (unsigned i = 0; i < branch.levels.size(); ++i) {
+        const auto& pair = levels.at(i);
+        expect(pair.size() == 2);
+        branch.levels[i] = {pair.at(0).number(),pair.at(1).number()};
+    }
+    return branch;
 }
 
 Patch patchFrom(const Catalog& catalog, const Value& ins, const Value& outs) {
@@ -120,18 +194,113 @@ Value levels(const Meters& meter, unsigned n, unsigned m, unsigned id) {
     auto result = message(L"levels");
     result.set(L"run", id);
     result.set(L"resyncs", meter.resyncs);
+    unsigned fullScale = 0;
     Value::Array values;
     const auto db = [](float value) {
         return value > 0.001f ? std::min(6.0, std::round(200.0 * std::log10(value)) / 10.0) : -60.0;
     };
     for (unsigned i = 0; i < n + m; ++i) {
         const auto peak = i < n ? meter.inputs[i] : meter.outputs[i - n];
+        // Compare before rounding dB. A near-full sample can round to 0.0.
+        if (std::max(peak.l, peak.r) >= 1.0f) fullScale |= 1u << i;
         values.push_back(Value::Array{db(peak.l), db(peak.r), i >= n && meter.limited[i - n]});
     }
+    const auto& peak = meter.capture;
+    if (peak.selection) {
+        const auto level = [&](Frame f) { return db(std::max(f.l,f.r)); };
+        Value capture;
+        capture.set(L"selection",peak.selection);
+        capture.set(L"packet",peak.packet);
+        capture.set(L"zero",peak.packet && peak.raw.l==0 && peak.raw.r==0);
+        capture.set(L"raw",level(peak.raw));
+        capture.set(L"preGate",level(peak.preGate));
+        capture.set(L"processed",level(peak.processed));
+        result.set(L"capture",std::move(capture));
+    }
     result.set(L"values", std::move(values));
+    result.set(L"fullScale", fullScale);
+    return result;
+}
+
+Value levels(const SessionMeters& meter, unsigned n, unsigned m, unsigned id) {
+    auto result = levels(static_cast<const Meters&>(meter), n, m, id);
+    const auto load = meter.load.percent();
+    if (load >= 0) result.set(L"workerLoad", std::round(load * 10) / 10);
     return result;
 }
 } // namespace
+
+void StudioBridge::compare(const Value& request) {
+    if (number(request,L"run") != runId) return;
+    const auto id = number(request,L"id");
+    const auto& op = request[L"op"].string();
+    if (op == L"prepare") {
+        if (id <= comparisonId) return;
+        fx::Draft candidate;
+        std::optional<audition::Submix> submix;
+        if (const auto settings = request.find(L"submix")) {
+            try {
+                expect(request.size() == 6 && knownInterviewRoutes && request[L"revision"].number() >= 0);
+                submix = decodeSubmix(*settings);
+            } catch (const std::invalid_argument&) {
+                discardComparison(false);
+                comparisonId = id;
+                return publishComparison(L"unsafe");
+            }
+        } else {
+            if (request.size() != 6) return;
+            candidate = decodeInsert(request[L"rack"]);
+        }
+        const auto revision = request[L"revision"].number();
+        discardComparison(false);
+        comparisonId = id;
+        if (waiting || held || revision != version) return publishComparison(L"changed");
+        if (comparing.valid()) return publishComparison(L"busy");
+        try {
+            const auto plan = audio.rehearsalPlan();
+            if (!plan) return publishComparison(L"changed");
+            comparison = std::make_shared<audition::Comparison>();
+            cancelComparison = std::make_shared<std::atomic_bool>(false);
+            // No bridge capture. A close can release the destination while a
+            // worker is unwinding, even when there is no subsequent poll.
+            comparing = std::async(std::launch::async,
+                [snapshot=*plan,candidate,submix,stop=cancelComparison,dest=std::weak_ptr(comparison)] {
+                    auto result = audition::render(snapshot,candidate,*stop,submix);
+                    if (auto target = dest.lock()) *target = std::move(result);
+                });
+        } catch (...) {
+            discardComparison(false);
+            publishComparison(L"invalid");
+        }
+    } else if (id == comparisonId && comparison) {
+        if (op == L"close" && request.size() == 4) discardComparison(false);
+        if (op == L"select" && request.size() == 5 && !comparing.valid() &&
+            comparison->select(number(request,L"side",3)-1)) publishComparison(L"ready");
+    }
+}
+
+void StudioBridge::inspect(const Value& request, std::wstring_view action) {
+    if (action == L"inspectInput") {
+        if (!running() || request.size()!=3 || number(request,L"run")!=runId) return;
+        const auto value=request[L"selection"].number();
+        if (value<0 || value>2147483647 || std::floor(value)!=value) return;
+        const auto selection=static_cast<unsigned>(value), slotId=selection & 15u;
+        if (!selection || (slotId && slotId<=inputs && (assignedInputs & (1u<<(slotId-1)))))
+            audio.inspect(selection);
+    } else {
+        // Resolve only a reviewed endpoint in this run. Never accept a device path.
+        if (test || probe || !running() || !platform.playback || reading.valid() ||
+            request.size() != 4 || number(request,L"run") != runId) return;
+        readingInput = action == L"captureMute";
+        readSlot = number(request,L"slot",readingInput ? inputs : outputs) - 1;
+        const auto& endpoint=readingInput ? captureIds[readSlot] : playbackIds[readSlot];
+        if (endpoint.empty()) return;
+        readTicket = number(request,L"ticket");
+        readRun = runId;
+        try { reading = std::async(std::launch::async, platform.playback, endpoint); }
+        catch (...) { /* A failed diagnostic times out without stopping the mix. */ }
+    }
+}
 
 void StudioBridge::request(std::wstring_view json) noexcept {
     try {
@@ -159,8 +328,29 @@ void StudioBridge::request(std::wstring_view json) noexcept {
                     publishRecording({RecordPhase::failed, RecordError::unavailable});
                 else publishRecording({RecordPhase::selecting});
             }
+        } else if (action == L"audition") {
+            if (!rehearsal || !probing()) return;
+            try { compare(request); }
+            catch (const std::invalid_argument&) { return; }
+        } else if (action == L"programme") {
+            // Only the local five-input interview probe can opt in. No slot
+            // selector, gain parameters or access to hardware or recordings.
+            if (!rehearsal || !probing() || request.size() != 4) return;
+            try {
+                if (number(request, L"run") != runId) return;
+                const unsigned next = number(request, L"epoch");
+                if (next <= meterEpoch) return;
+                if (!audio.measureProgramme(request[L"enabled"].boolean() ? next : 0)) return;
+                meterEpoch = next;
+                meterTick = 0;
+                meterFailed = false;
+            } catch (const std::invalid_argument&) {
+                return; // A bad optional meter command cannot stop a mix.
+            }
         } else if (action == L"language") {
             zh = request[L"zh"].boolean();
+        } else if (action == L"hold") {
+            holdRequest(request);
         } else if (action == L"hotkeys") {
             if (!running() || number(request,L"run") != runId) return;
             const auto generation = number(request,L"epoch");
@@ -192,9 +382,32 @@ void StudioBridge::request(std::wstring_view json) noexcept {
                 held = false;
                 updateAudio();
             }
+        } else if (action == L"application") {
+            if (test || probe || !running() || number(request,L"run") != runId) return;
+            const unsigned index = number(request,L"slot",inputs)-1;
+            if (!(appMask & (1u << index))) return;
+            const auto& op = request[L"op"].string();
+            const bool pick = op == L"pick";
+            if (request.size() != (pick ? 6u : 4u)) return;
+            if (auto control = audio.application(index))
+                control->request(op,pick ? number(request,L"review") : 0,pick ? number(request,L"choice",16) : 0);
+        } else if (action == L"inspectInput" || action == L"playback" || action == L"captureMute") {
+            // A malformed optional diagnostic must not tear down a running mix.
+            try { inspect(request,action); } catch (const std::invalid_argument&) { return; }
         } else if (action == L"devices") {
-            expect(!test && platform.scan && !active() && !observing);
-            if (!scanning.valid()) scanning = std::async(std::launch::async, platform.scan);
+            expect(!test && platform.scan && !observing);
+            // Browsing never changes the catalog used to authorize a start.
+            // Drain a late request after stop without interrupting another run.
+            const auto* run = request.find(L"run");
+            try {
+                if (scanning.valid() || request.size()!=(active()?2u:1u) ||
+                    (active() && (!running() || probe || !run || run->number()!=runId)))
+                    return publish(LR"({"type":"scanFailed"})");
+            } catch (const std::invalid_argument&) { return publish(LR"({"type":"scanFailed"})"); }
+            browsing=active();
+            if (!browsing) devices.clear();
+            try { scanning = std::async(std::launch::async, platform.scan); }
+            catch (...) { publish(LR"({"type":"scanFailed"})"); }
         } else if (action == L"start") {
             // Let the previous run publish its final file status first.
             expect(!takeRun);
@@ -206,11 +419,29 @@ void StudioBridge::request(std::wstring_view json) noexcept {
             inputs = static_cast<unsigned>(ins.array().size());
             outputs = static_cast<unsigned>(outs.array().size());
             expect(inputs && inputs <= maxInputs && outputs && outputs <= maxOutputs);
+            rehearsal = request.find(L"rehearsal") && request[L"rehearsal"].boolean();
+            expect(!rehearsal || (probe && inputs == 5 && outputs == 4));
+            comparisonId = 0;
+            meterEpoch = 0;
+            meterTick = 0;
+            meterFailed = false;
             const auto settings = decode(request[L"plan"], inputs, outputs);
+            knownInterviewRoutes = rehearsal && knownInterviewPlan(request[L"plan"]);
             const Patch patch = probe ? Patch{} : patchFrom(devices, ins, outs);
+            holdEpoch = assignedInputs = 0;
+            for (unsigned i=0; i<inputs; ++i)
+                if (probe || patch.inputs[i].kind!=Kind::empty) assignedInputs |= 1u << i;
+            appMask = 0;
+            for (unsigned i = 0; i < inputs; ++i)
+                if (patch.inputs[i].kind == Kind::app) appMask |= 1u << i;
+            for (unsigned i=0; i<inputs; ++i)
+                if (patch.inputs[i].kind==Kind::input || patch.inputs[i].kind==Kind::loopback)
+                    captureIds[i]=patch.inputs[i].endpoint;
+            devices.clear();
             assignedOutputs = 0;
             for (unsigned j = 0; j < outputs; ++j)
                 if (probe || patch.outputs[j].kind == Kind::output) assignedOutputs |= 1u << j;
+            for (unsigned j = 0; j < outputs; ++j) playbackIds[j] = patch.outputs[j].endpoint;
             audio.start(patch, settings, probe);
             current = settings;
             stopping = false;
@@ -223,8 +454,15 @@ void StudioBridge::request(std::wstring_view json) noexcept {
             const auto revision = number(request,L"revision");
             if (revision <= version) return;
             current = decode(request[L"plan"], inputs, outputs);
+            knownInterviewRoutes = rehearsal && knownInterviewPlan(request[L"plan"]);
             updateAudio();
             version = revision;
+        } else if (action == L"panelLoad") {
+            // An invalid optional display request must never interrupt audio.
+            try {
+                if (request.size() == 3 && running() && number(request,L"run") == runId)
+                    audio.measureLoad(request[L"enabled"].boolean());
+            } catch (const std::invalid_argument&) { return; }
         } else if (action == L"observe") {
             expect(!test && !active() && !observing);
             const auto id = number(request,L"id");
@@ -302,8 +540,10 @@ void StudioBridge::pollRecording() {
 }
 
 void StudioBridge::stop() {
+    discardComparison(false);
     stopRecording();
     stopping = true;
+    resetHold();
     resetKeys();
     audio.stop();
     endObserve();
@@ -318,11 +558,13 @@ void StudioBridge::resetKeys() noexcept {
 }
 
 void StudioBridge::updateAudio() {
-    if (held && slot) {
+    if ((held && slot) || hold.closed()) {
         auto safe = current;
-        safe.sends[slot-1] = {};
+        if (held && slot) safe.sends[slot-1] = {};
+        if (hold.closed()) safe.sends[hold.slot-1] = {};
         audio.apply(safe);
     } else audio.apply(current);
+    discardComparison(true);
 }
 
 void StudioBridge::publishKeys() {
@@ -367,25 +609,45 @@ void StudioBridge::trayToggle() {
 unsigned StudioBridge::timer(bool background) const noexcept {
     if (observing || scanning.valid()) return 35;
     if (!active()) return takeRun ? 35 : 0;
-    return background && running() && !waiting ? 250 : 35;
+    return background && running() && !waiting && !hold.speaking && !hold.coughing ? 250 : 35;
 }
 
 void StudioBridge::poll(bool background) {
+    pollHold();
     if (waiting && Clock::now() >= deadline) {
         stop();
         publish(LR"({"type":"shortcutTimeout"})");
     }
+    if (reading.valid() && reading.wait_for(0ms) == std::future_status::ready) {
+        auto result = Playback::unknown;
+        try { result = reading.get(); } catch (...) {}
+        if (running() && runId == readRun) {
+            auto out = message(readingInput ? L"captureMute" : L"playback");
+            out.set(L"run", readRun);
+            out.set(L"slot", readSlot + 1);
+            out.set(L"ticket", readTicket);
+            constexpr const wchar_t* states[] = {L"unknown", L"muted", L"unmuted", L"denied", L"unsupported", L"inactive"};
+            out.set(L"state", states[static_cast<unsigned>(result)]);
+            publish(out.text().c_str());
+        }
+    }
     if (scanning.valid() && scanning.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
         try {
-            devices = scanning.get();
+            auto results = scanning.get();
             auto out = message(L"catalog");
             Value::Array entries;
-            for (const auto& device : devices) {
+            for (const auto& device : results) {
                 Value item;
                 item.set(L"key", device.key);
                 item.set(L"title", device.title);
+                if (device.preferred) item.set(L"preferred",true);
+                if (device.hz && device.channels) {
+                    item.set(L"hz",device.hz);
+                    item.set(L"channels",device.channels);
+                }
                 entries.push_back(std::move(item));
             }
+            if (!browsing && !active()) devices=std::move(results);
             out.set(L"devices", std::move(entries));
             publish(out.text().c_str());
         } catch (...) {
@@ -397,7 +659,7 @@ void StudioBridge::poll(bool background) {
         const auto status = audio.poll();
         if (status.phase != last) {
             last = status.phase;
-            if (last != Phase::running) resetKeys();
+            if (last != Phase::running) { resetHold(); resetKeys(); }
             constexpr const wchar_t* phases[] = { L"idle",L"opening",L"running",L"closing",L"stopped",L"failed" };
             constexpr const wchar_t* faults[] = { L"",L"initError",L"captureError",L"renderError",L"deviceBusy",
                 L"denied",L"lostDevice",L"processGone",L"formatError",L"streamError",L"streamStall" };
@@ -410,12 +672,45 @@ void StudioBridge::poll(bool background) {
             out.set(L"buffer", status.buffer);
             out.set(L"output", status.output);
             publish(out.text().c_str());
-            if (last == Phase::failed || last == Phase::stopped) runId = 0;
+            if (last == Phase::failed || last == Phase::stopped) {
+                runId = 0;
+                playbackIds = {};
+                captureIds = {};
+            }
+        }
+        if (appMask && running()) {
+            for (unsigned i = 0; i < inputs; ++i) {
+                if (!(appMask & (1u << i))) continue;
+                auto* app = audio.application(i);
+                AppNotice notice;
+                if (!app || !app->poll(notice)) continue;
+                auto out = message(L"application");
+                out.set(L"run",runId);
+                out.set(L"slot",i+1);
+                out.set(L"state",notice.state);
+                out.set(L"enabled",notice.enabled);
+                out.set(L"waiting",notice.waiting);
+                out.set(L"review",notice.review);
+                Value::Array choices;
+                for (const auto& title : notice.choices) choices.emplace_back(title);
+                out.set(L"choices",std::move(choices));
+                publish(out.text().c_str());
+            }
         }
         if (!background && running() && status.updated) {
             publish(levels(status.meters, inputs, outputs, runId).text().c_str());
         }
+        if (rehearsal && !background && running()) {
+            const auto& programme = status.programme;
+            if (programme.epoch && programme.epoch == meterEpoch && !meterFailed &&
+                (programme.incomplete || programme.ticks > meterTick)) {
+                meterTick = programme.ticks;
+                meterFailed = programme.incomplete;
+                publish(programmeMessage(programme, runId).text().c_str());
+            }
+        }
     }
+    pollComparison(background);
     pollRecording();
     if (observing) pollObserver();
 }

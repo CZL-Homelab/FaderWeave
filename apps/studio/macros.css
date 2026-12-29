@@ -2,7 +2,7 @@
 #studio-panel[data-form="macros"] { width:min(810px,94vw) }
 .macro-empty {
   display:grid; justify-items:center; text-align:center; gap:15px; padding:35px 12px;
-  border-radius:10px; border:1px dashed #3e464b; color:var(--sub); font-size:14px;
+  border-radius:10px; border:1px dashed var(--border); color:var(--sub); font-size:14px;
 }
 .macro-empty svg { color:var(--a) }
 .macro-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(174px,1fr)); gap:10px }
@@ -10,15 +10,15 @@
 .macro-cell .tool { position:absolute; top:4px; right:3px; color:var(--muted) }
 #studio-panel .macro-cell button.macro-pad {
   display:grid; grid-template-columns:minmax(0,1fr); gap:4px; text-align:left;
-  width:100%; padding:10px 11px 13px; background:#202429; border-radius:11px;
+  width:100%; padding:10px 11px 13px; background:var(--raised); border-radius:11px;
 }
-#studio-panel .macro-cell button.macro-pad:hover { background:#2b3036; border-color:#626b72 }
+#studio-panel .macro-cell button.macro-pad:hover { background:var(--hover); border-color:var(--sub) }
 #studio-panel .macro-cell button.macro-pad[aria-pressed="true"] {
-  border-color:var(--accent); background:color-mix(in srgb,var(--accent) 12%,#181c1f);
+  border-color:var(--accent); background:color-mix(in srgb,var(--accent) 12%,var(--surface));
 }
 .macro-pad span { display:flex; flex-wrap:wrap; align-items:center; gap:5px; min-height:22px; margin:0 26px 11px 0 }
 .macro-pad kbd {
-  padding:3px 4px; background:#15181a; border-radius:4px; color:var(--sub);
+  padding:3px 4px; background:var(--well); border-radius:4px; color:var(--sub);
   font:11px var(--mono); white-space:nowrap;
 }
 .macro-pad b { font:600 11px var(--mono); color:var(--muted); white-space:nowrap }
@@ -28,19 +28,18 @@
 .macro-pad small { font-size:12px; color:var(--sub); font-weight:400 }
 #studio-panel .macro-cell button.macro-global {
   width:100%; min-height:31px; margin-top:3px; padding:3px 9px;
-  color:var(--sub); background:#1a1e22; border-color:var(--border); font-size:12px;
+  color:var(--sub); background:var(--surface); border-color:var(--border); font-size:12px;
 }
 #studio-panel .macro-cell button.macro-global:disabled { color:var(--muted); background:transparent; border-color:var(--edge) }
 .macro-global:disabled i { opacity:.5 }
 .macro-global i {
   display:flex; align-items:center; width:22px; height:13px; padding:2px;
-  border-radius:8px; background:#515860;
+  border-radius:8px; background:var(--line);
 }
 .macro-global i::after {
-  content:""; width:9px; height:9px; border-radius:50%; background:#d7dce1;
+  content:""; width:9px; height:9px; border-radius:50%; background:var(--on-accent);
 }
 .macro-global[aria-pressed="true"] i { justify-content:flex-end; background:var(--a) }
-.macro-global[aria-pressed="true"] i::after { background:#0b261e }
 .macro-global small { margin-left:auto; font-size:11px; font-weight:500 }
 .macro-cell[data-global="active"] .macro-global small { color:var(--a) }
 .macro-cell[data-global="busy"] .macro-global small { color:var(--warn) }
@@ -54,7 +53,7 @@
 .macro-editor small { color:var(--sub); line-height:1.55; font-size:12px }
 .macro-editor .macro-opt-in {
   grid-template-columns:auto minmax(0,1fr); gap:9px; align-items:start; color:var(--ink);
-  padding:9px 11px; border-radius:8px; background:#202429;
+  padding:9px 11px; border-radius:8px; background:var(--raised);
 }
 .macro-opt-in small { display:block; margin-top:2px }
 #studio-panel #macro-global {
@@ -67,7 +66,7 @@
 #macro-key { cursor:pointer }
 #macro-request {
   box-sizing:border-box; width:100%; padding:9px 12px; resize:vertical; min-height:80px;
-  background:#131619; color:var(--ink); border:1px solid #343a42; border-radius:7px;
+  background:var(--well); color:var(--ink); border:1px solid var(--line); border-radius:7px;
   font:13px/1.65 var(--mono);
 }
 #studio-panel #macro-error { margin:0; color:var(--warn) }

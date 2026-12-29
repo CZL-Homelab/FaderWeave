@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "page.hpp"
+#include "panel_meters.hpp"
 #include "shortcuts.hpp"
 #include "studio_bridge.hpp"
 #include <QAction>
@@ -88,6 +89,7 @@ private:
     const bool test;
     Shortcuts keys;
     bool hidden = false, closing = false, testingPad = false;
+    PanelMeters padMeters;
     QWebEngineProfile* profile;
     QWebEngineView* view;
     Page* page = nullptr;

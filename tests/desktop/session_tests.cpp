@@ -22,6 +22,13 @@ void until(fw::Session& session, Predicate success) {
 }
 
 int main() try {
+    fw::WorkerLoad load;
+    check(load.percent()<0, "empty load");
+    load.add(1, 1ms, 10ms);
+    load.add(1, 5ms, 20ms);
+    check(load.percent()==20, "duration weighted load");
+    load.add(3, 2ms, 4ms);
+    check(load.percent()==50, "old observation retained");
     fw::Session session;
     fw::Matrix matrix;
     matrix.inputs = fw::maxInputs;
@@ -31,14 +38,29 @@ int main() try {
     for (int i = 0; i < 4; ++i) {
         session.start({}, matrix, true);
         until(session, [](auto status) {
-            return status.phase == fw::Phase::running && status.updated && status.meters.outputs[1].r > 0
+            return status.phase == fw::Phase::running && status.updated && status.meters.load.percent()<0 && status.meters.outputs[1].r > 0
                 && status.meters.outputs[1].l == 0 && status.meters.outputs[0].l > 0;
         });
+        if (i==0) {
+            auto sync=matrix;
+            sync.alignment[0].frames=fw::maxSyncFrames;
+            session.apply(sync);
+            until(session, [](auto s){ return s.updated && s.meters.outputs[0].l==0 && s.meters.outputs[1].r>0; });
+            until(session, [](auto s){ return s.updated && s.meters.outputs[0].l>0; });
+            session.apply(matrix);
+            until(session, [](auto s){ return s.updated && s.meters.outputs[0].l>0; });
+        }
         auto next = matrix;
         ++next.inputs;
         bool rejected = false;
         try { session.apply(next); } catch (const std::logic_error&) { rejected = true; }
         check(rejected, "shape change accepted");
+        session.measureLoad(true);
+        until(session, [](const auto& status) {
+            return status.updated && status.meters.load.percent() >= 0 && status.meters.load.percent() <= 100;
+        });
+        session.measureLoad(false);
+        until(session, [](const auto& status) { return status.updated && status.meters.load.percent() < 0; });
         next = matrix;
         next.sends[0][0] = {};
         session.apply(next);

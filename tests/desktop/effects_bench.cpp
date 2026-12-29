@@ -8,6 +8,7 @@
 #include <memory>
 #include <numeric>
 #include <stdexcept>
+#include <string_view>
 
 using namespace fw;
 namespace {
@@ -55,10 +56,16 @@ Matrix patch(Preset preset) {
     return matrix;
 }
 
-void measure(const char* label, Preset preset) {
+void measure(const char* label, Preset preset, bool align=false) {
     using Clock = std::chrono::steady_clock;
     auto mixer = std::make_unique<Mixer>();
-    mixer->apply(patch(preset));
+    auto matrix=patch(preset);
+    std::unique_ptr<SyncBank> storage;
+    if (align) {
+        storage=std::make_unique<SyncBank>();
+        matrix.alignment[0]={17*(rate/1000),storage.get()};
+    }
+    mixer->apply(matrix);
     std::array<Block, maxInputs> signals;
     unsigned seed = 17;
     const auto noise = [&] {
@@ -85,16 +92,21 @@ void measure(const char* label, Preset preset) {
     const double mean = std::accumulate(times.begin(), times.end(), 0.) / blocks;
     std::cout << label << " us/block mean " << mean << ", p50 " << times[blocks / 2]
               << ", p95 " << times[blocks * 95 / 100] << ", p99 " << times[blocks * 99 / 100]
+              << ", max " << times.back() << ", late " << std::count_if(times.begin(),times.end(),[](double us){ return us>=10000; })
               << ", checksum " << std::hex << checksum << std::dec << '\n';
 }
 } // namespace
 
-int main() {
+int main(int argc,char** argv) {
     std::cout << std::fixed << std::setprecision(2)
               << "Synthetic 48 kHz 8x8, all 64 sends open. " << warmup << " warmup + "
               << blocks << " timed blocks, 480 stereo frames per stream (10 ms).\n";
     measure("Dry", Preset::dry);
     measure("Voice + master (8 nodes, 1 history)", Preset::studio);
     measure("Full (64 nodes, 8 histories)", Preset::full);
-    measure("Stress (64 three-band denoisers)", Preset::denoise);
+    if (argc==2 && std::string_view(argv[1])=="--alignment") {
+        measure("Dry + 17 ms on A1",Preset::dry,true);
+        measure("Voice + 17 ms on A1",Preset::studio,true);
+        measure("Full + 17 ms on A1",Preset::full,true);
+    } else measure("Stress (64 three-band denoisers)", Preset::denoise);
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Drive the live session path through a scripted backend. No devices.
-#include "audio/session.hpp"
+#include "studio_bridge.hpp"
 #include <chrono>
 #include <cstring>
 #include <functional>
@@ -225,6 +225,47 @@ void cancellation() {
     check(script.closed == 2, "Destruction left a backend open");
 }
 
+void diagnostics() {
+    std::wstring result;
+    bool catalog = false;
+    StudioBridge bridge([&](std::wstring_view text) {
+        if (text.find(L"catalog") != text.npos) catalog = true;
+        if (text.find(L"playback") != text.npos || text.find(L"captureMute") != text.npos) result = text;
+    }, {create, [] {
+        return Catalog{{Kind::input,L"i",L"in",L"left"}, {Kind::output,L"a",L"bus",L"right"},
+                       {Kind::output,L"b",L"other",L"refuse"}};
+    }, [](const std::wstring& id) { return id == L"right" ? Playback::muted : Playback::denied; }});
+    const auto wait = [&](auto ready) {
+        for (int i = 0; i < 500 && !ready(); ++i) { std::this_thread::sleep_for(2ms); bridge.poll(); }
+        check(ready(), "Missing diagnostic event");
+    };
+    bridge.request(LR"({"action":"devices"})");
+    wait([&] { return catalog; });
+    bridge.request(LR"({"action":"start","run":1,"probe":false,"inputs":["i"],"outputs":["a","b"],
+        "plan":{"processing":[[false,false,false]],"sends":[[1,1],[1,1]]}})");
+    wait([&] { return bridge.running(); });
+    bridge.request(LR"({"action":"playback","run":2,"slot":1,"ticket":1})");
+    bridge.request(LR"({"action":"playback","run":1,"slot":1,"ticket":2})");
+    wait([&] { return !result.empty(); });
+    check(result.find(L"muted") != result.npos && result.find(L"right") == result.npos &&
+          json::Value::parse(result)[L"ticket"].number() == 2, "Wrong playback identity");
+    result.clear();
+    bridge.request(LR"({"action":"playback","run":1,"slot":2,"ticket":3})");
+    wait([&] { return !result.empty(); });
+    check(result.find(L"denied") != result.npos && bridge.running(), "Read error stopped audio");
+    result.clear();
+    bridge.request(LR"({"action":"captureMute","run":1,"slot":1,"ticket":4})");
+    wait([&] { return !result.empty(); });
+    check(result.find(L"denied")!=result.npos && result.find(L"left")==result.npos,"capture identity");
+    catalog=false;
+    bridge.request(LR"({"action":"devices","run":1})");
+    wait([&] { return catalog; });
+    check(bridge.running() && script.made==1,"browsing interrupted audio");
+    bridge.stop();
+    wait([&] { return !bridge.active(); });
+    check(!bridge.timer(false) && script.made == 1, "Diagnostic worker or stream leaked");
+}
+
 void withoutBackend() {
     Session session;
     bool refused = false;
@@ -238,7 +279,7 @@ void withoutBackend() {
 } // namespace
 
 int main() try {
-    for (const auto test : {lifecycle, samples, failures, cancellation, withoutBackend}) {
+    for (const auto test : {lifecycle, samples, failures, cancellation, diagnostics, withoutBackend}) {
         reset();
         test();
     }

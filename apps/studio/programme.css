@@ -1,0 +1,78 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+.programme-meter {
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px;
+  margin-bottom:12px; padding:9px 14px;
+  background:var(--raised); border:1px solid var(--border); border-radius:12px;
+}
+.programme-meter strong { color:var(--a); font-size:14px }
+.programme-meter [data-elapsed] { margin-left:10px; color:var(--sub); font-size:12px; font-variant-numeric:tabular-nums }
+.programme-meter small { display:block; color:var(--sub); font-size:12px; margin-top:3px }
+.programme-meter dl { flex:1 1 540px; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); margin:0; gap:6px }
+.programme-meter dl div { padding-left:10px; border-left:1px solid var(--border); color:var(--sub); font-size:12px }
+.programme-meter dd { margin:0; font:11px var(--mono) }
+.programme-meter dd b { color:var(--ink); font:bold 17px/1.45 var(--mono) }
+.programme-meter.over [data-reading=truePeak], .programme-meter.invalid [data-elapsed] { color:var(--warn) }
+.programme-actions { margin-left:auto; display:flex; flex-wrap:wrap; gap:8px }
+.programme-actions button { padding:6px 10px; border:1px solid var(--border); border-radius:7px; font-size:13px }
+.programme-actions button:hover, .programme-actions button[aria-pressed=false] { color:var(--a); border-color:var(--a) }
+.programme-actions button[aria-expanded=true] { color:var(--b); border-color:var(--b) }
+.audition {
+  padding:12px 14px; margin-bottom:12px; border-radius:12px;
+  background:var(--raised); border:1px solid var(--border); font-size:13px;
+}
+.audition-head { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+.audition-head div { margin-right:auto }
+.audition-head strong { color:var(--b); font-size:14px }
+.audition-head small { display:block; margin-top:2px }
+.audition-head label, .audition p { color:var(--sub) }
+.audition-head select, .audition button { border:1px solid var(--border); border-radius:7px; padding:6px 10px }
+.audition-head select { color:var(--ink); background:var(--bg); margin-left:4px }
+.audition-head [data-action=audition-prepare] { color:var(--b); border-color:var(--b) }
+.audition button:hover:not(:disabled) { border-color:var(--ink) }
+.audition-head button:disabled { opacity:.55 }
+.audition p { margin-top:8px; font-size:12px; font-variant-numeric:tabular-nums }
+.audition:not([data-state=idle],[data-state=pending],[data-state=ready]) p { color:var(--warn) }
+.audition-envelope { display:flex; align-items:center; gap:3px; height:32px; margin:4px 0 8px }
+.audition-envelope i { flex:1; border-radius:2px; background:var(--b) }
+.audition-cards { display:grid; gap:8px; grid-template-columns:repeat(3,minmax(0,1fr)) }
+.audition-cards button {
+  display:grid; grid-template-columns:auto 1fr; gap:3px 8px; text-align:left;
+  background:var(--bg); font-variant-numeric:tabular-nums;
+}
+.audition-cards button[aria-pressed=true] { color:var(--a); border-color:var(--a) }
+.audition-cards span { font:12px var(--mono); text-align:right }
+.audition-cards b { font-size:17px }
+.audition-cards small { grid-column:1/-1 }
+.programme-draft { margin:12px 0; padding-top:8px; border-top:1px solid var(--border) }
+.submix-header, .submix-guard { display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center }
+.submix-header button { margin-left:auto; padding:4px 8px; font-size:12px }
+.submix-header label { font-weight:600 }
+.submix-header small { flex:1 1 260px }
+.submix-guard[hidden] { display:none }
+.submix-faders [data-excluded] output { grid-column:1/-1; color:var(--warn) }
+.submix-faders { display:grid; grid-template-columns:repeat(auto-fit,minmax(164px,1fr)); gap:8px; margin:8px 0 }
+.submix-faders [data-fader] {
+  display:grid; grid-template-columns:1fr auto; align-items:center; gap:4px;
+  border-radius:8px; background:var(--bg); padding:9px;
+}
+.submix-faders :is(strong,select,input) { grid-column:1/-1; min-width:0; width:100% }
+.submix-faders strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.programme-draft select { background:var(--raised); border:1px solid var(--border); border-radius:5px; padding:4px }
+.submix-faders input { cursor:pointer; height:20px }
+.programme-draft input { accent-color:var(--b) }
+.submix-faders :disabled { opacity:.55; cursor:default }
+.submix-faders output, .submix-faders small { font:12px var(--mono) }
+.submix-guard strong, .submix-results b, [data-duck-result] b { color:var(--b); font-variant-numeric:tabular-nums }
+.submix-guard + .submix-guard { margin-top:8px }
+.submix-guard [data-duck-range]:disabled { opacity:.55 }
+.submix-guard [data-duck-shape] { flex-basis:100%; color:var(--sub) }
+.submix-guard label { display:flex; align-items:center; gap:6px; cursor:pointer }
+@media(max-width:900px) {
+  .audition-cards { grid-template-columns:1fr }
+}
+@media(max-width:1000px) {
+  .programme-meter dl { order:1; flex-basis:100% }
+}
+@media(max-width:660px) {
+  .programme-meter dl { grid-template-columns:repeat(auto-fit,minmax(120px,1fr)) }
+}

@@ -52,6 +52,7 @@ try {
     $notices = @('LICENSE','LICENSES/GPL-3.0-only.txt','LICENSES/WebView2.txt','THIRD_PARTY_NOTICES.md')
     $companion = @('Start-Remote.cmd','services/remote.mjs','services/remote-launcher.mjs','services/start-remote.mjs',
         'apps/remote/index.html','apps/remote/phone.css','apps/remote/phone.mjs','apps/console/mark.svg',
+        'apps/console/theme.js','apps/console/themes.css',
         'docs/remote.md','docs/remote.zh-CN.md','docs/control-api.md','docs/control-api.openapi.json')
     $files = @('FaderWeave.exe','START-HERE.txt','Source.zip','BUILD.txt') + $notices + $companion
     New-Item -ItemType Directory -Path (Join-Path $dir 'LICENSES') | Out-Null

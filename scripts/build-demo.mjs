@@ -37,6 +37,8 @@ export async function buildDemo() {
   }
 
   const logo = data('image/svg+xml', await text('apps/console/mark.svg'));
+  const themes = await text('apps/console/themes.css');
+  const themeScript = await text('apps/console/theme.js');
   const css = await text('apps/console/style.css');
   const html = (await text('apps/console/index.html'))
     .replace('<head>', `<head>
@@ -44,6 +46,8 @@ export async function buildDemo() {
        Copyright (C) 2026 Patrick Desjardins, GPL-3.0-only. See Help for license files. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">`)
     .replaceAll('/apps/console/mark.svg', logo)
+    .replace('<script src="/apps/console/theme.js"></script>', () => `<script>${themeScript}</script>`)
+    .replace('<link rel="stylesheet" href="/apps/console/themes.css">', () => `<style>${themes}</style>`)
     .replace('<link rel="stylesheet" href="/apps/console/style.css">', () => `<style>${css}</style>`)
     .replace('<script type="module" src="/apps/console/app.mjs"></script>', () =>
       `<script type="importmap">${JSON.stringify({ imports })}</script>

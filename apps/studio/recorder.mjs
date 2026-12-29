@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This transport never enters the mix, scene, undo stack or remote controller.
-const phases={
+export const phases={
   idle:['就绪','Ready'], selecting:['选择新文件','Choosing a file'], opening:['正在打开','Opening'],
   recording:['录音中','Recording'], finishing:['正在收尾','Finishing'], saved:['已保存','Saved'],
   cancelled:['已取消','Cancelled'], failed:['录音未完成','Recording failed']
@@ -29,7 +29,7 @@ function banner() {
   el.innerHTML='<strong role="status"></strong><time></time><span></span><button type="button"></button>';
   return el;
 }
-export function recorderTransport({model,state,post}) {
+export function recorderTransport({model,state,post,changed}) {
   const strip=banner(), badge=banner();
   document.querySelector('#alerts').before(strip);
   let take,root;
@@ -65,6 +65,7 @@ export function recorderTransport({model,state,post}) {
       put(button,busy()?tr(['停止录音','Stop WAV']):tr(['关闭','Dismiss']));
     }
     if (root?.open) root.dispatchEvent(new Event('recordchange'));
+    changed?.();
   }
   function start(id) {
     if (!status(id).canStart) return;
@@ -96,6 +97,10 @@ export function recorderTransport({model,state,post}) {
   }
   const allowed=(id,graph)=>!busy() || id!==take.id || hasTap(graph);
   return {status,start,stop,receive,allowed,busy,
+    summary(run) {
+      if (!take || take.run !== run) return null;
+      return {bus:take.code,phase:take.phase,time:elapsed(take.frames)};
+    },
     canTravel:mix=>!busy() || allowed(take.id,mix.racks?.[take.id]),
     mount(dialog) {
       root=dialog;

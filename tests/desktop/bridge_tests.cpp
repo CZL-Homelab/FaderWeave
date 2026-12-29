@@ -1,14 +1,104 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "studio_bridge.hpp"
+#include "panel_meters.hpp"
+#include "panel_request.hpp"
 #include <iostream>
+
+static_assert([] {
+    fw::PanelMeters meters, second;
+    if (meters.interval(0,true) || meters.interval(35,true)!=35 || meters.interval(250,true)!=125) return false;
+    if (!meters.receive(L"deck-watch:off",true) || meters.watching(true) || meters.interval(250,true)!=250) return false;
+    if (meters.receive(L"deck-watch:other",true) || meters.watching(true)) return false;
+    if (second.receive(L"deck-watch:off",true,true) || meters.receive(L"deck2-watch:on",true)) return false;
+    const auto period = [&](bool visible, bool phone = false) {
+        return meters.interval(250,true,second.watching(visible,phone));
+    };
+    if (period(true)!=125 || period(false)!=250 || period(false,true)!=125) return false;
+    if (!second.receive(L"deck2-watch:off",true,true) || period(true)!=250) return false;
+    if (!second.receive(L"deck2-watch:on",true,true) || period(true)!=125) return false;
+    if (!meters.receive(L"deck-watch:on",true) || period(true)!=125) return false;
+    meters.receive(L"deck-watch:off",true);
+    if (!meters.watching(false,true) || meters.interval(250,true,true)!=125) return false;
+    meters.reset();
+    if (meters.watching(false) || !meters.watching(true)) return false;
+    meters.receive(L"deck-watch:off",false);
+    return meters.watching(true) && meters.receive(L"deck-watch:on",true) && meters.interval(250,false)==250;
+}(), "Only visible meter consumers can increase the background poll rate");
 
 static void pause(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
+static bool programmeControl() {
+    using fw::json::Value;
+    unsigned epoch = 0, messages = 0;
+    bool invalid = false;
+    fw::StudioBridge bridge([&](std::wstring_view text) {
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() == L"rejected") invalid = true;
+        if (data[L"type"].string() != L"programme") return;
+        ++messages;
+        epoch = static_cast<unsigned>(data[L"epoch"].number());
+        if (data.size() != 10 || data[L"run"].number() != 2 || data[L"incomplete"].boolean() ||
+            data[L"ticks"].number() < 1 || data[L"truePeak"].number() < data[L"sample"].number()) invalid = true;
+    }, {}, true);
+    const auto request = Value::parse(LR"({"action":"start","probe":true,"inputs":["a","b","c","d","e"],
+        "outputs":["a","b","c","d"]})");
+    Value plan;
+    plan.set(L"sends",Value::Array(20,Value::Array{0.2,0.2}));
+    plan.set(L"processing",Value::Array(5,Value::Array{false,false,false}));
+    for (int run : {1,2}) {
+        auto start = request;
+        start.set(L"plan",plan);
+        start.set(L"run",run);
+        start.set(L"rehearsal",run == 2);
+        bridge.request(start.text());
+        for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+        if (!bridge.probing()) return false;
+        bridge.request(LR"({"action":"programme","run":1,"epoch":9,"enabled":true})");
+        bridge.request(LR"({"action":"programme","run":2,"epoch":8,"enabled":true,"slot":3})");
+        bridge.request(LR"({"action":"programme","run":2,"epoch":7,"enabled":"yes"})");
+        if (run == 2) {
+            bridge.request(LR"({"action":"programme","run":2,"epoch":2,"enabled":true})");
+            bridge.request(LR"({"action":"programme","run":2,"epoch":1,"enabled":false})");
+            for (int i = 0; i < 8; ++i) { pause(25); bridge.poll(true); }
+            if (messages) return false;
+            for (int tick = 0; tick < 400 && !messages; ++tick) { pause(5); bridge.poll(); }
+            if (epoch != 2 || invalid) return false;
+            bridge.request(LR"({"action":"programme","run":2,"epoch":3,"enabled":false})");
+        }
+        const auto before = messages;
+        for (int i = 0; i < 10; ++i) { pause(20); bridge.poll(); }
+        if (messages != before || !bridge.probing() || invalid) return false;
+        bridge.stop();
+        for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+        if (bridge.active()) return false;
+    }
+    return true;
+}
+
 int main() {
+    if (!programmeControl()) return 20;
     int rejected = 0, levels = 0, events = 0;
+    int measured = 0, inspected = 0;
+    if (!fw::panelRequest(std::wstring(256,L'{')) || fw::panelRequest(std::wstring(257,L'{'))) return 90;
+    std::wstring layout=LR"({"panel":"save",)";
+    layout.resize(512,L' ');
+    if (!fw::panelRequest(layout) || fw::panelRequest(layout+L" ")) return 91;
     fw::StudioBridge bridge([&](std::wstring_view value) {
         if (value.find(L"rejected") != value.npos) ++rejected;
-        if (value.find(L"levels") != value.npos) ++levels;
+        if (value.find(L"levels") != value.npos) {
+            const auto data = fw::json::Value::parse(value);
+            if (data[L"fullScale"].number() == 0) ++levels;
+            if (const auto* capture = data.find(L"capture")) {
+                if ((*capture)[L"selection"].number()!=17 || !(*capture)[L"packet"].boolean() ||
+                    (*capture)[L"raw"].number()!=(*capture)[L"processed"].number())
+                    throw std::logic_error("Capture interval or subscription mismatch");
+                ++inspected;
+            }
+            if (const auto* load = data.find(L"workerLoad")) {
+                if (load->number() < 0 || load->number() > 100) throw std::logic_error("Bad worker load");
+                ++measured;
+            }
+        }
         if (value.find(L"\"hotkey\"") != value.npos) ++events;
     }, {}, true);
     bridge.request(LR"({"action":"devices"})");
@@ -25,14 +115,31 @@ int main() {
     bridge.request(start);
     if (!bridge.active()) return 2;
     for (int tick = 0; tick < 400 && levels < 2; ++tick) { pause(5); bridge.poll(); }
-    if (!levels) return 3;
+    if (!levels || measured || inspected) return 3;
+    bridge.request(LR"({"action":"inspectInput","run":1,"selection":17})");
+    bridge.request(LR"({"action":"inspectInput","run":2,"selection":33})");
+    bridge.request(LR"({"action":"inspectInput","run":1,"selection":"bad"})");
+    for (int i=0; i<400 && !inspected; ++i) { pause(5); bridge.poll(); }
+    if (!inspected || !bridge.running()) return 31;
+    bridge.request(LR"({"action":"inspectInput","run":1,"selection":0})");
+    inspected=0;
+    bridge.request(LR"({"action":"panelLoad","run":1,"enabled":true})");
+    for (int i = 0; i < 400 && !measured; ++i) { pause(5); bridge.poll(); }
+    if (!measured) return 20;
+    bridge.request(LR"({"action":"panelLoad","run":1,"enabled":false})");
+    bridge.request(LR"({"action":"panelLoad","run":2,"enabled":true})");
+    bridge.request(LR"({"action":"panelLoad","run":1,"enabled":"yes"})");
+    bridge.request(LR"({"action":"panelLoad","run":1,"slot":2})");
+    measured = 0;
+    for (int i = 0; i < 25; ++i) { pause(5); bridge.poll(); }
+    if (measured) return 21;
     bridge.request(LR"({"action":"mix","run":1,"revision":2,"plan":{"sends":[[0,0]],"processing":[[false,true,false]]}})");
     bridge.request(LR"({"action":"mix","run":1,"revision":1,"plan":null})");
     bridge.request(LR"({"action":"mix","run":2,"revision":1,"plan":null})");
     if (rejected != 5) return 4;
     bridge.request(LR"({"action":"stop"})");
     for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
-    if (bridge.active()) return 5;
+    if (bridge.active() || inspected) return 5;
     bridge.request(start);
     if (bridge.active() || rejected != 6) return 6;
 
@@ -45,6 +152,10 @@ int main() {
     for (const auto fields : {
         LR"("processing":[[false,false,false,true]])",
         LR"("processing":[[false,false,false,true,1]])",
+        LR"("processing":[[false,false,false]],"syncMs":[-1])",
+        LR"("processing":[[false,false,false]],"syncMs":[251])",
+        LR"("processing":[[false,false,false]],"syncMs":[1.5])",
+        LR"("processing":[[false,false,false]],"syncMs":[])",
         LR"("processing":[[false,false,false]],"busMono":[])",
         LR"("processing":[[false,false,false]],"busSwap":[0])",
         LR"("processing":[[false,false,false]],"busMono":[true],"busSwap":[true])"
@@ -65,6 +176,7 @@ int main() {
         "outputs":["a","b","c","d","e","f","g","h"],"plan":{
         "sends":[[1,1],[1,1],[1,1],[1,1],[1,1],[1,1],[1,1],[1,1]],
         "processing":[[false,true,false,true,true,{"threshold":-60,"attack":0,"hold":5000,"release":5000,"damping":-10}]],
+        "syncMs":[0,12,0,0,0,0,0,250],
         "busMono":[false,false,false,false,false,false,true,false],
         "busSwap":[false,false,false,false,false,false,false,true]}})");
     for (int tick = 0; tick < 400 && !levels && bridge.active(); ++tick) { pause(5); bridge.poll(); }

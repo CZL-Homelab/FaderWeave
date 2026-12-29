@@ -50,10 +50,41 @@ const fields=(obj,allowed)=>obj && typeof obj==='object' && !Array.isArray(obj)
   && Object.keys(obj).every(key=>allowed.includes(key));
 const terminal=kind=>kind==='source'||kind==='output'||kind==='recorder';
 
+// Editor ids such as n1 are reusable cable addresses. A processor instance
+// survives an edit or history snapshot only through an explicit edit copy.
+// Scene serialization and fresh copies (paste, presets) keep no such link.
+const instances=new WeakMap();
+let serial=0;
+export function processorId(node) {
+  if (!node || !Object.hasOwn(catalog,node.kind) || !catalog[node.kind].params.length) return;
+  if (!instances.has(node)) instances.set(node,'x'+(++serial).toString(36));
+  return instances.get(node);
+}
+function retainProcessors(graph,copy) {
+  for (let i=0;i<graph.nodes.length;i++) {
+    const id=processorId(graph.nodes[i]);
+    if (id) instances.set(copy.nodes[i],id);
+  }
+  return copy;
+}
+export function editGraph(graph) {
+  return retainProcessors(graph,structuredClone(graph));
+}
+export function sameGraph(a,b) {
+  // Pasting an identical preset still replaces every processor.
+  return JSON.stringify(a)===JSON.stringify(b) &&
+    a.nodes.every((node,i)=>processorId(node)===processorId(b.nodes[i]));
+}
+export function mixSnapshot(mix) {
+  const copy=structuredClone(mix);
+  if (mix.racks) for (const [id,graph] of Object.entries(mix.racks)) retainProcessors(graph,copy.racks[id]);
+  return copy;
+}
+
 // A recorder is a post-limiter observation point. It owns no DSP slot,
 // filename or transport state. Only a local action can start a take.
 export function withRecorder(graph,position) {
-  const next=structuredClone(graph);
+  const next=editGraph(graph);
   if (next.nodes.some(n=>n.id==='rec')) return next;
   const output=next.nodes.find(n=>n.id==='out');
   next.nodes.push({id:'rec',kind:'recorder',x:position?.x??Math.min(8192,output.x+300),y:position?.y??output.y});
@@ -62,7 +93,7 @@ export function withRecorder(graph,position) {
   return next;
 }
 export function withoutRecorder(graph) {
-  const next=structuredClone(graph);
+  const next=editGraph(graph);
   next.nodes=next.nodes.filter(n=>n.id!=='rec');
   next.links=next.links.filter(l=>l.to!=='rec');
   return next;
@@ -117,7 +148,7 @@ export function validateGraph(graph) {
   return true;
 }
 export function arrange(graph) {
-  const next=structuredClone(graph);
+  const next=editGraph(graph);
   placeColumns(check(next).audio,next.links);
   return next;
 }
@@ -192,7 +223,7 @@ export function rackPlan(mix) {
 // load, device assignment or editor commit, independent of signal meters.
 export function assignRacks(mix,racks) {
   const plans=rackPlan({...mix,racks});
-  if (Object.keys(racks).length) mix.racks=structuredClone(racks);
+  if (Object.keys(racks).length) mix.racks=Object.fromEntries(Object.entries(racks).map(([id,g])=>[id,editGraph(g)]));
   else delete mix.racks;
   for (const item of [...mix.buses,...mix.edges]) delete item.rackClosed;
   for (const [i,j,ops] of plans) if (ops[0][0]==='silence') {

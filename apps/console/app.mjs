@@ -10,6 +10,7 @@ const $ = selector => document.querySelector(selector);
 const embedded = document.documentElement.dataset.mode === 'studio';
 let live = document.documentElement.dataset.mode === 'hydra';
 let studio;
+let snapshot = structuredClone;
 const model = {
   live, lang: 'zh', t: translator('zh'), view: 'mixer', mix: live ? null : demoMix(),
   selected: live ? null : 'in2', past: [], future: [], dirty: false,
@@ -265,7 +266,7 @@ function remember(previous) {
 
 function apply(action, deferCanvas = false) {
   if (live) return;
-  const previous = structuredClone(model.mix);
+  const previous = snapshot(model.mix);
   action();
   if (JSON.stringify(previous) !== JSON.stringify(model.mix)) remember(previous);
   if (deferCanvas && studio) {
@@ -299,7 +300,7 @@ function edit(slider, reset = false) {
     apply(() => { item[key] = value; });
     return;
   }
-  previewChange ??= { element: slider, previous: structuredClone(mix) };
+  previewChange ??= { element: slider, previous: snapshot(mix) };
   item[key] = value;
   studio?.update();
   syncValues();
@@ -452,7 +453,8 @@ function changeContext(mix, selected, observer = false) {
 }
 
 if (embedded) {
-  const { mountStudio } = await import('../studio/studio.mjs');
+  const { mountStudio, mixSnapshot } = await import('../studio/studio.mjs');
+  snapshot = mixSnapshot;
   studio = mountStudio({ model, render, apply, receive, changeContext, editing:()=>Boolean(previewChange) });
 }
 render();

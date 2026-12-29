@@ -2,7 +2,9 @@
 
 [首页](../README.zh-CN.md) · [English](linux.md) · [信号路径](architecture.md#platform-backends) · [测试](verification.md#linux-checks)
 
-这是基于 PipeWire 和 Qt 的早期版本。支持 8 路输入 × 8 路输出、48 kHz，混音器、效果、场景、副屏控制和录音机与 Windows 版相同。自动测试只使用虚拟设备，实际试过的桌面和设备还不多，初次使用请先调低耳机音量。
+这是基于 PipeWire 和 Qt 的早期版本。支持 8 路输入 × 8 路输出、48 kHz，混音器、效果、场景和录音机与 Windows 版相同。自动测试只使用虚拟设备，实际试过的桌面和设备还不多，初次使用请先调低耳机音量。
+
+在 Linux 上打开 **副屏控制 → 悬浮窗**，可以[编辑布局](quick-panel.zh-CN.md)和锁定控制。内置置顶、紧凑模式和托盘找回目前仅限 Windows 版。
 
 ## 安装包
 

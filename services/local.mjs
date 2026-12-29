@@ -7,6 +7,7 @@ import { describe, registerReader } from './inspection.mjs';
 
 const files = [
   'apps/console/index.html', 'apps/console/style.css', 'apps/console/mark.svg',
+  'apps/console/theme.js', 'apps/console/themes.css',
   'apps/console/app.mjs', 'apps/console/ui.mjs', 'apps/console/graph.mjs',
   'apps/console/i18n.mjs', 'apps/console/live.mjs',
   'packages/routes/mix.mjs', 'packages/routes/demo.mjs',
@@ -14,7 +15,7 @@ const files = [
   'third_party/audiorouter/motion.mjs', 'LICENSE', 'LICENSES/GPL-3.0-only.txt',
   'THIRD_PARTY_NOTICES.md'
 ];
-const types = { html: 'text/html', mjs: 'text/javascript', css: 'text/css', svg: 'image/svg+xml' };
+const types = { html: 'text/html', mjs: 'text/javascript', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml' };
 const headers = {
   'Cache-Control': 'no-store',
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",

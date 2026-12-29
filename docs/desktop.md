@@ -45,6 +45,7 @@ In a new mix, choose **Silent test**. The native engine creates four synthetic i
 | Double-click a fader | Set it to 0 dB. The bottom position cuts the signal. |
 | **Ctrl+Z**, **Ctrl+Shift+Z** | Undo or redo mix changes in the current configuration. |
 | **Ctrl+S** | Save a scene, including while mixing. |
+| **Signal path** | [Trace a pair, follow one Windows app, hold to talk or mute, recall selected levels and align outputs](routing-controls.md). Available in source builds after 0.9. |
 | **F8** | Stop the audio engine while the app has focus. Closing the window also stops it. |
 
 ## Effects and recording
@@ -65,10 +66,15 @@ Choose **Control pad** and drag the new window to another screen on this compute
 
 - **Inputs** and **Outputs** show assigned channels, mute, gain, peak level and the number of open paths out of configured sends. Input meters remain pre-mute.
 - Star channels from either bank to group them under **Favorites**. The list belongs to this window and run. **Lock** prevents accidental edits on the pad. Main-window edits, shortcuts and emergency stop remain available.
+- Open **Panel → Meeting → Edit** or choose **Add to panel** on an assigned strip. Pick a node and a field, press **+** and choose **Done** to save. Each layout holds eight cards. Only mute and gain can allow writes. Add stereo or clip risk on a channel, effects on a send or bus, or **Studio · Status** for recording, shortcuts and load. A source that no longer matches needs explicit reassignment. See [quick panel](quick-panel.md) for layout and binding rules.
+- On Windows, select **Compact** to hide the layout tools and **Expand** to restore them. The pin keeps the pad on top until unpinned or closed. **Show control pad** in the tray recovers the window without unlocking it.
+- Choose **Open pad 2** at the bottom of the expanded Windows pad. Both pads control the same mix. Each has independent layouts and locks. Closing one releases its controller. The tray can recover either pad. See [window checks](quick-panel.md#stage-3-acceptance).
+- In the **FX canvas** select a processor on an assigned send or bus and choose **Add to panel**. Pick one parameter on the pad. Its read-only card follows that processor for this run. Use **Locate** on the unlocked pad to return to that processor and parameter. Rebind it explicitly in **Edit** after a replacement or scene change.
+- Linux and macOS use the regular pad window. The Windows pin and compact controls stay hidden there. Linux shortcut availability follows the desktop host. A visible layout with only settings leaves background meter polling at its idle rate on all three hosts, subject to independent phone demand on Windows.
 - Use minus and plus for 1 dB steps. The pad displays state confirmed by Studio. Recheck the shown value after concurrent edits. Check actual sound independently at the destination.
-- Minimize Studio to the tray to leave the pad visible. Closing the pad releases that view and keeps mixing. **F8** in either window stops mixing. Closing Studio exits both windows.
+- Hide Studio with **×** to leave the pad visible. Closing the pad releases that view and keeps mixing. **F8** in any of these windows stops mixing. Exiting Studio closes all pads.
 
-The pad uses the local desktop host. It opens no network listener. A click on a separate Windows window can move keyboard focus away from a game. Use global shortcuts for hands-off control. The [quick panel proposal](quick-panel.md) covers individual widgets, saved layouts and optional pinning. See [multi-device plans](multi-device.md) for cross-device access.
+The pad uses the local desktop host. It opens no network listener. A click on a separate Windows window can move keyboard focus away from a game. Use global shortcuts for hands-off control. See [multi-device plans](multi-device.md) for cross-device access.
 
 ## Import Voicemeeter XML
 
@@ -119,16 +125,24 @@ To toggle a Studio input while another app has focus, create a button with the s
 1. Enable **Global** for the button in **Macros** or check it in the **Import XML** preview. Supported combinations are **Ctrl** with **F2**, **F3** or **F6–F11**, and **Ctrl+Shift** with a digit or letter except **S**, **Y** and **Z**. If the button says **Set key**, edit its shortcut first.
 2. Save the scene with **Ctrl+S** outside a silent test. Existing buttons stay window-only until you opt in. Loading a scene restores your choices and keeps audio stopped.
 3. Start mixing or run **Silent test**. Studio asks Windows to register each enabled shortcut once all its targets have assignments. Test signals count as assignments during a silent test. **Active** means Windows accepted the shortcut. **In use** means registration failed. Studio leaves the other app’s registration alone. Free the shortcut and choose **Retry** in **Macros**, or edit the button and enable **Global** on the new key.
-4. Minimize Studio to keep mixing in the system tray. Left-click the icon to restore the window. Right-click to check status, stop or exit. Closing the window exits Studio. Stopping the engine releases the global shortcuts. **F8** alone is reserved for stopping inside the focused Studio window.
+4. Source builds keep an icon in the Windows tray. **−** minimizes to the taskbar. **×** hides Studio while mixing and recording continue. Left-click to restore. Right-click to stop recording, stop mixing or exit. If the shell cannot create an icon, closing asks before exiting. Stopping releases global shortcuts. Bare **F8** stops audio in a focused Studio window. The 0.9 download still exits on close.
 
 If exactly one eligible global button toggles a single input’s mute, the tray shows a mint waveform when that input is unmuted and a red X when muted. The menu can toggle the same input. The icon reports the strip’s mute setting only. Other gates can block the path, and other apps can still capture the microphone. Check **Macros** for shortcut registration status.
 
 Studio uses Windows shortcut registration without a keyboard hook. Minimizing hides the WebView and pauses meter updates to reduce background work. The audio engine keeps processing the current mix.
 
+## Change one assignment
+
+In source builds, click **Choose device** or the current device on a strip or graph node. Filter capture devices, applications and loopbacks or search by name. Windows can show the multimedia default, shared sample rate and channel count. A default marker never selects an endpoint. Occupied endpoints are disabled, including the opposite end of a loopback. Choose **Devices** while stopped to resize or rename channels.
+
+Use ↓ from Search, Space to select and Enter to review. Esc cancels. Browsing, rescanning and selecting leave all streams alone. Recording and finalization allow browsing only. Review the old and new choices, current routes, mute, gain and shortcuts. A concurrent mix edit requires another review. **Stop all and recheck** ends the run, including remote grants and global keys. It rescans before updating the stopped draft. A missing or changed candidate needs another review. Failed verification leaves the old assignment in the stopped draft.
+
+First assignment of an imported slot preserves its sends. Replacing or clearing an endpoint discards affected sends, inserts and buttons, keeps a hard mute and clears undo history. Check the graph before a separate reviewed start. No automatic restart or fallback to a default device occurs.
+
 ## Connect real devices
 
 1. Lower the headphone mix. For a new mix, select **Devices** and choose 1–8 input strips and 1–8 buses. Imported layouts keep their original dimensions. Leave unused endpoints unassigned. Give strips meaningful names.
-2. For input, choose a recording endpoint, a playing application and its children, or the entire playback mix of another device. For output, choose a playback endpoint. Select **Apply**. Changing an assigned device clears that strip’s sends, resets its settings and removes affected buttons. Check the new levels before reconnecting.
+2. For input, choose a recording endpoint, a playing application and its children, or the entire playback mix of another device. For output, choose a playback endpoint. Select **Apply**. Changing an assigned device clears that strip’s sends, resets its processing and removes affected buttons. A hard mute stays on. Check the new levels before reconnecting.
 3. Enable sends with the buttons, graph or matrix. Select **Start mix**. Review every input, output and open route before choosing **Start audio**. All assigned endpoints open, including muted or disconnected strips. Mute cuts the sends in this app. Use **Stop mix** to close the streams.
 4. Check the destination independently. The bus meters describe the samples leaving this mixer. A downstream app or device can resample, mix or discard them. Other applications can continue to use the microphone.
 
@@ -140,7 +154,7 @@ If a virtual cable is already installed, assign its playback side to A2 and sele
 
 ### Scenes and privacy
 
-Save up to 24 named scenes. The app stores aliases, endpoint fingerprints, processing, faders, routing and eligible macro buttons in the local WebView2 profile under `%LOCALAPPDATA%\FaderWeave\WebView2`. Treat the profile as private. Application selections, their enabled sends and associated buttons, raw endpoint paths, discovered device names, audio and Hydra codes are excluded from scenes. Reassign and reconnect applications after loading. Loading a scene never starts audio. Save before closing the window.
+Save up to 24 named scenes. The app stores aliases, endpoint fingerprints, processing, faders, routing and eligible macro buttons in the local WebView2 profile under `%LOCALAPPDATA%\FaderWeave\WebView2`. Treat the profile as private. Application selections, their enabled sends and associated buttons, raw endpoint paths, discovered device names, audio and Hydra codes are excluded from scenes. Reassign and reconnect applications after loading. Loading a scene never starts audio. Save before exiting Studio.
 
 When Studio is stopped, choose **Hydra** to observe a separately running local mixer. Use **Tools → Dashboards** and the code from **Settings → Remote**. Leave LAN Remote off. The observer accepts only local connections to the selected port. **Back to Studio** disconnects it and restores your mix. Hydra's own mute and solo behavior [differs from Studio](architecture.md#how-to-read-a-path).
 

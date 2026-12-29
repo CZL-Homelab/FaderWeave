@@ -37,7 +37,7 @@ try {
   const phone=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true,locale:'zh-CN'});
   phone.setDefaultTimeout(5500);
   const views=[],acks=[],errors=[];
-  let grant,frames=0;
+  let grant,frames=0,unexpected=false;
   const invitation=Promise.withResolvers();
   stage='isolated host';
   host=launch({bind,port,cert,key},{isolated:true,observe(direction,data){
@@ -46,7 +46,12 @@ try {
     if (data.type==='approve') grant=data.ids;
     if (data.type==='view') views.push(data);
     if (data.type==='ack') acks.push(data.ok);
-    if (data.type==='meters') frames++;
+    if (data.type==='meters') {
+      frames++;
+      if (Object.keys(data).sort().join()!=='epoch,peaks,revision,type' || data.peaks.length!==9 ||
+          !data.peaks.every(n=>n===null || Number.isFinite(n))) unexpected=true;
+    }
+    if (!['ready','start','view','approve','meters','ack','stop'].includes(data.type)) unexpected=true;
   }});
   const url=await Promise.race([invitation.promise,host.done.then(()=>{throw Error();}),
     new Promise((_,reject)=>setTimeout(reject,15000).unref())]);
@@ -103,6 +108,14 @@ try {
   assert.equal(await host.done,0);
   assert.equal(views.at(-1).mode,'probe');
   assert.equal(views[0].rows.length,9);
+  // A ducked guest preview was active during approval. No preview values,
+  // PCM, assignments or panel-only state may enter the companion pipe.
+  assert.equal(unexpected,false);
+  for (const view of views) {
+    assert.equal(Object.keys(view).sort().join(),'epoch,lang,mode,revision,rows,run,type');
+    for (const row of view.rows)
+      assert.equal(Object.keys(row).sort().join(),'gain,id,input,label,mute,open,role,tag,total');
+  }
   for (const row of views.at(-1).rows) {
     const prev=views[0].rows.find(item=>item.id===row.id);
     assert.equal(row.mute,row.id==='in2'?true:prev.mute);

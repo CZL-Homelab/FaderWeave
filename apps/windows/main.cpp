@@ -2,6 +2,8 @@
 #include "bridge.hpp"
 #include "tray.hpp"
 #include "pad.hpp"
+#include "panel_meters.hpp"
+#include "panel_request.hpp"
 #include "remote.hpp"
 #include "self_test.hpp"
 #include "assets.hpp"
@@ -74,6 +76,18 @@ constexpr wchar_t remoteSmoke[] = LR"JS(
     action('rehearse').click();
     step = 2;
     await wait(() => document.querySelectorAll('.node').length === 9 && find('#alerts .trial') && action('remote'));
+    // Only in this isolated host, leave a real tablet preview open. The
+    // phone can change its own strip, never the tablet's detector settings.
+    action('audition-open').click();
+    const candidate = find('.audition [data-candidate]');
+    candidate.value = 'submix';
+    candidate.dispatchEvent(new Event('change',{bubbles:true}));
+    const listener = find('.audition [data-listener]');
+    listener.value = '4';
+    listener.dispatchEvent(new Event('input',{bubbles:true}));
+    find('.audition [data-duck]').click();
+    action('audition-prepare').click();
+    await wait(() => parseFloat(find('[data-duck-result] b')?.textContent)>0);
     action('remote').click();
     step = 3;
     await wait(() => action('remote-start'));
@@ -86,6 +100,7 @@ constexpr wchar_t remoteSmoke[] = LR"JS(
     action('remote-approve').click();
     step = 6;
     await wait(() => find('[data-node="in2"] .node-flag'),28000);
+    if (!find('.audition[data-state="changed"]') || find('[data-duck-result]')) throw Error();
     window.chrome.webview.postMessage('self-test-0');
   } catch {
     window.chrome.webview.postMessage('self-test-' + step);
@@ -99,12 +114,16 @@ class Desktop {
     ComPtr<ICoreWebView2> web;
     fw::Bridge bridge;
     Tray tray;
-    Pad pad;
+    Pad primary, secondary{true};
     Remote remote;
     const bool companion;
     bool listening = false, connected = false, watching = false;
     UINT interval = 0;
     bool hidden = false, reduced = false;
+    PanelMeters padMeters, secondMeters;
+    bool extraDemand() const noexcept {
+        return secondMeters.watching(secondary.visible(),watching);
+    }
     bool testingPad = false;
     bool navigated = false, loaded = false, closing = false;
     std::wstring profile;
@@ -121,8 +140,7 @@ class Desktop {
         }
         tray.update(bridge.running(),bridge.probing(),bridge.chinese(),bridge.registered(),
             bridge.conflicts(),bridge.muted(),bridge.recording());
-        auto next = bridge.timer(hidden);
-        if (next == 250 && (pad.visible() || watching)) next = 125;
+        const auto next = padMeters.interval(bridge.timer(hidden),primary.visible(),extraDemand());
         if (next == interval) return;
         if (interval) KillTimer(hwnd,1);
         interval = next;
@@ -160,7 +178,7 @@ class Desktop {
         return args->put_Response(response.Get());
     }
 
-    void prepare(ComPtr<ICoreWebView2Controller> view,ComPtr<ICoreWebView2> page,bool auxiliary) {
+    void prepare(ComPtr<ICoreWebView2Controller> view,ComPtr<ICoreWebView2> page,Pad* auxiliary) {
         ComPtr<ICoreWebView2Settings> settings;
         require(page->get_Settings(&settings));
         require(settings->put_AreDevToolsEnabled(FALSE));
@@ -183,8 +201,12 @@ class Desktop {
         EventRegistrationToken token{};
         require(page->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL));
         require(page->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
-            [this,auxiliary](auto*, auto* args) -> HRESULT {
-                try { return resource(args); } catch (...) { if (auxiliary) pad.dismiss(); else fail(12); return E_FAIL; }
+            [this,auxiliary](auto* sender, auto* args) -> HRESULT {
+                try { return resource(args); } catch (...) {
+                    if (!auxiliary) fail(12);
+                    else if (auxiliary->owns(sender)) auxiliary->dismiss();
+                    return E_FAIL;
+                }
             }).Get(), &token));
         require(page->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
             [this,auxiliary](auto*, auto* args) -> HRESULT {
@@ -217,18 +239,19 @@ class Desktop {
             }).Get(), &token));
     }
 
-    void forward(std::wstring_view content) {
+    void forward(Pad& pad, std::wstring_view content) {
         if (!web || closing) return;
         try {
-            std::wstring message = L"control:";
+            std::wstring message = pad.second() ? L"control2:" : L"control:";
             message += content;
             if (FAILED(web->PostWebMessageAsString(message.c_str()))) pad.dismiss();
         } catch (...) { pad.dismiss(); }
     }
 
-    void showPad() {
-        pad.open(environment.Get(),test,[this](auto* view,auto* page) {
-            prepare(view,page,true);
+    void showPad(Pad& pad, bool activate = true) {
+        if (!loaded || !environment || !web) return;
+        pad.open(environment.Get(),test,activate,[this,&pad](auto* view,auto* page) {
+            prepare(view,page,&pad);
             EventRegistrationToken token{};
             require(page->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
                 [first = true](auto*, auto* args) mutable -> HRESULT {
@@ -241,33 +264,46 @@ class Desktop {
             // This page never calls Bridge::request. The owner validates
             // small, revision-bound control requests against the live mix.
             require(page->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                [this](auto*,auto* args) -> HRESULT {
+                [this,&pad](auto* sender,auto* args) -> HRESULT {
                     Text url, data;
-                    if (closing || !pad.visible() || FAILED(args->get_Source(&url.value)) ||
+                    if (closing || !pad.owns(sender) || !pad.visible() || FAILED(args->get_Source(&url.value)) ||
                         url.view() != padHome || FAILED(args->TryGetWebMessageAsString(&data.value))) return S_OK;
                     const auto text = data.view();
-                    if (test && text == L"ready" && bridge.probing() && !hidden) {
+                    if (text == L"panel:peer") {
+                        auto& other = pad.second() ? primary : secondary;
+                        try { showPad(other,false); } catch (...) { other.dismiss(); }
+                        return S_OK;
+                    }
+                    if (text.starts_with(L"panel:")) {
+                        pad.windowMessage(text);
+                        return S_OK;
+                    }
+                    if (text == L"ready") pad.windowMessage(text);
+                    if (test && !pad.second() && text == L"ready" && bridge.probing() && !hidden) {
                         testingPad = true;
                         background(true);
                     }
-                    if (text == L"ready" || (bridge.running() && text.starts_with(L"{") && text.size() <= 256))
-                        forward(text);
+                    if (text == L"ready" || (bridge.running() && panelRequest(text)))
+                        forward(pad,text);
                     refresh();
                     return S_OK;
                 }).Get(),&token));
             require(page->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
-                [this](auto*, auto*) -> HRESULT { pad.dismiss(); return S_OK; }
+                [this,&pad](auto* sender, auto*) -> HRESULT { if (pad.owns(sender)) pad.dismiss(); return S_OK; }
                 ).Get(),&token));
             require(page->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                [this](auto* sender, auto* args) -> HRESULT {
+                [this,&pad](auto* sender, auto* args) -> HRESULT {
+                    if (!pad.owns(sender)) return S_OK;
                     BOOL ok = FALSE;
                     if (FAILED(args->get_IsSuccess(&ok)) || !ok) { pad.dismiss(); return S_OK; }
-                    if (test) return sender->ExecuteScript(padSmoke,nullptr);
+                    if (test && pad.second() && !pad.testHiddenPair(primary)) { fail(32); return S_OK; }
+                    if (test) return sender->ExecuteScript(pad.second() ? secondPadSmoke : padSmoke,nullptr);
                     return S_OK;
                 }).Get(),&token));
             require(page->Navigate(padHome));
-        },[this](bool active) {
-            forward(active ? L"ready" : L"off");
+        },[this,&pad](bool active) {
+            if (!active) (pad.second() ? secondMeters : padMeters).reset();
+            forward(pad,active ? L"ready" : L"off");
             refresh();
         });
     }
@@ -286,7 +322,7 @@ class Desktop {
 
     void attach() {
         require(controller->get_CoreWebView2(&web));
-        prepare(controller,web,false);
+        prepare(controller,web,nullptr);
         EventRegistrationToken token{};
         require(web->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
             [this](auto*, auto* args) -> HRESULT {
@@ -320,12 +356,32 @@ class Desktop {
                         else refresh();
                         return S_OK;
                     }
+                    if (!test && tag == L"sound-settings") {
+                        if (!hidden && GetForegroundWindow()==hwnd)
+                            ShellExecuteW(hwnd,L"open",L"ms-settings:sound",nullptr,nullptr,SW_SHOWNORMAL);
+                        return S_OK;
+                    }
                     if (tag == L"open-deck") {
-                        try { showPad(); } catch (...) { pad.dismiss(); }
+                        try { showPad(primary); } catch (...) { primary.dismiss(); }
+                        return S_OK;
+                    }
+                    if (tag == L"reveal-studio" || tag == L"reveal-studio2") {
+                        const auto& owner = tag == L"reveal-studio2" ? secondary : primary;
+                        if (!test && bridge.running() && owner.visible()) restore(true);
+                        return S_OK;
+                    }
+                    // Only Studio can change demand for the shared meter stream.
+                    if ((tag.starts_with(L"deck-watch:") && padMeters.receive(tag,primary.visible())) ||
+                        (tag.starts_with(L"deck2-watch:") && secondMeters.receive(tag,secondary.visible(),true))) {
+                        refresh();
                         return S_OK;
                     }
                     if (tag.starts_with(L"deck:") && tag.size() <= 16384) {
-                        pad.send(data.value+5);
+                        primary.send(data.value+5);
+                        return S_OK;
+                    }
+                    if (tag.starts_with(L"deck2:") && tag.size() <= 16384) {
+                        secondary.send(data.value+6);
                         return S_OK;
                     }
                     if (!test) return S_OK;
@@ -401,6 +457,7 @@ public:
 
     void begin() {
         bridge.attach(hwnd);
+        if (!test) tray.show(hwnd);
         if (!SetTimer(hwnd,2,test && companion ? 65000 : 35000,nullptr)) throw E_FAIL;
         profile = storage(test);
         require(CreateCoreWebView2EnvironmentWithOptions(nullptr, profile.c_str(), nullptr,
@@ -430,7 +487,7 @@ public:
     }
     void poll() {
         if (closing) return;
-        try { bridge.poll(hidden && !pad.visible() && !watching); refresh(); } catch (...) { fail(15); }
+        try { bridge.poll(hidden && !padMeters.watching(primary.visible(),extraDemand())); refresh(); } catch (...) { fail(15); }
     }
     void stop() { bridge.stop(); refresh(); }
     void background(bool value) {
@@ -441,24 +498,39 @@ public:
     void size(WPARAM mode) {
         if (closing) return;
         if (!test && mode == SIZE_MINIMIZED) {
-            // On shell failure leave the taskbar button available.
-            background(true);
-            if (tray.show(hwnd)) ShowWindow(hwnd,SW_HIDE);
+            background(true); // Minimize leaves a taskbar button.
         } else {
-            if (hidden && !test) { tray.hide(); background(false); }
+            if (hidden && !test && IsWindowVisible(hwnd)) background(false);
             resize();
         }
     }
     void restore(bool activate) {
         if (closing || test) return;
-        tray.hide();
         background(false);
         ShowWindow(hwnd,activate ? SW_RESTORE : SW_SHOWNOACTIVATE);
         resize();
         if (activate) { SetForegroundWindow(hwnd); focus(); }
     }
     void shellRestart() {
-        if (!closing && !test && !tray.restart()) restore(false);
+        if (!closing && !test && !tray.restart(hwnd) && !IsWindowVisible(hwnd)) restore(false);
+    }
+    bool closeToTray() {
+        if (closing || test) return false;
+        if (!tray.show(hwnd)) {
+            // No recoverable tray icon. Keep the window accessible unless
+            // the user explicitly chooses to exit, including during a take.
+            return MessageBoxW(hwnd,bridge.chinese() ?
+                L"托盘不可用。要停止混音并退出织声台吗？" :
+                L"The tray is unavailable. Stop mixing and exit FaderWeave?",
+                title,MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES;
+        }
+        lostFocus();
+        background(true);
+        ShowWindow(hwnd,SW_HIDE);
+        return true;
+    }
+    void lostFocus() {
+        try { bridge.loseHold(); refresh(); } catch (...) { fail(15); }
     }
     void hotkey(WPARAM id, LPARAM packed) {
         if (closing || test) return;
@@ -468,6 +540,12 @@ public:
         if (closing || test) return;
         switch (tray.event(w,l)) {
         case Tray::Command::restore: restore(true); break;
+        case Tray::Command::panel:
+            try { showPad(primary,false); } catch (...) { primary.dismiss(); }
+            break;
+        case Tray::Command::secondPanel:
+            try { showPad(secondary,false); } catch (...) { secondary.dismiss(); }
+            break;
         case Tray::Command::stopRecording: bridge.stopRecording(); refresh(); break;
         case Tray::Command::stop: stop(); break;
         case Tray::Command::exit: finish(0); break;
@@ -495,7 +573,8 @@ public:
         KillTimer(hwnd, 1);
         KillTimer(hwnd, 2);
         tray.hide();
-        pad.close();
+        primary.close();
+        secondary.close();
         if (controller) controller->Close();
         web.Reset();
         controller.Reset();
@@ -522,6 +601,7 @@ LRESULT CALLBACK window(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     case WM_APP+71: app->restore(true); return 0;
     case Remote::wake: app->receiveRemote(); return 0;
     case Tray::callback: app->trayEvent(w,l); return 0;
+    case WM_ACTIVATEAPP: if (!w) app->lostFocus(); break;
     case WM_HOTKEY: app->hotkey(w,l); return 0;
     case WM_SETFOCUS: app->focus(); return 0;
     case WM_KEYDOWN: if (!(l & (1L << 30)) && isStopKey(w)) { app->stop(); return 0; } break;
@@ -542,7 +622,9 @@ LRESULT CALLBACK window(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_POWERBROADCAST: if (w == PBT_APMSUSPEND) app->stop(); break;
     case WM_QUERYENDSESSION: app->stop(); return TRUE;
-    case WM_CLOSE: app->destroy(); DestroyWindow(hwnd); return 0;
+    case WM_CLOSE:
+        if (!app->closeToTray()) { app->destroy(); DestroyWindow(hwnd); }
+        return 0;
     case WM_DESTROY: PostQuitMessage(app->exitCode); return 0;
     }
     return DefWindowProcW(hwnd, msg, w, l);

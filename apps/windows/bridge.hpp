@@ -8,14 +8,19 @@
 namespace fw {
 
 Catalog scanDevices();
+Playback readPlayback(const std::wstring& endpoint);
 
 // Win32 dialogs, shortcuts and the Hydra observer around the shared bridge.
 class Bridge final : public StudioBridge {
 public:
     explicit Bridge(Sender reply, bool isolated = false)
-        : StudioBridge(std::move(reply), {createWasapi, scanDevices}, isolated) {}
+        : StudioBridge(std::move(reply), {createWasapi, scanDevices, readPlayback}, isolated) {}
     void attach(HWND target) noexcept { window = target; }
-    void key(WPARAM id, LPARAM packed) { trigger(keys.lookup(id, packed), false); }
+    void key(WPARAM id, LPARAM packed) {
+        const auto press = momentary.lookup(id,packed);
+        if (!press.empty()) holdKey(press,true);
+        else trigger(keys.lookup(id, packed), false);
+    }
 
 protected:
     bool canReview() const noexcept override { return window != nullptr; }
@@ -23,6 +28,17 @@ protected:
         return fw::reviewRecording(window, busIndex, silent, chinese);
     }
     void bindKeys(const std::vector<std::wstring>& labels) override { if (window) keys.replace(window, labels); }
+    bool bindHold(const std::vector<std::wstring>& labels) override {
+        if (!window || test) return false;
+        momentary.replace(window,labels);
+        return momentary.count()==labels.size();
+    }
+    void releaseHold() noexcept override { momentary.clear(); }
+    bool stillPressed(std::wstring_view label) const noexcept override {
+        if (test) return true;
+        const auto chord=Chord::parse(label);
+        return chord.key && (GetAsyncKeyState(VK_CONTROL)&0x8000) && (GetAsyncKeyState(chord.key)&0x8000);
+    }
     void releaseKeys() noexcept override { keys.clear(); }
     std::vector<std::wstring> activeKeys() const override { return keys.active(); }
     unsigned keyCount() const noexcept override { return keys.count(); }
@@ -34,6 +50,7 @@ private:
     friend struct Simulation; // Isolated tests wire mock registrations to a probe.
     HWND window{};
     Hotkeys keys;
+    Hotkeys momentary{RegisterHotKey,UnregisterHotKey,true};
     Hydra observer;
     unsigned observed = 0;
 };

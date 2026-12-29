@@ -12,10 +12,12 @@ namespace fw {
 enum class Kind { empty, input, output, loopback, app };
 struct Device {
     Kind kind = Kind::empty;
-    // The endpoint is private to the platform. Only the key and title reach the interface.
+    // The endpoint is private to the platform. Expose only the key, title and optional display metadata.
     std::wstring key, title, endpoint;
     std::uint32_t pid = 0;
     std::uint64_t birth = 0;
+    unsigned hz = 0, channels = 0;
+    bool preferred = false;
 };
 using Catalog = std::vector<Device>;
 
@@ -55,17 +57,32 @@ public:
     }
 };
 
+// Optional owner-thread controls. A choice is an index into a particular
+// native review, never a process ID or a command to open an arbitrary target.
+struct AppNotice {
+    std::wstring state;
+    bool enabled = false, waiting = false;
+    unsigned review = 0;
+    std::vector<std::wstring> choices;
+};
+struct AppControl {
+    virtual ~AppControl() = default;
+    virtual bool poll(AppNotice&) = 0;
+    virtual void request(std::wstring_view op, unsigned review, unsigned choice) = 0;
+};
+
 // One run on one platform audio API, in stereo float at fw::rate. The session
 // owns state, ordering and error reporting. A backend only opens the reviewed
 // devices it is given, without falling back to a default endpoint.
 //
-// Construct on the owner thread. Except for cancel(), every other call comes
+// Construct on the owner thread. Except for cancel() and application(), all calls come
 // from the audio worker. Report errors by throwing Failure or Fault.
 class Backend {
 public:
     enum class Side { input, output };
     virtual ~Backend() = default;
 
+    virtual AppControl* application(unsigned) noexcept { return nullptr; }
     virtual void enter() = 0;
     // Return the buffer size in frames for an output, or zero for an input.
     virtual unsigned open(Side side, unsigned slot, const Device& device) = 0;

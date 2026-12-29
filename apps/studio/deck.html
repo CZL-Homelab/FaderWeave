@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>FaderWeave · Control pad</title>
   <link rel="icon" href="/apps/console/mark.svg" type="image/svg+xml">
+  <script src="/apps/console/theme.js" data-surface="pad"></script>
+  <link rel="stylesheet" href="/apps/console/themes.css">
   <link rel="stylesheet" href="./deck.css">
   <script type="module" src="./deck.mjs"></script>
 </head>
@@ -12,11 +14,16 @@
   <header>
     <div id="head"><img width="32" height="32" src="/apps/console/mark.svg" alt="">
       <div><strong>FaderWeave</strong><span id="phase" role="status"></span></div>
+      <button type="button" id="appearance" aria-haspopup="dialog"></button>
+      <button id="pin" aria-pressed="false" hidden></button>
       <button id="lock" aria-pressed="false" hidden></button>
+      <button id="compact" hidden></button>
     </div>
     <nav hidden></nav>
+    <div id="tools" hidden></div>
+    <div id="notice" role="status" hidden></div>
   </header>
   <main></main>
-  <footer></footer>
+  <footer><span id="hint"></span><button type="button" id="peer" hidden></button></footer>
 </body>
 </html>

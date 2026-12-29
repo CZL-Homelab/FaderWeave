@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "audio/session.hpp"
+#include "audio/audition.hpp"
 #include "json.hpp"
 #include <functional>
 #include <future>
 
 namespace fw {
+
+enum class Playback { unknown, muted, unmuted, denied, unsupported, inactive };
 
 struct RecordChoice {
     std::unique_ptr<RecordSink> sink;
@@ -21,10 +24,11 @@ public:
     struct Platform {
         BackendFactory backend = nullptr;
         Catalog (*scan)() = nullptr; // Runs on a separate thread.
+        Playback (*playback)(const std::wstring&) = nullptr;
     };
     StudioBridge(Sender reply, Platform services, bool isolated = false)
         : test(isolated), publish(std::move(reply)), platform(services), audio(services.backend) {}
-    virtual ~StudioBridge() = default;
+    virtual ~StudioBridge();
     StudioBridge(const StudioBridge&) = delete;
     StudioBridge& operator=(const StudioBridge&) = delete;
 
@@ -32,6 +36,7 @@ public:
     void poll(bool background = false);
     void stop();
     void trayToggle();
+    void loseHold();
     bool recording() const noexcept { return takeRun && take.phase != RecordPhase::selecting; }
     unsigned recordingSlot() const noexcept { return takeSlot; }
     unsigned recordedFrames() const noexcept { return take.frames; }
@@ -65,6 +70,10 @@ protected:
     virtual unsigned keyCount() const noexcept { return 0; }
     virtual bool keysPending() const noexcept { return false; }
     void publishKeys();
+    virtual bool bindHold(const std::vector<std::wstring>&) { return false; }
+    virtual void releaseHold() noexcept {}
+    virtual bool stillPressed(std::wstring_view) const noexcept { return true; }
+    void holdKey(std::wstring_view key, bool down);
 
     // Optional read-only observer of another local mixer.
     virtual void observe(unsigned id, unsigned port, const std::wstring& code);
@@ -78,7 +87,31 @@ private:
     void updateAudio();
     void publishRecording(RecordStatus state);
     void pollRecording();
+    // One cancellable offline job per desktop. It never owns a Session or Backend.
+    void compare(const json::Value& request);
+    void discardComparison(bool notify);
+    void pollComparison(bool background);
+    void publishComparison(const wchar_t* state);
+    unsigned comparisonId = 0;
+    bool knownInterviewRoutes = false;
+    std::shared_ptr<std::atomic_bool> cancelComparison;
+    std::future<void> comparing;
+    std::shared_ptr<audition::Comparison> comparison;
     using Clock = std::chrono::steady_clock;
+    struct Hold {
+        unsigned slot = 0;
+        bool global = false, conflict = false, speaking = false, coughing = false, latched = false;
+        std::wstring talk, cough;
+        Clock::time_point until{};
+        bool closed() const noexcept {
+            return slot && (conflict || latched || coughing || (!talk.empty() && !speaking));
+        }
+    } hold;
+    unsigned holdEpoch = 0, assignedInputs = 0;
+    void holdRequest(const json::Value&);
+    void resetHold() noexcept;
+    void publishHold();
+    void pollHold();
     Matrix current{};
     unsigned epoch = 0, serial = 0, waiting = 0, requested = 0, slot = 0;
     Clock::time_point deadline{};
@@ -90,8 +123,20 @@ private:
     bool cancelReview = false, inReview = false;
     std::future<Catalog> scanning;
     Catalog devices;
+    void inspect(const json::Value&,std::wstring_view action);
+    bool browsing = false;
+    bool readingInput = false;
+    std::array<std::wstring, maxInputs> captureIds;
+    std::array<std::wstring, maxOutputs> playbackIds;
+    std::future<Playback> reading;
+    unsigned appMask = 0;
+    unsigned readRun = 0, readSlot = 0, readTicket = 0;
     unsigned runId = 0, lastRun = 0, version = 0, observing = 0;
     unsigned inputs = 0, outputs = 0;
+    bool rehearsal = false;
+    unsigned meterEpoch = 0;
+    std::uint64_t meterTick = 0;
+    bool meterFailed = false;
     Phase last = Phase::idle;
 };
 } // namespace fw

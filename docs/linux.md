@@ -2,7 +2,9 @@
 
 [Home](../README.md) · [简体中文](linux.zh-CN.md) · [Signal path](architecture.md#platform-backends) · [Tests](verification.md#linux-checks)
 
-An early version of Studio with PipeWire and Qt. It mixes up to 8 inputs × 8 outputs at 48 kHz, with the same mixer, effects, scenes, control pad and recorder as on Windows. Automated tests use virtual devices. Only a few desktops and devices have been tried by hand, so start with low headphone volume.
+An early version of Studio with PipeWire and Qt. It mixes up to 8 inputs × 8 outputs at 48 kHz, with the same mixer, effects, scenes and recorder as on Windows. Automated tests use virtual devices. Only a few desktops and devices have been tried by hand, so start with low headphone volume.
+
+Open **Control pad → Panel** to [edit a layout](quick-panel.md) and lock its controls on Linux. Built-in pinning, compact mode and recovery from the tray are currently Windows-only.
 
 ## Packages
 

@@ -1,11 +1,53 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { studioMix } from '../../packages/routes/studio.mjs';
+import { trace } from '../../packages/routes/mix.mjs';
 
 // Five independent tone generators. These labels never identify real devices.
 const sources = ['hostMic','phoneMic','tabletMic','obsReturn','playerTrack'];
 const outputs = ['monitor','obsSend','phoneReturn','tabletReturn'];
 const exclude = [[],[4],[2,4],[3,4]];
-const risks = ['in2:A3','in3:A4','in4:A2','in4:A3','in4:A4'];
+const risks = exclude.flatMap((rows,j)=>rows.map(i=>'in'+i+':A'+(j+1)));
+const fields = new Set(['inputs','buses','edges','layout','probe','rehearsal','racks','macros']);
+const edgeFields = new Set(['id','sourceNode','destinationNode','enabled','gain','rackClosed']);
+
+// Only the fixed probe has trusted slot identities. Fail closed on a future
+// inter-bus graph rather than assuming that a direct-send mask still suffices.
+export function listenerPolicy(mix,listener) {
+  if (!Number.isInteger(listener) || listener<1 || listener>4 ||
+      mix?.probe!==true || mix.rehearsal!==true || Object.keys(mix).some(k=>!fields.has(k)) ||
+      !Array.isArray(mix.inputs) || mix.inputs.length!==5 ||
+      !Array.isArray(mix.buses) || mix.buses.length!==4 ||
+      !Array.isArray(mix.edges) || mix.edges.length!==20) return null;
+  for (const [i,input] of mix.inputs.entries()) {
+    if (input?.id!=='in'+(i+1) || input.target!=='probe'+i || !input.local) return null;
+  }
+  for (const [j,bus] of mix.buses.entries()) {
+    const code = 'A'+(j+1);
+    if (bus?.code!==code || bus.id!=='bus.'+code || bus.target!=='null'+j || !bus.local) return null;
+    for (const [i,input] of mix.inputs.entries()) {
+      const edge = mix.edges[i*4+j];
+      if (edge?.sourceNode!==input.id || edge.destinationNode!==bus.id ||
+          edge.id!==input.id+':'+code || Object.keys(edge).some(k=>!edgeFields.has(k))) return null;
+    }
+  }
+  // A1 and A2 keep the actual sends. Both guest previews also quarantine
+  // the entire OBS return, even when the guest's A2 send happens to be off.
+  const excluded = listener<=2 ? 0 : exclude[listener-1].reduce((bits,i)=>bits | (1<<(i-1)),0);
+  return {bus:mix.buses[listener-1],excluded};
+}
+
+// Validate the native acknowledgement against the listener and open B
+// sends. The effective native plan can further narrow these with a held key.
+export function musicDuckKeys(mix,listener,levels) {
+  const policy = listenerPolicy(mix,listener);
+  if (!policy || levels?.length!==5) return 0;
+  const open = trace(mix).filter(path=>path.bus===policy.bus);
+  const audible = i=>open[i].open && levels[i][1]>-60;
+  if (!audible(4)) return 0;
+  let keys = 0;
+  for (let i=0;i<3;i++) if (audible(i)) keys |= 1<<i;
+  return keys & ~policy.excluded;
+}
 
 export function interviewMix() {
   const mix = studioMix(5,4,true);

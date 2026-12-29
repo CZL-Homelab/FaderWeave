@@ -3,6 +3,7 @@ const messages = {
   mixer: ['调音台', 'Mixer'], graph: ['节点图', 'Routing'],
   demo: ['离线演示', 'Demo'], readOnly: ['只读', 'Read only'],
   help: ['使用说明', 'Help'], close: ['关闭', 'Close'],
+  appearance: ['外观', 'Appearance'],
   scene: ['场景', 'Scene'], unsaved: ['已调整', 'Edited'],
   call: ['日常通话', 'Voice chat'], share: ['分享音乐', 'Share music'],
   solo: ['独听与静音冲突', 'Solo + mute'],
