@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { interviewMix, listenerPolicy, listenerVoices, musicDuckKeys, returnsToSelf } from '../apps/studio/interview.mjs';
-import { newRoom, roomSettings, validRoom } from '../apps/studio/ambience.mjs';
-import { plan, studioMix } from '../packages/routes/studio.mjs';
+import { newRoom, newEcho, newEarly, wetSettings, validWet } from '../apps/studio/ambience.mjs';
+import { loadScene, plan, saveScene, studioMix } from '../packages/routes/studio.mjs';
 
 test('Listener identity belongs to a probe slot, independent of names and manual sends',()=>{
   const mix = interviewMix();
@@ -77,9 +77,9 @@ test('Voice keys respect all listener exclusions, solo, closed music and indepen
   assert.deepEqual(keys(),[0,0,0,0]);
 });
 
-test('Room sends use audible voices only, with or without a player and independently of sidechains',()=>{
-  const mix = interviewMix(), room = newRoom();
-  assert.equal(room.enabled,false);
+test('All wet sends use audible voices only, independently of the player and sidechains',()=>{
+  const mix = interviewMix(), room = newRoom(), echo = newEcho(), early = newEarly();
+  assert.ok(!room.enabled && !echo.enabled && !early.enabled);
   const levels = mix.inputs.map(({gain})=>[gain,gain]);
   for (const edge of mix.edges) edge.enabled=true;
   for (const [j,expected] of [7,7,5,3].entries()) {
@@ -87,11 +87,14 @@ test('Room sends use audible voices only, with or without a player and independe
       mix.inputs.forEach((input,i)=>{input.mute=!(mask & (1<<i));});
       const keys = listenerVoices(mix,j+1,levels);
       assert.equal(keys,expected & mask);
-      const draft = roomSettings(room,keys);
-      const proof = {...draft,mask:keys,peakDb:-20,truncated:false};
-      assert.equal(validRoom(proof,draft),keys!==0);
-      assert.equal(validRoom({...proof,mask:keys|8},draft),false);
-      assert.equal(validRoom({...proof,mask:7},draft),keys===7);
+      for (const [kind,send] of Object.entries({room,echo,early})) {
+        const draft = wetSettings(kind,send,keys);
+        const proof = {...draft,mask:keys,peakDb:-20,truncated:false};
+        if (kind==='early') Object.assign(proof,{hz:48000,frames:4096,taps:64});
+        assert.equal(validWet(kind,proof,draft),keys!==0);
+        assert.equal(validWet(kind,{...proof,mask:keys|8},draft),false);
+        assert.equal(validWet(kind,{...proof,mask:7},draft),keys===7);
+      }
     }
   }
   mix.inputs[1].solo=true;
@@ -105,4 +108,34 @@ test('Room sends use audible voices only, with or without a player and independe
   mix.returns={in2:'bus.A3'};
   assert.equal(listenerVoices(mix,4,levels),0);
   assert.deepEqual(room.sends,[-15,-15,-15]);
+  assert.deepEqual(echo.sends,[-12,-12,-12]);
+  assert.deepEqual(early.sends,[-15,-15,-15]);
+});
+
+test('Wet drafts cannot activate a v1 scene or reopen a muted or excluded voice',()=>{
+  const mix = interviewMix();
+  const levels = mix.inputs.map(({gain})=>[gain,gain]);
+  const dry = plan(mix);
+  const submix = {};
+  for (const [kind,create] of Object.entries({room:newRoom,echo:newEcho,early:newEarly})) {
+    const draft = create();
+    draft.enabled=true;
+    draft.sends.fill(0);
+    const msg = wetSettings(kind,draft,listenerVoices(mix,3,levels));
+    submix[kind]=msg;
+    assert.deepEqual(msg.sends,[0,-60,0]);
+    const held = {...msg,mask:1,peakDb:-12,truncated:true};
+    if (kind==='early') Object.assign(held,{hz:48000,taps:64,frames:4096});
+    assert.ok(validWet(kind,held,msg));
+    assert.ok(!validWet(kind,{...held,mask:3},msg));
+    const fresh = create();
+    assert.ok(!fresh.enabled && fresh.sends.every(db=>db<0));
+  }
+  assert.deepEqual(plan(mix),dry);
+  assert.throws(()=>saveScene(mix,'Probe'));
+  const legacy = saveScene(studioMix(5,4,false),'Interview');
+  const restored = loadScene({...legacy,submix});
+  assert.equal(listenerPolicy(restored,3),null);
+  assert.deepEqual(saveScene(restored,legacy.title),legacy);
+  assert.deepEqual(plan(restored),plan(loadScene(legacy)));
 });

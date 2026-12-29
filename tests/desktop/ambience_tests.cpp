@@ -114,7 +114,11 @@ void responses() {
     check(std::abs(20*std::log10(b.peak/c.peak)-24)<0.0001,"independent send levels");
 }
 
-void hardMute(bool pre, unsigned scenario) {
+enum class Return { room, echo, early };
+enum class Cut { mute, queued, discontinuity, inputSwap, outputSwap, underrun };
+
+void hardMute(bool pre, Cut scenario, Return kind) {
+    const bool echoOnly=kind==Return::echo, early=kind==Return::early;
     auto plan=interview();
     fx::Draft echo;
     check(echo.append(L"delay",0,0,std::array{41.,50.,30.}) &&
@@ -122,34 +126,109 @@ void hardMute(bool pre, unsigned scenario) {
     auto mix=std::make_unique<Mixer>();
     Ambience room;
     auto trial=plan;
-    check(room.prepare(plan,trial,2,Room{{0,-6,-60},17,80,pre}),"mute plan");
+    check(early ? room.prepareEarly(plan,trial,2,EarlyRoom{{0,-6,-60},pre})
+        : echoOnly ? room.prepareEcho(plan,trial,2,Echo{{0,-6,-60},62,180,45,45,pre})
+                   : room.prepare(plan,trial,2,Room{{0,-6,-60},17,80,pre}),"mute plan");
     mix->apply(trial);
     bool heard=false;
+    const unsigned cut=early ? 10 : 18;
     for (unsigned n=0;n<90;++n) {
-        if (n==18) {
+        if (n==cut) {
             auto closed=trial;
             closed.sends[0][out]={};
-            if (!scenario) mix->apply(closed);
-            else if (scenario==1) {
+            if (scenario==Cut::mute) mix->apply(closed);
+            else if (scenario==Cut::queued) {
                 auto queued=trial;
                 queued.replace(closed);
                 queued.replace(trial);
                 mix->apply(queued);
-            } else mix->discontinuity(0);
+            } else if (scenario==Cut::discontinuity) mix->discontinuity(0);
+            else if (scenario==Cut::inputSwap) mix->replacePort(0,false);
+            else if (scenario==Cut::outputSwap) mix->replacePort(out,true);
         }
-        if (n==24 && !scenario) mix->apply(trial);
+        if (n==24 && scenario==Cut::mute) mix->apply(trial);
         Block block{};
         for (unsigned i=0;i<5;++i) {
             block[0]=i==0 && n==4 ? Frame{0.4f,-0.1f} : Frame{};
+            if (scenario==Cut::underrun && !i && n>=cut-2 && n<=cut) continue;
             mix->capture(i,block);
         }
-        check(mix->renderPreview(out,block,nullptr,&room),"mute render");
+        check(mix->renderPreview(out,block,nullptr,echoOnly || early ? nullptr : &room,
+                                 echoOnly ? &room : nullptr,early ? &room : nullptr),
+              "mute render");
         for (const auto s : block) {
-            if (n>=18) check(!s.l && !s.r,"wet tail survived source mute or restart");
-            else if (n>11 && (s.l || s.r)) heard=true;
+            if (n>=cut) check(!s.l && !s.r,"wet tail survived source mute or restart");
+            else if (n>(early ? 7u : 11u) && (s.l || s.r)) heard=true;
         }
     }
     check(heard && room.reading().peak>0 && room.reading().truncated,"missing shared-tail notice");
+    const auto resyncs=mix->readMeters().resyncs;
+    check((resyncs!=0)==(scenario==Cut::underrun || scenario==Cut::discontinuity),"unexpected resync");
+}
+
+// Low-level preview accepts a synthetic aligned bus. The high-level comparison
+// must separately strip all session-owned rings before it makes its private copy.
+void alignedReturns() {
+    constexpr unsigned offset=period+73;
+    auto bank=std::make_unique<SyncBank>();
+    auto mixer=std::make_unique<Mixer>();
+    Matrix plan;
+    plan.inputs=5;
+    plan.outputs=4;
+    plan.alignment[1]={offset,bank.get()};
+    fx::Draft swap,invert;
+    check(swap.append(L"swap",0,0,{}) && invert.append(L"invert",0,0,{}),"order inserts");
+    for (unsigned j : {0u,1u}) {
+        plan.sends[0][j]={1,1};
+        check(plan.effects.attach(0,j,swap) && plan.effects.attach(fx::bus,j,invert),"order racks");
+    }
+    auto trial=plan;
+    Ambience room[2],echo[2],early[2];
+    for (unsigned j : {0u,1u}) {
+        check(room[j].prepare(plan,trial,j+1,Room{{0,-60,-60},10,50}) &&
+              echo[j].prepareEcho(plan,trial,j+1,Echo{{0,-60,-60},20,22,0,0}) &&
+              early[j].prepareEarly(plan,trial,j+1,EarlyRoom{{0,-60,-60}}),"order plan");
+    }
+    mixer->apply(trial);
+    Block output[2]{};
+    std::array<Frame,offset> fifo{};
+    unsigned pos=0;
+    const auto render=[&](unsigned j) {
+        return mixer->renderPreview(j,output[j],nullptr,&room[j],&echo[j],&early[j]);
+    };
+    constexpr unsigned pulse=4*period+31+Timeline::target;
+    unsigned arrivals=0;
+    for (unsigned n=0;n<32;++n) {
+        Block voice{};
+        if (n==4) voice[31]={0.25f,0};
+        mixer->capture(0,voice);
+        check(render(n%2) && render(1-n%2),"wet pull order");
+        for (unsigned i=0;i<period;++i) {
+            const auto a=output[0][i],b=output[1][i];
+            check(b.l==fifo[pos].l && b.r==fifo[pos].r,"dry/wet alignment mismatch");
+            fifo[pos]=a;
+            pos=(pos+1)%offset;
+            const unsigned t=n*period+i;
+            // The send swaps left to right. The bus inverts the entire sum.
+            const auto at=[&](unsigned delay,float left,float right) {
+                if (t!=pulse+delay) return;
+                check(std::abs(a.l-left)<1e-6f && std::abs(a.r-right)<1e-6f,"wrong wet tap order");
+                ++arrivals;
+            };
+            at(0,0,-0.25f);
+            at(960,0,-0.25f*std::pow(10.f,-9.f/20));
+            at(1056,-0.25f*std::pow(10.f,-15.f/20),0);
+            at(1601,0,-0.075f);
+            at(480+1601,0,-0.125f);
+        }
+    }
+    check(arrivals==5 && !mixer->readMeters().resyncs,"missing wet impulse");
+    trial.alignment[1].storage=nullptr;
+    mixer->apply(trial);
+    output[1].fill({1,1});
+    check(!render(1) && !early[1].reading().mask,"invalid alignment accepted");
+    for (auto frame : output[1]) check(!frame.l && !frame.r,"output survived invalid bank");
+    std::cout << "Wet order and isolation matched " << 32*period << " stereo frames at offset " << offset << '\n';
 }
 
 void safety() {
@@ -219,7 +298,7 @@ void safety() {
     reject(2);
 }
 
-void compare() {
+void compare(bool echo, bool early=false) {
     auto source=interview();
     for (unsigned i=0;i<5;++i) for (unsigned j : {2u,3u}) source.sends[i][j]={0.4f,0.3f};
     for (unsigned id : {3u,4u}) {
@@ -229,6 +308,8 @@ void compare() {
         branch.levels[0].target=-6;
         const auto before=render(source,{},running,branch);
         branch.room=Room{{-9,-12,-15},20,50,id==3};
+        if (echo) branch.echo=Echo{{-12,-18,-9},97,213,45,35,id==4};
+        if (early) branch.early=EarlyRoom{{-15,-9,-12},id==3};
         const auto after=render(source,{},running,branch);
         auto unsafe=source;
         unsafe.sends[id-2][id-1]=unsafe.sends[3][id-1]={63,63};
@@ -246,6 +327,10 @@ void compare() {
         }
         const auto& dry=*before.results()[2].programme;
         const auto& wet=*after.results()[2].programme;
+        check(!dry.early && (early ? wet.early && wet.early->peak>0 && wet.early->mask==(id==3 ? 5u : 3u)
+                                   : !wet.early),"IR listener proof");
+        check(!dry.echo && (echo ? wet.echo && wet.echo->peak>0 && wet.echo->mask==(id==3 ? 5u : 3u)
+                                 : !wet.echo),"echo listener proof");
         check(!dry.room && wet.room && wet.room->mask==(id==3 ? 5u : 3u) && wet.room->peak>0 &&
               dry.duckReduction==wet.duckReduction && wet.duckReduction>0,"wet return drove detector");
     }
@@ -253,31 +338,40 @@ void compare() {
     programme.protect=true;
     programme.duck=DuckMode::mid500;
     programme.room.emplace();
+    if (echo) programme.echo.emplace();
+    if (early) programme.early.emplace();
     auto combined=render(source,{},running,programme);
     const auto& clip=combined.results()[2];
     check(combined.problem==Problem::none && clip.latency==240 && clip.peak<=ceiling &&
           clip.programme->room->mask==7 && clip.programme->room->peak>0,"room with true-peak guard");
-    std::cout << "A2 combined preview peak dBTP " << clip.peak << ", latency " << clip.latency
+    if (echo) check(clip.programme->echo->mask==7 && clip.programme->echo->peak>0,"combined echo");
+    if (early) check(clip.programme->early->mask==7 && clip.programme->early->peak>0,"combined IR");
+    std::cout << "A2 echo " << echo << " IR " << early << " preview peak dBTP " << clip.peak << ", latency " << clip.latency
               << " frames, forced guest/OBS matched stereo frames " << 6*length << '\n';
 }
 
 void benchmark() {
     using namespace std::chrono_literals;
     constexpr unsigned blocks=180;
-    constexpr const char* labels[]={"bypass","post","pre"};
+    constexpr const char* labels[]={"bypass","post","pre","echoPost","echoPre","both","early","hybrid","all"};
     std::cout << "round,room,p50_us,p95_us,p99_us,max_us,over_10ms,checksum,room_bytes,mixer_bytes\n";
-    for (unsigned round=1;round<=5;++round) for (unsigned index=0;index<3;++index) {
-        const auto mode=(round+index)%3;
+    for (unsigned round=1;round<=5;++round) for (unsigned index=0;index<std::size(labels);++index) {
+        const auto mode=(round+index)%std::size(labels);
         const auto source=interview();
         auto trial=source;
         auto mix=std::make_unique<Mixer>();
         Probe probe;
         MusicDuck duck(2,DuckMode::mid500);
-        Ambience room;
+        Ambience room, echo, early;
         Submix branch;
         branch.levels[0].target=-9;
         check(branch.apply(trial),"bench trial");
-        if (mode) check(room.prepare(source,trial,2,Room{{-15,-12,-9},20,50,mode==2}),"bench room");
+        const bool withRoom=mode==1 || mode==2 || mode==5 || mode>=7;
+        const bool withEcho=(mode>=3 && mode<=5) || mode==8;
+        const bool withEarly=mode>=6;
+        if (withRoom) check(room.prepare(source,trial,2,Room{{-15,-12,-9},20,50,mode==2}),"bench room");
+        if (withEcho) check(echo.prepareEcho(source,trial,2,Echo{{-12,-12,-12},120,210,30,15,mode==4}),"bench echo");
+        if (withEarly) check(early.prepareEarly(source,trial,2,EarlyRoom{{-15,-12,-9},false}),"bench IR");
         mix->apply(trial);
         std::array<double,blocks> times{};
         double checksum=0;
@@ -286,7 +380,9 @@ void benchmark() {
         for (unsigned n=0;n<blocks;++n) {
             const auto start=Clock::now();
             probe.feed(*mix,5,block);
-            check(mix->renderPreview(out,block,&duck,mode ? &room : nullptr),"bench render");
+            check(mix->renderPreview(out,block,&duck,withRoom ? &room : nullptr,
+                                     withEcho ? &echo : nullptr,withEarly ? &early : nullptr),
+                  "bench render");
             check(!mix->readMeters().resyncs,"bench resync");
             times[n]=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
             if (times[n]>=10000) ++missed;
@@ -309,9 +405,14 @@ int main(int argc,char** argv) {
             return 0;
         }
         responses();
-        for (auto pre : {false,true}) for (unsigned i=0;i<3;++i) hardMute(pre,i);
         safety();
-        compare();
+        alignedReturns();
+        for (auto kind : {Return::room,Return::echo,Return::early})
+            for (bool pre : {false,true})
+                for (auto cut : {Cut::mute,Cut::queued,Cut::discontinuity,Cut::inputSwap,Cut::outputSwap,Cut::underrun})
+                    hardMute(pre,cut,kind);
+        for (bool echo : {false,true}) compare(echo);
+        compare(true,true);
         std::cout << "Wet impulse, timing, faders, mute and routing checks passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

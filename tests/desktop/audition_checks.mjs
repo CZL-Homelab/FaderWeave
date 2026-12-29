@@ -111,6 +111,14 @@ export async function auditionChecks(page,screenshot) {
   const room = root.locator('[data-room]');
   const tap = root.locator('[data-room-tap]');
   const send = key=>root.locator('[data-room-level="'+key+'"]');
+  const echo = root.locator('[data-echo]');
+  const echoTap = root.locator('[data-echo-tap]');
+  const echoLevel = key=>root.locator('[data-echo-level="'+key+'"]');
+  const early = root.locator('[data-early]');
+  const earlyTap = root.locator('[data-early-tap]');
+  const earlyLevel = key=>root.locator('[data-early-level="'+key+'"]');
+  assert.ok(!await early.isChecked() && await earlyTap.isDisabled() && await earlyLevel(0).isHidden());
+  assert.ok(!await echo.isChecked() && await echoTap.isDisabled() && await echoLevel(0).isHidden());
   assert.ok(!await room.isChecked() && await tap.isDisabled() && await send(0).isHidden());
   assert.equal(await duck.isChecked(),false);
   assert.equal(await range.inputValue(),'full');
@@ -286,7 +294,103 @@ export async function auditionChecks(page,screenshot) {
   await send('delayMs').press('ArrowRight');
   await guestReply(staleRoom,3,10,{...eq,room:wet});
   assert.equal(await root.locator('[data-room-result]').count(),0);
+  await echo.press('Space');
+  assert.ok(await echoLevel(1).isDisabled() && await echoLevel(2).isEnabled());
+  assert.equal(await echoTap.inputValue(),'post');
+  await echoLevel(0).fill('-60');
+  await echoLevel(2).fill('-9');
+  await echoLevel('sameMs').fill('89');
+  await echoLevel('crossMs').fill('173');
+  await echoLevel('sameFeedback').fill('45');
+  await echoLevel('crossFeedback').fill('0');
+  const echoDraft = {sends:[-60,-60,-9],pre:false,sameMs:89,crossMs:173,sameFeedback:45,crossFeedback:0};
+  const echoes = {...echoDraft,mask:4,peakDb:-25.5,truncated:false};
+  const revisedRoom = {...wet,delayMs:33};
+  for (const reply of [undefined,{...echoes,mask:1},{...echoes,mask:6},{...echoes,mask:12},
+    {...echoes,sameMs:173},{...echoes,crossMs:89},{...echoes,sameFeedback:46},{...echoes,pre:true}]) {
+    const request = await prepareListener(3);
+    assert.deepEqual(request.submix.echo,echoDraft);
+    assert.deepEqual(request.submix.room,{...settings,delayMs:33});
+    await guestReply(request,3,10,{...eq,room:revisedRoom,echo:reply});
+    assert.equal(await root.getAttribute('data-state'),'invalid');
+  }
+  await respond({id:(await prepareListener(3)).id,run:phone.run,state:'noEchoPath'});
+  assert.match(await root.locator('[role=status]').innerText(),/回声预览已拒绝.*一个延迟槽/);
+  await guestReply(await prepareListener(3),3,10,{...eq,room:revisedRoom,echo:echoes});
+  assert.match(await root.locator('[data-echo-result]').innerText(),/现场平板.*推子后.*89 ms.*173 ms.*-25\.50 dBFS/);
+  assert.doesNotMatch(await root.locator('[data-echo-result]').innerText(),/主持人|手机|OBS/);
+  assert.match(await root.locator('[data-room-result]').innerText(),/主持人主麦.*推子前/);
+  for (const lang of ['zh','en']) {
+    if (lang==='en') await click('lang');
+    for (const width of [560,900,1050,1440]) {
+      await page.setViewportSize({width,height:1100});
+      assert.ok(await root.evaluate(el=>el.scrollWidth<=el.clientWidth &&
+        [...el.querySelectorAll('.wet-levels label,select,output')].every(cell=>cell.scrollWidth<=cell.clientWidth+1)),
+        'parallel returns '+lang+' '+width);
+      assert.ok(await root.evaluate(el=>[...el.querySelectorAll('.echo-levels > *')].every((item,i)=>
+        item.offsetLeft===el.querySelectorAll('[data-fader]')[i].offsetLeft)),'align echo send columns');
+    }
+    await screenshot(page,'echo-'+lang);
+  }
+  await click('lang');
+  await page.setViewportSize({width:1440,height:940});
+  const staleEcho = await prepareListener(3);
+  await echoTap.selectOption('pre');
+  await guestReply(staleEcho,3,10,{...eq,room:revisedRoom,echo:echoes});
+  assert.equal(await root.locator('[data-echo-result]').count(),0);
+  await room.uncheck();
+  const soloEcho = await prepareListener(3);
+  assert.ok(!('room' in soloEcho.submix) && soloEcho.submix.echo.pre);
+  await guestReply(soloEcho,3,10,{...eq,echo:{...echoes,pre:true}});
+  assert.equal(await selected(),'2');
+  await echo.uncheck();
+  await early.press('Space');
+  assert.ok(await earlyLevel(1).isDisabled() && await earlyLevel(2).isEnabled());
+  assert.equal(await earlyTap.inputValue(),'post');
+  await earlyLevel(2).fill('-10');
+  await earlyTap.selectOption('pre');
+  const irDraft = {pre:true,sends:[-15,-60,-10]};
+  const ir = {...irDraft,mask:5,hz:48000,taps:64,frames:4096,peakDb:-29.51,truncated:false};
+  for (const reply of [undefined,{...ir,mask:7},{...ir,hz:44100},{...ir,taps:65},{...ir,frames:4097},
+    {...ir,pre:false},{...ir,sends:[-15,0,-10]},{...ir,peakDb:'invalid'}]) {
+    const msg = await prepareListener(3);
+    assert.deepEqual(msg.submix.early,irDraft);
+    assert.ok(!('room' in msg.submix) && !('echo' in msg.submix));
+    await guestReply(msg,3,10,{...eq,early:reply});
+    assert.equal(await root.getAttribute('data-state'),'invalid');
+  }
+  await respond({id:(await prepareListener(3)).id,run:phone.run,state:'noEarlyPath'});
+  assert.match(await root.locator('[role=status]').innerText(),/短卷积预览不可用/);
+  await guestReply(await prepareListener(3),3,10,{...eq,early:ir});
+  const proof = root.locator('[data-early-result]');
+  assert.match(await proof.innerText(),/主持人主麦.*现场平板.*推子前.*64.*85\.3 ms.*-29\.51 dBFS/);
+  assert.doesNotMatch(await proof.innerText(),/手机|OBS/);
+  for (const lang of ['zh','en']) {
+    if (lang==='en') await click('lang');
+    for (const width of [560,900,1050,1440]) {
+      await page.setViewportSize({width,height:1100});
+      assert.ok(await root.evaluate(el=>el.scrollWidth<=el.clientWidth &&
+        [...el.querySelectorAll('.early-levels > *')].every((cell,i)=>
+          cell.scrollWidth<=cell.clientWidth+1 && cell.offsetLeft===el.querySelectorAll('[data-fader]')[i].offsetLeft)),
+      'aligned IR sends '+lang+' '+width);
+    }
+    await screenshot(page,'early-'+lang);
+  }
+  await click('lang');
+  await page.setViewportSize({width:1440,height:940});
+  const staleIR = await prepareListener(3);
+  await earlyLevel(2).fill('-12');
+  await guestReply(staleIR,3,10,{...eq,early:ir});
+  assert.equal(await proof.count(),0);
+  await echo.check();
+  await room.check();
   await listener.selectOption('1');
+  assert.ok(!await early.isChecked() && await earlyTap.isDisabled());
+  await guestReply(await prepareListener(1),1,0,{early:ir});
+  assert.equal(await root.getAttribute('data-state'),'invalid');
+  assert.ok(!await echo.isChecked() && await echoTap.isDisabled());
+  await guestReply(await prepareListener(1),1,0,{echo:echoes});
+  assert.equal(await root.getAttribute('data-state'),'invalid');
   assert.ok(!await room.isChecked() && await tap.isDisabled() && await send(0).isHidden());
   await guestReply(await prepareListener(1),1,0,{room:wet});
   assert.equal(await root.getAttribute('data-state'),'invalid');
@@ -300,10 +404,14 @@ export async function auditionChecks(page,screenshot) {
   assert.equal(await selected(),'2');
   await listener.selectOption('3');
   assert.ok(await room.isChecked() && await tap.inputValue()==='pre' && await send('delayMs').inputValue()==='33');
+  assert.ok(await echo.isChecked() && await echoTap.inputValue()==='pre' && await echoLevel('sameMs').inputValue()==='89');
+  assert.ok(await early.isChecked() && await earlyTap.inputValue()==='pre' && await earlyLevel(2).inputValue()==='-12');
   assert.equal(await duck.isChecked(),true);
   assert.equal(await range.inputValue(),'mid500');
   await root.locator('[data-reset-submix]').click();
   assert.ok(!await room.isChecked() && await tap.isDisabled());
+  assert.ok(!await echo.isChecked() && await echoTap.isDisabled());
+  assert.ok(!await early.isChecked() && await earlyTap.isDisabled() && await earlyLevel(0).isHidden());
   assert.equal(await duck.isChecked(),false);
   assert.equal(await range.inputValue(),'full');
   await listener.selectOption('2');

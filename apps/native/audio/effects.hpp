@@ -27,7 +27,7 @@ inline constexpr unsigned maxRacks = 16, maxLength = 16, maxNodes = 64, maxParam
 enum class Kind : std::uint8_t {
     silence, gain, pan, width, mono, swap, invert, mix, highpass, lowpass, softclip,
     eq, lowshelf, highshelf, gate, compressor, limiter, deesser, denoise,
-    delay, reverb, chorus, flanger, tremolo, phaser
+    delay, reverb, chorus, flanger, tremolo, phaser, dualEcho, shortIR
 };
 
 // Slots refer to persistent DSP state. The two operands are local, one-based
@@ -42,6 +42,7 @@ struct Node {
     struct Noise { float threshold, floor; };
     struct Mod { float step, depth, feedback, wet; };
     struct Echo { float samples, feedback, wet; };
+    struct DualEcho { float same, cross, sameFeedback, crossFeedback, wet; };
     struct Room { float feedback, damp, wet; };
     Kind kind{};
     std::uint8_t a{}, b{}, slot{}, history = maxDelays;
@@ -55,6 +56,8 @@ struct Node {
         Noise noise;
         Mod mod;
         Echo echo;
+        DualEcho dual;
+        float irWet;
         Room room;
     };
 };
@@ -77,6 +80,8 @@ class Plan {
     unsigned used = 0, racks = 0, histories = 0;
 public:
     bool attach(unsigned input, unsigned output, const Draft& draft) noexcept;
+    // Called when coalescing local control edits, never per audio block.
+    void retainSlots(const Plan& previous) noexcept;
     // Rebuild a single output's send inserts into an empty, independent plan.
     bool copySends(const Plan& source, unsigned output) noexcept;
     Rack rack(unsigned input, unsigned output) const noexcept {
@@ -111,6 +116,8 @@ class Engine {
     std::array<History, maxDelays> histories{};
     std::array<State, maxNodes> memory{};
     static Frame denoise(const Node& node, State& state, Frame s) noexcept;
+    static Frame dualEcho(const Node::DualEcho& echo, History& history, Frame s) noexcept;
+    static Frame earlyRoom(History& history, Frame s) noexcept;
     static Frame reverb(const Node& node, State& state, History& history, Frame s) noexcept;
     static Frame modulate(const Node& node, State& state, History& history, Frame s) noexcept;
 public:

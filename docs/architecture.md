@@ -157,6 +157,10 @@ The [graph](../apps/console/graph.mjs) uses three [AudioRouter adaptations](../T
 
 The [native effect engine](../apps/native/audio/effects.cpp) validates instructions and compiles coefficients on the control thread. It runs send inserts on each bus clock after existing gain and pan. Bus inserts follow the sum and bus mode, before limiting. A closed branch, rewire or discontinuity clears affected history. The no-insert path still reads the timeline directly into the destination. Scene notes and untrusted display strings stay out of the plan.
 
+When an edit changes rack order, the control thread reserves the previous processor and history slots for unchanged racks first. A hard close survives any later rewire before the next audio block. The [two-tap echo and short convolution](node-studio.md#live-echo-and-short-convolution) use one existing history slot each. The echo interleaves the two feedback lines. The convolver reads the [fixed stereo response](../apps/native/audio/early_reflections.hpp) in slices shorter than its first reflection. Both invalidate history with counters, without clearing a full delay line on the audio thread.
+
+The [Interview comparison](voice-ir.md) builds independent wet returns on a private B copy. Only this comparison combines sends across voices. It reuses the live echo instruction and room coefficients. No preview buffer or processing state is shared with the running engine. The comparison strips session alignment banks. Within a render, send inserts precede output alignment, aligned samples feed the detectors and returns, and the dry and wet signals join before bus inserts.
+
 ## Phone control
 
 The [optional companion](../services/start-remote.mjs) hosts only the [phone client](../apps/remote/) and [v1 endpoints](control-api.md) on one selected address. Local rehearsal stays on IPv4 loopback. A private LAN address requires HTTPS. The observer, Hydra and MCP are separate. A normal launch creates no companion or listener.

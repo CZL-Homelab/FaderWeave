@@ -24,7 +24,7 @@ namespace {
 using namespace fw;
 using namespace std::chrono_literals;
 using Block = std::array<Frame,period>;
-constexpr unsigned cut=17, blocks=28;
+constexpr unsigned cut=17, resumeVoice=cut+26, blocks=resumeVoice+9;
 using Reference = std::array<Block,blocks>;
 
 void check(bool ok, const char* message) {
@@ -88,7 +88,15 @@ unsigned exercise(Change change, const char* label, Reference& reference, unsign
     mix.inputs=1;
     mix.outputs=2;
     mix.processing[0].highPass=processing!=0;
-    mix.processing[0].compressor=mix.processing[0].gate=processing==2;
+    mix.processing[0].compressor=mix.processing[0].gate=processing>=2;
+    const bool space=processing==3;
+    if (space) {
+        fx::Draft echo, room;
+        check(echo.append(L"dualEcho",0,0,std::array{120.,210.,30.,15.,20.}) &&
+              room.append(L"shortIR",0,0,std::array{18.}),"effect plan");
+        for (unsigned j=0;j<2;++j)
+            check(mix.effects.attach(0,j,echo) && mix.effects.attach(fx::bus,j,room),"insert limits");
+    }
     mix.sends[0][0]=mix.sends[0][1]={1,1};
     if (change==Change::both) mix.alignment[0].frames=727;
     mix.alignment[1].frames=553;
@@ -103,7 +111,10 @@ unsigned exercise(Change change, const char* label, Reference& reference, unsign
     // Block 17 crosses the ring wrap. Only the unchanged output may play
     // its right-channel impulse. Left-channel watermarks must stay continuous.
     static_assert(cut*period<Timeline::capacity && (cut+1)*period>Timeline::capacity);
-    const auto sample=[processing](unsigned n) {
+    const auto sample=[processing,space](unsigned n) {
+        // Wait past the far tap before resuming. Any signal from the
+        // reopened output during this interval is a leaked tail.
+        if (space && n>=(cut+1)*period && n<resumeVoice*period) return Frame{};
         const auto pulse=cut*period+(processing ? period-1 : 303);
         return Frame{float(1+n%251)/512,n==pulse ? -0.375f : 0.f};
     };
@@ -144,12 +155,12 @@ unsigned exercise(Change change, const char* label, Reference& reference, unsign
                     continue;
                 }
                 if (!j && change!=Change::none && b>=cut) {
-                    if (n<(cut+1)*period+lag) {
+                    if (n<(space ? resumeVoice : cut+1)*period+lag) {
                         if (actual.l || actual.r) ++leaked;
                         continue;
                     }
                     if (processing) {
-                        if (actual.r!=0) ++leaked;
+                        if ((!space || n<resumeVoice*period+lag+1423) && actual.r!=0) ++leaked;
                         if (std::abs(actual.l)>0.01f) ++fresh;
                         continue;
                     }
@@ -264,7 +275,7 @@ void splitClocks() {
 int main() try {
     Reference reference;
     unsigned errors=0;
-    for (unsigned effect=0;effect<3;++effect) {
+    for (unsigned effect=0;effect<4;++effect) {
         errors+=exercise(Change::none,"steady",reference,effect);
         errors+=exercise(Change::swap,"swap",reference,effect);
         errors+=exercise(Change::reopen,"reopen",reference,effect);

@@ -14,7 +14,7 @@ using namespace fw;
 namespace {
 constexpr unsigned warmup = 100, blocks = 500;
 using Block = std::array<Frame, period>;
-enum class Preset { dry, studio, full, denoise };
+enum class Preset { dry, studio, full, denoise, echo, room, both, zeroWet };
 
 Matrix patch(Preset preset) {
     Matrix matrix;
@@ -22,6 +22,19 @@ Matrix patch(Preset preset) {
     matrix.outputs = maxOutputs;
     for (auto& row : matrix.sends) row.fill({0.2f, 0.2f});
     if (preset == Preset::dry) return matrix;
+    if (preset == Preset::echo || preset == Preset::room || preset == Preset::both || preset == Preset::zeroWet) {
+        if (preset != Preset::room) {
+            fx::Draft echo;
+            if (!echo.append(L"dualEcho", 0, 0, std::array{120.,210.,30.,15.,preset == Preset::zeroWet ? 0. : 20.}) ||
+                !matrix.effects.attach(0, 0, echo)) throw std::runtime_error("Bad echo send");
+        }
+        if (preset != Preset::echo) {
+            fx::Draft room;
+            if (!room.append(L"shortIR", 0, 0, std::array{preset == Preset::zeroWet ? 0. : 18.}) ||
+                !matrix.effects.attach(fx::bus, 0, room)) throw std::runtime_error("Bad room bus");
+        }
+        return matrix;
+    }
     const auto program = [&](unsigned input, unsigned output) {
         fx::Draft draft;
         unsigned slot = 0;
@@ -102,6 +115,14 @@ int main(int argc,char** argv) {
               << "Synthetic 48 kHz 8x8, all 64 sends open. " << warmup << " warmup + "
               << blocks << " timed blocks, 480 stereo frames per stream (10 ms).\n";
     measure("Dry", Preset::dry);
+    if (argc==2 && std::string_view(argv[1])=="--space") {
+        measure("Two inserts, zero wet", Preset::zeroWet);
+        measure("Two-tap echo on send", Preset::echo);
+        measure("Short convolution on bus", Preset::room);
+        measure("Both inserts", Preset::both);
+        measure("Both inserts + 17 ms on A1", Preset::both, true);
+        return 0;
+    }
     measure("Voice + master (8 nodes, 1 history)", Preset::studio);
     measure("Full (64 nodes, 8 histories)", Preset::full);
     if (argc==2 && std::string_view(argv[1])=="--alignment") {

@@ -44,6 +44,7 @@ struct Alignment {
     unsigned frames = 0;
     SyncBank* storage = nullptr;
     bool reset = false;
+    bool valid() const noexcept { return frames <= maxSyncFrames && (!frames || storage); }
 };
 
 struct Matrix {
@@ -164,9 +165,16 @@ class Mixer {
     void resetOutput(unsigned output) noexcept;
     void separate(unsigned input, const Matrix& next, unsigned fresh) noexcept;
     void captureBranches(unsigned input, std::span<const Frame> frames) noexcept;
+    struct Preview {
+        audition::MusicDuck* controller;
+        std::span<audition::Ambience* const> returns;
+        bool valid = true;
+    };
     template<bool preview> void renderBlock(unsigned output, std::span<Frame> frames,
-        audition::MusicDuck* controller, audition::Ambience* room) noexcept;
+                                            Preview* controls) noexcept;
 public:
+    // Live controllers prepare storage before publishing each plan.
+    // A fixed, isolated render can omit it.
     explicit Mixer(const InputBranches* storage=nullptr) : branches(storage) { limiter.fill(1); }
     void apply(const Matrix& next) noexcept;
     void inspect(unsigned selection) noexcept {
@@ -181,7 +189,8 @@ public:
     // yields silence and false, never an unguarded render.
     bool renderDucked(unsigned output, std::span<Frame> frames, audition::MusicDuck& controller) noexcept;
     bool renderPreview(unsigned output, std::span<Frame> frames, audition::MusicDuck* controller,
-                       audition::Ambience* room) noexcept;
+                       audition::Ambience* room, audition::Ambience* echo = nullptr,
+                       audition::Ambience* early = nullptr) noexcept;
     Meters readMeters() noexcept {
         const auto snapshot = meters;
         meters = {};

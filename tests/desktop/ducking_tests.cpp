@@ -40,18 +40,25 @@ Matrix interview() {
     return mix;
 }
 
+enum class Wet { off, room, echo, early };
 struct Rig {
     std::unique_ptr<Mixer> mixer = std::make_unique<Mixer>();
     Banks taps{};
     MusicDuck ducks[3];
-    Ambience rooms[3];
-    bool enabled, wet;
-    explicit Rig(const Matrix& plan, DuckMode mode, bool ambience=false)
+    Ambience returns[3];
+    bool enabled;
+    Wet wet;
+    explicit Rig(const Matrix& plan, DuckMode mode, Wet ambience=Wet::off)
         : ducks{MusicDuck(2,mode),MusicDuck(3,mode),MusicDuck(4,mode)}, enabled(mode!=DuckMode::off),
           wet(ambience) {
         auto trial=plan;
-        if (wet) for (unsigned slot=0;slot<3;++slot)
-            check(rooms[slot].prepare(plan,trial,slot+2,Room{{-12,-9,-9},20,80,slot==1}),"room allocation");
+        if (wet!=Wet::off) for (unsigned slot=0;slot<3;++slot) {
+            const auto id=slot+2;
+            check(wet==Wet::early ? returns[slot].prepareEarly(plan,trial,id,EarlyRoom{{-12,-9,-9},slot==1})
+                : wet==Wet::room ? returns[slot].prepare(plan,trial,id,Room{{-12,-9,-9},20,80,slot==1})
+                                 : returns[slot].prepareEcho(plan,trial,id,Echo{{-12,-9,-9},73,137,45,45,slot==2}),
+                  "wet allocation");
+        }
         mixer->apply(trial);
     }
 
@@ -73,8 +80,9 @@ struct Rig {
         for (unsigned index=0; index<3; ++index) {
             // Vary pull order to catch state shared by adjacent listeners.
             const auto slot = (index+n)%3;
-            if (wet) check(mixer->renderPreview(slot+1,taps[slot],enabled ? &ducks[slot] : nullptr,
-                                                 &rooms[slot]),"wet sidechain path");
+            if (wet!=Wet::off) check(mixer->renderPreview(slot+1,taps[slot],enabled ? &ducks[slot] : nullptr,
+                wet==Wet::room ? &returns[slot] : nullptr,wet==Wet::echo ? &returns[slot] : nullptr,
+                wet==Wet::early ? &returns[slot] : nullptr),"wet sidechain path");
             else if (enabled) check(mixer->renderDucked(slot+1,taps[slot],ducks[slot]),"sidechain path");
             else mixer->render(slot+1,taps[slot]);
         }
@@ -84,7 +92,7 @@ struct Rig {
     }
 };
 
-void pressure(unsigned guest, DuckMode mode, bool wet=false) {
+void pressure(unsigned guest, DuckMode mode, Wet wet) {
     const auto plan = interview();
     Rig fixed(plan,mode,wet), hot(plan,mode,wet), alone(plan,mode,wet);
     const bool enabled=mode!=DuckMode::off;
@@ -123,10 +131,10 @@ void pressure(unsigned guest, DuckMode mode, bool wet=false) {
                        "silent monitor is not isolation");
     }
     check(limit && soloLimit && heard && peer && release && tail,"weak nonlinear control");
-    if (wet) {
-        check(alone.rooms[guest].reading().peak==0 && alone.rooms[0].reading().peak>0 &&
-              alone.rooms[3-guest].reading().peak>0 && fixed.rooms[guest].reading().peak>0 &&
-              fixed.rooms[guest].reading().peak==hot.rooms[guest].reading().peak,"wet self isolation");
+    if (wet!=Wet::off) {
+        check(alone.returns[guest].reading().peak==0 && alone.returns[0].reading().peak>0 &&
+              alone.returns[3-guest].reading().peak>0 && fixed.returns[guest].reading().peak>0 &&
+              fixed.returns[guest].reading().peak==hot.returns[guest].reading().peak,"wet self isolation");
     }
     if (enabled) {
         check(baseline.minimumGain()==1 && programme.minimumGain()<0.99f && soloProgramme.minimumGain()<0.99f,
@@ -143,9 +151,9 @@ void pressure(unsigned guest, DuckMode mode, bool wet=false) {
     }
 }
 
-void untrustedReturn() {
+void untrustedReturn(Wet wet) {
     const auto plan=interview();
-    Rig quiet(plan,DuckMode::mid500,true), hot(plan,DuckMode::mid500,true);
+    Rig quiet(plan,DuckMode::mid500,wet), hot(plan,DuckMode::mid500,wet);
     bool control=false;
     for (unsigned n=0;n<blocks;++n) {
         quiet.tick(n,3,0);
@@ -153,9 +161,9 @@ void untrustedReturn() {
         control |= std::memcmp(quiet.taps[0].data(),hot.taps[0].data(),sizeof(Block))!=0;
         for (unsigned guest : {1u,2u})
             check(!std::memcmp(quiet.taps[guest].data(),hot.taps[guest].data(),sizeof(Block)) &&
-                  hot.rooms[guest].reading().peak==quiet.rooms[guest].reading().peak,"OBS in guest mix");
+                  hot.returns[guest].reading().peak==quiet.returns[guest].reading().peak,"OBS in guest mix");
     }
-    check(control && hot.rooms[0].reading().peak==quiet.rooms[0].reading().peak,
+    check(control && hot.returns[0].reading().peak==quiet.returns[0].reading().peak,
           "OBS must reach programme dry only when explicitly opened");
 }
 
@@ -264,6 +272,12 @@ void alignedEnvelope(bool enabled) {
         }
     }
     check(heard && recovered && !mixer->readMeters().resyncs,"alignment, mute or release");
+    if (enabled) {
+        plan.alignment[1].storage=nullptr;
+        mixer->apply(plan);
+        check(!mixer->renderDucked(1,b,aligned),"broken alignment accepted in duck-only preview");
+        for (const auto s : b) check(!s.l && !s.r,"invalid duck-only block was audible");
+    }
 }
 
 void preview(DuckMode mode) {
@@ -307,6 +321,11 @@ void preview(DuckMode mode) {
     Submix programme;
     programme.protect=true;
     programme.duck=mode;
+    if (mode==DuckMode::mid500) {
+        programme.room.emplace();
+        programme.echo.emplace();
+        programme.early.emplace();
+    }
     auto combined=render(mix,{},active,programme);
     check(combined.problem==Problem::none && combined.results()[2].latency==240 &&
           combined.results()[2].programme->voiceKeys==7 && combined.results()[2].peak<=-1,"programme TP");
@@ -321,6 +340,11 @@ void preview(DuckMode mode) {
         for (const auto frame : ring)
             check(frame.l==2.f && frame.r==-2.f,"preview wrote output delay history");
     check(aligned.problem==Problem::none,"alignment blocked programme preview");
+    if (mode==DuckMode::mid500) {
+        const auto& proof=*aligned.results()[2].programme;
+        check(proof.room && proof.room->peak>0 && proof.echo && proof.echo->peak>0 &&
+              proof.early && proof.early->peak>0 && proof.duckReduction>0,"missing aligned return proof");
+    }
     for (unsigned i=0;i<3;++i) {
         const auto& a=combined.results()[i];
         const auto& b=aligned.results()[i];
@@ -373,14 +397,12 @@ int main(int argc,char** argv) {
         alignedEnvelope(true);
         for (auto mode : {DuckMode::off,DuckMode::full,DuckMode::mid500}) {
             if (mode!=DuckMode::off) preview(mode);
-            for (unsigned guest : {1u,2u}) {
-                pressure(guest,mode);
-                pressure(guest,mode,true);
-            }
+            for (unsigned guest : {1u,2u})
+                for (auto wet : {Wet::off,Wet::room,Wet::echo,Wet::early}) pressure(guest,mode,wet);
         }
-        untrustedReturn();
+        for (auto wet : {Wet::room,Wet::echo,Wet::early}) untrustedReturn(wet);
         std::cout << "Programme and peer changed, solo limiter and tails active, "
-                  << blocks*period*12 << " self and " << blocks*period*2 << " OBS frames identical\n";
+                  << blocks*period*24 << " self and " << blocks*period*6 << " OBS frames identical\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

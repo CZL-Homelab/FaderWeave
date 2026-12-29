@@ -29,6 +29,19 @@ The processors are independent implementations. Review settings on import. Propr
 
 One 48 kHz, 24-bit stereo PCM take uses about 1.04 GB per hour and stops near 4 GiB. Use a fresh local name. Network destinations, directory links and overwrites are rejected. A sync client can upload files in its own folders. Choose a local folder outside sync. There is no pre-roll. Scenes persist the node only. File paths and recording state stay out of scenes. Phone, macro and pad controls cannot start recording. Authorized changes to the mix can affect what gets recorded.
 
+## Live echo and short convolution
+
+The 0.10 development build adds two optional effects to the existing 24. Choose a single send to color one source, or a bus to process its entire mix. Select a cable, search the effects library and add a node. The signal follows the current mute and gain. Send inserts run before output alignment, bus inserts after summing and before the final safety limiter. Post-limiter recording includes the active effects.
+
+- **Two-tap echo** returns one echo on the same side and the other on the opposite side. Drag the XY pad or set the two times independently from 20 to 500 ms. The defaults are 120 and 210 ms. Each feedback control spans 0–45%. Zero keeps the first reflection only. The two returns are trimmed to −9 and −15 dB.
+- **Short convolution** uses a fixed synthetic stereo room at 48 kHz. Its 64 reflections start at sample 1,423 and end at sample 4,095. It accepts no external files. It adds no lookahead to the dry signal.
+
+Start with the default wet mix of 20% or 18%, respectively. At 100% only the return remains, which is useful on a parallel branch. At 0% the canvas removes that operation from the audio program while keeping the editable settings. An unplugged input stays silent. Use bypass or undo to compare, and save the scene outside rehearsal to keep the changes. Existing scenes do not gain new effects.
+
+Each node counts toward the shared limit of eight history buffers, including bypassed edits. Later inserts keep their state when an unrelated rack is renumbered. A hard mute, discontinuity or port replacement clears affected history. A bus shared by several sources may lose the end of its reverb when one contributor is muted. The separate Interview comparison remains a private calculation. It never applies listener settings to a running mix.
+
+The [sample tests](../tests/desktop/effects_tests.cpp) cover stereo impulses, feedback, irregular block sizes, history wrap, mute and replacement. Run `fw_effects_bench --space` for the device-free 8 × 8 comparison. The zero-wet case sends both nodes directly to the native engine to measure its defensive bypass. A canvas with both amounts at zero emits neither node.
+
 ## Further design
 
 See the [sound and routing roadmap](sound-and-routing.md) for priorities after 0.9, candidate processors and acceptance tests. The effects library table below groups earlier design ideas by function. Some of them shipped in 0.8 and 0.9.

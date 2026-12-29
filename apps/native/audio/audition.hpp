@@ -11,7 +11,8 @@ namespace fw::audition {
 constexpr unsigned length = 3 * rate;
 constexpr double ceiling = ProgrammeLimiter::ceiling; // Independent of the mixer's dBFS limiter.
 constexpr double tolerance = 0.5; // LU
-enum class Problem { none, shortClip, silent, mismatch, invalid, cancelled, noDuckPath, noRoomPath };
+enum class Problem { none, shortClip, silent, mismatch, invalid, cancelled,
+                     noDuckPath, noRoomPath, noEchoPath, noEarlyPath };
 
 struct Submix {
     struct Fader { double master = 0, target = 0; };
@@ -22,6 +23,8 @@ struct Submix {
     unsigned listener = 2;
     DuckMode duck = DuckMode::off;
     std::optional<Room> room;
+    std::optional<Echo> echo;
+    std::optional<EarlyRoom> early;
     unsigned excluded() const noexcept;
     bool isolate(Matrix& copy) const noexcept;
     // Rescale only surviving sends that the effective plan already opened.
@@ -34,7 +37,9 @@ struct ProgrammePeaks {
     unsigned voiceKeys = 0;
     unsigned duckHz = 0;
     double duckReduction = 0;
-    std::optional<RoomReading> room;
+    std::optional<WetResult<Room>> room;
+    std::optional<WetResult<Echo>> echo;
+    std::optional<WetResult<EarlyRoom>> early;
 };
 
 struct Clip {

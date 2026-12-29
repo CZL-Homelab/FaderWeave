@@ -10,6 +10,7 @@ const threshold=(min,max,initial)=>param('阈值','Threshold',min,max,initial,0.
 const ms=(zh,en,min,max,initial)=>param(zh,en,min,max,initial,1,'ms');
 const pct=(zh,en,initial)=>param(zh,en,0,100,initial,1,'%');
 const feedback=initial=>param('反馈','Feedback',0,85,initial,1,'%');
+const echoFeedback=(zh,en,initial)=>param(zh,en,0,45,initial,1,'%');
 const wet=initial=>pct('湿声','Wet',initial);
 const rate=(max,initial)=>param('速率','Rate',0.1,max,initial,0.1,'Hz');
 export const catalog={
@@ -32,6 +33,10 @@ export const catalog={
   deesser:node('dynamics','消齿音','De-esser','减轻过强的嘶声和气声。','Attenuate strong sibilants in the upper band.',hz(2000,12000,6400),threshold(-60,0,-30),param('最大衰减','Range',0,24,6,0.5,'dB')),
   denoise:node('dynamics','三段抑噪','Noise reduction','开始时用半秒环境声估计底噪。仅在内存保留分频统计。','Allow half a second of room tone for learning. Band statistics stay in memory.',threshold(-80,-10,-45),param('最大衰减','Range',0,36,12,0.5,'dB')),
   delay:node('space','回声延迟','Delay','用反馈控制回声的重复次数。','Set echo spacing and regeneration.',ms('延迟','Time',1,1000,260),feedback(28),wet(22)),
+  dualEcho:node('space','双抽头回声','Two-tap echo','同侧与对侧分别延迟。仅第二路回声交换左右。','Set two independent delays. Only the second return swaps left and right.',
+    ms('同侧延迟','Same-side time',20,500,120),ms('对侧延迟','Cross-side time',20,500,210),
+    echoFeedback('同侧反馈','Same-side feedback',30),echoFeedback('对侧反馈','Cross-side feedback',15),wet(20)),
+  shortIR:node('space','短卷积混响','Short convolution','内置立体声房间响应，64 个反射点。并联时可设为纯湿声。','Use the built-in stereo room with 64 reflections. Set Wet to 100% for a parallel return.',wet(18)),
   reverb:node('space','空间混响','Reverb','调节空间与反射的明暗。并联时可单独输出湿声。','Set space and damping. Use a fully wet branch in parallel.',pct('空间','Room',54),pct('阻尼','Damping',55),wet(18)),
   chorus:node('space','合唱','Chorus','缓慢改变延迟，增加立体声厚度。','Modulate delay to widen the stereo field.',rate(8,0.7),param('深度','Depth',0,15,6,0.1,'ms'),wet(24)),
   flanger:node('space','镶边','Flanger','短延迟与反馈产生扫动的梳状音色。','Sweep a short, regenerating delay.',rate(5,0.4),param('深度','Depth',0,6,2,0.1,'ms'),feedback(32),wet(35)),
@@ -184,7 +189,9 @@ export function compileGraph(graph) {
     if (!active.has(id) || id==='src' || id==='out') continue;
     const {kind,bypass,values}=ids.get(id);
     const [a,b]=parents(id).map(key=>slots.get(key));
-    if (bypass) slots.set(id,a);
+    // Keep the editable node and its history budget. With no wet signal,
+    // send the same program as bypass so an empty rack keeps the fast path.
+    if (bypass || ((kind==='dualEcho' || kind==='shortIR') && values.at(-1)===0)) slots.set(id,a);
     else {
       const params=kind==='mix' ? [a===undefined?-60:values[0],b===undefined?-60:values[1]] : values;
       slots.set(id,plan.push([kind,a??0,b??0,...params]));
@@ -206,7 +213,7 @@ export function rackPlan(mix) {
     for (const n of graph.nodes) {
       if (n.kind==='recorder') requireValue(mix.buses.some(bus=>bus.id===id));
       if (!terminal(n.kind) && n.kind!=='note') count++;
-      if (['delay','reverb','chorus','flanger'].includes(n.kind)) delays++;
+      if (['delay','dualEcho','shortIR','reverb','chorus','flanger'].includes(n.kind)) delays++;
     }
     if (!ops.length) continue;
     const edge=mix.edges.find(item=>item.id===id);

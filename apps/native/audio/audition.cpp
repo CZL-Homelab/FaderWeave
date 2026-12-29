@@ -25,7 +25,8 @@ Problem measure(Clip& clip, bool adjusted, const std::atomic_bool& cancelled) {
 }
 
 Problem synthesize(const Matrix& mix, unsigned output, Clip& clip, const std::atomic_bool& cancelled,
-                   MusicDuck* duck = nullptr, Ambience* room = nullptr) {
+                   MusicDuck* duck = nullptr, Ambience* room = nullptr, Ambience* echo = nullptr,
+                   Ambience* early = nullptr) {
     // A private generator, mixer, history and limiter per pass. The same seed
     // and frame range recreate the same excerpt even while Studio is edited.
     if (cancelled) return Problem::cancelled;
@@ -37,13 +38,15 @@ Problem synthesize(const Matrix& mix, unsigned output, Clip& clip, const std::at
     for (unsigned i = 0; i < preroll + length / period; ++i) {
         if (cancelled.load(std::memory_order_relaxed)) return Problem::cancelled;
         source.feed(*mixer,mix.inputs,block);
-        if (duck || room) {
+        if (duck || room || echo || early) {
             if (i==preroll) {
                 if (duck) duck->beginMeasurement();
                 if (room) room->beginMeasurement();
+                if (echo) echo->beginMeasurement();
+                if (early) early->beginMeasurement();
             }
-            if (!mixer->renderPreview(output,block,duck,room))
-                return room ? Problem::noRoomPath : Problem::noDuckPath;
+            if (!mixer->renderPreview(output,block,duck,room,echo,early))
+                return early ? Problem::noEarlyPath : Problem::invalid;
         } else mixer->render(output,block);
         if (i >= preroll) clip.samples.insert(clip.samples.end(),block.begin(),block.end());
     }
@@ -190,7 +193,7 @@ Comparison render(const Matrix& snapshot, const fx::Draft& candidate, const std:
     // Reject a missing music or voice path before allocating any PCM.
     Matrix alternate = submix ? reference : dryPlan;
     std::optional<MusicDuck> duck;
-    std::optional<Ambience> room;
+    std::optional<Ambience> room, echo, early;
     if (submix) {
         if (!submix->apply(alternate)) return Comparison(Problem::invalid);
         auto& stats = clips[2].programme.emplace();
@@ -205,6 +208,10 @@ Comparison render(const Matrix& snapshot, const fx::Draft& candidate, const std:
         }
         if (submix->room && !room.emplace().prepare(reference,alternate,submix->listener,*submix->room))
             return Comparison(Problem::noRoomPath);
+        if (submix->echo && !echo.emplace().prepareEcho(reference,alternate,submix->listener,*submix->echo))
+            return Comparison(Problem::noEchoPath);
+        if (submix->early && !early.emplace().prepareEarly(reference,alternate,submix->listener,*submix->early))
+            return Comparison(Problem::noEarlyPath);
     } else if (!alternate.effects.attach(fx::bus,output,candidate)) return Comparison(Problem::invalid);
     const auto dry = synthesize(dryPlan,output,clips[0],cancelled);
     if (dry != Problem::none) return Comparison(dry);
@@ -216,10 +223,12 @@ Comparison render(const Matrix& snapshot, const fx::Draft& candidate, const std:
         if (current != Problem::none) return Comparison(current);
     }
     const auto trial = synthesize(alternate,output,clips[2],cancelled,duck ? &*duck : nullptr,
-                                  room ? &*room : nullptr);
+                                  room ? &*room : nullptr,echo ? &*echo : nullptr,early ? &*early : nullptr);
     if (trial != Problem::none) return Comparison(trial);
     if (duck) clips[2].programme->duckReduction = duck->reduction();
-    if (room) clips[2].programme->room = room->reading();
+    if (room) clips[2].programme->room = WetResult<Room>{room->reading(),*submix->room};
+    if (echo) clips[2].programme->echo = WetResult<Echo>{echo->reading(),*submix->echo};
+    if (early) clips[2].programme->early = WetResult<EarlyRoom>{early->reading(),*submix->early};
     if (submix && submix->protect) {
         const auto error = protect(clips[2],cancelled);
         if (error != Problem::none) return Comparison(error);
