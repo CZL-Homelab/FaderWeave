@@ -142,7 +142,7 @@ class Desktop {
             reduced = trim;
         }
         tray.update(bridge.running(),bridge.probing(),bridge.chinese(),bridge.registered(),
-            bridge.conflicts(),bridge.muted(),bridge.recording());
+            bridge.conflicts(),bridge.muted(),bridge.recording(),bridge.failed());
         const auto next = padMeters.interval(bridge.timer(hidden),primary.visible(),extraDemand());
         if (next == interval) return;
         if (interval) KillTimer(hwnd,1);

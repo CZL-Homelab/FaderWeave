@@ -69,8 +69,9 @@
   3. − 最小化到任务栏，× 收到托盘。左键点击托盘图标恢复窗口，右键可停止或退出。
      收到托盘后仍可混音和录音。单按 F8 仅在织声台窗口内急停。
   4. 若恰好一个可用的全局按钮只负责切换一路输入静音，可在托盘右键菜单直接切换。
-     绿色波形表示该输入未静音，红色叉号表示已静音。图标只反映织声台内该输入的静音状态，
-     不代表接收端听到的声音，也不会改变系统麦克风状态。
+     织声台原图标右下角的红色 × 表示这一路已静音。解除静音后 × 消失。
+     右上角红点表示录音，右下角浅色方块表示已停机，黄色叹号表示引擎异常。
+     图标不能证明接收端听到了声音，也不会改变系统麦克风状态。
 
 接入自己的声音
   1. 戴上耳机，先调低监听音量。点「音频设备」，选择需要打开的输入和输出。
@@ -144,8 +145,10 @@ use, free it in the other app and select Retry, or change the key. Stop to relea
 − minimizes to the taskbar. × hides Studio in the tray. Mixing and recording continue.
 Left-click the tray icon to restore, right-click to stop or exit. Bare F8 stops the
 engine only while Studio has focus.
-With exactly one eligible global input mute toggle, the tray icon shows that Studio input’s
-mute state and the menu can toggle it. Other apps can still capture the microphone.
+With exactly one eligible global input mute toggle, the menu can toggle that input.
+A red × at the lower right of the FaderWeave icon marks mute. Unmuting removes the ×.
+A light square means stopped, an amber ! means engine failure and a red dot at the upper
+right indicates recording. Other apps can still capture the microphone.
 
 For audio, lower your headphone level, open Devices, assign inputs and playback devices,
 then Apply. Enable A1 or A2 on each input or drag an input jack to a bus. Choose Start mix

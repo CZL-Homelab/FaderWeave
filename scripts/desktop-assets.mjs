@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { buildInfo } from './build-info.mjs';
 import { resolve, extname } from 'node:path';
-import { buildAppleIcon, buildIcon } from './desktop-icon.mjs';
+import { buildAppleIcon, buildIcon, trayIcons } from './desktop-icon.mjs';
 
 // The build system selects an isolated working directory. No path parameters.
 if (process.argv.length !== 2) throw Error('The asset builder does not accept arguments');
@@ -57,6 +57,16 @@ const resources = ['#include <windows.h>', '1 ICON "app.ico"'];
 const ico = buildIcon();
 put('app.ico', ico);
 digest.update(ico);
+const tray = ['plain = 1'];
+if (process.platform === 'win32') {
+  for (const [name, bytes] of trayIcons()) {
+    const id = tray.length + 1;
+    tray.push(`${name} = ${id}`);
+    put(`tray-${name}.ico`, bytes);
+    resources.push(`${id} ICON "tray-${name}.ico"`);
+    digest.update(bytes);
+  }
+}
 for (const [i, path] of files.entries()) {
   const id = i + 101;
   let body = readFileSync(new URL(path, root), 'utf8').replaceAll('\r\n','\n');
@@ -71,6 +81,7 @@ for (const [i, path] of files.entries()) {
   table.push(`    {L"/${i ? path : ''}", L"${types[extname(path)] ?? 'text/plain'}", ${id}}`);
 }
 put('assets.hpp', `#pragma once
+namespace TrayIcons { inline constexpr unsigned ${tray.join(', ')}; }
 struct Asset { const wchar_t* path; const wchar_t* mime; unsigned id; };
 inline constexpr Asset bundle[] = {
 ${table.join(',\n')}

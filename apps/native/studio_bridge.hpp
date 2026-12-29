@@ -45,6 +45,7 @@ public:
     unsigned timer(bool background) const noexcept;
     bool active() const noexcept { return runId != 0; }
     bool running() const noexcept { return active() && last == Phase::running && !stopping; }
+    bool failed() const noexcept { return last == Phase::failed; }
     bool probing() const noexcept { return running() && probe; }
     bool chinese() const noexcept { return zh; }
     unsigned registered() const noexcept { return keyCount(); }
