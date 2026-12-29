@@ -47,6 +47,8 @@ The browser suite covers both views at 320, 390, 768, 1024, 1280 and 1440 pixels
 
 ## Desktop checks
 
+Run `node --test tests/build-info.test.mjs tests/inspection.test.mjs` and `npm run test:studio -- --version-only` to check manifest consistency, build channels, archive provenance, the MCP version and bilingual Help. To check incremental builds, reuse the same build directory for two commits with identical Studio sources. Rebuild and compare the commit in `resources/101.bin` to `git rev-parse HEAD`. On Windows also read the executable’s `VersionInfo.Comments`. A second build of the same revision should leave identical resources untouched.
+
 See the [listener checks](listener-submix.md) and [dynamic EQ tests](dynamic-eq.md) for synthetic comparisons. The `--panel-pair` test switches two open pads from Silent test to Interview. It verifies that the previous slot binding expires and the locked pad cannot mute. Muting the phone guest on the second pad leaves other sends intact and invalidates the displayed comparison. A late reply cannot replace a new pending preview. A paired phone cannot edit a stale revision or an unapproved channel. Its approved unmute restores the matrix on both pads. Stopping the test ends the grant and the meter subscription.
 
 After a Release build, run `cmake --build .private/windows-x64 --config Release --target fw_effects_bench` and `.private/windows-x64/Release/fw_effects_bench.exe` to time the synthetic mixer. Compare percentiles and checksums on the same machine. The benchmark excludes driver and endpoint latency.

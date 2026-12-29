@@ -2,11 +2,14 @@
 [CmdletBinding()]
 param(
     [switch]$SelfTest,
+    [ValidateSet('development', 'preview', 'custom')][string]$Channel = 'development',
     [ValidateRange(1, 2)][int]$BuildJobs = 1
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$build = Join-Path $root '.private\windows-x64'
+$Channel = $Channel.ToLowerInvariant()
+$suffix = if ($Channel -eq 'development') { '' } else { "-$Channel" }
+$build = Join-Path $root ".private\windows-x64$suffix"
 $cache = Join-Path $root '.private\sdk-webview2'
 $command = Get-Command cmake.exe -ErrorAction SilentlyContinue
 if ($command) {
@@ -19,7 +22,7 @@ if ($command) {
     if (!$cmake) { throw 'CMake 3.24 or newer was not found.' }
 }
 $ctest = Join-Path (Split-Path $cmake) 'ctest.exe'
-& $cmake -S (Join-Path $root 'apps\windows') -B $build -A x64 "-DFW_SDK_CACHE=$cache"
+& $cmake -S (Join-Path $root 'apps\windows') -B $build -A x64 "-DFW_SDK_CACHE=$cache" "-DFW_BUILD_CHANNEL=$Channel"
 if ($LASTEXITCODE) { throw 'Desktop configuration failed' }
 & $cmake --build $build --config Release --parallel $BuildJobs
 if ($LASTEXITCODE) { throw 'Desktop build failed' }

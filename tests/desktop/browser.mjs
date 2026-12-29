@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The same embedded resource table as the Windows executable. Host responses
 // use synthetic endpoint names and no real device access.
+import manifest from '../../package.json' with { type:'json' };
 import { chromium } from 'playwright-core';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -25,7 +26,9 @@ for (const tool of [builder,fileURLToPath(new URL('observer.mjs',import.meta.url
   assert.equal(result.status,1);
   assert.match(result.stderr,/does not accept arguments/);
 }
-execFileSync(process.execPath,[builder],{cwd:output,windowsHide:true});
+execFileSync(process.execPath,[builder],{
+  cwd:output,windowsHide:true,env:{...process.env,FW_BUILD_CHANNEL:'development'}
+});
 const resources = new URL('resources/',output);
 const table = await readFile(new URL('assets.hpp',resources),'utf8');
 const assets = new Map();
@@ -376,6 +379,43 @@ async function exercise() {
   assert.equal(await page.locator('#workspace img').count(),0);
   await click(page,'matrix');
   assert.equal(await page.locator('dialog td').count(),32);
+  await page.close();
+}
+
+async function buildIdentity() {
+  const page = await create();
+  const metadata = page.locator('meta[name="fw-build"]');
+  const details = page.locator('#studio-panel .build-details');
+  assert.equal(await metadata.getAttribute('content'),manifest.version);
+  const commit = await metadata.getAttribute('data-commit');
+  const source = await metadata.getAttribute('data-source');
+  assert.equal(await metadata.getAttribute('data-channel'),'development');
+  await page.setViewportSize({width:800,height:560});
+  for (const zh of [true,false]) {
+    if (!zh) await click(page,'lang');
+    const label = zh ? '使用说明与版本' : 'Help & version';
+    const button = page.getByRole('button',{name:label,exact:true});
+    for (const [channel,state,id,expected] of [
+      ['development',source,commit,zh?'开发版':'Development'],
+      ['preview','git','c'.repeat(40),zh?'预览版':'Preview'],
+      ['custom','archive','a'.repeat(64),zh?'本地定制版':'Local custom build'],
+      ['custom','modified','b'.repeat(40),zh?'本地定制版':'Local custom build'],
+      ['development','unknown','',zh?'开发版':'Development']
+    ]) {
+      await metadata.evaluate((el,data)=>Object.assign(el.dataset,data),{channel,source:state,commit:id});
+      await button.click();
+      await details.waitFor();
+      assert.equal(await page.locator('#panel-title').innerText(),'FaderWeave · '+manifest.version);
+      assert.equal(await details.locator('strong').innerText(),expected);
+      assert.equal(await details.locator('code').textContent(),id || (zh?'未知':'Unknown'));
+      const origin = state==='archive' ? /归档来源|Archive origin/ :
+        state==='modified' ? /本地有修改|Local changes/ : /构建提交|Build commit/;
+      assert.match(await details.innerText(),origin);
+      assert.ok(await details.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await page.keyboard.press('Escape');
+    }
+  }
+  assert.equal(await page.evaluate(()=>window.traffic.length),0);
   await page.close();
 }
 
@@ -1248,6 +1288,7 @@ async function deviceChecks(page) {
 }
 
 async function run() {
+  if (process.argv.includes('--version-only')) return buildIdentity();
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
   await deviceChecks(await create());
@@ -1258,6 +1299,7 @@ async function run() {
   if (panelMode) return panels();
   await recording();
   if (process.argv.includes('--effects-only') || process.argv.includes('--record-only')) return;
+  await buildIdentity();
   await pairing();
   await interview();
   await panels();
@@ -1277,7 +1319,8 @@ try {
   else if (process.argv.includes('--programme-only')) await programmeChecks(await create(),screenshot);
   else await run();
   assert.deepEqual(errors,[]);
-  if (process.argv.includes('--audition-only')) console.log('Interview audition UI passed.');
+  if (process.argv.includes('--version-only')) console.log('Studio build identity passed in both languages.');
+  else if (process.argv.includes('--audition-only')) console.log('Interview audition UI passed.');
   else if (process.argv.includes('--programme-only')) console.log('Interview programme meter UI passed.');
   else if (!process.argv.includes('--meter-bench')) console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
 } catch (error) {

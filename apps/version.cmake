@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Read the same manifest even for audio-only builds without a Node installation.
+set(_manifest "${CMAKE_CURRENT_LIST_DIR}/../package.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_manifest}")
+file(READ "${_manifest}" _package)
+string(JSON FW_VERSION GET "${_package}" version)
+if(NOT FW_VERSION MATCHES "^((0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*))(-dev)?$")
+  message(FATAL_ERROR "Invalid desktop package version")
+endif()
+set(FW_NUMERIC_VERSION "${CMAKE_MATCH_1}")
+foreach(_component IN ITEMS "${CMAKE_MATCH_2}" "${CMAKE_MATCH_3}" "${CMAKE_MATCH_4}")
+  if(_component GREATER 65535)
+    message(FATAL_ERROR "Version exceeds the Windows resource range")
+  endif()
+endforeach()
+string(REPLACE "-" "~" FW_LINUX_VERSION "${FW_VERSION}")

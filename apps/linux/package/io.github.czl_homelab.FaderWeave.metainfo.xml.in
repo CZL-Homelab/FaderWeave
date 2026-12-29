@@ -30,6 +30,6 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="@PROJECT_VERSION@~dev" type="development" date="2026-12-28"/>
+    <release version="@FW_LINUX_VERSION@" type="development" date="2026-12-30"/>
   </releases>
 </component>

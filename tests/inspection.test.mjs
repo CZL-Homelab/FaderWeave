@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import manifest from '../package.json' with { type:'json' };
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, mkdtemp, rmdir, access, writeFile, unlink } from 'node:fs/promises';
@@ -55,7 +56,9 @@ test('MCP respects a slow reader and recovers at the next complete UTF-8 request
 test('MCP initialization and tool list. Unknown methods, writes and extra arguments are refused', async () => {
   const handle = createHandler(demoInspection);
   assert.equal((await handle(list)).error.code, -32002);
-  assert.equal((await handle(hello)).result.protocolVersion, '2025-06-18');
+  const info = (await handle(hello)).result;
+  assert.equal(info.protocolVersion, '2025-06-18');
+  assert.equal(info.serverInfo.version, manifest.version);
   assert.equal(await handle(ready), undefined);
   const { tools } = (await handle(list)).result;
   assert.deepEqual(tools.map(t => t.name), ['get_mix','trace_routes','get_levels']);

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Portable mixer, session, recorder and renderer bridge. Keep operating system headers and libraries out of this directory.
 cmake_minimum_required(VERSION 3.24)
-project(FaderWeaveNative LANGUAGES CXX)
+include(../version.cmake)
+project(FaderWeaveNative VERSION ${FW_NUMERIC_VERSION} LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

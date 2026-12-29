@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Build from a reviewed commit. A local session, installed dependency or
 // earlier build in the checkout must never enter a distribution archive.
+import { versionOf } from './build-info.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, utimesSync } from 'node:fs';
@@ -19,8 +20,7 @@ if (git('status', '--porcelain', '--untracked-files=no')) {
   throw Error('Commit the reviewed changes first. Packaging reads HEAD.');
 }
 const revision = git('rev-parse', 'HEAD');
-const { version } = JSON.parse(git('show', 'HEAD:package.json'));
-if (!/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(version)) throw Error('Invalid version');
+const version = versionOf(JSON.parse(git('show', revision + ':package.json')));
 const entries = git('ls-tree', '-r', '-z', 'HEAD').split('\0').filter(Boolean);
 if (!entries.every(entry => /^100(644|755) blob [a-f0-9]+\t/.test(entry))) {
   throw Error('Review symlinks or submodules before packaging.');

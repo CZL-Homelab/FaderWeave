@@ -8,6 +8,8 @@ The [Windows desktop preview](https://github.com/CZL-Homelab/FaderWeave/releases
 
 For the [Windows desktop app](desktop.md), run `.\scripts\package-desktop.ps1` in PowerShell 7 from a clean, reviewed checkout. The script checks the index, builds the app and runs the isolated WebView test. It writes an unsigned folder, a ZIP and its SHA-256 under `dist/desktop/`. The folder includes the executable, quick start, notices, licenses, commit metadata, a file manifest and the corresponding `Source.zip` from the same commit. Check the extracted files and run the isolated test on the extracted binary.
 
+The [build channel](desktop.md#build-identity) defaults to development. For a reviewed Windows preview use `.\scripts\package-desktop.ps1 -Channel preview`. Its filename includes `-preview` before `-x64-`. The script checks the executable’s version, channel and full revision before packaging. The desktop packager accepts only development and preview builds. A custom build stays separate from this distribution path.
+
 For the desktop release, check `BUILD.txt` against the reviewed commit and copy the embedded `Source.zip` to a separate, versioned release asset. Generate a release-level `SHA256SUMS.txt` covering both ZIPs. The manifest inside the x64 ZIP covers the extracted files. Keep it inside the package.
 
 The [v0.9.0-dev release](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev) uses [commit ca444483](https://github.com/CZL-Homelab/FaderWeave/commit/ca444483b073da61daf6eb6a6bd37c04a6dc1651) and these assets.
@@ -28,7 +30,7 @@ The AppImage contains Qt with Chromium and other libraries. Before publishing on
 
 ## Prepare a browser candidate
 
-1. Update the version in `package.json`, `package-lock.json`, the MCP handshake, both READMEs, their download links and the changelog. Review the [upstream notices](../THIRD_PARTY_NOTICES.md).
+1. Set the version in `package.json` and synchronize the two root versions in `package-lock.json`. The MCP handshake, native projects, Studio resources and package names derive from the manifest. CMake uses the numeric core, and Linux packages spell the development suffix `~dev`. Record the change in the changelog. Keep existing download links until replacement assets are published and verified. Review the [upstream notices](../THIRD_PARTY_NOTICES.md).
 2. Merge through a pull request. Verify the [Windows and minimum Node checks](https://github.com/CZL-Homelab/FaderWeave/actions/workflows/checks.yml), dependency review and code scanning on the candidate. Record native and hardware coverage separately.
 3. Use the exact reviewed commit on `main`. In a clean Git checkout with Node 24, run the following commands. Windows provides `tar.exe`. A Unix packaging host needs `unzip`.
 

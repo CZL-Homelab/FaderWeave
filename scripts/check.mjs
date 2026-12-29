@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
+import { versionOf } from './build-info.mjs';
 import { credentialPatterns } from './credentials.mjs';
 
 const staged = process.argv.includes('--staged');
@@ -14,6 +15,7 @@ const files = git('ls-files','-z','--cached',...(staged ? [] : ['--others','--ex
   .toString('utf8').split('\0').filter(Boolean);
 const failures = [];
 const documents = new Map();
+const manifests = new Map();
 const must = (condition, file, reason) => { if (!condition) failures.push(file + ' — ' + reason); };
 const licenses = {
   LICENSE: '8d56b405468aad11f87ab5763f901e276e08d9646ff5c8481b1762b6b789e9ed',
@@ -48,6 +50,7 @@ for (const file of files) {
   if (file.endsWith('.png')) { reviewPng(file,raw); continue; }
   must(!raw.includes(0),file,'unreviewed binary');
   const content = raw.toString('utf8').replaceAll('\r\n','\n');
+  if (file==='package.json' || file==='package-lock.json') manifests.set(file,JSON.parse(content));
   if (file.endsWith('.md')) documents.set(file, content);
   if (Object.hasOwn(licenses,file)) {
     must(createHash('sha256').update(content).digest('hex') === licenses[file],file,'license text changed');
@@ -63,7 +66,8 @@ for (const file of files) {
     if (!staged) execFileSync(process.execPath,['--check',file],{windowsHide:true});
   }
 }
-for (const file of [...Object.keys(licenses),'README.md','README.zh-CN.md','THIRD_PARTY_NOTICES.md','third_party/upstreams.json']) {
+versionOf(manifests.get('package.json'), manifests.get('package-lock.json'));
+for (const file of ['package.json','package-lock.json',...Object.keys(licenses),'README.md','README.zh-CN.md','THIRD_PARTY_NOTICES.md','third_party/upstreams.json']) {
   must(files.includes(file),file,'required attribution file missing');
 }
 

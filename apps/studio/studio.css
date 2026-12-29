@@ -150,6 +150,12 @@ footer { padding-block: 17px; }
 #studio-panel [dir="auto"], #studio-panel pre { user-select: text; }
 #studio-panel pre { color: var(--sub); font: 13px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 #studio-panel .modal-title { margin: 0; }
+.build-details {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 10px;
+  margin-top: 10px; font-size: 13px; color: var(--sub); user-select: text;
+}
+.build-details strong { color: var(--a); }
+.build-details code { color: var(--ink); font: 12px/1.6 var(--mono); overflow-wrap: anywhere; }
 #studio-panel h3 { margin: 20px 0 9px; }
 #studio-panel p { margin: 10px 0; line-height: 1.6; }
 #studio-panel .warning, #form-error { color: var(--warn); }

@@ -2,7 +2,8 @@
 #Requires -Version 7.0
 # Creates a private, unsigned Windows build from one reviewed commit.
 [CmdletBinding()]
-param()
+param([ValidateSet('development', 'preview')][string]$Channel = 'development')
+$Channel = $Channel.ToLowerInvariant()
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 function Invoke-CheckoutGit {
@@ -34,7 +35,8 @@ try {
     $revision = Get-CleanRevision
     $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
     if ($version -notmatch '^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$') { throw 'Unexpected version' }
-    $name = "FaderWeave-$version-x64-$($revision.Substring(0,8))"
+    $suffix = if ($Channel -eq 'preview') { '-preview' } else { '' }
+    $name = "FaderWeave-$version$suffix-x64-$($revision.Substring(0,8))"
     $base = Join-Path $root 'dist\desktop'
     $dir = Join-Path $base $name
     $zip = "$dir.zip"
@@ -46,9 +48,15 @@ try {
     if ($LASTEXITCODE) { throw 'Source review failed' }
     $tree = Invoke-CheckoutGit ls-tree -r $revision
     if ($tree -match '^(?!100(644|755) blob )') { throw 'Review symlinks and submodules first' }
-    & "$PSScriptRoot\build-desktop.ps1" -SelfTest
+    & "$PSScriptRoot\build-desktop.ps1" -Channel $Channel -SelfTest
     if ((Get-CleanRevision) -ne $revision) { throw 'Checkout changed during build' }
 
+    $app = Join-Path $root ".private\windows-x64$suffix\Release\FaderWeave.exe"
+    $identity = (Get-Item -LiteralPath $app).VersionInfo
+    if ($identity.ProductVersion -cne $version -or $identity.FileVersion -cne $version -or
+        $identity.Comments -cne "$Channel git $revision") {
+        throw 'Desktop version, channel or source differs from the reviewed commit'
+    }
     $notices = @('LICENSE','LICENSES/GPL-3.0-only.txt','LICENSES/WebView2.txt','THIRD_PARTY_NOTICES.md')
     $companion = @('Start-Remote.cmd','services/remote.mjs','services/remote-launcher.mjs','services/start-remote.mjs',
         'apps/remote/index.html','apps/remote/phone.css','apps/remote/phone.mjs','apps/console/mark.svg',
@@ -56,8 +64,10 @@ try {
         'docs/remote.md','docs/remote.zh-CN.md','docs/control-api.md','docs/control-api.openapi.json')
     $files = @('FaderWeave.exe','START-HERE.txt','Source.zip','BUILD.txt') + $notices + $companion
     New-Item -ItemType Directory -Path (Join-Path $dir 'LICENSES') | Out-Null
-    Copy-Item -LiteralPath '.private\windows-x64\Release\FaderWeave.exe' -Destination $dir
-    Copy-Item -LiteralPath 'docs\desktop-quickstart.txt' -Destination (Join-Path $dir 'START-HERE.txt')
+    Copy-Item -LiteralPath $app -Destination $dir
+    $quick = Get-Content -LiteralPath 'docs\desktop-quickstart.txt' -Raw -Encoding utf8
+    "FaderWeave $version · $Channel · $revision`n`n$quick" |
+        Set-Content -LiteralPath (Join-Path $dir 'START-HERE.txt') -Encoding utf8NoBOM -NoNewline
     foreach ($file in ($notices + $companion)) {
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent (Join-Path $dir $file)))
         Copy-Item -LiteralPath $file -Destination (Join-Path $dir $file)
@@ -73,7 +83,7 @@ try {
     $expected = Invoke-CheckoutGit ls-tree -r --name-only $revision | ForEach-Object { "FaderWeave/$_" }
     if (Compare-Object $expected (Get-ArchiveFiles $source) -CaseSensitive) { throw 'Source archive mismatch' }
 
-    @("FaderWeave $version | Windows x64 | unsigned local build",
+    @("FaderWeave $version | Windows x64 | $Channel | unsigned build",
       "https://github.com/CZL-Homelab/FaderWeave/tree/$revision",
       'Source.zip contains the corresponding source, licenses and build scripts.',
       'See FaderWeave/docs/desktop.md in Source.zip for build instructions.') |

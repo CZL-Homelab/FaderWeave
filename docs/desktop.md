@@ -33,6 +33,20 @@ The first command builds the application, runs device-free native tests and exer
 
 CMake downloads the [pinned WebView2 SDK](../third_party/upstreams.json) from NuGet on the first build. For an offline build, prefill `.private/sdk-webview2/` with the exact lowercase `microsoft.web.webview2.1.0.4443.33.nupkg`. [The build](../apps/windows/desktop.cmake) checks its SHA-256 on every configure. Node packs the interface into the executable. Runtime requirements are Windows and WebView2. No Node service, npm install, Hydra installation or bundled driver is involved.
 
+## Build identity
+
+In a source build, open **? → Help & version**. The first line gives the version from [package.json](../package.json). The next line shows the channel and a selectable commit. Report both when comparing builds.
+
+| Channel | How to select it on Windows |
+| --- | --- |
+| Development | Run `.\scripts\build-desktop.ps1`. This is the default. |
+| Preview | Pass `-Channel preview` from a clean Git checkout when preparing a [reviewed preview](releasing.md#local-desktop-build). |
+| Local custom build | Pass `-Channel custom`. Keep personal settings and launch automation outside the source and public packages. |
+
+Windows uses separate build directories under `.private` for the three channels. The default is `windows-x64`. The others append `-preview` or `-custom`. For direct CMake builds on any desktop platform select `-DFW_BUILD_CHANNEL=development`, `preview` or `custom`. CMake remembers that selection in the build directory. The channel describes the intended use. It does not authenticate a publisher, install a login task or authorize opening devices.
+
+A modified checkout shows its base commit and **Local changes**. A source ZIP or tarball made with `git archive` can show **Archive origin** from the exported commit marker. That identifies the export, even if you edit the extracted files. Copies with no valid revision display **Unknown**. Build scripts only check Git in the source root, never the parent of an extracted directory. Studio reads the embedded result offline.
+
 ## Try the mixer
 
 In a new mix, choose **Silent test**. The native engine creates four synthetic inputs and renders to two memory buses. Mute the mic. The input meter can keep moving while the route to A2 turns dashed. Music should still reach A2. Try soloing the muted mic. All paths close until the mic is unmuted or solo is cleared. End the test to restore your working mix.

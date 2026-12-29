@@ -7,7 +7,7 @@ set(CPACK_PACKAGE_CONTACT "FaderWeave contributors <https://github.com/CZL-Homel
 set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/CZL-Homelab/FaderWeave")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Mix and route audio between devices and applications")
 set(CPACK_PACKAGE_DESCRIPTION "FaderWeave mixes up to 8 inputs and 8 outputs through PipeWire. It has a mixer, a node graph, effects, scenes and a recorder. Audio stays off until you review the devices and start.")
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}~dev") # Sorts before the final version.
+set(CPACK_PACKAGE_VERSION "${FW_LINUX_VERSION}") # Sorts before the final version.
 set(CPACK_PACKAGING_INSTALL_PREFIX /usr)
 set(CPACK_STRIP_FILES ON)
 
