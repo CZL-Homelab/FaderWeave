@@ -37,7 +37,7 @@ private:
     const bool secondary;
     unsigned serial{};
     bool minimized{},test{},compact{};
-    PadPlacement normal{}, compactBounds{};
+    PadPositions positions;
     State state;
     Microsoft::WRL::ComPtr<ICoreWebView2Controller> controller;
     Microsoft::WRL::ComPtr<ICoreWebView2> page;

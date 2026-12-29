@@ -22,10 +22,17 @@ bool place(HWND hwnd, const RECT& r) noexcept {
 
 // CSS pixels describe the usable panel. Leave room for the native resize
 // border and caption at the DPI of the window's own monitor.
+bool frameInsets(UINT dpi, RECT& insets) noexcept {
+    RECT r{};
+    if (!AdjustWindowRectExForDpi(&r,WS_OVERLAPPEDWINDOW,FALSE,0,dpi)) return false;
+    insets = {-r.left,-r.top,r.right,r.bottom};
+    return true;
+}
+
 SIZE frame(UINT dpi, int width, int height) noexcept {
-    RECT r{0,0,MulDiv(width,dpi,96),MulDiv(height,dpi,96)};
-    AdjustWindowRectExForDpi(&r,WS_OVERLAPPEDWINDOW,FALSE,0,dpi);
-    return {r.right-r.left,r.bottom-r.top};
+    RECT edges{};
+    frameInsets(dpi,edges);
+    return {MulDiv(width,dpi,96)+edges.left+edges.right, MulDiv(height,dpi,96)+edges.top+edges.bottom};
 }
 } // namespace
 
@@ -61,14 +68,18 @@ void Pad::open(ICoreWebView2Environment* environment, bool isolated, bool activa
     RECT initial{secondary ? work.left : work.right-width,work.top,0,0};
     initial.right = initial.left+width;
     initial.bottom = initial.top+height;
-    if (normal.dpi && workArea(MonitorFromRect(&normal.bounds,MONITOR_DEFAULTTONEAREST),work))
-        initial = normal.fit(work,normal.dpi);
+    const auto normal = positions.normal;
+    const auto screen = normal.dpi ? MonitorFromRect(&normal.bounds,MONITOR_DEFAULTTONULL) : nullptr;
+    const bool detached = normal.dpi && !screen;
+    if (normal.dpi && workArea(screen ? screen : MonitorFromRect(&normal.bounds,MONITOR_DEFAULTTONEAREST),work))
+        initial = normal.fit(work,normal.dpi,{},detached);
     const auto target = CreateWindowExW(0,wc.lpszClassName,caption,
         WS_OVERLAPPEDWINDOW,initial.left,initial.top,initial.right-initial.left,initial.bottom-initial.top,
         nullptr,nullptr,wc.hInstance,this);
     if (!target) { handle = nullptr; state(false); return; }
     if (normal.dpi && workArea(MonitorFromWindow(handle,MONITOR_DEFAULTTONEAREST),work))
-        place(handle,normal.fit(work,GetDpiForWindow(handle)));
+        place(handle,normal.fit(work,GetDpiForWindow(handle),{},detached,frameInsets));
+    remember();
     const BOOL dark = TRUE;
     DwmSetWindowAttribute(handle,20,&dark,sizeof(dark));
     if (!test) ShowWindow(handle,activate ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
@@ -121,8 +132,8 @@ void Pad::remember() {
     PadPlacement current{};
     current.dpi = GetDpiForWindow(handle);
     if (current.dpi && GetWindowRect(handle,&current.bounds) && !IsRectEmpty(&current.bounds) &&
-        workArea(MonitorFromWindow(handle,MONITOR_DEFAULTTONEAREST),current.work))
-        (compact ? compactBounds : normal) = current;
+        workArea(MonitorFromWindow(handle,MONITOR_DEFAULTTONULL),current.work))
+        positions.at(compact) = current;
 }
 // Run only in the device-disabled, hidden profile. Exercise the same native
 // compact/expand path without changing stacking, focus or display settings.
@@ -148,19 +159,21 @@ bool Pad::switchSize(bool useCompact) {
 
     // Each pad keeps its own normal and compact bounds across a close and
     // reopen. A removed display must never make either size unreachable.
-    (compact ? compactBounds : normal) = current;
-    const auto& otherSize = useCompact ? compactBounds : normal;
+    positions.at(compact) = current;
+    const auto otherSize = positions.at(useCompact);
     RECT work{};
     const auto otherMonitor = otherSize.dpi ? MonitorFromRect(&otherSize.bounds,MONITOR_DEFAULTTONULL) : nullptr;
     const bool moved = otherMonitor && otherMonitor != monitor && workArea(otherMonitor,work);
     if (!moved) work = current.work;
-    const auto next = otherSize.dpi ? otherSize.fit(work,moved ? otherSize.dpi : current.dpi)
+    const auto next = otherSize.dpi ? otherSize.fit(work,moved ? otherSize.dpi : current.dpi,{},!otherMonitor,frameInsets)
                                    : current.fit(work,current.dpi,frame(current.dpi,300,185));
     compact = useCompact; // WM_GETMINMAXINFO runs inside SetWindowPos.
     if (!place(handle,next)) { compact = !useCompact; return false; }
     // A cross-monitor move can synchronously change the window DPI. Refit
     // the saved logical size using the DPI Windows actually selected.
-    return !moved || place(handle,otherSize.fit(work,GetDpiForWindow(handle)));
+    if (moved && !place(handle,otherSize.fit(work,GetDpiForWindow(handle),{},false,frameInsets))) return false;
+    remember();
+    return true;
 }
 void Pad::rescue() {
     if (minimized || IsZoomed(handle)) return;
@@ -168,8 +181,18 @@ void Pad::rescue() {
     current.dpi = GetDpiForWindow(handle);
     if (!current.dpi || !workArea(MonitorFromWindow(handle,MONITOR_DEFAULTTONEAREST),current.work) ||
         !GetWindowRect(handle,&current.bounds)) return;
-    const auto next = current.fit(current.work,current.dpi);
-    if (!EqualRect(&next,&current.bounds)) place(handle,next);
+    const auto saved = positions.at(compact);
+    const bool detached = saved.dpi && !MonitorFromRect(&saved.bounds,MONITOR_DEFAULTTONULL);
+    const auto next = positions.rescue(compact,current,detached,frameInsets);
+    if (!EqualRect(&next,&current.bounds) && !place(handle,next)) return;
+    if (detached) {
+        // SetWindowPos can deliver WM_DPICHANGED synchronously. Always
+        // reproject the original snapshot, never the intermediate frame.
+        const auto dpi = GetDpiForWindow(handle);
+        if (!saved.canSaveRescue(dpi)) return;
+        if (dpi != current.dpi && !place(handle,saved.fit(current.work,dpi,{},true,frameInsets))) return;
+        remember();
+    }
 }
 void Pad::close() {
     remember();
@@ -198,6 +221,7 @@ LRESULT CALLBACK Pad::window(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     if (!self) return DefWindowProcW(hwnd,msg,w,l);
     switch (msg) {
     case WM_CLOSE: self->close(); return 0;
+    case WM_ENTERSIZEMOVE: // A manual drag supersedes any pending display recovery.
     case WM_EXITSIZEMOVE: self->remember(); break;
     case WM_SIZE: {
         const bool changed = self->minimized != (w == SIZE_MINIMIZED);
@@ -221,9 +245,20 @@ LRESULT CALLBACK Pad::window(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     case WM_SETTINGCHANGE:
         if (msg == WM_DISPLAYCHANGE || w == SPI_SETWORKAREA) self->rescue();
         break;
-    case WM_DPICHANGED:
-        if (!self->minimized) place(hwnd,*reinterpret_cast<RECT*>(l));
+    case WM_DPICHANGED: {
+        if (self->minimized) return 0;
+        PadPlacement target{*reinterpret_cast<const RECT*>(l),{},HIWORD(w)};
+        const auto saved = self->positions.at(self->compact);
+        // Reproject a detached snapshot even if the notification arrived
+        // after SetWindowPos returned. Ordinary drags use Windows' hint.
+        const bool detached = saved.dpi && !IsZoomed(hwnd) &&
+            !MonitorFromRect(&saved.bounds,MONITOR_DEFAULTTONULL) &&
+            workArea(MonitorFromRect(&target.bounds,MONITOR_DEFAULTTONEAREST),target.work);
+        if (detached) target.bounds = self->positions.rescue(self->compact,target,true,frameInsets);
+        if (place(hwnd,target.bounds) && detached && saved.canSaveRescue(GetDpiForWindow(hwnd)))
+            self->remember();
         return 0;
+    }
     case WM_GETMINMAXINFO: {
         const auto dpi = GetDpiForWindow(hwnd);
         auto* size = reinterpret_cast<MINMAXINFO*>(l);
