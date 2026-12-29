@@ -30,6 +30,24 @@ test('Partial recall and undo change only the selected headphone send across con
   assert.ok(putLevels(mix,state,undo));
   assert.deepEqual(mix,before);
 });
+test('Block snapshot recall and undo on a changing or disconnected endpoint only',()=>{
+  for (const id of ['in2','bus.A1']) for (const gate of [{switching:id},{unavailable:new Set([id])}]) {
+    const mix=scene(), pending={...state,...gate};
+    const snapshot=captureLevels(mix,state,'Mix',[id,'in2:A1','bus.A2']);
+    mix.edges[2].gain=-60;
+    mix.buses[1].gain=-7;
+    const patch=compareLevels(mix,state,snapshot.rows);
+    assert.equal(captureLevels(mix,pending,'Old',[id]),null);
+    assert.deepEqual(compareLevels(mix,pending,snapshot.rows).map(row=>row.before),[null,null,-7]);
+    assert.equal(putLevels(mix,pending,patch),null);
+    assert.equal(mix.edges[2].gain,-60);
+    assert.equal(mix.buses[1].gain,-7);
+    const undo=putLevels(mix,state,patch);
+    assert.equal(putLevels(mix,pending,undo),null);
+    assert.ok(putLevels(mix,pending,[undo.find(row=>row.id==='bus.A2')]));
+    assert.equal(mix.buses[1].gain,-7);
+  }
+});
 test('Reject changed targets, disabled sends and stale gain edits atomically',()=>{
   for (const change of [
     mix=>{mix.buses[0].target='o:'+'f'.repeat(64);},

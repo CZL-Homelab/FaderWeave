@@ -73,6 +73,8 @@ public:
     RecordStatus poll() noexcept;
     // Stop is non-blocking on both the owner and audio threads.
     void stop(RecordError reason = RecordError::none) noexcept;
+    // Called with the session control lock held, including while a sink opens.
+    void disconnect(unsigned lostOutputs) noexcept;
     bool pending() const noexcept { return writer.joinable(); }
 
     // Single audio producer. Take a ticket before rendering and publish after

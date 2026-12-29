@@ -12,6 +12,18 @@ This roadmap covers Studio after 0.9. The downloadable preview predates these ch
 | #005 Partial snapshots | Name a selection of faders and send levels. | Compare, apply selectively and undo during a mix. Reject stale targets and preserve concurrent mutes, wiring and effects. |
 | #006 Output timing | Delay just the earlier output by a known amount. | Default to zero. Compare synthetic impulses with the untouched output. Drop buffered sound on mute and reset. No automatic acoustic measurement. |
 
+## Change a device on a strip or node
+
+While mixing on Windows, click a bound input or output device name, choose another recording or playback device, then select **Review live swap**. Check mute, sends, levels, shortcuts and output delay before **Confirm live swap**. Confirmation opens the new device even if muted. Open routes can transmit immediately. Only the affected path may pause. Names, routing, effects, faders, pan, mute, holds, macros, global shortcuts and timing stay in place. Phones controlling that channel need fresh approval.
+
+Browsing and cancellation leave the mix alone. During recording you can only browse. Failed preparation keeps the old assignment. If a hardware device disconnects, rescan and review **Reconnect** or another device. Save the scene to remember your changes.
+
+The in-window hold-to-mute key still closes the mic in the picker and review dialogs. Push-to-talk cannot open it from those dialogs. While a device is changing, Studio pauses scene saving and history navigation. Level snapshots skip unavailable targets in the preview and reject a stale selection or undo. Unrelated strips remain editable.
+
+When an endpoint is lost, Studio clears its Windows mute reading. Losing the recorded output also interrupts its take, even while the file is opening. Reconnecting requires review and never resumes a recording automatically.
+
+[Ordinary reassignment](desktop.md#change-one-assignment) stops the mix and clears the affected sends, inserts and buttons. First assignment of an imported slot keeps its sends. Applications and loopbacks use the ordinary review.
+
 ## #002 · Signal path
 
 From Mixer or Routing, select **Signal path**. Choose either end and jump to the strip or Matrix. The input meter follows input processing, before the fader. A noise gate can attenuate quiet sound. The output reading covers the whole bus after limiting. Neither identifies a speaker at the receiving end. Readings clear after 1.2 s.

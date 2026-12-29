@@ -91,10 +91,15 @@ export function mountHolds({model,state,panel,post,apply,render}) {
     return true;
   }
   document.addEventListener('keydown',event=>{
-    if (!binding || binding.global || !running() || !state.hold || document.querySelector('dialog[open]') ||
-        event.target.closest?.('input:not([type="range"]),select,textarea,[contenteditable]')) return;
+    if (!binding || binding.global || !running() || !state.hold) return;
     const key=macroKey(event);
     if (!key || !model.holdKeys.includes(key) || pressed.has(event.code)) return;
+    // Only a close action can cross the device picker, including its search
+    // box. A dialog must never open a mic in response to a talk key.
+    const closeMic=key===binding.cough && panel.open &&
+      ['pick-device','device-review','scan'].includes(panel.dataset.form);
+    if (!closeMic && (document.querySelector('dialog[open]') ||
+        event.target.closest?.('input:not([type="range"]),select,textarea,[contenteditable]'))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     pressed.set(event.code,key);

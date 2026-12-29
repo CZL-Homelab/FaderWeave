@@ -181,7 +181,8 @@ export function mountRemote({model,panel,apply,show,post,state,render,editing}) 
       const {device,seq,revision,id,field,value,time}=msg;
       const entry=devices.get(device);
       let ok=false;
-      if (entry?.ids.has(id) && msg.run===run && Number.isSafeInteger(seq) && seq>entry.seq) {
+      if (entry?.ids.has(id) && id!==model.switching && !model.unavailable?.has(id) &&
+          msg.run===run && Number.isSafeInteger(seq) && seq>entry.seq) {
         entry.seq=seq;
         ok=link.receive(JSON.stringify({revision,id,field,value,time}))===true;
       }
@@ -203,6 +204,15 @@ export function mountRemote({model,panel,apply,show,post,state,render,editing}) 
     refresh();
   }
   return {handle,receive,meters(levels) { if (watching) link.meters(levels); },
+    rebound(id) {
+      if (!run) return;
+      for (const [device,entry] of devices) if (entry.ids.has(id)) {
+        devices.delete(device);
+        send({type:'revoke',device});
+      }
+      watch(Boolean(devices.size));
+      refresh();
+    },
     sync() {
       const changed=running!==valid();
       running=valid();

@@ -91,6 +91,8 @@ void stereo() {
         "Invalid request accepted");
     begin(recorder, file, 1);
     const auto previous = recorder.ticket();
+    recorder.disconnect((1u << 0) | (1u << 7));
+    check(recorder.ticket().token == previous.token, "Unrelated output interrupted a take");
     check(!recorder.start(0, std::make_unique<MemorySink>(unused)), "Nested take");
     recorder.push(recorder.ticket(), 0, block);
     recorder.push(recorder.ticket(), 1, block);
@@ -167,7 +169,7 @@ void storage() {
     finish(recorder, RecordError::write, 0);
     begin(recorder, lost);
     recorder.push(recorder.ticket(), 0, block);
-    recorder.stop(RecordError::interrupted);
+    recorder.disconnect(1u << 0);
     finish(recorder, RecordError::interrupted, 1024);
     lost.verify(1024);
     begin(recorder, empty);

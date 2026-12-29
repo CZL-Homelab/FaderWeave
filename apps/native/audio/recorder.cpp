@@ -133,6 +133,13 @@ void Recorder::stop(RecordError reason) noexcept {
     gate.fetch_and(copying);
 }
 
+void Recorder::disconnect(unsigned lostOutputs) noexcept {
+    // The destination is known before the writer grants its first ticket.
+    const auto token = gate.load(std::memory_order_acquire);
+    if (token > copying && (lostOutputs & (1u << (token & slotMask))))
+        stop(RecordError::interrupted);
+}
+
 Recorder::Ticket Recorder::ticket() const noexcept {
     const auto token = gate.load(std::memory_order_acquire);
     return token & ready ? Ticket{token, static_cast<unsigned>(token & slotMask)} : Ticket{};

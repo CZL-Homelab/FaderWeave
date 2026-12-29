@@ -75,11 +75,26 @@ struct AppControl {
 // owns state, ordering and error reporting. A backend only opens the reviewed
 // devices it is given, without falling back to a default endpoint.
 //
-// Construct on the owner thread. Except for cancel() and application(), all calls come
-// from the audio worker. Report errors by throwing Failure or Fault.
+// The default worker owns setup, IO and cleanup. Opt-in backends keep setup
+// and cleanup on the stream owner and run ready/wait/read/write on a pump.
+// Report errors by throwing Failure or Fault.
 class Backend {
 public:
     enum class Side { input, output };
+    struct Port {
+        unsigned capacity = 0;
+        virtual ~Port() = default;
+    };
+    using PortPtr = std::unique_ptr<Port>;
+    struct Exchange {
+        // The owner opens, starts, validates and destroys ports. The pump
+        // exchanges pointers only. A null replacement detaches a failed port.
+        virtual PortPtr prepare(const Device&) = 0;
+        virtual PortPtr exchange(Side, unsigned, PortPtr) noexcept = 0;
+        virtual void leavePump() noexcept = 0;
+        virtual ~Exchange() = default;
+    };
+    virtual Exchange* exchangeService() noexcept { return nullptr; }
     virtual ~Backend() = default;
 
     virtual AppControl* application(unsigned) noexcept { return nullptr; }

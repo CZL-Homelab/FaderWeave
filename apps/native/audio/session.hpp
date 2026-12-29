@@ -47,6 +47,8 @@ struct Status {
     unsigned slot = 0;
     bool output = false;
     std::uint64_t captured = 0, rendered = 0;
+    unsigned swapTicket = 0, unavailable = 0; // Bits 0..7 inputs, 8..15 outputs.
+    Fault swapFault = Fault::none;
     ProgrammeReading programme{};
     std::uint32_t detail = 0; // Native error code, for diagnostics only.
 };
@@ -68,6 +70,15 @@ class Session {
     Status report{};
     Recorder recorder;
     unsigned recordable = 0;
+    struct PortChanges;
+    struct Request {
+        unsigned ticket = 0, slot = 0;
+        bool output = false;
+        Device candidate;
+        std::chrono::steady_clock::time_point expires;
+    };
+    Request request;
+    bool replacing = false;
     bool changed = false;
     bool meterChanged = false;
     std::unique_ptr<ProgrammeMeter> requestedMeter;
@@ -82,6 +93,8 @@ public:
     Session& operator=(const Session&) = delete;
     void start(const Patch& patch, const Matrix& matrix, bool probe);
     void apply(const Matrix& matrix);
+    bool supportsSwap() const noexcept { return backend && backend->exchangeService(); }
+    bool replace(unsigned ticket, bool output, unsigned slot, const Device& candidate);
     bool measureProgramme(unsigned epoch);
     std::optional<Matrix> rehearsalPlan();
     void stop();

@@ -6,7 +6,7 @@
 
 1. Search the palette. Choose a cable and add an effect to insert it. Drag ports, click two ports in turn or select the input in the inspector. Moving a card only changes its position.
 2. Use Earlier and Later to reorder processors. Combine dry and processed branches at a two-input mixer and trim A and B. Bypassing a mixer passes A. An unplugged input contributes silence. A dry comparison restores the original gated path, including when the graph output is unplugged. Mutes always take precedence.
-3. Store a note with your scene. Its text and coordinates stay local. Interview and Silent test discard their edits on stop. Save changes in the normal mixer. Device rebinding removes affected graphs.
+3. Store a note with your scene. Its text and coordinates stay local. Interview and Silent test discard their edits on stop. Save changes in the normal mixer. Ordinary device reassignment removes affected graphs. A reviewed Windows live swap keeps them.
 4. Allow up to 16 processors and 12 notes per graph. The mix supports up to 16 graphs and 64 processors. One cable per input, multiple branches per output, no feedback cycles. Unplugging the output silences the path. Fixed channel processing and the final limiter remain in place.
 
 ## 0.8 · Shape and monitor sound

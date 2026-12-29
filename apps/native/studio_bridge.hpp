@@ -59,6 +59,8 @@ protected:
 
     // Whether a visible window can review a new recording file.
     virtual bool canReview() const noexcept { return false; }
+    // Only a foreground Studio window may offer and confirm a live replacement.
+    virtual bool canSwap() const noexcept { return false; }
     // May run a modal event loop. The bridge checks every gate again afterwards.
     virtual RecordChoice reviewRecording(unsigned, bool, bool) noexcept { return {nullptr, RecordError::unavailable}; }
 
@@ -125,7 +127,25 @@ private:
     std::future<Catalog> scanning;
     Catalog devices;
     void inspect(const json::Value&,std::wstring_view action);
+    bool blockedDiagnostic(bool output, unsigned index) const noexcept;
     bool browsing = false;
+    unsigned binding = 0, replacementBuffer = 0;
+    Patch bindings;
+    Catalog candidates;
+    unsigned browseRun = 0, swapSerial = 0, scanId = 0, unavailable = 0;
+    struct Replacement {
+        unsigned scan = 0, ticket = 0, revision = 0, index = 0;
+        bool output = false;
+        Device candidate;
+        Clock::time_point expires;
+    } review, transfer;
+    void swapRequest(const json::Value&, std::wstring_view action);
+    void pollSwap(const Status&);
+    void swapReply(bool reviewing, unsigned scan, unsigned ticket, const wchar_t* reason);
+    unsigned nextId() noexcept {
+        swapSerial = swapSerial==2147483647u ? 1 : swapSerial+1;
+        return swapSerial;
+    }
     bool readingInput = false;
     std::array<std::wstring, maxInputs> captureIds;
     std::array<std::wstring, maxOutputs> playbackIds;

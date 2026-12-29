@@ -22,7 +22,7 @@ Demo tab ── synthetic mix ── same views, local undo and redo
 
 ## Native Windows mixer
 
-The [desktop host](../apps/windows/main.cpp) loads bundled resources into WebView2 without a listening server. [Studio](../apps/studio/) reuses the console and [translates its gates](../packages/routes/studio.mjs) into a bounded matrix of left and right gains. The [shared bridge](../apps/native/studio_bridge.cpp) parses messages with a [strict, bounded reader](../apps/native/json.cpp), resolves catalog keys, validates dimensions and values, and accepts mix changes only for the current run and increasing revision. A [single-slot picker](../apps/studio/devices.mjs) can browse during a mix. Its live catalog cannot authorize a start. Changing devices requires a stop, a fresh catalog and explicit review. A saved scene cannot start streams.
+The [desktop host](../apps/windows/main.cpp) loads bundled resources into WebView2 without a listening server. [Studio](../apps/studio/) reuses the console and [translates its gates](../packages/routes/studio.mjs) into a bounded matrix of left and right gains. The [shared bridge](../apps/native/studio_bridge.cpp) parses messages with a [strict, bounded reader](../apps/native/json.cpp), resolves catalog keys, validates dimensions and values, and accepts mix changes only for the current run and increasing revision. A [single-slot picker](../apps/studio/devices.mjs) can browse during a mix. Its live catalog cannot authorize a start. Ordinary reassignment requires a stop, a fresh catalog and explicit review. Windows also supports a separate live swap of one bound hardware endpoint. A saved scene cannot start streams.
 
 ```text
 Recording endpoint ─┐
@@ -43,6 +43,16 @@ Endpoint loopback ──┘                       │
 ```
 
 [The audio worker](../apps/native/audio/session.cpp) runs the mix through a [platform backend](#platform-backends). The [WASAPI backend](../apps/windows/audio/wasapi.cpp) requests shared 48 kHz stereo float streams and drains capture packets on endpoint events. Each enabled path reads from a bounded input history on its bus clock. [The mixer](../apps/native/audio/mixer.cpp) corrects small drift with linear interpolation, discards an excessive backlog and primes from fresh samples after a gap. A closed gate clears its cursor. Reopening ramps from zero. Pre-existing samples in a device or downstream buffer can still play.
+
+### Reviewed Windows hardware swap
+
+Only the local foreground Studio page can review and commit a swap. Phones, pads, shortcuts, macros, observers and scene files have no swap command. The [bridge](../apps/native/studio_bridge.cpp) accepts these messages for the current hardware run.
+
+1. A live `devices` request can return a `catalog` with `run` and `scan`. A new scan invalidates the previous review. Browsing alone never opens a stream.
+2. `swapReview` carries `run`, `scan`, mix `revision`, `output`, one-based `slot` and exact `from` and `to` keys. The host checks the existing binding and the candidate’s direction and endpoint identity. It rejects an empty slot, application, loopback, occupied endpoint, direct feedback, active recording or pending key transition. A disconnected device may be explicitly reconnected to its own endpoint. A successful review returns a single-use `ticket` valid for 30 seconds.
+3. `swapCancel` drops a review for that run and scan. `swapCommit` needs the matching run, scan and ticket. The bridge rechecks foreground, revision and control state. Only one preparation can be in flight. `swapResult` reports success or failure. After success the ticket also marks `levels` and `portStatus` as belonging to the new binding. The unavailable mask uses bits 0–7 for inputs and 8–15 for outputs.
+4. The WASAPI owner opens, starts and checks the candidate off the audio thread. It discards the initial capture packet or primes playback with silence. A late candidate expires after six seconds. A driver call can take longer to return. The MTA audio pump exchanges ports at a block boundary under the existing nonblocking control lock, applying the latest gates before I/O. The owner releases retired interfaces on their original thread. Stop signals both workers. Other backends and silent tests keep their single worker.
+5. A successful swap resets affected cursors, delay and effect history, including shared bus effects carrying the previous input. Independent input delays keep advancing. The renderer preserves validated logical actions, clears old edits and meter readings, updates pad revisions and revokes phone grants covering the changed channel. A failed preparation retains the old endpoint. A later device failure isolates that hardware path until reviewed recovery.
 
 Optional input processing provides mono fold-down, an 80 Hz high-pass filter, a noise gate and linked stereo compression above −18 dBFS. The gate defaults to −45 dBFS with a 100 ms hold. An imported gate can supply threshold, attack, hold, release and damping. Bus mono or channel swap precedes the −1 dBFS sample limiter. **Silent test** uses the same mixer with synthetic sources and memory outputs. It bypasses device setup entirely.
 
@@ -76,7 +86,7 @@ The [macOS window](../apps/macos/desktop/studio.mm) uses AppKit and the system's
 
 The [import dialog](../apps/studio/import.mjs) holds a candidate until the user applies it. The [XML decoder](../apps/studio/voicemeeter.mjs) accepts bounded UTF-8 files, rejects DTDs and external entity declarations and reads primary strips and buses separately from auxiliary records. The resulting mix has at most 64 sends. Studio converts absolute layer levels to relative send gains before the mixer combines strip, send and bus gain.
 
-An imported slot begins unassigned. The user can request an exact match for a physical device name during preview or choose a device later. On the first assignment, Studio preserves pending sends and binds associated buttons. A different endpoint at the same slot invalidates those sends and buttons. A scene omits application process bindings and their active sends and buttons.
+An imported slot begins unassigned. The user can request an exact match for a physical device name during preview or choose a device later. On the first assignment, Studio preserves pending sends and binds associated buttons. Ordinary reassignment of a bound slot invalidates those sends and buttons. A scene omits application process bindings and their active sends and buttons.
 
 [Macro buttons](../apps/studio/macros.mjs) resolve a limited set of actions against the current mix. A send references both its input and its destination. Studio checks all requests and device bindings before changing any value. An imported pair of opposite switch assignments becomes a toggle of the current state. XML, button titles and request text stay in the renderer. See [compatibility and examples](desktop.md#import-voicemeeter-xml).
 

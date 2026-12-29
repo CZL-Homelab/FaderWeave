@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { btn, db, esc, icon, name, tag, utilities } from '../console/ui.mjs';
-import { trace } from '../../packages/routes/mix.mjs';
+import { channels, trace } from '../../packages/routes/mix.mjs';
 import { limits } from '../../packages/routes/studio.mjs';
 import { returnsToSelf } from './interview.mjs';
 import { platform } from './host.mjs';
@@ -21,15 +21,15 @@ export function tools({ t, lang, live, inUse, mix }, state) {
   return interview + remote + deck + imports + mode + utilities(t,lang);
 }
 
-export function toolbar({ t, mix, inUse, past, future, dirty }, state) {
+export function toolbar({ t, mix, inUse, past, future, dirty, switching }, state) {
   const title = mix.rehearsal ? t('rehearse') : mix.probe ? t('silent') : state.title || t('fresh');
   const scene = `<button type="button" class="library" data-action="scenes" title="${t('scenes')}" ${inUse ? 'disabled' : ''}>
     ${icon('layers',18)}<strong>${esc(title)}</strong>${dirty && !mix.probe ? '<i class="changed"></i>' : ''}${inUse ? '' : icon('down',14)}</button>`;
   return `<div class="scene-line">${scene}
-      ${!mix.probe ? btn('save','save',t('save') + ' · Ctrl+S') : ''}
+      ${!mix.probe ? btn('save','save',t('save') + ' · Ctrl+S','',switching?'disabled':'') : ''}
       <i class="separator"></i>
-      ${btn('undo','undo',t('undo'),'',past.length ? '' : 'disabled')}
-      ${btn('redo','redo',t('redo'),'',future.length ? '' : 'disabled')}</div>
+      ${btn('undo','undo',t('undo'),'',!switching && past.length ? '' : 'disabled')}
+      ${btn('redo','redo',t('redo'),'',!switching && future.length ? '' : 'disabled')}</div>
     <div class="actions">
       ${btn('signals','pulse',t('signals')+' · '+t('pathTitle'),t('signals'))}
       ${btn('workflow','graph',t('workflowTitle'),t('workflows')+(mix.racks?' · '+Object.keys(mix.racks).length:''))}
@@ -54,6 +54,18 @@ export function processing(item, t, pick) {
 export function notice(model, state) {
   const { t, mix, live, inUse } = model;
   if (live) return '';
+  if (model.switching) return `<div class="guide" role="status">${t('swapChanging')}</div>`;
+  if (state.swapError) {
+    const item=channels(mix).find(row=>row.id===state.swapSlot);
+    return `<div class="warning" role="alert"><b>${tag(item)}</b><span>${t(state.swapError)} ${t('swapRetry')}</span>
+      ${command('pick-device','cable',t('devices'),'data-id="'+item.id+'"')}
+      ${btn('dismiss-studio','close',t('close'))}</div>`;
+  }
+  if (model.unavailable?.size) {
+    const lost=channels(mix).filter(item=>model.unavailable.has(item.id));
+    return `<button class="warning" data-action="pick-device" data-id="${lost[0].id}">
+      ${icon('alert',17)}<b>${lost.map(tag).join(' / ')}</b><span>${t('portLost')}</span></button>`;
+  }
   if (state.error) {
     const slot = state.slot ? `<b>${esc(state.slot)}</b>` : '';
     return `<div class="warning">${icon('alert',18)}${slot}<span>${t(state.error)} ${esc(state.detail || '')}</span>

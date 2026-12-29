@@ -151,14 +151,20 @@ Studio uses Windows shortcut registration without a keyboard hook. Minimizing hi
 
 In source builds, click **Choose device** or the current device on a strip or graph node. Filter capture devices, applications and loopbacks or search by name. Windows can show the multimedia default, shared sample rate and channel count. A default marker never selects an endpoint. Occupied endpoints are disabled, including the opposite end of a loopback. Choose **Devices** while stopped to resize or rename channels.
 
-Use ↓ from Search, Space to select and Enter to review. Esc cancels. Browsing, rescanning and selecting leave all streams alone. Recording and finalization allow browsing only. Review the old and new choices, current routes, mute, gain and shortcuts. A concurrent mix edit requires another review. **Stop all and recheck** ends the run, including remote grants and global keys. It rescans before updating the stopped draft. A missing or changed candidate needs another review. Failed verification leaves the old assignment in the stopped draft.
+Use ↓ from Search, Space to select and Enter to review. Esc cancels. Browsing, rescanning and selecting leave all streams alone. Recording and finalization allow browsing only. Review the old and new choices, current routes, mute, gain and shortcuts. A concurrent mix edit requires another review.
 
-First assignment of an imported slot preserves its sends. Replacing or clearing an endpoint discards affected sends, inserts and buttons, keeps a hard mute and clears undo history. Check the graph before a separate reviewed start. No automatic restart or fallback to a default device occurs.
+**Windows live swap.** While mixing, choose another recording device on a bound input or another playback device on a bound bus. Select **Review live swap**, check the destination and choose **Confirm live swap**. This opens the new endpoint, including a muted input. Open sends can transmit immediately. The changed channel can go briefly silent. Its name, wiring, effects, gain, pan, mute, hold keys, shortcuts and output timing stay in place. Other channels keep running. Phones with control over the changed channel need fresh approval. Save the scene to keep the new binding.
+
+If preparation fails, Studio keeps the original binding. If a hardware device disconnects, click its name, rescan and use **Reconnect** after it returns, or review a replacement. Studio never switches to a default device automatically.
+
+**Ordinary reassignment.** Use **Reassign offline** for a full reset, or the regular review for unassigned slots, applications, loopback and other platforms. **Stop all and recheck** ends the run, including remote grants and global keys. It rescans before updating the stopped draft. A missing or changed candidate needs another review. Failed verification leaves the old assignment in the stopped draft.
+
+First assignment of an imported slot preserves its sends. Ordinary replacement or clearing of an endpoint discards affected sends, inserts and buttons, keeps a hard mute and clears undo history. Check the graph before a separate reviewed start. No automatic restart or fallback to a default device occurs.
 
 ## Connect real devices
 
 1. Lower the headphone mix. For a new mix, select **Devices** and choose 1–8 input strips and 1–8 buses. Imported layouts keep their original dimensions. Leave unused endpoints unassigned. Give strips meaningful names.
-2. For input, choose a recording endpoint, a playing application and its children, or the entire playback mix of another device. For output, choose a playback endpoint. Select **Apply**. Changing an assigned device clears that strip’s sends, resets its processing and removes affected buttons. A hard mute stays on. Check the new levels before reconnecting.
+2. For input, choose a recording endpoint, a playing application and its children, or the entire playback mix of another device. For output, choose a playback endpoint. Select **Apply**. Changing an assigned device while stopped clears that strip’s sends, resets its processing and removes affected buttons. A hard mute stays on. Check the new levels before reconnecting.
 3. Enable sends with the buttons, graph or matrix. Select **Start mix**. Review every input, output and open route before choosing **Start audio**. All assigned endpoints open, including muted or disconnected strips. Mute cuts the sends in this app. Use **Stop mix** to close the streams.
 4. Check the destination independently. The bus meters describe the samples leaving this mixer. A downstream app or device can resample, mix or discard them. Other applications can continue to use the microphone.
 
@@ -183,7 +189,7 @@ When Studio is stopped, choose **Hydra** to observe a separately running local m
 | Shortcut confirmation timed out | Studio stops if it cannot confirm a change in time. Check the input mute state and sends before starting again. |
 | Application missing | Start playback and rescan. Select the audio-producing process. Elevated or protected streams may be unavailable. |
 | Input meter moves, bus is quiet | Check assignments, strip mute, other solos, send level, bus fader and bus mute. The input meter precedes mute. |
-| Device missing or busy | Stop, rescan and reassign. Check Windows microphone permissions, shared mode and support for stereo conversion. A failed stream stops the mix without selecting another device. |
+| Device missing or busy | Check Windows microphone permissions, shared mode and stereo conversion. Rescan and review a replacement. A disconnected hardware channel stays silent. A session-wide error can still stop the mix. |
 | Doubled playback or feedback | Stop with F8. Check original app playback, overlapping captures, speaker bleed and virtual cable paths before restarting. |
 | Buffer resyncs | A clock gap can occur when playback pauses or a device falls behind. Check for persistent counts during continuous playback. The displayed buffer size is in frames, not a latency measurement. |
 | Window fails to start | Verify the x64 WebView2 Runtime, then run the hidden test above. |

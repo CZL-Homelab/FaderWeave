@@ -3,6 +3,7 @@ import { channels, trace } from '../../packages/routes/mix.mjs';
 import { configure, routingIssue } from '../../packages/routes/studio.mjs';
 import { db, esc, icon, name, secondaryLabel, tag } from '../console/ui.mjs';
 import { platform } from './host.mjs';
+import { cleanMacros } from './macros.mjs';
 import { command, panel as dialog } from './view.mjs';
 
 const kinds = {i:'deviceGroup',a:'appGroup',l:'loopGroup',o:'outDevice'};
@@ -37,6 +38,23 @@ export function reviewedDevice(mix,id,entry) {
   return configure(mix,mix.inputs.map(update),mix.buses.map(update));
 }
 
+// This operation is separate from configure(). It cannot assign an empty
+// strip or switch application/loopback sources. Keep native rack order and
+// the newest level and mute edits, including those made during preparation.
+export function replaceHardware(mix,id,from,entry) {
+  const item=slot(mix,id);
+  const prefix=item?.kind==='input'?'i:':'o:';
+  if (!item || mix.probe || !from || item.target!==from || !from.startsWith(prefix) ||
+      !sanitizeCatalog([entry]) || !entry.key.startsWith(prefix) ||
+      channels(mix).some(other=>other!==item && identity(other.target)===identity(entry.key))) return false;
+  const controls=cleanMacros(mix);
+  for (const button of controls) for (const binding of button.bindings)
+    if (binding[0]===id) binding[1]=entry.key;
+  Object.assign(item,{target:entry.key,src:entry.title});
+  if (mix.macros) mix.macros=controls;
+  return true;
+}
+
 export function reviewRows(mix,item,t) {
   const input = item.kind==='input';
   const lines = trace(mix).filter(p=>p.enabled && (input ? p.input : p.bus)===item);
@@ -49,16 +67,20 @@ export function reviewRows(mix,item,t) {
     ${lines.map(row).join('')}${keys.length ? `<p>${t('macros')} · ${keys.join(' / ')}</p>` : ''}`;
 }
 
-export function devicePicker({model,state,panel,show,close,post,query,recorder,commit,stop}) {
-  let page;
+export function devicePicker({model,state,panel,show,close,post,query,recorder,commit,stop,revision,changed,render}) {
+  let page, pending;
+  model.unavailable=new Set();
   const find = selector => panel.querySelector(selector);
   const valid = () => page && !model.live && !model.mix.probe &&
     (page.run ? model.inUse && state.phase==='running' && page.run===state.run : !model.inUse) &&
     slot(model.mix,page.id)?.target===page.from;
   const current = () => slot(model.mix,page.id);
   const chosen = () => page.devices.find(d=>d.key===page.to);
+  const hot = () => page.run && page.scan && page.from && /^[io]:/.test(page.from) &&
+    page.from.slice(0,2)===page.to.slice(0,2);
+  const reconnect = () => page.from===page.to && hot() && model.unavailable.has(page.id);
   const allowed = () => valid() && !page.scanning && !page.failed && !page.readonly && !recorder.busy() &&
-    page.to!==page.from && (!page.to || (chosen() && !page.used.has(identity(page.to))));
+    (page.to!==page.from || reconnect()) && (!page.to || (chosen() && !page.used.has(identity(page.to))));
   function select(id) {
     const target = slot(model.mix,id)?.target;
     if (target === undefined) return;
@@ -66,7 +88,7 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
     Object.assign(page,{id,from:target,to:target,filter:'',term:'',used});
   }
   function open(id) {
-    if (panel.open || model.live || model.mix.probe || (model.inUse && state.phase!=='running')) return;
+    if (panel.open || pending || model.live || model.mix.probe || (model.inUse && state.phase!=='running')) return;
     page = {run:model.inUse ? state.run : 0,devices:[],readonly:recorder.busy()};
     select(slot(model.mix,id)?.id || slot(model.mix,model.selected)?.id || 'in1');
     scan();
@@ -80,13 +102,13 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
       summary();
       find('.device-message').textContent=model.t('scanning');
     } else show('scan',dialog(model.t('devices'),model.t,`<p role="status">${model.t('scanning')}</p>`));
-    query(devices=>{
+    query((devices,scan)=>{
       if (!valid()) return close();
       page.scanning=false;
+      page.scan=platform.name==='windows' && devices ? scan : 0;
       // Retain the DOM, focus and scroll on a no-change refresh.
       if (refresh && devices && !page.failed && JSON.stringify(devices)===JSON.stringify(page.devices)) {
         summary();
-        find('.device-message').textContent=hint();
         return;
       }
       page.failed=!devices;
@@ -117,13 +139,18 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
     find('[data-action=rescan-device]').disabled=page.scanning;
     const review=find('[data-action=review-device]');
     review.disabled=!allowed();
+    review.lastChild.textContent=t(reconnect()?'reconnectPort':hot()?'swapCheck':'reviewDevice');
+    const ordinary=find('[data-action=rebind-device]');
+    ordinary.hidden=!hot() || reconnect() || page.from===page.to;
+    ordinary.disabled=!allowed();
+    find('.device-message').textContent=t(page.readonly?'deviceBusyRecording':hot()?'swapHint':page.run?'deviceLive':'deviceIdle');
     find('[data-action=unassign-device]').disabled=!page.to || page.readonly || page.failed;
   }
   function draw(error='') {
     const {mix,t}=model;
     const item=current(), input=item.kind==='input';
     const original=page.devices.find(d=>d.key===page.from);
-    const missing=item.target && !original;
+    const missing=item.target && (!original || model.unavailable.has(item.id));
     const tabs = input ? ['i','a','l'] : ['o'];
     const groups = tabs.map(k=>page.devices.filter(d=>d.key[0]===k));
     const list=groups.flat();
@@ -158,6 +185,7 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
       <div class="device-picked" role="status"></div>
       <div class="device-message" role="status">${error?t(error):hint()}</div>`,
       command('unassign-device','minus',t('noSelection'),'class="push"')+
+      command('rebind-device','stop',t('rebindStopped'),'hidden')+
       command('cancel-panel','close',t('cancel'))+
       command('review-device','next',t('reviewDevice'),'class="primary"')));
     page.rows = Array.from(panel.querySelectorAll('.device-option'),(node,i)=>({
@@ -165,29 +193,59 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
     }));
     filter(false);
     summary();
+    if (error) find('.device-message').textContent=t(error);
     find('#device-search').focus({preventScroll:true});
   }
-  function review() {
-    if (!allowed()) return;
+  const snapshot = () => JSON.stringify(page.live ? [model.mix,state.alignment,state.hold] : model.mix);
+  function review(ordinary=false) {
+    if (!allowed() || (ordinary && reconnect())) return;
+    page.live=!ordinary && !!hot();
+    page.review=snapshot();
+    page.ticket=0;
+    if (page.live) {
+      const output=current().kind!=='input';
+      const slot=(output ? model.mix.buses : model.mix.inputs).indexOf(current())+1;
+      page.reviewing=true;
+      show('scan',dialog(model.t('devices'),model.t,`<p role="status">${model.t('swapChecking')}</p>`));
+      post({action:'swapReview',run:page.run,scan:page.scan,revision:revision(),output,slot,from:page.from,to:page.to});
+    } else showReview(false);
+  }
+  function showReview(live) {
     const {mix,t}=model;
     const item=current(), dest=chosen();
-    page.review=JSON.stringify(mix);
+    const hold=state.hold?.slot && mix.inputs[state.hold.slot-1];
+    const delay=state.alignment?.[mix.buses.indexOf(item)];
+    const retained=`<p>${t('swapKeep')}</p>
+      ${delay?`<p>${t('alignTitle')} · ${delay} ms</p>`:''}
+      ${hold?`<p>${tag(hold)} · ${t(state.hold.label)}</p>`:''}
+      <p class="warning">${t(item.kind==='input'?'swapMic':'swapOut')}</p>
+      ${state.remoteLabel?`<p>${t('swapPhone')}</p>`:''}`;
     const extra = {a:'processInfo',l:'signalInfo',o:'outputInfo'}[page.to[0]];
-    show('device-review',dialog(t('reviewDevice'),t,`
+    show('device-review',dialog(t(live?'swapCheck':'reviewDevice'),t,`
       <div class="device-diff"><span dir="auto">${secondaryLabel(item,t)}</span>${icon('next')}
         <strong dir="auto">${dest?esc(source(dest)):t('unassigned')}</strong></div>
       <h3>${t('devicePaths')}</h3>${reviewRows(mix,item,t)}
-      <p>${t(item.pending && !item.target?'vmFirst':item.target?'deviceClear':'first')}</p>
+      ${live?retained:`<p>${t(item.pending && !item.target?'vmFirst':item.target?'deviceClear':'first')}</p>`}
       ${extra?`<p>${t(extra)}</p>`:''}
-      <p class="${page.run?'warning':''}">${t(page.run?'deviceStop':'deviceIdle')}</p>`,
+      ${live?'':`<p class="${page.run?'warning':''}">${t(page.run?'deviceStop':'deviceIdle')}</p>`}`,
       command('back-device','undo',t('back'),'class="push"')+
       command('cancel-panel','close',t('cancel'))+
-      command('confirm-device','check',t(page.run?'stopToChange':'done'),'class="primary"')));
+      command('confirm-device','check',t(live?'swapConfirm':page.run?'stopToChange':'done'),'class="primary"')));
     find('[data-action=back-device]').focus();
   }
   function confirm() {
     if (!valid()) return close();
-    if (!allowed() || page.review!==JSON.stringify(model.mix)) return draw('deviceChanged');
+    if (!allowed() || page.review!==snapshot()) { cancelReview(); return draw('deviceChanged'); }
+    if (page.ticket) {
+      const {run,scan,ticket,id,from}=page;
+      pending={run,scan,ticket,id,from,entry:chosen()};
+      page.ticket=0;
+      model.switching=id;
+      close();
+      render();
+      post({action:'swapCommit',run,scan,ticket});
+      return;
+    }
     show('scan',dialog(model.t('devices'),model.t,`<p role="status">${model.t('scanning')}</p>`));
     if (page.run) {
       page.stopping=true;
@@ -197,6 +255,11 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
   // Only a successful stop for this exact run can reach the offline commit.
   // A tray stop, F8, driver fault, recording or stale reply never authorizes it.
   function ended(normal) {
+    pending=null;
+    model.switching='';
+    model.unavailable.clear();
+    state.binding=0;
+    state.swapError='';
     if (!page) return;
     if (!normal || !page.stopping || page.run!==state.run || recorder.busy()) return close();
     page.run=0;
@@ -210,7 +273,7 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
       page.devices=devices || [];
       page.failed=!devices;
       if (!allowed() || JSON.stringify(chosen())!==JSON.stringify(entry) ||
-          page.review!==JSON.stringify(model.mix)) return draw(devices?'deviceChanged':'scanError');
+          page.review!==snapshot()) return draw(devices?'deviceChanged':'scanError');
       const next=reviewedDevice(model.mix,page.id,entry);
       if (['feedbackLoop','duplicateDevice'].includes(routingIssue(next))) return draw('deviceChanged');
       commit(next,page.id);
@@ -220,7 +283,7 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
     if (key==='pick-device') { open(id); return true; }
     if (!page || !panel.open) return false;
     if (panel.dataset.form==='device-review') {
-      if (key==='back-device') { draw(); return true; }
+      if (key==='back-device') { cancelReview(); draw(); return true; }
       if (key==='confirm-device') { confirm(); return true; }
     }
     if (panel.dataset.form!=='pick-device') return false;
@@ -233,6 +296,7 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
         for (const field of panel.querySelectorAll('[name=device-choice]:checked')) field.checked=false;
         summary();
         break;
+      case 'rebind-device': review(true); break;
       case 'review-device': review(); break;
       default: return false;
     }
@@ -260,5 +324,47 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
       review();
     }
   });
-  return {handle,ended,cancel(){ page=null; }};
+  function cancelReview() {
+    if (!page?.ticket && !page?.reviewing) return;
+    post({action:'swapCancel',run:page.run,scan:page.scan});
+    page.ticket=0;
+    page.reviewing=false;
+  }
+  function receive(data) {
+    if (!model.inUse || model.mix.probe || data.run!==state.run) return;
+    if (data.type==='portStatus') {
+      if ((data.binding ?? 0)!==(state.binding ?? 0)) return;
+      if (!Number.isInteger(data.unavailable) || data.unavailable<0 || data.unavailable>65535) return;
+      model.unavailable=new Set(channels(model.mix).filter((item,i)=>
+        data.unavailable & (1<<(i<model.mix.inputs.length?i:i-model.mix.inputs.length+8))).map(item=>item.id));
+      if (page && !page.scanning && panel.dataset.form!=='scan') { cancelReview(); draw('deviceChanged'); }
+      render();
+      return;
+    }
+    if (data.type==='swapReview') {
+      if (!page?.reviewing || page.scan!==data.scan || !valid()) return;
+      page.reviewing=false;
+      if (data.why!=='' || !Number.isSafeInteger(data.ticket) || data.ticket<=0 ||
+          !allowed() || page.review!==snapshot()) return draw('deviceChanged');
+      page.ticket=data.ticket;
+      return showReview(true);
+    }
+    if (!pending || data.scan!==pending.scan || data.ticket!==pending.ticket || data.run!==pending.run) return;
+    const {id,from,entry}=pending;
+    pending=null;
+    model.switching='';
+    if (data.why!=='' || !replaceHardware(model.mix,id,from,entry)) {
+      state.swapSlot=id;
+      state.swapError=data.why==='rejected'?'swapRejected':
+        ['deviceBusy','formatError','denied'].includes(data.why)?data.why:'swapUnavailable';
+    } else {
+      state.swapError='';
+      state.binding=data.ticket;
+      if (data.buffer) state.buffer=data.buffer;
+      model.unavailable.delete(id);
+      changed(id);
+    }
+    render();
+  }
+  return {handle,ended,receive,cancel(){ cancelReview(); page=null; }};
 }

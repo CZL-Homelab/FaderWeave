@@ -203,6 +203,53 @@ void outputAlignment() {
     }
 }
 
+// A different microphone must not inherit a queued syllable. A new output
+// must not hear history already played by the previous endpoint. Exercise
+// both the send and bus delay lines in addition to the maximum alignment.
+void replacementHistory() {
+    for (bool output : {false,true}) for (bool busFx : {false,true}) {
+        auto mixer=std::make_unique<Mixer>();
+        auto storage=std::make_unique<SyncBank>();
+        Matrix mix;
+        mix.inputs=mix.outputs=2;
+        mix.sends[0][0]={1,0};
+        mix.sends[1][0]=mix.sends[1][1]={0,1};
+        mix.alignment[0]={maxSyncFrames,storage.get()};
+        fx::Draft delay;
+        check(delay.append(L"delay",0,0,std::array{23.,50.,40.}) &&
+              mix.effects.attach(0,0,delay) &&
+              (!busFx || mix.effects.attach(fx::bus,0,delay)), "replacement delay setup");
+        mixer->apply(mix);
+        Block voice{},music{},mixOut{},headphones{};
+        constexpr unsigned swap=48, restart=swap+36;
+        const auto signal=[](unsigned pos){ return float(1+pos%251)/1024; };
+        for (unsigned n=0;n<restart+36;++n) {
+            if (n==swap) mixer->replacePort(0,output);
+            voice.fill({n<swap ? .25f : n<restart ? 0.f : -.25f,0});
+            for (unsigned k=0;k<period;++k) music[k].r=signal(n*period+k);
+            mixer->capture(0,voice);
+            mixer->capture(1,music);
+            mixer->render(0,mixOut);
+            mixer->render(1,headphones);
+            if (n+1==swap) check(mixOut.back().l>0,"missing pre-swap signal");
+            if (n<swap) continue;
+            for (unsigned k=0;k<period;++k) {
+                const unsigned pos=n*period+k, after=pos-swap*period;
+                constexpr unsigned latency=Timeline::target+maxSyncFrames;
+                check(headphones[k].r==signal(pos-Timeline::target),"independent output interrupted");
+                if (pos<restart*period+latency)
+                    check(mixOut[k].l==0,"old input, alignment or effect history replayed");
+                if (output && after<latency)
+                    check(mixOut[k].r==0,"old output queue replayed");
+                if (!busFx && (!output || after>=latency+period))
+                    check(mixOut[k].r==signal(pos-latency),"another send lost alignment");
+            }
+        }
+        check(mixOut.back().l<0 && !mixer->readMeters().resyncs,"replacement did not recover cleanly");
+    }
+}
+
+
 void channelModes() {
     static_assert(maxInputs == 8 && maxOutputs == 8);
     Channel input;
@@ -522,6 +569,7 @@ void clocks(unsigned blocks) {
 int main(int argc, char** argv) {
     signalPaths();
     outputAlignment();
+    replacementHistory();
     channelModes();
     gateSettings();
     protection();

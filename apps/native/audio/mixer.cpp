@@ -229,6 +229,27 @@ void Mixer::apply(const Matrix& next) noexcept {
 }
 
 void Mixer::discontinuity(unsigned input) noexcept {
+    replacePort(input,false);
+    ++meters.resyncs;
+}
+
+void Mixer::replacePort(unsigned input, bool output) noexcept {
+    if (output) {
+        const auto bus = input;
+        for (unsigned i=0; i<mix.inputs; ++i) {
+            auto& path = paths[i][bus];
+            path.cursor.skip(sources[i].end());
+            path.gain = {};
+            path.clearDelay();
+            effects.clear(mix.effects.rack(i,bus));
+        }
+        effects.clear(mix.effects.rack(fx::bus,bus));
+        meters.outputs[bus] = {};
+        meters.limited[bus] = false;
+        limiter[bus] = 1;
+        return;
+    }
+    meters.inputs[input] = {};
     if ((meters.capture.selection & 15u)==input+1) meters.capture={meters.capture.selection};
     filters[input] = {};
     filters[input].configure(mix.processing[input]);
@@ -240,7 +261,6 @@ void Mixer::discontinuity(unsigned input) noexcept {
         effects.clear(mix.effects.rack(input, j));
         if (open(mix.sends[input][j])) effects.clear(mix.effects.rack(fx::bus, j));
     }
-    ++meters.resyncs;
 }
 
 void Mixer::capture(unsigned input, std::span<const Frame> frames) noexcept {

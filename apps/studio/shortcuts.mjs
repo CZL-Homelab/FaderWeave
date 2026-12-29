@@ -12,6 +12,9 @@ export function globalShortcuts({model, state, post, fire, refresh}) {
   // Scenes keep the choice, so they still work on a host with system shortcuts.
   const optedIn = () => platform.shortcuts ? cleanMacros(model.mix).filter(b=>b.global) : [];
   const assigned = button => button.bindings.every(([,target])=>target);
+  // Endpoint credentials are checked by cleanMacros before dispatch.
+  // The registered key and mute slot stay valid across a reviewed swap.
+  const registration = buttons => JSON.stringify(buttons.map(({key,request})=>[key,request]));
   function reset() {
     lastBank = '';
     keys = [];
@@ -34,7 +37,7 @@ export function globalShortcuts({model, state, post, fire, refresh}) {
     const selected = requested.filter(assigned);
     state.unassignedKeys = requested.length > selected.length;
     if (!selected.length && !keys.length) return;
-    const bank = JSON.stringify(selected);
+    const bank = registration(selected);
     if (!force && lastBank === bank) { report(); return; }
     lastBank = bank;
     keys = selected.map(b=>b.key);
@@ -65,7 +68,7 @@ export function globalShortcuts({model, state, post, fire, refresh}) {
     if (data.type !== 'hotkey' || !Number.isSafeInteger(data.serial) || data.serial <= serial ||
         !Number.isSafeInteger(data.time) || Math.abs(Date.now()-data.time) > 1500) return;
     const selected = optedIn().filter(assigned);
-    if (!keys.length || JSON.stringify(selected) !== lastBank) return;
+    if (!keys.length || registration(selected) !== lastBank) return;
     // The tray works while the desktop still asks the user about the keys.
     if (data.tray ? !toggle || data.key !== toggle : !active?.has(data.key)) return;
     const button = selected.find(b=>b.key === data.key);

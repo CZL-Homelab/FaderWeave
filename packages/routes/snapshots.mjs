@@ -12,7 +12,9 @@ export function levelTargets(mix,state) {
   const result = new Map();
   for (const [index,item] of [...mix.inputs,...mix.buses].entries()) {
     let token=item.target;
-    if (!token) continue;
+    // A send needs both endpoints to be stable. Exclude a changing strip
+    // before comparing targets so a late recall cannot follow a replacement.
+    if (!token || item.id===state.switching || state.unavailable?.has(item.id)) continue;
     if (mix.probe) token='test/'+state.run+'/'+item.id;
     else if (token.startsWith('a:')) {
       const app=state.apps?.[index];

@@ -40,7 +40,8 @@ export function recorderTransport({model,state,post,changed}) {
     const active=own && busy();
     const bus=model.mix?.buses.find(item=>item.id===id);
     const phase=own?take.phase:'idle';
-    const online=model.inUse && state.phase==='running' && bus?.target && !model.live;
+    const online=model.inUse && state.phase==='running' && bus?.target && !model.live &&
+      !model.switching && !model.unavailable?.has(id);
     const canStart=!!online && !busy() && hasTap(model.mix.racks?.[id]);
     const canStop=active && (phase==='recording' || phase==='opening') && state.phase==='running';
     const message=phase==='failed'?tr(failures[take.reason]??failures.interrupted):
