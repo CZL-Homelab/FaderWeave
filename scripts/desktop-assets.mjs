@@ -31,7 +31,7 @@ const files = [
   'apps/studio/interview.mjs', 'apps/studio/control.mjs', 'apps/console/graph-workspace.css',
   'apps/studio/workflow.mjs', 'apps/studio/workflow.css', 'apps/studio/workflow-host.mjs', 'apps/studio/curves.mjs', 'apps/studio/recorder.mjs',
   'apps/studio/programme.mjs', 'apps/studio/programme.css',
-  'apps/studio/audition.mjs', 'apps/studio/submix.mjs',
+  'apps/studio/audition.mjs', 'apps/studio/submix.mjs', 'apps/studio/ambience.mjs',
   'packages/routes/workflow.mjs', 'third_party/litegraph/order.js',
   'apps/studio/remote.mjs', 'apps/studio/remote.css', 'third_party/nayuki/qrcodegen.js',
   'apps/studio/deck.html', 'apps/studio/deck.css', 'apps/studio/deck.mjs',

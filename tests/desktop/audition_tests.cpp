@@ -307,11 +307,17 @@ void listenerProtocol(StudioBridge& bridge, std::vector<json::Value>& events,
         select(id);
         check(events.empty(),"stale comparison survived refusal");
     };
-    auto verify = [&](unsigned listener, DuckMode mode = DuckMode::off) {
+    auto room = [](bool pre=false) {
+        Value settings;
+        settings.set(L"pre",pre).set(L"sends",Value::Array{-12,-15,-18}).set(L"delayMs",20).set(L"decay",50);
+        return settings;
+    };
+    auto verify = [&](unsigned listener, DuckMode mode = DuckMode::off, bool wet=false) {
         auto settings = guest(listener);
         const bool duck = mode!=DuckMode::off;
         if (duck) settings.set(L"duck",true);
         if (mode==DuckMode::mid500) settings.set(L"duckHz",500);
+        if (wet) settings.set(L"room",room(listener==3));
         lock(settings);
         wait([&]{return !events.empty();});
         const auto& ready = events.back();
@@ -326,6 +332,13 @@ void listenerProtocol(StudioBridge& bridge, std::vector<json::Value>& events,
             check(proof[L"voiceKeys"].number()==(listener==3 ? 5 : listener==4 ? 3 : 7) &&
                   proof[L"duckReduction"].number()>0 && proof[L"duckReduction"].number()<=12,"trigger proof");
         } else check(!proof.find(L"voiceKeys") && !proof.find(L"duckReduction"),"unexpected duck");
+        if (wet) {
+            const auto& result=proof[L"room"];
+            check(result[L"mask"].number()==(listener==3 ? 5 : listener==4 ? 3 : 7) &&
+                  result[L"pre"].boolean()==(listener==3) && result[L"delayMs"].number()==20 &&
+                  result[L"decay"].number()==50 && result[L"sends"].text()==L"[-12,-15,-18]" &&
+                  result[L"peakDb"].number()>-90 && !result[L"truncated"].boolean(),"wet proof");
+        } else check(!proof.find(L"room"),"unexpected wet path");
         select(id-1);
         select(id);
         check(events.size()==2 && events.back()[L"side"].number()==3,"stale or missing B select");
@@ -337,7 +350,9 @@ void listenerProtocol(StudioBridge& bridge, std::vector<json::Value>& events,
     verify(4);
     for (auto mode : {DuckMode::full,DuckMode::mid500})
         for (unsigned listener : {1u,2u,3u,4u}) verify(listener,mode);
-    lock(guest(3).set(L"duck",true).set(L"duckHz",500));
+    for (unsigned listener : {1u,2u,3u,4u}) verify(listener,DuckMode::mid500,true);
+    verify(4,DuckMode::off,true);
+    lock(guest(3).set(L"duck",true).set(L"duckHz",500).set(L"room",room()));
     lock(guest(4).set(L"duck",true)); // Cancel the first job, never run two or expose the old bus.
     refusal(L"busy");
     wait([&]{return !Simulation::pending(bridge);});
@@ -360,6 +375,23 @@ void listenerProtocol(StudioBridge& bridge, std::vector<json::Value>& events,
     refusal(L"unsafe");
     lock(guest(4).set(L"duck",false).set(L"duckHz",500));
     refusal(L"unsafe");
+    for (const auto* malformed : {
+        LR"({"pre":0,"sends":[0,0,0],"delayMs":0,"decay":10})",
+        LR"({"pre":false,"sends":[0,0,0,0],"delayMs":0,"decay":10})",
+        LR"({"pre":false,"sends":[0,0,1],"delayMs":0,"decay":10})",
+        LR"({"pre":false,"sends":[0,0,-61],"delayMs":0,"decay":10})",
+        LR"({"pre":false,"sends":[0,0,0],"delayMs":101,"decay":10})",
+        LR"({"pre":false,"sends":[0,0,0],"delayMs":-1,"decay":10})",
+        LR"({"pre":false,"sends":[0,0,0],"delayMs":0,"decay":10.5})",
+        LR"({"pre":false,"sends":[0,0,0],"delayMs":0,"decay":81})",
+        LR"({"pre":false,"sends":[0,0,0],"delayMs":0,"decay":10,"mask":7})"}) {
+        lock(guest(3).set(L"room",Value::parse(malformed)));
+        refusal(L"unsafe");
+    }
+    // A2 host has a send insert. A pre-adjustment tap cannot undo it.
+    lock(guest(2).set(L"room",room(true)));
+    wait([&]{return !events.empty();});
+    refusal(L"noRoomPath");
     auto replace = [&](const Value& matrix) {
         Value update;
         update.set(L"action",L"mix").set(L"run",3).set(L"revision",++revision).set(L"plan",matrix);
@@ -382,6 +414,8 @@ void listenerProtocol(StudioBridge& bridge, std::vector<json::Value>& events,
         lock(guest(3).set(L"duck",true));
         refusal(L"unsafe");
         lock(guest(3).set(L"duck",true).set(L"duckHz",500));
+        refusal(L"unsafe");
+        lock(guest(3).set(L"room",room()));
         refusal(L"unsafe");
         check(!Simulation::pending(bridge),"unsafe job launched");
     }

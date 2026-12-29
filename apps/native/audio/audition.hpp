@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
-#include "interview.hpp"
+#include "ambience.hpp"
 #include "true_peak.hpp"
 #include <atomic>
 #include <optional>
@@ -11,7 +11,7 @@ namespace fw::audition {
 constexpr unsigned length = 3 * rate;
 constexpr double ceiling = ProgrammeLimiter::ceiling; // Independent of the mixer's dBFS limiter.
 constexpr double tolerance = 0.5; // LU
-enum class Problem { none, shortClip, silent, mismatch, invalid, cancelled, noDuckPath };
+enum class Problem { none, shortClip, silent, mismatch, invalid, cancelled, noDuckPath, noRoomPath };
 
 struct Submix {
     struct Fader { double master = 0, target = 0; };
@@ -21,6 +21,7 @@ struct Submix {
     // A3 phone, A4 tablet. Never use a source label as an identity.
     unsigned listener = 2;
     DuckMode duck = DuckMode::off;
+    std::optional<Room> room;
     unsigned excluded() const noexcept;
     bool isolate(Matrix& copy) const noexcept;
     // Rescale only surviving sends that the effective plan already opened.
@@ -33,6 +34,7 @@ struct ProgrammePeaks {
     unsigned voiceKeys = 0;
     unsigned duckHz = 0;
     double duckReduction = 0;
+    std::optional<RoomReading> room;
 };
 
 struct Clip {

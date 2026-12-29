@@ -38,15 +38,19 @@ export function listenerPolicy(mix,listener) {
 
 // Validate the native acknowledgement against the listener and open B
 // sends. The effective native plan can further narrow these with a held key.
-export function musicDuckKeys(mix,listener,levels) {
+export function listenerVoices(mix,listener,levels,requirePlayer=false) {
   const policy = listenerPolicy(mix,listener);
   if (!policy || levels?.length!==5) return 0;
   const open = trace(mix).filter(path=>path.bus===policy.bus);
-  const audible = i=>open[i].open && levels[i][1]>-60;
-  if (!audible(4)) return 0;
+  const audible = i=>open[i].open && levels[i][0]>-60 && levels[i][1]>-60;
+  if (requirePlayer && !audible(4)) return 0;
   let keys = 0;
   for (let i=0;i<3;i++) if (audible(i)) keys |= 1<<i;
   return keys & ~policy.excluded;
+}
+
+export function musicDuckKeys(mix,listener,levels) {
+  return listenerVoices(mix,listener,levels,true);
 }
 
 export function interviewMix() {

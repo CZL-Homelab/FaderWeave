@@ -117,7 +117,7 @@ private:
     std::uint64_t head = 0;
 };
 
-namespace audition { class MusicDuck; }
+namespace audition { class MusicDuck; class Ambience; }
 
 class Mixer {
     struct Path {
@@ -135,8 +135,8 @@ class Mixer {
     std::array<Frame, Timeline::capacity> scratch{};
     Matrix mix{};
     Meters meters{};
-    template<bool duck> void renderBlock(unsigned output, std::span<Frame> frames,
-                                         audition::MusicDuck* controller) noexcept;
+    template<bool preview> void renderBlock(unsigned output, std::span<Frame> frames,
+        audition::MusicDuck* controller, audition::Ambience* room) noexcept;
 public:
     Mixer() { limiter.fill(1); }
     void apply(const Matrix& next) noexcept;
@@ -149,6 +149,8 @@ public:
     // Only a private Interview render supplies this state. A route mismatch
     // yields silence and false, never an unguarded render.
     bool renderDucked(unsigned output, std::span<Frame> frames, audition::MusicDuck& controller) noexcept;
+    bool renderPreview(unsigned output, std::span<Frame> frames, audition::MusicDuck* controller,
+                       audition::Ambience* room) noexcept;
     Meters readMeters() noexcept {
         const auto snapshot = meters;
         meters = {};

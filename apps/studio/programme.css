@@ -64,9 +64,19 @@
 .submix-faders output, .submix-faders small { font:12px var(--mono) }
 .submix-guard strong, .submix-results b, [data-duck-result] b { color:var(--b); font-variant-numeric:tabular-nums }
 .submix-guard + .submix-guard { margin-top:8px }
-.submix-guard [data-duck-range]:disabled { opacity:.55 }
+.submix-guard :disabled { opacity:.55 }
 .submix-guard [data-duck-shape] { flex-basis:100%; color:var(--sub) }
 .submix-guard label { display:flex; align-items:center; gap:6px; cursor:pointer }
+.room-levels:not([hidden]) {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(164px,1fr)); gap:8px; flex-basis:100%;
+}
+.room-levels label {
+  display:grid; grid-template-columns:1fr auto; gap:4px; padding:8px 9px;
+  border-radius:8px; background:var(--bg);
+}
+.room-levels input { grid-column:1/-1; width:100%; min-width:0; height:20px }
+.room-levels output, [data-room-result] b { color:var(--b); font:12px var(--mono) }
+.room-levels label:has(:disabled) { cursor:default; color:var(--sub) }
 @media(max-width:900px) {
   .audition-cards { grid-template-columns:1fr }
 }

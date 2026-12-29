@@ -39,6 +39,7 @@ void StudioBridge::pollComparison(bool background) {
         case Problem::silent: return publishComparison(L"silent");
         case Problem::mismatch: return publishComparison(L"mismatch");
         case Problem::noDuckPath: return publishComparison(L"noDuckPath");
+        case Problem::noRoomPath: return publishComparison(L"noRoomPath");
         default: return publishComparison(L"invalid");
     }
 }
@@ -63,6 +64,17 @@ void StudioBridge::publishComparison(const wchar_t* state) {
                 if (peaks.voiceKeys)
                     info.set(L"voiceKeys",peaks.voiceKeys).set(L"duckReduction",rounded(peaks.duckReduction));
                 if (peaks.duckHz) info.set(L"duckHz",peaks.duckHz);
+                if (peaks.room) {
+                    const auto& wet = *peaks.room;
+                    const auto& settings = wet.settings;
+                    json::Value room, sends;
+                    for (auto db : settings.sends) sends.push(db);
+                    room.set(L"sends",std::move(sends)).set(L"mask",wet.mask).set(L"pre",settings.pre)
+                        .set(L"delayMs",settings.delayMs).set(L"decay",settings.decay)
+                        .set(L"truncated",wet.truncated)
+                        .set(L"peakDb",wet.peak>0 ? json::Value(rounded(20*std::log10(double(wet.peak)))) : json::Value{});
+                    info.set(L"room",std::move(room));
+                }
                 row.set(L"programme",std::move(info));
             }
             rows.push(std::move(row));

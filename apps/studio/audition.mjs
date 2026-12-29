@@ -10,6 +10,7 @@ const copy = {
     branch:'B 保留所选听众的效果链。各听众的电平草稿在关闭对比时清除。',
     unsafe:'无法核实返听路径，已拒绝预览。仅支持采访演练的直连发送和本地效果链。',
     noDuckPath:'无法压低伴奏。请为这位听众接通播放器和至少一路允许的人声，再重新匹配。',
+    noRoomPath:'混响预览已拒绝。请接通人声发送，有发送效果时选用推子后，并为混响和预延迟留出效果槽。',
     pending:'正在对齐片段并复测响度…', spread:'最大响度差', envelope:'采样峰值包络',
     names:['原声','A 当前','B 候选'], original:'匹配前', trim:'衰减', matched:'匹配后', peak:'真峰值估计', latency:'补偿', frames:'帧',
     short:'对齐后不足 400 ms，无法匹配。', silent:'至少一路静音或未过响度门限。请检查所选总线的发送和效果。',
@@ -24,6 +25,7 @@ const copy = {
     branch:'B keeps this listener’s effects. Closing the comparison clears all listener drafts.',
     unsafe:'Preview refused. Only direct Interview sends and local inserts have verified routing.',
     noDuckPath:'Cannot duck music. Open the player and at least one eligible voice for this listener, then match again.',
+    noRoomPath:'Room preview refused. Open a voice send, use post-fader for inserts and keep slots free for reverb and pre-delay.',
     pending:'Aligning and remeasuring…', spread:'Max spread', envelope:'Sample peak envelope',
     names:['Dry','A Current','B Trial'], original:'Before', trim:'Trim', matched:'After', peak:'True peak est.', latency:'Aligned', frames:'frames',
     short:'Less than 400 ms after alignment. Cannot match.', silent:'A path is silent or gated. Check this bus and its sends.',
@@ -33,7 +35,7 @@ const copy = {
   }
 };
 const choices = [{id:'submix',label:['独立子混音','Independent submix']},...presets.filter(({id})=>id!=='empty')];
-const failures = new Set(['short','silent','mismatch','changed','busy','invalid','unsafe','noDuckPath']);
+const failures = new Set(['short','silent','mismatch','changed','busy','invalid','unsafe','noDuckPath','noRoomPath']);
 
 function valid(data) {
   if (data.frames!==144000 || ![1,2,3].includes(data.side) ||

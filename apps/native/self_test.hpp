@@ -82,6 +82,9 @@ LR"JS(
     preset.dispatchEvent(new Event('change',{bubbles:true}));
     const duck = find('.audition [data-duck]');
     const range = find('.audition [data-duck-range]');
+    const room = find('.audition [data-room]');
+    const tap = find('.audition [data-room-tap]');
+    if (room.checked || !tap.disabled || !find('.room-levels').hidden) throw Error();
     if (duck.checked || !range.disabled || range.value!=='full') throw Error();
     const useEQ = () => {
       range.value='mid500';
@@ -103,10 +106,12 @@ LR"JS(
     await wait(() => find('.submix-results') && find('.audition [data-side="3"]').textContent.includes('240'));
     if (!(parseFloat(find('[data-duck-result] b').textContent)>0)) throw Error();
     useEQ();
+    room.click();
     click('audition-prepare');
     await wait(() => find('.submix-results') && find('.audition [data-side="3"]').textContent.includes('240'));
     if (!(parseFloat(find('[data-duck-result] b').textContent)>0)) throw Error();
     if (!find('[data-duck-result]').textContent.includes('500 Hz')) throw Error();
+    if (!find('[data-room-result] b').textContent.includes('dBFS')) throw Error();
     find('.audition [data-side="3"]').click();
     await wait(() => find('.audition [data-side="3"][aria-pressed="true"]'));
     const listener = find('.audition [data-listener]');
@@ -120,12 +125,18 @@ LR"JS(
       if (duck.checked || !range.disabled || range.value!=='full') throw Error();
       duck.click();
       useEQ();
+      if (room.checked || !tap.disabled) throw Error();
+      room.click();
+      if (!find('[data-room-level="'+(id-2)+'"]').disabled) throw Error();
+      tap.value='pre';
+      tap.dispatchEvent(new Event('input',{bubbles:true}));
       const blocked = [...document.querySelectorAll('.audition [data-excluded] select:disabled')];
       if (blocked.length!==2 || blocked[0].parentElement.dataset.fader!==String(id-2) ||
           blocked[1].parentElement.dataset.fader!=='3' || !find('.audition [data-protect]').disabled) throw Error();
       click('audition-prepare');
       await wait(() => find('.submix-results'));
       if (!find('[data-duck-result]').textContent.includes('500 Hz')) throw Error();
+      if (!find('[data-room-result] b').textContent.includes('dBFS')) throw Error();
     }
     // Keep the A4 guest result open while the first pad mutes the phone.
     // That mix revision must retire the old result before another comparison.
@@ -133,8 +144,10 @@ LR"JS(
     await wait(() => find('[data-node="in2"] .node-flag') && find('.audition[data-state="changed"]'));
     if (find('.submix-results') || find('.audition [data-side]')) throw Error();
     chooseListener(2);
+    if (!room.checked || tap.value!=='post') throw Error();
     if (!duck.checked || range.value!=='mid500' || !find('.audition [data-protect]').checked || slider.value!=='8') throw Error();
     find('.audition [data-reset-submix]').click();
+    if (find('.audition [data-room]').checked || !find('.room-levels').hidden) throw Error();
     if (find('.submix-results') || find('.audition [data-protect]').checked || find('.audition [data-duck]').checked) throw Error();
     click('audition-close');
     if (find('.audition')) throw Error();

@@ -16,6 +16,17 @@ constexpr unsigned excludedInputs(unsigned listener) noexcept {
     return 0;
 }
 
+// Check the effective column again before accepting any preview state.
+inline bool isolated(const Matrix& plan, unsigned listener) noexcept {
+    if (plan.inputs!=5 || plan.outputs!=4 || !listener || listener>4) return false;
+    const auto excluded = excludedInputs(listener);
+    for (unsigned i=0; i<plan.inputs; ++i) {
+        const auto f = plan.sends[i][listener-1];
+        if ((excluded & (1u<<i)) && (f.l!=0 || f.r!=0)) return false;
+    }
+    return true;
+}
+
 // One private envelope per B render. Inputs 0..2 are local voice sends, 3
 // is untrusted OBS, and 4 is the player. No detector signal enters the sum.
 class MusicDuck {
@@ -41,11 +52,8 @@ private:
     friend class fw::Mixer;
     static bool open(Frame f) noexcept { return f.l>0 || f.r>0; }
     bool begin(const Matrix& plan, unsigned output, std::size_t count) noexcept {
-        if (plan.inputs!=5 || plan.outputs!=4 || output>=4 || output+1!=destination ||
-            !count || count>peak.size()) return false;
-        const auto excluded = excludedInputs(destination);
-        for (unsigned i=0; i<plan.inputs; ++i)
-            if ((excluded & (1u<<i)) && open(plan.sends[i][output])) return false;
+        if (output>=4 || output+1!=destination || !count || count>peak.size() ||
+            !isolated(plan,destination)) return false;
         if (band) {
             band->flushTiny();
             for (unsigned i=0;i<3;++i)

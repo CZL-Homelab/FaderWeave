@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "mixer.hpp"
-#include "interview.hpp"
+#include "ambience.hpp"
 #include "programme.hpp"
 #include <cstring>
 #include <numbers>
@@ -283,20 +283,27 @@ void Mixer::Path::delay(const Alignment& setting, unsigned input, std::span<Fram
 }
 
 void Mixer::render(unsigned output, std::span<Frame> frames) noexcept {
-    renderBlock<false>(output,frames,nullptr);
+    renderBlock<false>(output,frames,nullptr,nullptr);
 }
 
 bool Mixer::renderDucked(unsigned output, std::span<Frame> frames, audition::MusicDuck& controller) noexcept {
-    if (!controller.begin(mix,output,frames.size())) {
+    return renderPreview(output,frames,&controller,nullptr);
+}
+
+bool Mixer::renderPreview(unsigned output, std::span<Frame> frames, audition::MusicDuck* controller,
+                          audition::Ambience* room) noexcept {
+    if ((!controller && !room) || (controller && !controller->begin(mix,output,frames.size())) ||
+        (room && !room->begin(mix,output,frames.size(),effects))) {
         std::fill(frames.begin(),frames.end(),Frame{});
         return false;
     }
-    renderBlock<true>(output,frames,&controller);
+    renderBlock<true>(output,frames,controller,room);
     return true;
 }
 
-template<bool duck>
-void Mixer::renderBlock(unsigned output, std::span<Frame> frames, audition::MusicDuck* controller) noexcept {
+template<bool preview>
+void Mixer::renderBlock(unsigned output, std::span<Frame> frames, audition::MusicDuck* controller,
+                        audition::Ambience* room) noexcept {
     std::fill(frames.begin(), frames.end(), Frame{});
     if (frames.empty()) return;
     const auto bus = mix.effects.rack(fx::bus, output);
@@ -308,7 +315,7 @@ void Mixer::renderBlock(unsigned output, std::span<Frame> frames, audition::Musi
         if (open(wanted)) {
             connected = true;
             const auto send = mix.effects.rack(i, output);
-            if constexpr (!duck) {
+            if constexpr (!preview) {
                 if (send.empty() && bus.empty() && !alignment.frames) {
                     sources[i].read(path.cursor, frames, path.gain, wanted, meters.resyncs);
                     continue;
@@ -328,21 +335,30 @@ void Mixer::renderBlock(unsigned output, std::span<Frame> frames, audition::Musi
             auto part = std::span(scratch).first(frames.size());
             std::fill(part.begin(), part.end(), Frame{});
             const unsigned prior = meters.resyncs;
+            if constexpr (preview)
+                if (room && !path.cursor.primed) room->resetSource(i,effects);
             sources[i].read(path.cursor, part, path.gain, wanted, meters.resyncs);
             if (prior != meters.resyncs) {
                 path.clearDelay();
+                if constexpr (preview)
+                    if (room) room->resetSource(i,effects);
                 effects.clear(send);
                 effects.clear(bus);
             }
             if (!path.cursor.primed) continue;
             if (!send.empty()) effects.process(send, part);
             if (alignment.frames) path.delay(alignment,i,part);
-            // Key and player must follow the same audible timeline, including
-            // delay warm-up and invalidation when a send closes.
-            if constexpr (duck) controller->process(i,part);
+            // Voice sends precede the player. The detector, wet return
+            // and dry signal share the same post-insert, aligned samples.
+            if constexpr (preview) {
+                if (controller) controller->process(i,part);
+                if (room) room->tap(i,part);
+            }
             for (std::size_t k = 0; k < part.size(); ++k) frames[k].add(part[k], {1, 1});
         }
     }
+    if constexpr (preview)
+        if (room) room->finish(effects,frames);
     float& gain = limiter[output];
     // An empty bus is already silent. A recovering limiter must still advance.
     if (!connected && gain == 1) return;

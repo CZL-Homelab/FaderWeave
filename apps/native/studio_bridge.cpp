@@ -143,14 +143,35 @@ bool knownInterviewPlan(const Value& plan) {
     } catch (const std::invalid_argument&) { return false; }
 }
 
+audition::Room decodeRoom(const Value& value) {
+    audition::Room room;
+    const auto& sends = value[L"sends"].array();
+    expect(value.size()==4 && sends.size()==room.sends.size());
+    const auto integer = [](const Value& field, int min, int max) {
+        const auto n = field.number();
+        expect(n>=min && n<=max && n==std::floor(n));
+        return static_cast<int>(n);
+    };
+    for (unsigned i=0; i<sends.size(); ++i) room.sends[i] = integer(sends[i],-60,0);
+    room.pre = value[L"pre"].boolean();
+    room.delayMs = static_cast<unsigned>(integer(value[L"delayMs"],0,100));
+    room.decay = static_cast<unsigned>(integer(value[L"decay"],0,80));
+    return room;
+}
+
 audition::Submix decodeSubmix(const Value& settings) {
     audition::Submix branch;
     const auto& levels = settings[L"levels"];
     const bool explicitListener = settings.find(L"listener") != nullptr;
     const auto duck = settings.find(L"duck");
     const auto hz = settings.find(L"duckHz");
-    expect(settings.size() == 2u + explicitListener + (duck!=nullptr) + (hz!=nullptr) &&
+    const auto room = settings.find(L"room");
+    expect(settings.size() == 2u + explicitListener + (duck!=nullptr) + (hz!=nullptr) + (room!=nullptr) &&
            levels.size() == branch.levels.size());
+    if (room) {
+        expect(explicitListener);
+        branch.room = decodeRoom(*room);
+    }
     if (duck) {
         expect(explicitListener);
         if (duck->boolean()) branch.duck = audition::DuckMode::full;

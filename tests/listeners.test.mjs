@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { interviewMix, listenerPolicy, musicDuckKeys, returnsToSelf } from '../apps/studio/interview.mjs';
+import { interviewMix, listenerPolicy, listenerVoices, musicDuckKeys, returnsToSelf } from '../apps/studio/interview.mjs';
+import { newRoom, roomSettings, validRoom } from '../apps/studio/ambience.mjs';
 import { plan, studioMix } from '../packages/routes/studio.mjs';
 
 test('Listener identity belongs to a probe slot, independent of names and manual sends',()=>{
@@ -74,4 +75,34 @@ test('Voice keys respect all listener exclusions, solo, closed music and indepen
   levels[4][1]=0;
   mix.sidechains=[['bus.A2','in5']];
   assert.deepEqual(keys(),[0,0,0,0]);
+});
+
+test('Room sends use audible voices only, with or without a player and independently of sidechains',()=>{
+  const mix = interviewMix(), room = newRoom();
+  assert.equal(room.enabled,false);
+  const levels = mix.inputs.map(({gain})=>[gain,gain]);
+  for (const edge of mix.edges) edge.enabled=true;
+  for (const [j,expected] of [7,7,5,3].entries()) {
+    for (let mask=0;mask<32;mask++) {
+      mix.inputs.forEach((input,i)=>{input.mute=!(mask & (1<<i));});
+      const keys = listenerVoices(mix,j+1,levels);
+      assert.equal(keys,expected & mask);
+      const draft = roomSettings(room,keys);
+      const proof = {...draft,mask:keys,peakDb:-20,truncated:false};
+      assert.equal(validRoom(proof,draft),keys!==0);
+      assert.equal(validRoom({...proof,mask:keys|8},draft),false);
+      assert.equal(validRoom({...proof,mask:7},draft),keys===7);
+    }
+  }
+  mix.inputs[1].solo=true;
+  assert.equal(listenerVoices(mix,3,levels),0);
+  assert.equal(listenerVoices(mix,4,levels),2);
+  levels[1][1]=-60;
+  assert.equal(listenerVoices(mix,4,levels),0);
+  levels[1]=[-60,12];
+  assert.equal(listenerVoices(mix,4,levels),0);
+  levels[1]=[-3,12];
+  mix.returns={in2:'bus.A3'};
+  assert.equal(listenerVoices(mix,4,levels),0);
+  assert.deepEqual(room.sends,[-15,-15,-15]);
 });

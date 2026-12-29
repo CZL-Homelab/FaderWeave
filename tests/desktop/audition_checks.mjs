@@ -108,6 +108,10 @@ export async function auditionChecks(page,screenshot) {
   const guard = root.locator('[data-protect]');
   const duck = root.locator('[data-duck]');
   const range = root.locator('[data-duck-range]');
+  const room = root.locator('[data-room]');
+  const tap = root.locator('[data-room-tap]');
+  const send = key=>root.locator('[data-room-level="'+key+'"]');
+  assert.ok(!await room.isChecked() && await tap.isDisabled() && await send(0).isHidden());
   assert.equal(await duck.isChecked(),false);
   assert.equal(await range.inputValue(),'full');
   assert.ok(await range.isDisabled());
@@ -241,7 +245,51 @@ export async function auditionChecks(page,screenshot) {
     await screenshot(page,'dynamic-eq-'+lang);
   }
   await click('lang');
+  await room.press('Space');
+  assert.ok(await tap.isEnabled() && await send(1).isDisabled() && await send(2).isEnabled());
+  assert.equal(await root.locator('[data-duck-result]').count(),0);
+  assert.equal(await tap.inputValue(),'post');
+  await tap.selectOption('pre');
+  await send(0).fill('-9');
+  await send(2).fill('-60');
+  await send('delayMs').fill('32');
+  await send('decay').fill('66');
+  assert.ok(await root.locator('[data-room-note]').isVisible());
+  const settings = {sends:[-9,-60,-60],delayMs:32,decay:66,pre:true};
+  const wet = {...settings,mask:1,peakDb:-24.125,truncated:false};
+  for (const reply of [undefined,{...wet,mask:3},{...wet,mask:5},{...wet,mask:9},{...wet,mask:0},
+    {...wet,pre:false},{...wet,delayMs:0},{...wet,sends:[-8,-60,-60]},{...wet,peakDb:'0'}]) {
+    const request = await prepareListener(3);
+    assert.deepEqual(request.submix.room,settings);
+    await guestReply(request,3,10,{...eq,room:reply});
+    assert.equal(await root.getAttribute('data-state'),'invalid');
+  }
+  await respond({id:(await prepareListener(3)).id,run:phone.run,state:'noRoomPath'});
+  assert.match(await root.locator('[role=status]').innerText(),/混响预览已拒绝/);
+  await guestReply(await prepareListener(3),3,10,{...eq,room:wet});
+  assert.match(await root.locator('[data-room-result]').innerText(),/主持人主麦.*推子前.*32 ms.*-24\.13 dBFS/);
+  assert.doesNotMatch(await root.locator('[data-room-result]').innerText(),/平板|手机|OBS/);
+  for (const lang of ['zh','en']) {
+    if (lang==='en') await click('lang');
+    for (const width of [560,900,1050,1440]) {
+      await page.setViewportSize({width,height:940});
+      assert.ok(await root.evaluate(el=>el.scrollWidth<=el.clientWidth &&
+        [...el.querySelectorAll('button,select,.room-levels label,output')].every(cell=>cell.scrollWidth<=cell.clientWidth+1)),
+        'room '+lang+' '+width);
+      assert.ok(await root.evaluate(el=>[...el.querySelectorAll('.room-levels label')].every((item,i)=>
+        item.offsetLeft===el.querySelectorAll('[data-fader]')[i].offsetLeft)),'align room send columns');
+    }
+    await screenshot(page,'room-'+lang);
+  }
+  await click('lang');
+  const staleRoom = await prepareListener(3);
+  await send('delayMs').press('ArrowRight');
+  await guestReply(staleRoom,3,10,{...eq,room:wet});
+  assert.equal(await root.locator('[data-room-result]').count(),0);
   await listener.selectOption('1');
+  assert.ok(!await room.isChecked() && await tap.isDisabled() && await send(0).isHidden());
+  await guestReply(await prepareListener(1),1,0,{room:wet});
+  assert.equal(await root.getAttribute('data-state'),'invalid');
   assert.equal(await duck.isChecked(),false);
   assert.ok(await range.isDisabled());
   assert.equal(await range.inputValue(),'full');
@@ -251,9 +299,11 @@ export async function auditionChecks(page,screenshot) {
   await guestReply(await prepareListener(1),1,0);
   assert.equal(await selected(),'2');
   await listener.selectOption('3');
+  assert.ok(await room.isChecked() && await tap.inputValue()==='pre' && await send('delayMs').inputValue()==='33');
   assert.equal(await duck.isChecked(),true);
   assert.equal(await range.inputValue(),'mid500');
   await root.locator('[data-reset-submix]').click();
+  assert.ok(!await room.isChecked() && await tap.isDisabled());
   assert.equal(await duck.isChecked(),false);
   assert.equal(await range.inputValue(),'full');
   await listener.selectOption('2');

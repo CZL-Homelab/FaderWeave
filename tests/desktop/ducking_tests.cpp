@@ -44,10 +44,15 @@ struct Rig {
     std::unique_ptr<Mixer> mixer = std::make_unique<Mixer>();
     Banks taps{};
     MusicDuck ducks[3];
-    bool enabled;
-    explicit Rig(const Matrix& plan, DuckMode mode)
-        : ducks{MusicDuck(2,mode),MusicDuck(3,mode),MusicDuck(4,mode)}, enabled(mode!=DuckMode::off) {
-        mixer->apply(plan);
+    Ambience rooms[3];
+    bool enabled, wet;
+    explicit Rig(const Matrix& plan, DuckMode mode, bool ambience=false)
+        : ducks{MusicDuck(2,mode),MusicDuck(3,mode),MusicDuck(4,mode)}, enabled(mode!=DuckMode::off),
+          wet(ambience) {
+        auto trial=plan;
+        if (wet) for (unsigned slot=0;slot<3;++slot)
+            check(rooms[slot].prepare(plan,trial,slot+2,Room{{-12,-9,-9},20,80,slot==1}),"room allocation");
+        mixer->apply(trial);
     }
 
     Meters tick(unsigned n, unsigned guest, float drive, bool alone=false) {
@@ -68,7 +73,9 @@ struct Rig {
         for (unsigned index=0; index<3; ++index) {
             // Vary pull order to catch state shared by adjacent listeners.
             const auto slot = (index+n)%3;
-            if (enabled) check(mixer->renderDucked(slot+1,taps[slot],ducks[slot]),"sidechain path");
+            if (wet) check(mixer->renderPreview(slot+1,taps[slot],enabled ? &ducks[slot] : nullptr,
+                                                 &rooms[slot]),"wet sidechain path");
+            else if (enabled) check(mixer->renderDucked(slot+1,taps[slot],ducks[slot]),"sidechain path");
             else mixer->render(slot+1,taps[slot]);
         }
         const auto levels = mixer->readMeters();
@@ -77,9 +84,9 @@ struct Rig {
     }
 };
 
-void pressure(unsigned guest, DuckMode mode) {
+void pressure(unsigned guest, DuckMode mode, bool wet=false) {
     const auto plan = interview();
-    Rig fixed(plan,mode), hot(plan,mode), alone(plan,mode);
+    Rig fixed(plan,mode,wet), hot(plan,mode,wet), alone(plan,mode,wet);
     const bool enabled=mode!=DuckMode::off;
     ProgrammeLimiter baseline, programme, soloProgramme;
     baseline.enable(enabled);
@@ -116,6 +123,11 @@ void pressure(unsigned guest, DuckMode mode) {
                        "silent monitor is not isolation");
     }
     check(limit && soloLimit && heard && peer && release && tail,"weak nonlinear control");
+    if (wet) {
+        check(alone.rooms[guest].reading().peak==0 && alone.rooms[0].reading().peak>0 &&
+              alone.rooms[3-guest].reading().peak>0 && fixed.rooms[guest].reading().peak>0 &&
+              fixed.rooms[guest].reading().peak==hot.rooms[guest].reading().peak,"wet self isolation");
+    }
     if (enabled) {
         check(baseline.minimumGain()==1 && programme.minimumGain()<0.99f && soloProgramme.minimumGain()<0.99f,
               "no true-peak control pressure");
@@ -129,6 +141,22 @@ void pressure(unsigned guest, DuckMode mode) {
             check(hot.ducks[slot].reduction()>10 && hot.ducks[slot].reduction()>fixed.ducks[slot].reduction(),
                   "no pressure on programme or peer sidechain");
     }
+}
+
+void untrustedReturn() {
+    const auto plan=interview();
+    Rig quiet(plan,DuckMode::mid500,true), hot(plan,DuckMode::mid500,true);
+    bool control=false;
+    for (unsigned n=0;n<blocks;++n) {
+        quiet.tick(n,3,0);
+        hot.tick(n,3,3.6f);
+        control |= std::memcmp(quiet.taps[0].data(),hot.taps[0].data(),sizeof(Block))!=0;
+        for (unsigned guest : {1u,2u})
+            check(!std::memcmp(quiet.taps[guest].data(),hot.taps[guest].data(),sizeof(Block)) &&
+                  hot.rooms[guest].reading().peak==quiet.rooms[guest].reading().peak,"OBS in guest mix");
+    }
+    check(control && hot.rooms[0].reading().peak==quiet.rooms[0].reading().peak,
+          "OBS must reach programme dry only when explicitly opened");
 }
 
 // Pan the key left and the player right. If the detector also mixed any
@@ -345,10 +373,14 @@ int main(int argc,char** argv) {
         alignedEnvelope(true);
         for (auto mode : {DuckMode::off,DuckMode::full,DuckMode::mid500}) {
             if (mode!=DuckMode::off) preview(mode);
-            for (unsigned guest : {1u,2u}) pressure(guest,mode);
+            for (unsigned guest : {1u,2u}) {
+                pressure(guest,mode);
+                pressure(guest,mode,true);
+            }
         }
+        untrustedReturn();
         std::cout << "Programme and peer changed, solo limiter and tails active, "
-                  << blocks*period*6 << " self frames identical\n";
+                  << blocks*period*12 << " self and " << blocks*period*2 << " OBS frames identical\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

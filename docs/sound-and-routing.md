@@ -24,7 +24,8 @@ Use the [Potato manual](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserM
 - The silent B path supports [submix faders and lookahead true-peak protection](programme-submix.md). Each input can follow, offset or use an independent level. Protection defaults off and adds 5 ms only to B on A2.
 - [Per-listener previews](listener-submix.md) cover all four synthetic Interview destinations. Phone and tablet previews remove self and the unverified OBS return before computing effects for Dry, A and B. Unknown bus links block the preview. Arbitrary nested groups and live guest feeds remain open.
 - [Voice-triggered music ducking](music-ducking.md) is available on synthetic B previews and defaults off. Each listener has independent keys, gain and release history.
-- [500 Hz dynamic EQ](dynamic-eq.md) has synthetic comparisons with bypass and full-band ducking for levels, phase, harmonics and mute recovery. Blind listening remains open. Next, use synthetic impulses to verify wet-only auxiliary returns, pre-delay, tails and guest exclusion.
+- [500 Hz dynamic EQ](dynamic-eq.md) has synthetic comparisons with bypass and full-band ducking for levels, phase, harmonics and mute recovery. Blind listening remains open.
+- [Shared voice reverb](voice-room.md) adds independent sends and one wet-only return per listener in the silent B preview. Impulse checks cover pre-delay, decay, stereo routing and mute. Guest tests include the wet path. Next, check independently timed echo taps before considering convolution or live sends.
 
 ## 2. Give one microphone three paths
 
