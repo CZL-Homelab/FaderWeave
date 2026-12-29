@@ -7,6 +7,7 @@ User-visible changes are grouped by version. Preview builds can change before th
 - Open **Help & version** in Studio to identify the build channel, version and [source revision](docs/desktop.md#build-identity). The existing download still points to the published Windows preview below.
 - The [Windows tray](docs/desktop.md#global-shortcuts-and-the-system-tray) keeps the FaderWeave mark when you mute. Separate corner badges show input mute, recording, stop and engine failure.
 - [Swap a Windows recording or playback device](docs/routing-controls.md#change-a-device-on-a-strip-or-node) on one running channel after review. Keep its routes, processing, levels, mute, timing and shortcuts. Other channels continue if that device disconnects.
+- [Both Windows panels](docs/quick-panel.md) keep their own normal and compact sizes when a display disappears. The remaining screen's scale and window borders determine the restored content area.
 
 ## [0.9.0-dev](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev) · Windows desktop preview
 

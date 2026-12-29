@@ -147,6 +147,21 @@ Run `node --test tests/preset-xml.test.mjs tests/macros.test.mjs tests/studio.te
 - Check an opposite mute pair after a manual change. Reject a mixed or unsupported action without a partial edit. Check that a conflicting shortcut still leaves a clickable button. Leave F8 available to stop.
 - In **Silent test**, change a send and close the test. Confirm that the draft returns unchanged. Use the simulated catalog to check duplicate device names, first assignment and replacement of an already bound endpoint.
 
+### Offline Windows pad geometry
+
+Use the Visual Studio x64 toolchain and CMake from the repository root. Building only this target with the desktop host disabled needs no WebView2 package. The [test](../tests/desktop/pad_placement_tests.cpp) creates no windows and never enumerates displays. It supplies synthetic work areas and independently rounded frame insets at 96, 120, 144, 168 and 192 DPI. It checks all 25 pairs, negative origins, both pad sizes, edge attachment, a smaller work area, unavailable metrics and an unchanged second window.
+
+Two regressions have explicit expected coordinates. For 120 → 168 DPI, scaling only the outer frame placed the client top at −1011 instead of −1010 and added a pixel to its height. For 192 → 96 DPI, saving the clipped intermediate frame moved the final left edge to 664 instead of 512. Replay both the display change and the later DPI update from the original placement.
+
+```powershell
+cmake -S apps/windows -B .private/geometry -A x64 -DFW_DESKTOP=OFF
+cmake --build .private/geometry --config Release --target fw_pad_placement_tests --parallel 1
+ctest --test-dir .private/geometry -C Release -j 1 --timeout 10 -R '^pad_placement$' -V
+node --test --test-concurrency=1 tests/control.test.mjs tests/panel-control.test.mjs tests/panel-layout.test.mjs tests/panel-windows.test.mjs
+```
+
+Use an isolated Windows desktop to verify actual frame metrics, message order during unplug and reconnect, focus, z-order and tray recovery.
+
 ### Optional mixer benchmark
 
 The [synthetic mixer benchmark](../tests/desktop/mixer_bench.cpp) is excluded from default builds and CTest. After configuring the Windows build above, run these commands from the repository root with CMake on PATH.

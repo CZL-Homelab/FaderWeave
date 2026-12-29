@@ -99,12 +99,17 @@ Each pad’s three local layouts keep the eight-card limit. Studio rechecks perm
 | Item | Checks and results |
 | --- | --- |
 | Window isolation | Two pads maximum on Windows. The hidden test opens Studio and both pads, checks that resizing and restoring pad 2 leaves pad 1 in place, then mutes another synthetic channel while pad 1 is locked. |
+| Display removal | Each pad remembers normal and compact bounds separately. When the saved frame is entirely off all displays, restore the client size and offset relative to the new work area in logical pixels. Edge-aligned pads stay flush and the frame fits inside the work area. Reopening starts at normal size. |
 | Identity and permissions | The host identifies the sending WebView. Revisions are unique across pads. Cross-window replay, requests from an earlier window and a replacement effect with the same number are rejected. Captions confer no permissions. |
 | Storage | Old layouts still load. The local layout save can use 512 characters. Other pad requests remain capped at 256. All three full layouts fit the 8192-character per-pad limit. Reject an invalid caption, size or duplicate binding as a unit. |
 | Demand | Two load cards start timing once. The last consumer leaving stops it. Ten simulated seconds produced 84 changing foreground frames per pad. With Studio in the background and one pad hidden the counts were 0 and 80. Both hidden received zero. |
 | Pointer pass-through | No switch is exposed. Test a permanent recovery path, shell restart and a safe default on relaunch on an isolated desktop before enabling it. |
 
 Run `node --test tests/panel-windows.test.mjs tests/panel-layout.test.mjs` for isolation and persistence. Run `npm run test:studio -- --panel-pair --pair-bench --images` for two pads, lock, rebinding, narrow layout and click timing. Use `--panel-bench` alone for one pad.
+
+The [offline placement test](../tests/desktop/pad_placement_tests.cpp) uses synthetic frame insets. On a 144 DPI left display starting at (−1920, 0), a compact 320 × 200 client at logical offset (24, 32) spans (−1884, 48) to (−1404, 348) in physical pixels. Simulated removal restores (24, 32) to (344, 232) on the 96 DPI primary.
+
+The test covers both pads, both sizes, 16 round trips and 25 source/destination pairs from 100% to 200%. Caption and border rounding are handled separately from the client area. A temporary frame clipped before the DPI update cannot replace the saved offset. A manual move takes priority. The [replay commands](verification.md#offline-windows-pad-geometry) create no windows. Real hot-plug, scaling, focus and tray recovery still need an isolated desktop.
 
 Three alternating headless runs compared with `1fed78a`, with 20 mute confirmations per run. Times are milliseconds.
 
