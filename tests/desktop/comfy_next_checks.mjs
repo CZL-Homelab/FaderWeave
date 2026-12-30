@@ -164,7 +164,8 @@ async function emptyPoint(page) {
 
 // Gate 1 · Mixed selection, toolbar visibility and keyboard focus across a drag.
 // The toolbox is context aware: it follows the live selection, retires during a
-// running drag and keeps focus on the canvas for Alt+F10 and roving arrows.
+// running drag, keeps focus on the canvas for Alt+F10 and roving arrows, and
+// hides the delete button for an ambiguous mixed cards+wire set.
 export async function mixedSelectionChecks(page) {
   const { get, key } = await baseline(page);
   const toolbox = get('.fx-toolbox'), row = get('.fx-toolbox-row'), count = get('.fx-toolbox-count');
@@ -190,19 +191,39 @@ export async function mixedSelectionChecks(page) {
   assert.equal(await row.getAttribute('aria-keyshortcuts'), 'Alt+F10');
   await title(n2sel).click({ modifiers: ['Control'] });
   assert.equal(await count.textContent(), '2');
-  // A wire joins the cards as a mixed selection and toggles back out.
+  // A wire joins the cards as a mixed selection. The delete button cannot name
+  // a safe target for an ambiguous set, so it stays hidden; Ctrl+click toggles
+  // the wire back out and only then does the card-only delete show.
   const p = await point(get('.fx-arc[data-from=n1][data-to=n2] .hit').first());
   await page.keyboard.down('Control');
   await page.mouse.click(p.x, p.y);
   await page.keyboard.up('Control');
   assert.equal(await get('.fx-arc.canvas-selected').count(), 1);
   assert.equal(await count.textContent(), '3');
-  assert.match(await tool('delete').getAttribute('title'), /连线|links/i);
+  assert.ok(await tool('delete').isHidden(), 'the mixed selection hides the ambiguous delete');
   await page.keyboard.down('Control');
   await page.mouse.click(p.x, p.y);
   await page.keyboard.up('Control');
   assert.equal(await get('.fx-arc.canvas-selected').count(), 0);
   assert.equal(await count.textContent(), '2');
+  assert.ok(await tool('delete').isVisible(), 'the card-only selection shows the delete');
+  assert.match(await tool('delete').getAttribute('title'), /效果|effects/i);
+  // Wire-only through the same real toggle: Escape clears the cards, the
+  // Ctrl+click adds the link, and only the wire-only delete names the links.
+  await key('Escape');
+  await page.keyboard.down('Control');
+  await page.mouse.click(p.x, p.y);
+  await page.keyboard.up('Control');
+  assert.equal(await count.textContent(), '1');
+  assert.equal(await get('.fx-arc.canvas-selected').count(), 1);
+  assert.ok(await tool('delete').isVisible(), 'the wire-only selection shows the delete');
+  assert.match(await tool('delete').getAttribute('title'), /连线|links/i);
+  // Restore the two-card selection with real clicks for the remaining gestures.
+  await title(n1sel).click();
+  assert.equal(await count.textContent(), '1');
+  await title(n2sel).click({ modifiers: ['Control'] });
+  assert.equal(await count.textContent(), '2');
+  assert.equal(await get('.fx-arc.canvas-selected').count(), 0);
   // A running drag retires the toolbar and keeps focus on the canvas.
   const before = [await cardRect(page, n1sel), await cardRect(page, n2sel)];
   const start = await center(title(n1sel));

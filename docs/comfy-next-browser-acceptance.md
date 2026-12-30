@@ -44,7 +44,7 @@ asserts that no `mix`, `start` or `record` action ever reached the host.
 
 | Export · 导出 | Actual gestures · 真实手势 | Key assertions · 关键断言 | Base · 基线 |
 | --- | --- | --- | --- |
-| `mixedSelectionChecks` | title click, Ctrl+click wire, selection drag, Alt+F10, arrow roving, ArrowDown panel, mouse click on an arrange option, Ctrl+Z/Y | count 1 → 2 → 3 (wire joins), delete label for links, toolbar hidden mid-drag, focus stays on the viewport, roving tabindex, align panel opens, center alignment + reversible undo, empty selection hides the toolbar | E `b0079e1` |
+| `mixedSelectionChecks` | title click, Ctrl+click wire, Escape, Ctrl+click wire-only, card re-clicks, selection drag, Alt+F10, arrow roving, ArrowDown panel, mouse click on an arrange option, Ctrl+Z/Y | count 1 → 2 → 3 (wire joins), ambiguous delete hidden for the mixed set then card-only and wire-only labels, toolbar hidden mid-drag, focus stays on the viewport, roving tabindex, align panel opens, center alignment + reversible undo, empty selection hides the toolbar | E `b0079e1` |
 | `equalGapChecks` | place two cards on a free row, drag a third 4 screen px short of the repeated gap, then a mid-drag Shift drag | `.fx-gap` labels show the matched distance, release lands on the slot (±1 px), guide layer clears, Shift releases the measurement and holds the 16 px grid | E `b0079e1` |
 | `historyChecks` | sub-threshold drag, drag + Escape cancel, committed drag, Ctrl+Z/Y | sub-threshold and cancel write no history (undo stays disabled); a committed move is one reversible entry | E `b0079e1` |
 | `rerouteChecks` | Alt+click insert, plain knot drag, blur cancel, Shift+drag branch from the point, empty-canvas branch drop, held drag near the viewport edge | insert/drag are geometry-only and undoable in order; cancel adds no entry; branch arms `fx-wiring` with a ghost, leaves the point alone, adds one link from the wire source; empty drop opens the search menu; edge pan scrolls while held and stops with the gesture | insert/drag/cancel on E; **branch and pan need C `65363ab`** |
@@ -112,5 +112,22 @@ the gate assertions themselves are unchanged. No gate body has run in a
 controlled session yet, so all remaining confirmation points stand: Alt+F10
 and Ctrl+wheel modifier delivery in headless Chrome, the equal-gap slot lane
 clearance on the fixture chain, the reroute and edge-pan gestures, and the
-two C-dependent sub-checks. No hardware, real-device or audio claim is made
-by this module.
+two C-dependent sub-checks.
+
+The third controlled headless run (2026-12-31,
+`.private/supervisor-browser/20261231-043513.log`) confirmed the
+relative-geometry baseline end to end: bootstrap, the saved scene recall,
+both empty stacks, the configured route and the real mixed cards+wire
+selection (`.fx-arc.canvas-selected` 1, count 3). It then failed the
+mixed-set delete-title assertion, which expected the link label. The
+production contract hides the ambiguous delete for a mixed set
+(`delete: cardsOnly || links || knots` in
+[canvas-toolbox.mjs](../apps/studio/canvas-toolbox.mjs), pinned by the
+selection-toolbar test); only the card-only and wire-only projections expose
+it, each with its own label. The gate now asserts delete hidden for the
+mixed set, the card-only label after Ctrl+clicking the wire out, the
+wire-only link label after Escape plus a real Ctrl+click, and restores the
+two-card selection with real clicks before the drag gestures. No assertion
+was weakened and no production module changed.
+
+No hardware, real-device or audio claim is made by this module.
