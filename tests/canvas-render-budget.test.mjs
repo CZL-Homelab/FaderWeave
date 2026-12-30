@@ -73,11 +73,59 @@ test('budget: entry order and invalidation cannot hide a change', () => {
   assert.equal(sums.sumMoved('bus', 10, 21), true);
 });
 
-test('budget: unusable values always redraw instead of guessing', () => {
+test('budget: unusable values fail open instead of caching a sentinel', () => {
   const budget = wireGeometryBudget();
-  assert.equal(budget.redrawNeeded({ bends: new Map([['k', 'not-a-list']]) }), true);
-  assert.equal(budget.redrawNeeded({ locations: { in1: { x: NaN, y: 0, w: 1, h: 1 } } }), true);
-  assert.equal(budget.redrawNeeded({ locations: { in1: { x: NaN, y: 0, w: 1, h: 1 } } }), false);
+  const badBox = { in1: { x: NaN, y: 0, w: 1, h: 1 } };
+  const badBends = new Map([['k', 'not-a-list']]);
+  const badPoints = new Map([['k', [{ x: 1, y: 2 }, { x: NaN, y: 3 }]]]);
+  const badFlags = new Map([['k', 'not-an-object']]);
+  assert.equal(budget.redrawNeeded({ locations: badBox }), true);
+  assert.equal(budget.redrawNeeded({ locations: badBox }), true, 'consecutive invalid locations must still remeasure');
+  assert.equal(budget.redrawNeeded({ bends: badBends }), true);
+  assert.equal(budget.redrawNeeded({ bends: badBends }), true, 'consecutive invalid bend lists must still remeasure');
+  assert.equal(budget.redrawNeeded({ bends: badPoints }), true);
+  assert.equal(budget.redrawNeeded({ bends: badPoints }), true, 'consecutive non-finite bend points must still remeasure');
+  assert.equal(budget.redrawNeeded({ flags: badFlags }), true);
+  assert.equal(budget.redrawNeeded({ flags: badFlags }), true, 'consecutive invalid flags must still remeasure');
+  // Recovery: the next valid geometry remeasures, then identical valid skips.
+  const good = { in1: { x: 10, y: 20, w: 30, h: 40 } };
+  assert.equal(budget.redrawNeeded({ locations: good }), true);
+  assert.equal(budget.redrawNeeded({ locations: good }), false);
+  // Invalid again after valid, then valid again: no cached sentinel may skip.
+  assert.equal(budget.redrawNeeded({ locations: badBox }), true);
+  assert.equal(budget.redrawNeeded({ locations: badBox }), true);
+  assert.equal(budget.redrawNeeded({ locations: good }), true, 'recovery after invalid passes must remeasure');
+  assert.equal(budget.redrawNeeded({ locations: good }), false);
+});
+
+test('budget: one unusable input fails the whole pass open', () => {
+  const budget = wireGeometryBudget();
+  const good = { in1: { x: 10, y: 20, w: 30, h: 40 } };
+  const badBends = new Map([['k', 'not-a-list']]);
+  assert.equal(budget.redrawNeeded({ locations: good }), true);
+  assert.equal(budget.redrawNeeded({ locations: good }), false);
+  assert.equal(budget.redrawNeeded({ locations: good, bends: badBends }), true);
+  assert.equal(budget.redrawNeeded({ locations: good }), true,
+    'the invalid pass left unknown applied state; valid geometry must remeasure');
+  assert.equal(budget.redrawNeeded({ locations: good }), false);
+});
+
+test('budget: invalid bus-sum positions fail open too', () => {
+  const sums = wireGeometryBudget();
+  assert.equal(sums.sumMoved('bus', NaN, 20), true);
+  assert.equal(sums.sumMoved('bus', NaN, 20), true, 'consecutive invalid sums must still report moved');
+  assert.equal(sums.sumMoved('bus', 10, 20), true);
+  assert.equal(sums.sumMoved('bus', 10, 20), false);
+});
+
+test('budget: adversarial key delimiters cannot collide signatures', () => {
+  const budget = wireGeometryBudget();
+  const box = { x: 1, y: 2, w: 3, h: 4 };
+  assert.equal(budget.redrawNeeded({ locations: { 'a=b': box } }), true);
+  assert.equal(budget.redrawNeeded({ locations: { 'a=b': box } }), false);
+  assert.equal(budget.redrawNeeded({ locations: { a: box, b: box } }), true, 'a different key set remeasures');
+  assert.equal(budget.redrawNeeded({ locations: { 'a=b': box } }), true, 'returning to the first key set remeasures');
+  assert.equal(budget.redrawNeeded({ locations: { 'a=b': box } }), false);
 });
 
 test('budget module stays pure: no imports, no timers, no DOM', () => {
