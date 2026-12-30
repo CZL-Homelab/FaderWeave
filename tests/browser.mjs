@@ -27,6 +27,9 @@ const origins = new Set([offline.url, live.url].map(url => new URL(url).origin))
 async function createPage(width, height, reducedMotion = 'reduce') {
   const page = await browser.newPage({ viewport: { width, height }, reducedMotion, locale: 'zh-CN' });
   page.setDefaultTimeout(4500);
+  // Allow a cold Chrome navigation on shared runners the same budget as
+  // Studio. Control and assertion timeouts remain unchanged.
+  page.setDefaultNavigationTimeout(15000);
   page.on('pageerror', error => problems.push(error.message));
   page.on('console', msg => { if (msg.type() === 'error') problems.push(msg.text()); });
   await page.route('**/*', route => {
