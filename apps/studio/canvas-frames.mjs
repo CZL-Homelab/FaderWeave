@@ -5,7 +5,7 @@ import { beginVisual, restoreVisual } from './canvas-journal.mjs';
 import { marqueeHits, selectMarquee, toggleItem } from './canvas-marquee.mjs';
 import { recomputeInsideNodes } from '../../third_party/litegraph/groups.js';
 import { icon } from '../console/ui.mjs';
-import { smartSnap } from './canvas-guides.mjs';
+import { gapElement, startGuideDrag } from './canvas-guides.mjs';
 import { arrangeSelection, defaultWidth, roundedBox, sizeHandles, startSizing, validSizePair, visualBox } from './canvas-sizing.mjs';
 import { edgePan } from './canvas-camera.mjs';
 import { canvasToolbox } from './canvas-toolbox.mjs';
@@ -108,6 +108,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   layer.className='fx-frame-layer';
   const guideLayer=document.createElement('div');
   guideLayer.className='fx-guides';
+  guideLayer.style.overflow='clip';
   guideLayer.hidden=true;
   guideLayer.setAttribute('aria-hidden','true');
   const outline=document.createElement('div');
@@ -386,7 +387,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   // Freeze all positions for the gesture. This also catches cards just
   // dropped in a frame, fully enclosed frames, channels and cable bends.
   function contents(g) {
-    const children=[...boxes.keys()].map(group=>({group,boundingRect:rect(bounds(group))}));
+    const children=[...boxes.keys()].filter(group=>!group.pinned).map(group=>({group,boundingRect:rect(bounds(group))}));
     const hardware=channelHandles().filter(n=>!selection.has(n.id)),knots=reroutes();
     const moved=new Set();
     const primary=new Set();
@@ -397,7 +398,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       for (const item of recomputeInsideNodes(child.boundingRect,hardware,knots,children)) moved.add(item);
     }
     for (const k of knots) if (extras.has(k.el)) moved.add(k);
-    return (dx,dy,only=false)=>{
+    function move(dx,dy,only=false) {
       for (const item of moved) {
         const x=only && !primary.has(item)?0:dx,y=only && !primary.has(item)?0:dy;
         if (item.group) {
@@ -405,7 +406,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
           item.group.y=clamp(item.boundingRect[1]+y,0,height-item.boundingRect[3]);
         } else item.move(x,y);
       }
-    };
+    }
+    return {move,moved,primary};
   }
   function positionFrames() {
     for (const [g,box] of boxes) {
@@ -668,8 +670,13 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     clearGuides();
     if (!Array.isArray(guides) || !guides.length) return;
     const fragment=document.createDocumentFragment();
-    guideLayer.style.setProperty('--guide-width',1.5/boardScale()+'px');
+    const scale=boardScale();
+    guideLayer.style.setProperty('--guide-width',1.5/scale+'px');
     for (const guide of guides) {
+      if (guide?.kind==='gap') {
+        fragment.append(gapElement(guide,scale));
+        continue;
+      }
       if (guide?.kind==='size') {
         const line=document.createElement('i');
         line.className='fx-guide measure';
@@ -703,14 +710,14 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     const r=board.getBoundingClientRect();
     return width && r.width ? r.width/width : 1;
   }
-  function snapTargets(exclude,channel) {
+  function snapTargets(exclude) {
     const targets=[];
     for (const [id,c] of cards)
       if (!channelId(id) && !exclude.has(id)) targets.push({x:c.x,y:c.y,w:c.w,h:c.h});
     const br=board.getBoundingClientRect(), scale=boardScale();
     if (!br.width || !scale) return targets;
     for (const el of channels.values()) {
-      if (el.dataset.node===channel || exclude.has('@'+el.dataset.node)) continue;
+      if (exclude.has('@'+el.dataset.node)) continue;
       const r=el.getBoundingClientRect();
       if (!(r.width>0) || !(r.height>0)) continue;
       targets.push({channel:true,x:(r.left-br.left)/scale,y:(r.top-br.top)/scale,w:r.width/scale,h:r.height/scale});
@@ -752,7 +759,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     let kind='move', handle;
     if (g) {
       handle=target.closest('.fx-frame-head');
-      if (!handle) return;
+      if (!handle || g.pinned) return;
       if (add && !ctrl) {
         consume(e);
         choose(toggleItem(previous,g,e),false);
@@ -794,16 +801,17 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     handle.setPointerCapture(e.pointerId);
     clearGuides();
     toolbox.update(null);
-    const targets=kind==='move' && nav.guides!==false ? snapTargets(new Set(ids)) : null;
     const compound=kind==='move' && (g || extras.size);
+    const carry=compound?contents(g):null;
+    // Equal-gap guides share the frozen membership used by the drag.
+    const guides=kind==='move' && nav.guides!==false ? startGuideDrag(cards,boxes.keys(),bounds,movable,carry) : null;
     drag={kind,g,handle,id,add,ids,previous,initial:point(e),pointer:e.pointerId,
       end:compound?startVisual([groups,points,channelPositions,visual.bends],ids):null,
       candidates:kind==='box'?marqueeHits(cards,boxes,bounds,reroutes):null,
       clientX:e.clientX,clientY:e.clientY,
       rect:g?bounds(g):extent(kind==='duplicate'?ids:movable),
       before:kind==='move' && !compound?geometry(selectedCards(movable)):null,
-      targets,box:kind==='move'?(g?bounds(g):extent(movable)):null,affected:movable.slice(),
-      carry:compound?contents(g):null,
+      guides,carry,affected:movable.slice(),
       positions:movable.map(k=>[k,cards.get(k).x,cards.get(k).y])};
   }
   function move(e) {
@@ -812,7 +820,9 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     d.moved=true;
     const p=point(e);
     const dx=Math.round(p.x-d.initial.x),dy=Math.round(p.y-d.initial.y);
-    const r=d.rect;
+    const frameOnly=!!(d.g && (e.ctrlKey || e.metaKey));
+    const scene=d.guides?.(frameOnly);
+    const r=scene?.rect ?? d.rect;
     if (d.kind==='box') {
       const x=Math.min(p.x,d.initial.x),y=Math.min(p.y,d.initial.y);
       const w=Math.abs(p.x-d.initial.x),h=Math.abs(p.y-d.initial.y);
@@ -828,11 +838,12 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     if (d.kind==='size') return sizeMove(d,dx,dy,e.shiftKey?16:0);
     const snap=(v,pos)=>e.shiftKey?Math.round((pos+v)/16)*16-pos:v;
     let x=snap(dx,r.x), y=snap(dy,r.y), guides=null;
-    if (d.kind==='move' && !e.shiftKey && d.targets && nav.guides!==false && d.box) {
-      const snapResult=smartSnap({x:d.box.x+x,y:d.box.y+y,w:d.box.w,h:d.box.h},d.targets,boardScale());
-      if (Number.isFinite(snapResult?.dx)) x+=snapResult.dx;
-      if (Number.isFinite(snapResult?.dy)) y+=snapResult.dy;
-      guides=snapResult?.guides;
+    if (scene) {
+      const result=scene.snap({...r,x:r.x+x,y:r.y+y},boardScale(),e.shiftKey || nav.guides===false,
+        {x:r.x+(p.x-d.initial.x),y:r.y+(p.y-d.initial.y)});
+      x+=result.dx;
+      y+=result.dy;
+      guides=result.guides;
     }
     const snappedX=x, snappedY=y;
     x=clamp(x,-r.x,width-r.x-r.w);
@@ -845,9 +856,12 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       place(marquee,{...r,...d.point});
       return;
     }
-    showGuides(guides?.filter(line=>line.axis==='x'?x===snappedX:y===snappedY));
-    const frameOnly=d.g && (e.ctrlKey || e.metaKey);
-    d.carry?.(x,y,frameOnly);
+    if (scene && (x!==snappedX || y!==snappedY)) {
+      scene.reset();
+      guides=null;
+    }
+    showGuides(guides);
+    d.carry?.move(x,y,frameOnly);
     if (frameOnly) x=y=0;
     for (const [id,left,upper] of d.positions) {
       const c=cards.get(id);
@@ -882,7 +896,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     if (d.kind==='size') return sizeFinish(d,cancel);
     if (cancel) {
       choose(d.previous,false);
-      if (d.moved) d.carry?.(0,0);
+      if (d.moved) d.carry?.move(0,0);
       if (d.kind==='move' || d.kind==='duplicate') restorePositions(d);
       positionFrames();
       if (d.kind==='move' && d.moved) change(d.affected);
@@ -896,8 +910,9 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     } else if (d.moved && d.before) {
       record(d.before);
     } else if (d.moved) {
-      if (d.kind==='move') for (const [id] of d.positions) {
+      if (d.kind==='move') for (const [id,left,upper] of d.positions) {
         const {x,y}=cards.get(id);
+        if (x===left && y===upper) continue;
         points.delete(id);
         points.set(id,{x,y});
       }
@@ -1181,17 +1196,17 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   }
   function channelSnap(id) {
     if (!nav.guides) return;
-    const targets=snapTargets(new Set(),id);
+    const scene=startGuideDrag(cards,boxes.keys(),bounds,['@'+id])();
+    if (!scene) return;
     return (rect,scale,skip)=>{
-      if (skip) { clearGuides();return rect; }
-      const {dx,dy,guides}=smartSnap(rect,targets,scale);
+      const {dx,dy,guides}=scene.snap(rect,scale,skip || !nav.guides);
       showGuides(guides);
       return {x:rect.x+dx,y:rect.y+dy};
     };
   }
   return {refresh,dispose,sizing:()=>drag?.kind==='size',
     reproject() {
-      if (drag?.kind==='size' && drag.last) move(drag.last);
+      if ((drag?.kind==='size' || drag?.guides) && drag.last) move(drag.last);
       positionSelection();
     },
     channelSize,renameCard,setLabels,removeExtras,selected,allSelected:()=>[...selection],arrange,copyLayout,setSizes,sizeOf:id=>sizes.get(id),group,clear,fit,select,reset,forget,placeAt,remember,busy:()=>!!drag,

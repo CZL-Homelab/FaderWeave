@@ -3,6 +3,7 @@
 // reference for unobstructed spacing, not for Studio's edge tie breaks.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { canvasFrames, canvasLayout } from '../apps/studio/canvas-frames.mjs';
 import { smartSnap, startSmartSnap, startGuideDrag } from '../apps/studio/canvas-guides.mjs';
 import { buildSnapIndex, snapMove, thresholdAt } from '../third_party/comfyui/snapSolver.js';
 
@@ -123,4 +124,214 @@ test('a bounded dense board still measures both gaps, and an empty movable set h
   const scene=startGuideDrag(cards,[],null,['drag'])();
   assert.equal(gaps(scene.snap(box(394),1)).length,2);
   assert.equal(startGuideDrag(cards,[],null,[])(),undefined);
+});
+
+// Exercise the real capture, guide layer and layout journal without a browser.
+// Only the geometry and event surface used by canvasFrames are simulated.
+function canvas(t,{x=584,group=false,zoom=1,enabled=true,width=1200,channel=false}={}) {
+  const noOp=()=>{}, events={}, history=[];
+  let pending,frames;
+  const rect=()=>({left:0,top:0,right:width,bottom:600,width:width*zoom,height:600*zoom});
+  function element() {
+    return {
+      style:{setProperty:noOp,removeProperty:noOp,getPropertyValue:()=>'60px'},dataset:{},childNodes:[],
+      classList:{toggle:noOp,add:noOp,contains:()=>false},setAttribute:noOp,toggleAttribute:noOp,
+      getBoundingClientRect:rect,focus:noOp,remove:noOp,querySelector:()=>null,closest:()=>null,
+      contains(el){return this.childNodes.includes(el);},
+      append(...els){for (const el of els) this.childNodes.push(...(el.fragment?el.childNodes:[el]));},
+      prepend(el){this.childNodes.unshift(el);},replaceChildren(){this.childNodes=[];},
+      set innerHTML(html) {
+        if (html.includes('data-align-menu')) {
+          this.firstElementChild=element();
+          this.lastElementChild={firstElementChild:element()};
+        }
+      },
+      setPointerCapture(id){this.pointer=id;},hasPointerCapture(id){return id===this.pointer;},
+      releasePointerCapture(){this.pointer=null;},
+      addEventListener(type,fn){events[type]=fn;}
+    };
+  }
+  const globals={
+    document:{createElement:element,createDocumentFragment:()=>({...element(),fragment:true})},
+    window:element(),requestAnimationFrame:fn=>{pending=fn;return 1;},cancelAnimationFrame:()=>{pending=null;}
+  };
+  const previous=Object.keys(globals).map(name=>[name,Object.getOwnPropertyDescriptor(globalThis,name)]);
+  t.after(()=>{
+    try { frames?.dispose(); }
+    finally {
+      for (const [name,old] of previous) {
+        if (old) Object.defineProperty(globalThis,name,old);
+        else delete globalThis[name];
+      }
+    }
+  });
+  Object.assign(globalThis,globals);
+  const viewport=Object.assign(element(),{parentElement:element(),clientWidth:1200,clientHeight:600});
+  const cards=[80,332,x+(group?20:0)].map((left,i)=>Object.assign(element(),{
+    offsetLeft:left,offsetTop:group && i===2?40:20,offsetWidth:212,offsetHeight:60,
+    dataset:{fxKey:'rack/n'+i,collapsed:'true',pinned:String(i===0)}
+  }));
+  const board=Object.assign(element(),{offsetWidth:width,offsetHeight:600,
+    querySelectorAll:selector=>selector.startsWith('section')?cards:[]});
+  const layout=canvasLayout();
+  if (group) layout.groups.set(1,{id:1,ids:['rack/n2'],...box(x,20,252,100)});
+  const channels=channel?[{id:'@in1',boundingRect:[836,20,212,60],width:212,height:60,el:element()}]:[];
+  frames=canvasFrames({board,viewport,layout,navigation:{guides:enabled},editable:()=>true,
+    channelHandles:()=>channels,channelPositions:new Map(),visual:{bends:new Map()},reroutes:()=>[],
+    focus:noOp,change:noOp,recordLayout:(...args)=>history.push(args)});
+  frames.refresh();
+  if (!group) frames.select(['rack/n0','rack/n2']);
+  const layer=board.childNodes.find(el=>el.className==='fx-guides');
+  const target=group?element():cards[2];
+  target.closest=s=>group ? s==='.fx-frame-head'?target:s==='.fx-frame'?{dataset:{frameId:'1'}}:null
+    : s==='.fx-title' || s.startsWith('section')?target:null;
+  function send(type,dx=0,mods={}) {
+    events[type]({target,clientX:600+dx*zoom,clientY:200,pointerId:1,button:0,
+      preventDefault:noOp,stopImmediatePropagation:noOp,...mods});
+    if (pending) { const draw=pending;pending=null;draw(); }
+  }
+  return {frames,layout,history,send,layer,x:()=>frames.positions(['rack/n2'])[0].x,
+    labels:()=>layer.childNodes.filter(el=>el.className==='fx-guide fx-gap').map(el=>el.childNodes[0])};
+}
+
+test('captured selection holds a pinned reference, draws fixed-size labels and releases on Shift',t=>{
+  const view=canvas(t,{zoom:2});
+  view.send('pointerdown');
+  view.send('pointermove',3);
+  assert.equal(view.x(),584);
+  assert.deepEqual(view.labels().map(el=>[el.textContent,el.style.font]),[['40','5px var(--mono)'],['40','5px var(--mono)']]);
+  view.send('pointermove',5);
+  assert.equal(view.x(),584);
+  view.send('pointermove',5,{shiftKey:true});
+  assert.equal(view.x(),592);
+  assert.equal(view.layer.hidden,true);
+  view.send('pointermove',5);
+  assert.equal(view.x(),589);
+  view.send('keydown',0,{key:'Escape'});
+  assert.equal(view.x(),584);
+  assert.equal(view.history.length,0);
+  assert.equal(view.layer.childNodes.length,0);
+  assert.deepEqual(view.frames.positions(['rack/n0']),[{x:80,y:20}]);
+});
+
+test('returning a group to its automatic position creates no layout entry',t=>{
+  const view=canvas(t,{group:true});
+  view.send('pointerdown');
+  view.send('pointermove',32);
+  assert.equal(view.x(),636);
+  view.send('pointermove',4);
+  assert.equal(view.labels().length,2);
+  view.send('pointerup',4);
+  assert.equal(view.layout.groups.get(1).x,584);
+  assert.equal(view.x(),604);
+  assert.equal(view.layout.points.size,0);
+  assert.equal(view.history.length,0);
+  assert.equal(view.layer.hidden,true);
+});
+
+test('cancel, blur and capture loss restore the frame, a later snapped move commits once and is reversible',t=>{
+  const view=canvas(t,{group:true,x:650});
+  for (const type of ['pointercancel','blur','lostpointercapture']) {
+    view.send('pointerdown');
+    view.send('pointermove',-61);
+    assert.equal(view.layout.groups.get(1).x,584);
+    assert.equal(view.x(),604);
+    assert.equal(view.labels().length,2);
+    view.send(type);
+    assert.equal(view.frames.busy(),false);
+    assert.equal(view.layer.hidden,true);
+    assert.equal(view.layout.groups.get(1).x,650);
+    assert.equal(view.x(),670);
+    assert.equal(view.history.length,0);
+  }
+  view.send('pointerdown');
+  view.send('pointerup',-61);
+  assert.equal(view.history.length,1);
+  const [[layout,before,after]]=view.history;
+  layout.restore(before);
+  assert.equal(layout.groups.get(1).x,650);
+  assert.equal(layout.points.size,0);
+  layout.restore(after);
+  assert.equal(layout.groups.get(1).x,584);
+  assert.deepEqual(layout.points.get('rack/n2'),{x:604,y:40});
+});
+
+test('disabled guides leave pointer and channel movement alone',t=>{
+  const view=canvas(t,{enabled:false});
+  view.send('pointerdown');
+  view.send('pointermove',5);
+  assert.equal(view.x(),589);
+  assert.equal(view.labels().length,0);
+  assert.equal(view.frames.channelSnap('in1'),undefined);
+  view.send('pointercancel');
+  assert.equal(view.x(),584);
+  assert.equal(view.history.length,0);
+});
+
+test('fractional pointer movement uses screen pixels before world-coordinate rounding',t=>{
+  const view=canvas(t,{zoom:4});
+  view.send('pointerdown');
+  view.send('pointermove',1.5);
+  assert.equal(view.x(),584);
+  assert.equal(view.labels().length,2);
+  view.send('pointermove',2.75);
+  assert.equal(view.x(),584);
+  view.send('pointermove',3);
+  assert.equal(view.x(),587);
+  view.send('pointermove',1.75);
+  assert.equal(view.labels().length,0);
+  view.send('pointercancel');
+  assert.equal(view.history.length,0);
+});
+
+test('a clipped snap cannot show or retain an unreachable gap',t=>{
+  const view=canvas(t,{width:792,x:500});
+  view.send('pointerdown');
+  view.send('pointermove',80);
+  assert.equal(view.x(),580);
+  assert.equal(view.layer.hidden,true);
+  view.send('pointermove',75);
+  assert.equal(view.x(),575);
+  view.send('pointercancel');
+  assert.equal(view.x(),500);
+});
+
+test('Ctrl drags the frame alone without storing automatic positions for stationary members',t=>{
+  const view=canvas(t,{group:true});
+  view.send('pointerdown');
+  view.send('pointermove',30);
+  assert.equal(view.x(),634);
+  view.send('pointermove',5,{ctrlKey:true});
+  assert.equal(view.labels().length,2);
+  assert.equal(view.x(),604);
+  view.send('pointerup',16,{ctrlKey:true});
+  assert.equal(view.layout.groups.get(1).x,604); // The stationary child's left edge is a target.
+  assert.equal(view.x(),604);
+  assert.equal(view.layout.points.size,0);
+  assert.equal(view.history.length,1);
+});
+
+test('the channel drag hook excludes itself and clears its measurement when bypassed',t=>{
+  const view=canvas(t,{channel:true});
+  const snap=view.frames.channelSnap('in1');
+  const point=x=>box(x,20,212,60);
+  assert.equal(snap(point(831),1).x,836);
+  assert.equal(view.labels().length,2);
+  assert.equal(snap(point(826),1).x,836);
+  assert.equal(snap(point(826),1,true).x,826);
+  assert.equal(view.layer.hidden,true);
+  assert.equal(snap(point(826),1).x,826);
+  assert.equal(view.history.length,0);
+});
+
+test('a pinned frame stays stationary and creates no drag session',t=>{
+  const view=canvas(t,{group:true});
+  const frame=view.layout.groups.get(1);
+  frame.pinned=true;
+  view.send('pointerdown');
+  view.send('pointermove',40);
+  assert.equal(view.frames.busy(),false);
+  assert.equal(frame.x,584);
+  assert.equal(view.x(),604);
+  assert.equal(view.history.length,0);
 });

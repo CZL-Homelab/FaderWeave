@@ -410,9 +410,14 @@ export function mountGraph(context, choose) {
     const point=drag.snap?.(proposed,scale,event.shiftKey) ?? proposed;
     const x = clamp(point.x, 12, logicalW - drag.w - 12);
     const y = clamp(point.y, 12, logicalH - drag.h - 12);
-    if (x!==point.x || y!==point.y) tools?.clearGuides?.();
+    // Clamping must release the held distance as well as hide the guides.
+    if (x!==point.x || y!==point.y) drag.snap?.(proposed,scale,true);
     place(drag.id, x, y);
-    context.positions.set(drag.id, tools ? {x,y,absolute:true} : { x: x / (logicalW - width), y: y / (logicalH - height) });
+    // A guide can snap a channel back to its initial automatic lane.
+    if (drag.snap && locations[drag.id].x===drag.x && locations[drag.id].y===drag.y) {
+      if (drag.previous) context.positions.set(drag.id,drag.previous);
+      else context.positions.delete(drag.id);
+    } else context.positions.set(drag.id, tools ? {x,y,absolute:true} : { x: x / (logicalW - width), y: y / (logicalH - height) });
     if (tools) redrawChannel(drag.id);
     else drawConnections(false);
   }
