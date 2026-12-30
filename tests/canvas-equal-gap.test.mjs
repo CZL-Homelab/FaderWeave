@@ -136,6 +136,9 @@ function canvas(t,{x=584,group=false,zoom=1,enabled=true,width=1200,channel=fals
     return {
       style:{setProperty:noOp,removeProperty:noOp,getPropertyValue:()=>'60px'},dataset:{},childNodes:[],
       classList:{toggle:noOp,add:noOp,contains:()=>false},setAttribute:noOp,toggleAttribute:noOp,
+      // Attribute and matching surface read by the selection toolbox.
+      hasAttribute:()=>false,getAttribute:()=>null,removeAttribute:noOp,matches:()=>false,
+      clientLeft:0,clientTop:0,isConnected:true,getClientRects:()=>[],offsetWidth:0,offsetHeight:0,
       getBoundingClientRect:rect,focus:noOp,remove:noOp,querySelector:()=>null,closest:()=>null,
       contains(el){return this.childNodes.includes(el);},
       append(...els){for (const el of els) this.childNodes.push(...(el.fragment?el.childNodes:[el]));},
@@ -151,8 +154,13 @@ function canvas(t,{x=584,group=false,zoom=1,enabled=true,width=1200,channel=fals
       addEventListener(type,fn){events[type]=fn;}
     };
   }
+  // The toolbox reads viewport.ownerDocument, so the document stub carries
+  // the visibility, focus and listener surface it touches.
+  const doc=Object.assign({hidden:false,activeElement:null,addEventListener:noOp,
+    defaultView:{addEventListener:noOp}},{createElement:element,
+    createDocumentFragment:()=>({...element(),fragment:true})});
   const globals={
-    document:{createElement:element,createDocumentFragment:()=>({...element(),fragment:true})},
+    document:doc,
     window:element(),requestAnimationFrame:fn=>{pending=fn;return 1;},cancelAnimationFrame:()=>{pending=null;}
   };
   const previous=Object.keys(globals).map(name=>[name,Object.getOwnPropertyDescriptor(globalThis,name)]);
@@ -166,7 +174,7 @@ function canvas(t,{x=584,group=false,zoom=1,enabled=true,width=1200,channel=fals
     }
   });
   Object.assign(globalThis,globals);
-  const viewport=Object.assign(element(),{parentElement:element(),clientWidth:1200,clientHeight:600});
+  const viewport=Object.assign(element(),{parentElement:element(),ownerDocument:doc,clientWidth:1200,clientHeight:600});
   const cards=[80,332,x+(group?20:0)].map((left,i)=>Object.assign(element(),{
     offsetLeft:left,offsetTop:group && i===2?40:20,offsetWidth:212,offsetHeight:60,
     dataset:{fxKey:'rack/n'+i,collapsed:'true',pinned:String(i===0)}
