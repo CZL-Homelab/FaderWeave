@@ -10,6 +10,7 @@ import { cameraChecks } from './camera_checks.mjs';
 import { sizingChecks } from './sizing_checks.mjs';
 import { interactionChecks } from './interaction_checks.mjs';
 import { canvasToolsChecks } from './canvas_tools_checks.mjs';
+import { comfyNextChecks } from './comfy_next_checks.mjs';
 import { gestureChecks } from './gesture_checks.mjs';
 import { patchChecks } from './patch_checks.mjs';
 import { programmeChecks } from './programme_checks.mjs';
@@ -49,7 +50,7 @@ const origin = 'https://studio.faderweave.invalid';
 const browser = await chromium.launch({
   channel:process.env.FW_BROWSER || 'chrome',headless:true,
   ignoreDefaultArgs:process.argv.includes('--camera-only')?['--hide-scrollbars']:[],
-  args:['--disable-background-networking','--disable-sync','--disable-component-update']
+  args:['--disable-background-networking','--disable-sync','--disable-component-update',...(process.env.FW_BROWSER_SOFTWARE?['--disable-gpu']:[])]
 });
 const errors = [];
 const dev = (prefix, digit) => prefix + ':' + String(digit).repeat(64);
@@ -1404,6 +1405,7 @@ async function run() {
   if (process.argv.includes('--interactions-only')) return interactionChecks(create);
   if (process.argv.includes('--sizing-only')) return sizingChecks(await create());
   if (process.argv.includes('--canvas-tools-only')) return canvasToolsChecks(await create());
+  if (process.argv.includes('--comfy-next-only')) return comfyNextChecks(await create());
   if (process.argv.includes('--gestures-only')) return gestureChecks(await create());
   if (process.argv.includes('--patch-only')) return patchChecks(await create());
   if (process.argv.includes('--strips-only')) return stripChecks(await create(),dev);
@@ -1422,6 +1424,7 @@ async function run() {
     await patchChecks(await create());
     await gestureChecks(await create());
     await canvasToolsChecks(await create());
+    await comfyNextChecks(await create());
     await sizingChecks(await create());
     await interactionChecks(create);
     await cameraChecks(await create());

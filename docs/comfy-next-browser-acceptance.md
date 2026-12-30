@@ -39,7 +39,7 @@ The integrator adds three lines to [tests/desktop/browser.mjs](../tests/desktop/
 following the existing `--*-only` convention:
 
 ```js
-import { comfyNextChecks } from './desktop/comfy_next_checks.mjs';
+import { comfyNextChecks } from './comfy_next_checks.mjs';
 // next to the other --*-only flags in run():
 if (process.argv.includes('--comfy-next-only')) return comfyNextChecks(await create());
 // and inside the !record-only block, after canvasToolsChecks(await create()):
@@ -61,7 +61,7 @@ node tests/desktop/browser.mjs --comfy-next-only
 
 The runner launches the system Chrome through `FW_BROWSER` (default `chrome`),
 headless, with `--disable-background-networking`, `--disable-sync` and
-`--disable-component-update`. Do not install or run Chromium for this gate.
+`--disable-component-update`. Do not install or run Chromium for this gate. On a host without a usable GPU stack, `FW_BROWSER_SOFTWARE=1` adds the test-only `--disable-gpu` argument for software rasterization; these gates assert DOM geometry and gestures, never GPU performance.
 One headless Chrome process and one page serve all five gates; the reroute pan
 sub-check zooms until the board overflows, which is the only memory-sensitive
 step. Waits are bounded (`waitForFunction`/`waitForSelector` on deterministic

@@ -14,7 +14,7 @@
 //
 // Runner integration hook (added by the integrator; see
 // docs/comfy-next-browser-acceptance.md):
-//   import { comfyNextChecks } from './desktop/comfy_next_checks.mjs';
+//   import { comfyNextChecks } from './comfy_next_checks.mjs';
 //   if (process.argv.includes('--comfy-next-only')) return comfyNextChecks(await create());
 //
 // Every gate is exported separately so staged runs can reuse one page; the
