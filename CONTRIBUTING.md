@@ -17,6 +17,37 @@ Open the local link printed by the terminal. The demo needs no audio hardware. T
 
 For [Windows Studio](docs/desktop.md), run `.\scripts\build-desktop.ps1 -SelfTest` on Windows. Use **Silent test** to try the native mixer without opening devices. Test real endpoints only with explicit permission in a disposable setup.
 
+## Develop in parallel on Windows and Fedora
+
+Keep `main` as the tested integration point. Start each independent change from the current remote base in a separate branch and worktree. For example, one contributor can work on the graph while another verifies the Linux host. These commands assume the shared repository is `origin`. For a fork, fetch and branch from `upstream/main`, then push your topic to your fork.
+
+```sh
+git fetch origin main
+git worktree add --no-track -b feat/graph-guides ../fw-guides origin/main
+cd ../fw-guides
+git rev-parse HEAD
+```
+
+- Before editing, agree on a branch owner, touched files, interface, base SHA and verification steps. Give shared schemas, translations, asset lists and build files one integrator. Keep each worktree's dependencies and build outputs local.
+- Push with `git push -u origin feat/graph-guides` after committing. Open one PR per independently testable change. Link dependencies. For a dependent change, base its draft PR on the prerequisite branch. After a squash merge, replay only the dependent commits onto the new main in a fresh topic branch and rerun the combined checks.
+- For a handoff, push a reviewed checkpoint, record the exact commit, PR, pending work and tests passed or skipped. The next machine fetches that branch, checks the SHA and takes over only after the previous writer stops. For simultaneous changes use different branches. Never force-push another contributor's work.
+- Review the final diff and CI on the current base. Merge through a PR, then run `git pull --ff-only origin main` in a clean main checkout. If it diverged, preserve the local work and inspect the history. Installation and release are separate decisions.
+
+### Windows 与 Fedora 协作
+
+从最新主线为每条独立任务建立分支和工作树，命令见上。只需接手已有分支时，在另一台机器的干净仓库执行以下命令，分支名换成实际交接分支。
+
+```sh
+git fetch origin
+git worktree add --track -b feat/graph-guides ../fw-guides origin/feat/graph-guides
+git -C ../fw-guides rev-parse HEAD
+```
+
+1. 开工前约定负责人、基线提交、文件范围、接口和验收方法。共享协议、翻译、资源清单及构建文件由一人整合。两台机器同时开发时各用独立分支，依赖目录、构建产物和本机配置留在各自工作树。
+2. 每项独立改动单开 PR。有关联的 PR 互相链接，依赖其他分支时先以它为目标开草稿。上游压缩合并后从新主线开分支，只移植下游独有的提交，再做组合回归。
+3. 换机前先提交并推送已检查的进度，在 PR 里写清分支、提交 SHA、已测与未测项、下一步和回退方法。接手人按上面的命令核对 SHA，原负责人停写后再接手同一分支。不要强推覆盖他人提交。
+4. 在 Windows 用合成设备，在 Fedora 用[隔离的 PipeWire 测试环境](docs/verification.md#linux-checks)。核对最新基线下的差异和 CI 后通过 PR 合并。干净的主线只做快进同步，出现分叉时先保留本地工作再排查。合并、更新本机和发布版本分别处理。
+
 ## Make one verifiable change
 
 - Follow the [engineering principles](docs/principles.md) · [开发宗旨](docs/principles.zh-CN.md). Describe the user benefit and how to undo the change. When runtime cost changes, compare the affected states with a baseline, including the feature switched off. Explain resource limits, cleanup, failure behavior and any gaps in measurement.
