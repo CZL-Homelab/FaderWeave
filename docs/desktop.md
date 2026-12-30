@@ -151,6 +151,10 @@ A light square marks a stopped engine and an amber **!** marks an engine failure
 
 Studio uses Windows shortcut registration without a keyboard hook. Minimizing hides the WebView and pauses meter updates to reduce background work. The audio engine keeps processing the current mix.
 
+## Media input on Windows
+
+Available in source builds after v0.10.0-dev. See the [player guide](media.md) for local audio, direct HTTPS files and playback controls.
+
 ## Change one assignment
 
 In the 0.10 preview, click **Choose device** or the current device on a strip or graph node. Filter capture devices, applications and loopbacks or search by name. Windows can show the multimedia default, shared sample rate and channel count. A default marker never selects an endpoint. Occupied endpoints are disabled, including the opposite end of a loopback. Choose **Devices** while stopped to resize or rename channels.

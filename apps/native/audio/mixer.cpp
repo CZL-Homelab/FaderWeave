@@ -382,6 +382,29 @@ void Mixer::replacePort(unsigned input, bool output) noexcept {
         resetOutput(input);
         return;
     }
+    resetInput(input,true);
+}
+
+unsigned Mixer::tailFrames(unsigned input) const noexcept {
+    unsigned tail=0;
+    for (unsigned j=0;j<mix.outputs;++j) {
+        if (!open(mix.sends[input][j])) continue;
+        unsigned frames=0;
+        for (const auto& node:mix.effects.rack(input,j)) {
+            if (node.history==fx::maxDelays) continue;
+            // Bound feedback decay for a finite source, including cascades.
+            // Feedforward delays need at most a second per history slot.
+            const bool feedback=(node.kind==fx::Kind::delay && node.echo.feedback>0) ||
+                (node.kind==fx::Kind::dualEcho && (node.dual.sameFeedback>0 || node.dual.crossFeedback>0)) ||
+                node.kind==fx::Kind::reverb || node.kind==fx::Kind::flanger;
+            frames+=feedback ? 60*rate : rate;
+        }
+        tail=std::max(tail,frames);
+    }
+    return std::min(60*rate,tail);
+}
+
+void Mixer::resetInput(unsigned input, bool clearBus) noexcept {
     meters.inputs[input] = {};
     if ((meters.capture.selection & 15u)==input+1) meters.capture={meters.capture.selection};
     filters[input] = {};
@@ -396,7 +419,7 @@ void Mixer::replacePort(unsigned input, bool output) noexcept {
         path.cursor.skip(sources[input].end());
         path.clearDelay();
         effects.clear(mix.effects.rack(input, j));
-        if (open(mix.sends[input][j])) effects.clear(mix.effects.rack(fx::bus, j));
+        if (clearBus && open(mix.sends[input][j])) effects.clear(mix.effects.rack(fx::bus, j));
     }
 }
 

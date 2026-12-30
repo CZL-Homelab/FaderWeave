@@ -18,6 +18,7 @@ import { workflowHost } from './workflow-host.mjs';
 import { graphTools } from './graph-tools.mjs';
 import { host } from './host.mjs';
 import { devicePicker, sanitizeCatalog } from './devices.mjs';
+import { mountMedia, mediaMessages } from './media.mjs';
 import { mountSignals, signalMessages } from './signals.mjs';
 import * as ui from './view.mjs';
 
@@ -91,6 +92,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     panel.replaceChildren();
   }
   const strips = model.strips = stripView({model,panel,show,close,render});
+  const media = mountMedia({model,state,panel,show,close,post});
   const signals = mountSignals({model,state,panel,show,close,render,drawer,post,apply,editing,sendMix,workflow:id=>editor.open(id)});
   const globals = globalShortcuts({model,state,post,fire:button=>macros.fireGlobal(button),
     refresh() { macros.refresh(); render(); }});
@@ -228,6 +230,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     if (!panel.open || model.live) return;
     const {next}=request;
     const items=sanitizeCatalog(data);
+    for (const item of items ?? []) if (item.key==='m:player') item.title=model.t('mediaSource');
     if (typeof next==='function') return next(items,scan);
     if (model.inUse) return;
     if (!items) {
@@ -323,6 +326,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     queued = null;
     clearTimeout(stale);
     signals.reset();
+    media.reset();
     state.alignment=null;
     state.apps=null;
     state.appWaiting=false;
@@ -469,6 +473,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   function action(key, id, button) {
     const { t, mix, inUse, live } = model;
     if (strips.handle(key,id,button)) return true;
+    if (media.handle(key)) return true;
     if (picker.handle(key,id,button) || signals.handle(key,id,button) || remote.handle(key,id) || importer.handle(key,id) || macros.handle(key,id,button)) return true;
     switch (key) {
       case 'lang': post({action:'language',zh:model.lang !== 'zh'}); return false;
@@ -578,6 +583,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       case 'engine': advance(data); break;
       case 'hotkeys': case 'hotkey': globals.receive(data); break;
       case 'shortcutTimeout': state.timeout = true; break;
+      case 'media': media.receive(data); break;
       case 'record': recorder.receive(data); break;
       case 'levels': meters(data); break;
       case 'programme': programme.receive(data); break;
@@ -609,9 +615,9 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     }
   });
   return {
-    messages:{...messages,...signalMessages,...stripMessages}, action, update, canTravel:mix=>!model.switching && recorder.canTravel(mix) &&
+    messages:{...messages,...signalMessages,...stripMessages,...mediaMessages}, action, update, canTravel:mix=>!model.switching && recorder.canTravel(mix) &&
       !mix.macros?.some(button=>model.holdKeys?.includes(button.key)),
-    syncDeck() { strips.refresh(); signals.refresh(); deck.sync(); remote.sync(); editor.refresh(); recorder.refresh(); },
+    syncDeck() { strips.refresh(); media.routes(); signals.refresh(); deck.sync(); remote.sync(); editor.refresh(); recorder.refresh(); },
     commit() { sendMix(); globals.sync(); return baseline !== serialize(model.mix); },
     notice:() => ui.notice(model,state), tools:() => ui.tools(model,state),
     toolbar() { programme.sync(); return ui.toolbar(model,state); },

@@ -32,6 +32,8 @@ export function toolbar({ t, mix, inUse, past, future, dirty, switching, strips 
       ${btn('redo','redo',t('redo'),'',!switching && future.length ? '' : 'disabled')}
       ${strips?.button() ?? ''}</div>
     <div class="actions">
+      ${platform.name==='windows' && !mix.probe && mix.inputs.some(item=>item.target==='m:player')
+        ? btn('media-player','music',t('mediaTitle'),t('mediaTitle')) : ''}
       ${btn('signals','pulse',t('signals')+' · '+t('pathTitle'),t('signals'))}
       ${btn('workflow','graph',t('workflowTitle'),t('workflows')+(mix.racks?' · '+Object.keys(mix.racks).length:''))}
       ${btn('macros','spark',t('macros'),t('macros') + (mix.macros?.length ? ' · ' + mix.macros.length : ''))}
@@ -49,6 +51,8 @@ export function processing(item, t, pick) {
   return `<div class="fx" role="group" aria-label="${t('effects')}">${keys.map(key =>
     `<button data-action="fx" data-id="${item.id}" data-fx="${key}" title="${key === 'gate' && item.gateParams ? item.gateParams.threshold + ' dB' : t(key + 'Tip')}" aria-pressed="${item[key]}">
       <i></i>${t(key)}</button>`).join('')}</div>` +
+    (platform.name==='windows' && item.target==='m:player'
+      ? command('media-player','music',t('mediaTitle'),'class="pick-panel"') : '') +
     (pick ? command('panel-pick','deck',t('pickPanel'),`data-id="${item.id}" class="pick-panel"`) : '');
 }
 
@@ -112,13 +116,13 @@ export const panel = (title, t, body, actions = '') =>
   `<div class="modal-title"><h2 id="panel-title">${title}</h2>${btn('cancel-panel','close',t('close'))}</div>
     ${body}<p id="form-error" role="alert" hidden></p>${actions ? `<div class="form-actions">${actions}</div>` : ''}`;
 
-const groups = { i:'inputDevice', a:'processDevice', l:'loopDevice', o:'outDevice' };
+const groups = { i:'inputDevice', a:'processDevice', l:'loopDevice', m:'mediaTitle', o:'outDevice' };
 function deviceOptions(item, catalog, t) {
   const options = [];
   const available = catalog.some(entry => entry.key === item.target);
   options.push(`<option value="">${t('unassigned')}</option>`);
   if (item.target && !available) options.push(`<option disabled selected value="${esc(item.target)}">${t('missing')}</option>`);
-  for (const prefix of item.kind === 'input' ? ['i','a','l'] : ['o']) {
+  for (const prefix of item.kind === 'input' ? ['i','a','l','m'] : ['o']) {
     const entries = catalog.filter(entry => entry.key.startsWith(prefix + ':'));
     if (!entries.length) continue;
     options.push(`<optgroup label="${t(groups[prefix])}">${entries.map(entry =>
@@ -145,6 +149,7 @@ export function devicePanel(draft, catalog, t) {
   return panel(t('configure'), t, `<p>${draft.layout ? t('vmFirst') : t('mapping')}</p>
     ${!catalog.length ? `<p class="warning">${t('emptyList')}</p>` : ''}
     ${bank('inputs',draft.inputs,limits.inputs)}
+    ${catalog.some(item=>item.key==='m:player')?`<p>${t('mediaExplain')}</p>`:''}
     <p>${t('processInfo')} ${t('signalInfo')}</p>
     ${bank('buses',draft.buses,limits.outputs)}
     <p>${t('outputInfo')}</p>`,

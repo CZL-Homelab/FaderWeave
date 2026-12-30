@@ -6,7 +6,7 @@ import { accepts, fields, slot, send, processor, parameter, validLook } from './
 const profiles = 3, capacity = 8, maxSize = 8192;
 const validFlow = flow => flow === 'list' || flow === 'grid' || flow === 'row';
 const validRole = role => typeof role === 'string' && /^(?:mic|game|music|return|input|phone|tablet|monitor|chat)$/.test(role);
-const device = (input,target) => (input ? /^[il]:[a-f0-9]{64}$/ : /^o:[a-f0-9]{64}$/).test(target);
+const device = (input,target) => (input ? /^(?:m:player|[il]:[a-f0-9]{64})$/ : /^o:[a-f0-9]{64}$/).test(target);
 const shape = (value,count) => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === count;
 const unique = cards => {
   const bound = cards.filter(card=>card.id!==null);

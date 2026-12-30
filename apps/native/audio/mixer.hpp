@@ -163,6 +163,7 @@ class Mixer {
     Matrix mix{};
     Meters meters{};
     void resetOutput(unsigned output) noexcept;
+    void resetInput(unsigned input, bool clearBus) noexcept;
     void separate(unsigned input, const Matrix& next, unsigned fresh) noexcept;
     void captureBranches(unsigned input, std::span<const Frame> frames) noexcept;
     struct Preview {
@@ -181,6 +182,10 @@ public:
         if (meters.capture.selection != selection) meters.capture = {selection};
     }
     void discontinuity(unsigned input) noexcept;
+    // Natural EOF follows an explicit silence drain. Unlike a hard stop,
+    // it does not invalidate effects shared with other inputs on a bus.
+    unsigned tailFrames(unsigned input) const noexcept;
+    void finishInput(unsigned input) noexcept { resetInput(input,false); }
     void disconnectOutput(unsigned output) noexcept;
     void replacePort(unsigned slot, bool output) noexcept;
     void capture(unsigned input, std::span<const Frame> frames) noexcept;

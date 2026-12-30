@@ -30,6 +30,7 @@ protected:
     RecordChoice reviewRecording(unsigned busIndex, bool silent, bool chinese) noexcept override {
         return fw::reviewRecording(window, busIndex, silent, chinese);
     }
+    std::wstring reviewMedia(unsigned input, bool chineseLabel, std::wstring_view url) noexcept override;
     void bindKeys(const std::vector<std::wstring>& labels) override { if (window) keys.replace(window, labels); }
     bool bindHold(const std::vector<std::wstring>& labels) override {
         if (!window || test) return false;

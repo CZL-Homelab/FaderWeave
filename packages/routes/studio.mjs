@@ -15,7 +15,7 @@ const scalar = (n, min, max) => Number.isFinite(n) && n >= min && n <= max;
 const switches = ['highPass','gate','compressor'];
 export const cleanName = value => String(value ?? '').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu, '').trim().slice(0, 40);
 const validTarget = (item, value) => typeof value === 'string' &&
-  (!value || (item.kind === 'input' ? /^(?:[il]:[a-f0-9]{64}|a:\d{1,10}:\d{1,20})$/ : /^o:[a-f0-9]{64}$/).test(value));
+  (!value || (item.kind === 'input' ? /^(?:m:player|[il]:[a-f0-9]{64}|a:\d{1,10}:\d{1,20})$/ : /^o:[a-f0-9]{64}$/).test(value));
 
 export function studioMix(n = 4, m = 2, probe = false, layout = '') {
   guard(count(n, limits.inputs) && count(m, limits.outputs));

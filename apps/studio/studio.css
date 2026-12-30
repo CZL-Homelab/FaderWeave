@@ -194,6 +194,16 @@ footer { padding-block: 17px; }
 .connect-code label { display:flex; flex-direction:column; gap:8px; }
 .connect-code label:first-child { flex:1; }
 #studio-panel #hydra-code { letter-spacing:.25em; }
+@media(max-width:1250px) {
+  #bar .tool[data-action=media-player] { font-size:0; gap:0; }
+}
+.media-transport,.media-link { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.media-transport { padding:14px; min-height:66px; border-radius:10px; background:var(--well); }
+.media-transport strong { font:600 19px var(--mono); color:var(--a); }
+.media-transport span { flex:1 0 100px; }
+.media-link input { flex:1 1 210px; }
+[data-media-choose] label { display:block; margin:18px 0 6px; color:var(--sub); }
+[data-media-choose] p { font-size:13px; color:var(--sub); }
 #studio-panel .links { flex-wrap:wrap; }
 @media (min-width: 1101px) and (max-width: 1230px) {
   :root { --panel:246px; }

@@ -17,6 +17,7 @@ import { signalPreviews } from './signal_previews.mjs';
 import { stripChecks } from './strip_checks.mjs';
 import { signalChecks } from './signal_checks.mjs';
 import { meterChecks } from './meter_checks.mjs';
+import { mediaChecks } from './media_checks.mjs';
 import { swapChecks } from './swap_checks.mjs';
 
 const output = new URL('../../.private/desktop-review/', import.meta.url);
@@ -53,7 +54,7 @@ const fixtures = [
   {key:dev('o',4),title:'Studio headphones'}, {key:dev('o',5),title:'Virtual cable · send'},
   {key:dev('o',7),title:'<img src=x onerror=bad()> " Lab'}
 ];
-async function create({padOwner, context, platform, shortcuts = false,second=false} = {}) {
+async function create({padOwner, context, platform, shortcuts = false,second=false,media=false} = {}) {
   const viewport = padOwner ? {width:394,height:906} : {width:1440,height:900};
   // The two WebView2 controllers share a profile and origin.
   const page = context ? await context.newPage() : await browser.newPage({viewport,reducedMotion:'reduce',locale:'zh-CN'});
@@ -127,7 +128,7 @@ async function create({padOwner, context, platform, shortcuts = false,second=fal
       }
       if (action === 'stop') queueMicrotask(()=>window.respond({type:'engine',run:window.activeRun,state:'stopped'}));
     };
-  },{items:fixtures,platform,shortcuts,second});
+  },{items:media?[...fixtures,{key:'m:player',title:'Media'}]:fixtures,platform,shortcuts,second});
   if (padOwner) {
     await page.goto(origin+'/apps/studio/deck.html');
     return page;
@@ -1376,6 +1377,8 @@ async function run() {
   if (process.argv.includes('--strips-only')) return stripChecks(await create(),dev);
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
+  await mediaChecks(await create({media:true}),fixtures[7].key);
+  if (process.argv.includes('--media-only')) return;
   await swapChecks(await create(),screenshot);
   await deviceChecks(await create());
   if (process.argv.includes('--devices-only')) return;

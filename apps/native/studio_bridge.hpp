@@ -64,6 +64,8 @@ protected:
     // May run a modal event loop. The bridge checks every gate again afterwards.
     virtual RecordChoice reviewRecording(unsigned, bool, bool) noexcept { return {nullptr, RecordError::unavailable}; }
 
+    virtual std::wstring reviewMedia(unsigned, bool, std::wstring_view) noexcept { return {}; }
+
     // System-wide shortcuts. Labels that cannot be registered are omitted from activeKeys().
     // A host that must wait for the system reports pending keys after bindKeys(). It then
     // calls publishKeys() once the answer is known and again whenever it changes.
@@ -90,6 +92,11 @@ private:
     void updateAudio();
     void publishRecording(RecordStatus state);
     void pollRecording();
+    void mediaRequest(const json::Value&);
+    void pollMedia(bool background);
+    unsigned mediaSlot = 0, mediaReview = 0;
+    std::wstring mediaUrl;
+    MediaStatus sentMedia{};
     // One cancellable offline job per desktop. It never owns a Session or Backend.
     void compare(const json::Value& request);
     void discardComparison(bool notify);

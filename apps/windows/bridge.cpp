@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "bridge.hpp"
+#include "audio/media.hpp"
 #include <endpointvolume.h>
 
 namespace fw {
 Catalog scanDevices() {
     require(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     struct ComScope { ~ComScope() { CoUninitialize(); } } scope;
-    return enumerateDevices();
+    auto devices=enumerateDevices();
+    devices.push_back({Kind::media,L"m:player",L"Media",L"m:player",0,0,rate,2});
+    return devices;
+}
+
+std::wstring Bridge::reviewMedia(unsigned input, bool chineseLabel, std::wstring_view url) noexcept {
+    return canSwap() ? media::approve(window,input,chineseLabel,url) : std::wstring{};
 }
 
 Playback readPlayback(const std::wstring& endpoint) {
