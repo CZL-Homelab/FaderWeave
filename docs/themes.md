@@ -2,7 +2,7 @@
 
 [简体中文](themes.zh-CN.md) · [Quick panel](quick-panel.md) · [Phone control](remote.md) · [Roadmap](architecture.md#next-milestones)
 
-**Source builds include four bases and a custom accent picker.** The published v0.9.0-dev preview predates this feature. Use Daylight while editing by a sunny window. For an evening game, switch Studio to Amber. Faders and mute stay where you left them.
+**The 0.10 preview includes four themes and a custom accent picker.** Use Daylight while editing by a sunny window. For an evening game, switch Studio to Amber. Faders and mute stay where you left them.
 
 ![Theme picker concept. Four cards show the same meter and mute button. A dashed path marks the muted mic. Solid lines connect music through an equalizer to the program output.](images/themes-en.png)
 

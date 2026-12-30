@@ -10,7 +10,7 @@
 | 0.5 development build | **Interview** uses synthetic signals. **Control pad** opens a second window on the same PC for mute and gain. No real phone, OBS session or microphone is needed to rehearse. |
 | 0.6 development build | [Pair a browser](remote.md) on a trusted LAN with per-channel grants. Isolated testing precedes the real-device pilot. |
 | 0.7 to 0.9 | [Node studio](node-studio.md) for send and bus effects, parallel reverb within one graph, one bus recording and notes. |
-| Desktop source after 0.9 | [Quick panel](quick-panel.md) with three local layouts. Each holds up to eight channel, send or Studio cards. Only mute and gain can be writable. Windows also supports pinning, compact mode and recovery from the tray. |
+| Desktop 0.10 | [Quick panel](quick-panel.md) with three local layouts. Each holds up to eight channel, send or Studio cards. Only mute and gain can be writable. Windows also supports pinning, compact mode and recovery from the tray. |
 | Proposed audio work after 0.9 | [Sound and routing roadmap](sound-and-routing.md) for independent monitor mixes, shared effects that respect guest exclusions and synchronized tracks. |
 | After 0.9 | Reuse the contract in Android. Treat mobile microphones and return audio as separate permissions and test stages. |
 

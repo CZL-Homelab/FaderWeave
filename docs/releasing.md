@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Verification guide](verification.md) · [Changelog](../CHANGELOG.md)
 
-The [Windows desktop preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev) ships as an unsigned portable ZIP. The [v0.1.0 browser preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0) ships a source bundle and a self-contained HTML demo. Each has its own checksums.
+The [Windows desktop preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.10.0-dev) ships as an unsigned portable ZIP. The [v0.1.0 browser preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0) ships a source bundle and a self-contained HTML demo. Each has its own checksums.
 
 ## Local desktop build
 
@@ -12,10 +12,10 @@ The [build channel](desktop.md#build-identity) defaults to development. For a re
 
 For the desktop release, check `BUILD.txt` against the reviewed commit and copy the embedded `Source.zip` to a separate, versioned release asset. Generate a release-level `SHA256SUMS.txt` covering both ZIPs. The manifest inside the x64 ZIP covers the extracted files. Keep it inside the package.
 
-The [v0.9.0-dev release](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev) uses [commit ca444483](https://github.com/CZL-Homelab/FaderWeave/commit/ca444483b073da61daf6eb6a6bd37c04a6dc1651) and these assets.
+The [v0.10.0-dev release](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.10.0-dev) uses [commit 622012bd](https://github.com/CZL-Homelab/FaderWeave/commit/622012bdfa2bfc31e78a6a9f74cdced1ed5e7db4) and these assets.
 
-- `FaderWeave-0.9.0-dev-x64-ca444483.zip`
-- `FaderWeave-0.9.0-dev-source-ca444483.zip`
+- `FaderWeave-0.10.0-dev-preview-x64-622012bd.zip`
+- `FaderWeave-0.10.0-dev-source-622012bd.zip`
 - `SHA256SUMS.txt`
 
 Review signing status, source correspondence and hardware coverage before publishing any desktop build. Document the unsigned status and the [manual device setup](desktop.md#download-and-verify) in the release notes.
