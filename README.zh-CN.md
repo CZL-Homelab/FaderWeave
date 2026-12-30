@@ -19,6 +19,8 @@
 
 ![桌面版静音试运行，四路合成信号、两条内存总线，以及右侧的电平历史和输入处理](docs/images/studio-zh.png)
 
+**0.11 开发分支** ｜ [单层音频画布](docs/node-studio.zh-CN.md)采用熟悉的 ComfyUI 手势，支持原位参数、框选分组和批量旁路。调音台可紧凑显示、隐藏空闲通道。Windows 另有[本地与 HTTPS 媒体输入](docs/media.md)。[开发路线图](docs/sound-and-routing.zh-CN.md)列出下一批交互与实机验收项。
+
 ## 快速上手
 
 ### Windows 桌面预览版 · v0.10.0-dev

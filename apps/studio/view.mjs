@@ -35,7 +35,8 @@ export function toolbar({ t, mix, inUse, past, future, dirty, switching, strips 
       ${platform.name==='windows' && !mix.probe && mix.inputs.some(item=>item.target==='m:player')
         ? btn('media-player','music',t('mediaTitle'),t('mediaTitle')) : ''}
       ${btn('signals','pulse',t('signals')+' · '+t('pathTitle'),t('signals'))}
-      ${btn('workflow','graph',t('workflowTitle'),t('workflows')+(mix.racks?' · '+Object.keys(mix.racks).length:''))}
+      ${strips?.classic ? btn('workflow','graph',t('workflowTitle'),t('workflows')) :
+        btn('workflow','plus',t('addProcessor'),t('addProcessor'))}
       ${btn('macros','spark',t('macros'),t('macros') + (mix.macros?.length ? ' · ' + mix.macros.length : ''))}
       ${btn('matrix','matrix',t('matrix'),t('matrix'))}
       ${mix.probe ? '' : btn(inUse?'pick-device':'devices','cable',t('devices'),t('devices'))}

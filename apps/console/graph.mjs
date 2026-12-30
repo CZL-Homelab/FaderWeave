@@ -42,7 +42,7 @@ function routeEditor({mix,t,lang,strips}, state) {
     <button id="graph-link" data-status="${path.reason}" aria-pressed="${path.enabled}" title="${action}" aria-label="${action} · ${t(path.reason)}">
       <i aria-hidden="true"></i>${t(path.reason)}</button>
     <div class="strip-path-actions">
-      <button type="button" data-action="workflow" data-id="${path.id}" class="rack-edit" title="${t('workflowTitle')}">${icon('graph',15)} FX${mix.racks?.[path.id]?' •':''}</button>
+      <button type="button" data-action="workflow" data-id="${path.id}" class="rack-edit" title="${strips?.classic?t('workflowTitle'):t('addProcessor')}">${icon(strips?.classic?'graph':'plus',15)} ${strips?.classic?'FX':t('addProcessor')}</button>
       ${strips?btn('strip-mixer','mixer',t('stripMixer'),'',`data-id="${path.id}"`):''}
     </div>
     <div class="level-line">
@@ -158,7 +158,7 @@ export function mountGraph(context, choose) {
     context.patch(source,bus);
   }
   let cable;
-  const tools = state && context.graphTools?.({viewport,state,choose,session,busy:()=>!!(drag || cable || pan)});
+  const tools = state && context.graphTools?.({viewport,state,choose,session,selectPair,busy:()=>!!(drag || cable || pan)});
   function endPatch() {
     if (!cable) return;
     if (cable.scroll) cancelAnimationFrame(cable.scroll);
@@ -242,11 +242,12 @@ export function mountGraph(context, choose) {
     const labels = [];
     wires.innerHTML = paths.map(path => {
       const from = locations[path.sourceNode], to = locations[path.destinationNode];
-      const x1 = from.x + width, y1 = from.y + height / 2, x2 = to.x, y2 = to.y + height / 2;
-      const dx = Math.max(55, Math.abs(x2 - x1) * 0.52);
       const rack = inserts?.get(path.id);
-      const line = rack ? `M ${x1},${y1} C ${x1+30},${y1} ${rack.left-30},${rack.y} ${rack.left},${rack.y} L ${rack.right},${rack.y} C ${rack.right+30},${rack.y} ${x2-30},${y2} ${x2},${y2}` :
-        `M ${x1},${y1} C ${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+      if (rack?.replace) return '';
+      const x1 = from.x + width, y1 = from.y + height / 2;
+      const x2 = rack?.target.x ?? to.x, y2 = rack?.target.y ?? to.y + height / 2;
+      const dx = Math.max(55, Math.abs(x2 - x1) * 0.52);
+      const line = `M ${x1},${y1} C ${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
       const selected = context.selected === path.sourceNode || context.selected === path.destinationNode;
       const current = state && path.id === state.edge;
       const fade = (related.size && !related.has(path.sourceNode)) || (state && !selected && paths.length > 8);
@@ -299,17 +300,19 @@ export function mountGraph(context, choose) {
     const fitted = Math.min(1, w / logicalW, h / logicalH);
     // Very large sessions remain scrollable at a readable scale.
     scale = context.zoom === 'fit' ? fitted : context.zoom || Math.min(w / logicalW, state ? normal : Math.max(0.72, fitted));
+    if (tools?.minWidth && scale<1) logicalH=Math.max(logicalH,Math.floor(h/scale));
     bounds.style.width = Math.ceil(logicalW * scale) + 'px';
     bounds.style.height = Math.ceil(logicalH * scale) + 'px';
     root.style.width = logicalW + 'px';
     root.style.height = logicalH + 'px';
     root.style.transform = `scale(${scale})`;
     document.getElementById('zoom').textContent = Math.round(scale * 100) + '%';
-    const inset = compact ? 16 : Math.round(clamp(logicalW * 0.07, padding, 88));
+    const inset = compact ? 16 : tools?.minWidth ? 28 : Math.round(clamp(logicalW * 0.07, padding, 88));
     for (const item of session.nodes) {
       const point = context.positions.get(item.id);
       const x = point ? point.x * (logicalW - width) : item.kind === 'input' ? inset : logicalW - width - inset;
-      const y = point ? point.y * (logicalH - height) : layout[item.id].y + (logicalH - contentH) / 2;
+      const y = point ? point.y * (logicalH - height) :
+        tools?.align?.(item.id,logicalH,height) ?? layout[item.id].y + (logicalH - contentH) / 2;
       elements.get(item.id).style.width = width + 'px';
       place(item.id, x, y);
     }
@@ -341,7 +344,7 @@ export function mountGraph(context, choose) {
       path.classList.add('patch-line');
       wires.append(path);
       root.classList.add('patching');
-      cable = {path, id, pointer:event.pointerId};
+      cable = {path,id,pointer:event.pointerId,x:event.clientX,y:event.clientY};
       patchTo(event);
       return;
     }
@@ -358,8 +361,10 @@ export function mountGraph(context, choose) {
     if (cable?.pointer !== event.pointerId) return;
     patchTo(event);
     const source = cable.id, sink = cable.target?.dataset.node;
+    const moved=Math.hypot(event.clientX-cable.x,event.clientY-cable.y)>5;
     endPatch();
     if (sink) patch(source,sink);
+    else if (moved) tools?.inputDrop?.(event,source);
   };
   nodes.onlostpointercapture = event => {
     if (cable?.pointer === event.pointerId) endPatch();
@@ -428,7 +433,8 @@ export function mountGraph(context, choose) {
     };
     viewport.onpointerdown = event => {
       if (drag || cable || pan) return;
-      if (event.button !== 1 && (event.button !== 0 || event.target.closest('.node,.wire,.route-inserts section'))) return;
+      if (event.button !== 1 && (event.button !== 0 || event.target.closest('.node,.wire,.fx-card,.fx-frame,.fx-sum'))) return;
+      if (event.button===1 && event.target.closest('input,textarea')) return;
       event.preventDefault();
       pan = {pointer:event.pointerId, x:event.clientX+viewport.scrollLeft, y:event.clientY+viewport.scrollTop};
       viewport.setPointerCapture(event.pointerId);
@@ -442,6 +448,31 @@ export function mountGraph(context, choose) {
       pan = null;
       viewport.classList.remove('panning');
     };
+  }
+  // Space-drag also works from a node title, without grabbing the node.
+  const navigation=new AbortController();
+  if (tools) {
+    const opt={capture:true,signal:navigation.signal};
+    let space=false;
+    document.addEventListener('keydown',e=>{
+      if (e.code!=='Space' || e.ctrlKey || e.altKey || e.metaKey || e.isComposing ||
+          e.target.closest('button,dialog,input,textarea,select,[contenteditable],[role=slider]')) return;
+      if (e.target!==document.body && !viewport.contains(e.target)) return;
+      e.preventDefault();
+      space=true;
+      root.classList.add('fx-space');
+    },opt);
+    const releaseSpace=()=>{ space=false;root.classList.remove('fx-space'); };
+    document.addEventListener('keyup',e=>{ if (e.code==='Space') releaseSpace(); },opt);
+    window.addEventListener('blur',releaseSpace,opt);
+    viewport.addEventListener('pointerdown',event=>{
+      if (!space || event.button!==0 || drag || cable || pan) return;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      pan={pointer:event.pointerId,x:event.clientX+viewport.scrollLeft,y:event.clientY+viewport.scrollTop};
+      viewport.setPointerCapture(event.pointerId);
+      viewport.classList.add('panning');
+    },opt);
   }
   const observer = new ResizeObserver(resize);
   const cancelPatch = event => { if (event.key === 'Escape') endPatch(); };
@@ -481,6 +512,7 @@ export function mountGraph(context, choose) {
   return () => {
     endPatch();
     clearLights();
+    navigation.abort();
     tools?.dispose();
     document.removeEventListener('keydown', cancelPatch);
     if (positions === context.positions) context.scroll = { x: viewport.scrollLeft, y: viewport.scrollTop };

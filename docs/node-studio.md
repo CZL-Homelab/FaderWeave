@@ -2,18 +2,27 @@
 
 [简体中文](node-studio.zh-CN.md) · [Architecture](architecture.md) · [Interview routing](multi-device.md)
 
-**0.7 supports stereo graph editing.** Open FX canvas and select a send or output bus. You can also select a cable in Routing and click FX. Each send has its own graph. Each bus processes the sum before the final safety limiter. The routing matrix remains authoritative.
+**The 0.11 development build puts routes and processors on one canvas.** Follow the wires from inputs through parallel branches and bus sums to outputs. The mixer shows essential controls and read-only effect summaries. The public 0.10 preview uses the earlier editor. An optional legacy FX window remains available in Layout.
 
-1. Search the palette. Choose a cable and add an effect to insert it. Drag ports, click two ports in turn or select the input in the inspector. Moving a card only changes its position.
-2. Use Earlier and Later to reorder processors. Combine dry and processed branches at a two-input mixer and trim A and B. Bypassing a mixer passes A. An unplugged input contributes silence. A dry comparison restores the original gated path, including when the graph output is unplugged. Mutes always take precedence.
-3. Store a note with your scene. Its text and coordinates stay local. Interview and Silent test discard their edits on stop. Save changes in the normal mixer. Ordinary device reassignment removes affected graphs. A reviewed Windows live swap keeps them.
-4. Allow up to 16 processors and 12 notes per graph. The mix supports up to 16 graphs and 64 processors. One cable per input, multiple branches per output, no feedback cycles. Unplugging the output silences the path. Fixed channel processing and the final limiter remain in place.
+## Work on one canvas
 
-## Context menus in development builds
+| Task | Gesture |
+| --- | --- |
+| Add an effect | Double-click empty space for search or right-click a channel, wire, node or the background and choose Add node. Check the target in the menu header. Search in English or Chinese and press Enter. Changes on a live path take effect on commit. |
+| Edit a parameter | Drag its value, use the arrows or double-click the number for precise entry. Drag the Voice color XY pad to adjust balance and brightness. Double-click a channel for settings. |
+| Patch a branch | Right-click an ordinary processor for Parallel dry / wet. Adjust A and B on its mixer. Drag a port to another port or drop it on the background to search. Insert or disconnect at a wire. Route across sends with the matrix. |
+| Select and group | Ctrl-drag a rectangle, Shift to add, Ctrl+A for all effect cards. Ctrl+G creates a frame. Double-click its name, drag the header or resize at the bottom right. The header controls affect members together. Ungroup keeps the nodes. |
+| Bypass or mute | Ctrl+B passes dry audio. Ctrl+M silences selected node outputs. Other branches may still carry sound. A second group toggle restores the prior mixed selection. Use channel mute for microphone privacy. |
+| Reuse and undo | Ctrl+C copies a selection within one path. Ctrl+V pastes independent processors with internal links, ready to connect. Delete removes selected cards. With canvas focus Ctrl+Z and Ctrl+Shift+Z travel through graph edits only. F8 still stops the mix. |
+| Navigate | Drag the background, zoom around the pointer or use the minimap on an overflowing canvas. Jump from a strip or send. Right-click a node or wire to show its mixer control. |
 
-- Right-click empty space or a send in the routing graph. Check the input and destination at the top of the menu, choose **Add node**, then search and press Enter. Right-click an output to work on the bus sum. Inserting on a connected live path can change the sound immediately.
-- Double-click a channel for settings or a send to open its FX graph. Click an insert on a cable to locate its parameters. The overview marks parallel processing and bypassed effects. Open the editor to see the exact wiring.
-- In the FX editor, right-click empty space for an unconnected node or a cable to insert a processor. Right-click a node to inspect, bypass, blend in parallel or delete it. Escape dismisses the menu. Removing a processor can reconnect its prior input. Disconnecting the output cuts the signal.
+Send effects are independent. Bus effects follow summation and precede the final limiter. Each input port accepts one cable. Outputs may branch. Feedback is rejected. A disconnected input contributes silence. On newly edited paths, a blocked output remains silent even during a chain bypass. Older explicit dry comparisons keep their original behavior. Keep a copy of old scenes for downgrade.
+
+Each path supports 16 processors and 12 notes. A mix supports 16 processing paths and 64 processors. Frame layout and manual positions stay local. Save the scene to keep effects, notes and wiring. Interview and Silent test discard temporary sound settings on stop.
+
+## Earlier editor reference
+
+The instructions and screenshots below use 0.8–0.10 control names. On the unified canvas right-click an output to add a WAV tap and use its WAV mark for transport. Right-click a wire or channel to apply a preset after checking its target. Recording, device and mute protections still apply.
 
 ## 0.8 · Shape and monitor sound
 

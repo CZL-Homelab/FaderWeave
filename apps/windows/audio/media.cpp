@@ -275,10 +275,12 @@ void Player::read(unsigned slot, Feed& feed, std::span<Frame> scratch, std::uint
     std::copy_n(queue.data()+offset,part,scratch.data());
     std::copy_n(queue.data(),size-part,scratch.data()+part);
     std::fill(scratch.data()+size,scratch.data()+due,Frame{});
-    first.store(start+size,std::memory_order_release);
-    played.fetch_add(size,std::memory_order_relaxed);
+    // Cancel before publishing the dequeue. A pause during the copy must
+    // leave those samples available on resume and keep the playhead still.
     if (state!=mode || generation!=id) return;
     feed.capture(slot,scratch.first(due));
+    first.store(start+size,std::memory_order_release);
+    played.fetch_add(size,std::memory_order_relaxed);
     if (size<due && outcome==MediaState::ended) {
         // Flush the longest alignment plus output lookahead. Once the file
         // is done, only wet send tails need additional silence on the pump.

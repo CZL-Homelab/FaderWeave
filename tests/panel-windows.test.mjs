@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { desktopPanels } from '../apps/studio/panel-owner.mjs';
+import { editCanvas } from '../apps/studio/canvas-edit.mjs';
 import { interviewMix } from '../apps/studio/interview.mjs';
 import { devicePicker } from '../apps/studio/devices.mjs';
 import { createMacro, runMacro } from '../apps/studio/macros.mjs';
@@ -329,6 +330,71 @@ test('Each window owns its layout, drafts, lock and revision, even for the same 
   assert.equal(b.view().panel.index,0);
   deck.sync();
   assert.equal(a.view().panel.cards.length,0);
+});
+
+test('Canvas picks respect a locked or editing primary pad, including when hidden',()=>{
+  const {a,b,deck,echo,input,room,located}=hardwarePads();
+  a.edit([[echo,'v0']]);
+  b.edit([[echo,'v0']]);
+  a.send({panel:'lock',value:true});
+  assert.equal(deck.pick(echo),false);
+  assert.equal(deck.pick(input),false);
+  a.send(jump(echo));
+  assert.equal(a.view().reveal,'locked');
+  a.receive('off');
+  assert.equal(deck.pick(room),false);
+  b.send(jump(echo));
+  assert.equal(b.view().reveal,'located');
+  assert.equal(located.length,1);
+  a.receive('ready');
+  assert.ok(a.view().panel.locked && !a.view().panel.editing);
+  a.send({panel:'lock',value:false});
+  assert.ok(deck.pick(echo));
+  assert.equal(deck.pick(room),false);
+  assert.equal(a.view().panel.pick,echo);
+  assert.ok(!b.view().panel.editing);
+});
+
+test('Node mute overrides bypass on both pads, invalidates stale jumps and stays read-only',()=>{
+  const {a,b,deck,model,send,echo}=hardwarePads();
+  for (const pad of [a,b]) pad.edit([[echo,'v0'],[send,'f']]);
+  a.send({panel:'lock',value:true});
+  const update=graph=>{
+    assignRacks(model.mix,{...model.mix.racks,[send]:graph});
+    deck.sync();
+  };
+  const bypassed=editCanvas(model.mix.racks[send],'bypass',['n2']);
+  update(bypassed);
+  const old=[a,b].map(pad=>pad.view().revision);
+  const muted=editCanvas(bypassed,'mute',['n2']);
+  update(muted);
+  for (const [index,pad] of [a,b].entries()) {
+    const view=pad.view();
+    assert.ok(view.revision>old[index]);
+    assert.ok(view.panel.cards.every(c=>c.readOnly));
+    assert.equal(view.rows.find(row=>row.id===echo).muted,true);
+    assert.deepEqual(view.rows.find(row=>row.id===send).effects,{total:3,muted:1,bypassed:0,bypass:false});
+    const en=quickCards(view,(zh,en)=>en);
+    assert.match(en,/Node muted/);
+    assert.match(en,/1 muted/);
+    assert.doesNotMatch(en,/Bypassed/);
+    assert.match(quickCards(view,zh=>zh),/节点静音/);
+    pad.send({...jump(echo),revision:old[index]});
+    assert.equal(pad.view().reveal,'stale');
+  }
+  const dry=editCanvas(muted,'chain');
+  update(dry);
+  assert.match(quickCards(a.view(),(zh,en)=>en),/Node muted/);
+  assert.match(quickCards(a.view(),(zh,en)=>en),/Rack bypassed/);
+  update(editCanvas(dry,'unlink',[],{to:'out'}));
+  assert.match(quickCards(a.view(),(zh,en)=>en),/Output blocked/);
+  assert.doesNotMatch(quickCards(a.view(),(zh,en)=>en),/Rack bypassed/);
+  update(editCanvas(editCanvas(dry,'unmute',['n2']),'mute',['n3']));
+  assert.match(quickCards(b.view(),zh=>zh),/输出阻断/);
+  assert.ok(b.view().rows.find(row=>row.id===echo).blocked);
+  update(editCanvas(muted,'unmute',['n2']));
+  assert.match(quickCards(b.view(),zh=>zh),/节点旁通/);
+  assert.ok(!b.view().rows.find(row=>row.id===echo).muted);
 });
 
 test('A saved effect may only be located by its current owner and never after replacement',()=>{

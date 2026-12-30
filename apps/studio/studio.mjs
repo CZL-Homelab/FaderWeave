@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { channels, inputGate } from '../../packages/routes/mix.mjs';
+export { canvasHistory } from './canvas-history.mjs';
 export { mixSnapshot } from '../../packages/routes/workflow.mjs';
 import { cleanName, configure, limits, loadScene, plan, readScenes, routingIssue, saveScene, studioMix, targets, testMix } from '../../packages/routes/studio.mjs';
 import { mountMacros } from './macros.mjs';
@@ -118,8 +119,13 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     post('open-deck');
     return true;
   }
-  const editor = workflowHost({model,apply,render,recorder,openCard});
-  model.graphTools=graphTools({model,editor,action,drawer});
+  const legacy = workflowHost({model,apply,render,recorder,openCard});
+  const canvas=graphTools({model,apply,recorder,openCard,action,drawer});
+  model.graphTools=canvas.mount;
+  const editor={...legacy,
+    open:id=>(strips.classic?legacy:canvas).open(id),
+    locate:target=>(strips.classic?legacy:canvas).locate(target)
+  };
   const remote = mountRemote({model,panel,apply,show,post,state,render,editing});
   const importer = mountImport({model,panel,show,scan,accept(next,preset,effectsOnly) {
     if (effectsOnly) {

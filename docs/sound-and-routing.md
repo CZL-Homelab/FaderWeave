@@ -2,13 +2,20 @@
 
 [简体中文](sound-and-routing.zh-CN.md) · [Current canvas](node-studio.md) · [Multi-device roadmap](multi-device.md)
 
-**Sound and routing roadmap after 0.9 · Research proposal.** The stages follow technical dependencies. Release versions and dates are open. Keep familiar faders, sends and shortcuts during migration. Judge each new processor by what people hear at each output, then measure the latency and resource cost.
+**One audio canvas is the development priority.** Use the mixer for live controls and the graph to assemble and inspect audio paths. Every sound proposal below belongs on that canvas. See [milestones](architecture.md#next-milestones).
+
+| Priority | Scope | Acceptance |
+| --- | --- | --- |
+| P0 · 0.11 development | [ComfyUI-style interactions](node-studio.md) with inline processors, ports, parameters, frame controls, compact strips and two-way navigation. | Follow a mic to a call, add a parallel branch, toggle a group twice, restore mixed states and undo without undoing a later mic mute. |
+| P1 · Familiar gestures | Compare with the [official shortcuts](https://docs.comfy.org/interface/shortcuts). Refine reconnect, focus, collapse, pinning, multi-move and keyboard access. Insert templates as visible nodes in frames. | Record individual task outcomes with new and experienced users. Check mixed DPI, narrow screens, foreground, recovery and frame cost before estimating parity. |
+| P2 · Capacity | Extend sources, monitor mixes, effect reuse and synchronized recording. Separate stable channel identities and sparse routing from the fixed matrix. | Today the limit is eight inputs and eight outputs. Measure synthetic 16, 32, 64 and 128 channel scenarios. Bound resource use and preserve mute, stop and rollback under load. |
+| Stable release | Hardware checks throughout development | Verify actual delivery, unplug, sleep and resume, scaling, endurance and rollback before assigning a release date. |
 
 | Situation | Desired result | Easy failure to miss |
 | --- | --- | --- |
 | Streaming a game | Music makes room for the host on stream. Game audio in the headset stays unchanged. | Typing into a muted mic must leave the music steady. Muting one mic keeps teammates and the player audible. |
 | Joining a call | Quiet speech stays intelligible, fan noise recedes and word endings sound natural. | Check soft speech, sibilants, sudden laughter and both sides speaking at once for missing syllables, clipping and echo. |
-| Interviewing several guests | Set headphones, program and each guest return independently. Keep separate tracks for editing. | A guest must never hear their own voice via reverb, delay or a nested group. Keep them in the program. |
+| Interviewing several guests | Set headphones, program and each guest return independently. Keep separate tracks for editing. | A guest must never hear their own voice via reverb, delay or a parallel branch. Keep them in the program. |
 
 ## Where we start
 
@@ -24,7 +31,7 @@ Use the [Potato manual](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserM
 - **Show what changes.** Display sample peak, true peak (dBTP), momentary, short-term and integrated loudness (LUFS), gain reduction and added latency per path. Follow [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en) and [EBU Tech 3341](https://tech.ebu.ch/docs/tech/tech3341.pdf). Record the editions and check the specified tolerances with the [EBU test set](https://tech.ebu.ch/publications/ebu_loudness_test_set). Evaluate [libebur128](https://github.com/jiixyj/libebur128/blob/master/README.md) as an independent cross-check. Choose loudness targets per destination.
 - Interview now has a [read-only A2 meter](programme-meter.md) and [loudness matching on a private in-memory bus](audition.md). Compare the dry path, current chain and one of eleven presets on a three-second synthetic clip. Only measurements and an envelope are displayed. Listening tests, the full reference suite and endurance checks remain open.
 - The silent B path supports [submix faders and lookahead true-peak protection](programme-submix.md). Each input can follow, offset or use an independent level. Protection defaults off and adds 5 ms only to B on A2.
-- [Per-listener previews](listener-submix.md) cover all four synthetic Interview destinations. Phone and tablet previews remove self and the unverified OBS return before computing effects for Dry, A and B. Unknown bus links block the preview. Arbitrary nested groups and live guest feeds remain open.
+- [Per-listener previews](listener-submix.md) cover all four synthetic Interview destinations. Phone and tablet previews remove self and the unverified OBS return before computing effects for Dry, A and B. Unknown bus links block the preview. Shared processing across paths and live guest feeds remain open.
 - [Voice-triggered music ducking](music-ducking.md) is available on synthetic B previews and defaults off. Each listener has independent keys, gain and release history.
 - [500 Hz dynamic EQ](dynamic-eq.md) has synthetic comparisons with bypass and full-band ducking for levels, phase, harmonics and mute recovery. Blind listening remains open.
 - [Shared voice reverb](voice-room.md) adds independent sends and one wet-only return per listener in the silent B preview. Impulse checks cover pre-delay, decay, stereo routing and mute. Guest tests include the wet path.
@@ -61,12 +68,12 @@ flowchart LR
 2. **Share ambience.** Following [Ardour's aux sends](https://manual.ardour.org/signal-routing/aux-sends/), let monitors tap before the fader and effects follow the fader. Both obey source mute. Start with wet-only returns, independent pre-delay, decay time and multi-tap delay. Then compare [convolution and algorithmic reverb together](https://www.ableton.com/en/packs/hybrid-reverb/). Measure first reflection, tail length and stereo routing with impulses. Use only authorized local room responses. Silence the wet branch on load failure.
 3. **Handle interviews.** Generate a mix-minus per guest. Track source membership through the graph and exclude that guest from every direct and indirect path back to them. Recompute a return without the guest when necessary. If isolation fails, close that wet route and explain why. Then evaluate [multi-mic gain sharing as used by Allen & Heath](https://support.allen-heath.com/hc/en-gb/articles/45947145797265-SQ-Automatic-Microphone-Mixer-AMM) on selected speech mics in the same room. Check one talker, interruptions and pauses for lost quiet voices. Exclude music and remote returns by default.
 
-## 4. Turn good chains into reusable nodes
+## 4. Reuse chains on the same canvas
 
 The [quick panel](quick-panel.md) in 0.10 shows a combined peak or separate left and right peaks alongside mute and gain. Compressor gain reduction is still planned.
 
-- Borrow [ComfyUI subgraphs](https://docs.comfy.org/custom-nodes/js/subgraphs) to collapse a selection into an expandable Voice, Music ducking or Room node. Expose frequent controls with keyboard access, numeric entry, bypass and reset. Version templates, preview upgrade differences and edit copies independently. Folding, moving, notes and layout undo must leave audio and subsequent mute changes intact.
-- Separate audio, sidechain and read-only meter ports. Expand subgraphs during compilation and check cycles, channels, delay, memory and existing node limits. Share work only across **identical inputs and processing state on one clock**. At a join, compensate processing latency while preserving intentional echo and pre-delay. Align parallel direct paths to within one sample in an impulse test.
+- Save Voice, Music ducking or Room templates with versions. Insert each copy as visible processors and wires inside a frame. Preview upgrade differences and keep numeric entry, keyboard access, bypass and reset. Moving and renaming frames leave the sound intact.
+- Separate audio, sidechain and read-only meter ports. Compile the visible topology and check cycles, channels, delay, memory and existing node limits. Share work only across **identical inputs and processing state on one clock**. At a join, compensate processing latency while preserving intentional echo and pre-delay. Align parallel direct paths to within one sample in an impulse test.
 - Add program plus isolated recording taps that obey mute. Require local track selection and confirmation for every take. Test timestamps, equal duration, slow or full storage and disconnect recovery. Extend to [network microphones and configurable virtual cables](multi-device.md), then evaluate explicit multichannel layouts and external hardware round trips. Phone control grants exclude capture, recording and topology changes.
 
 ## Checks for every stage

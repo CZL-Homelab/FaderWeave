@@ -140,6 +140,16 @@ async function create({padOwner, context, platform, shortcuts = false,second=fal
 
 const action = (page, key) => page.locator('[data-action="'+key+'"]').first();
 const click = (page, key) => action(page,key).click();
+
+// Exercise the opt-in compatibility window independently of patchChecks,
+// which stays on a fresh profile and must never open a second canvas.
+async function legacyWorkflow(page) {
+  await click(page,'strip-layout');
+  const legacy=action(page,'strip-classic');
+  if (await legacy.getAttribute('aria-pressed')==='false') await legacy.click();
+  await page.keyboard.press('Escape');
+  await click(page,'workflow');
+}
 const pick = (page,id) => page.locator('[data-slot="'+id+'"] select');
 const strip = (page,id) => page.locator('.strip[data-id="'+id+'"]');
 const screenshot = async (page,id) => {
@@ -686,7 +696,7 @@ async function imports() {
   assert.equal(await count(update,'start'),0);
   assert.equal(await count(update,'devices'),0);
   assert.equal(await strip(update,'in1').locator('.mute').getAttribute('aria-pressed'),'false');
-  await click(update,'workflow');
+  await legacyWorkflow(update);
   await update.locator('#wf-scope').selectOption('in1:A1');
   await update.locator('[data-kind="voiceColor"] .wf-pick').click();
   const xy=update.locator('[data-wf-pad="xy"]');
@@ -770,7 +780,7 @@ async function imports() {
   await click(patch,'apply-import');
   await click(patch,'probe');
   await patch.waitForFunction(()=>window.traffic.some(m=>m.action==='hotkeys'&&m.keys.length));
-  await click(patch,'workflow');
+  await legacyWorkflow(patch);
   await patch.locator('#wf-scope').selectOption('in1:A1');
   await patch.locator('[data-wf=note]').click();
   await patch.locator('#wf-text').fill('Guest');
@@ -796,7 +806,7 @@ async function recording() {
   const last=()=>page.evaluate(()=>window.traffic.filter(m=>m.action==='record').at(-1));
   const reply=(phase,frames=0,reason='none',slot=0,run=1)=>page.evaluate(data=>window.respond(data),
     {type:'record',run,slot,phase,frames,reason});
-  await click(page,'workflow');
+  await legacyWorkflow(page);
   await scope('bus.A1');
   await wf('recorder');
   assert.ok(await button('rec-start').isDisabled());
@@ -902,7 +912,7 @@ async function workflow() {
       return modal.scrollWidth<=modal.clientWidth+1 && close.right<=innerWidth+1 && close.width>0;
     }),'Canvas controls at '+width);
   };
-  await click(page,'workflow');
+  await legacyWorkflow(page);
   assert.equal(await nodes(),2);
   await preset('parallel');
   assert.equal(await nodes(),5);
@@ -1242,7 +1252,7 @@ async function previews() {
 
 const panelMode = ['--panel-bench','--panel-nodes','--panel-fx','--panel-hosts','--panel-pair','--panel-only'].find(arg=>process.argv.includes(arg));
 async function panels() {
-  const fixture = {browser,create,click,screenshot,rehearseWithPhone};
+  const fixture = {browser,create,click:(page,key)=>key==='workflow'?legacyWorkflow(page):click(page,key),screenshot,rehearseWithPhone};
   if (panelMode==='--panel-pair') return checkPanelPair(fixture);
   if (panelMode==='--panel-hosts') return checkPanelHosts(fixture);
   if (panelMode==='--panel-fx') return checkProcessorPanel(fixture);
@@ -1327,7 +1337,7 @@ async function deviceChecks(page) {
   await strip(page,'in1').locator('.mute').click();
   // Renderer-only take. There is no recorder, file dialog or audio device.
   const wf=key=>page.locator('[data-wf="'+key+'"]').first().click();
-  await click(page,'workflow');
+  await legacyWorkflow(page);
   await page.locator('#wf-scope').selectOption('bus.A1');
   await wf('recorder');
   await wf('rec-start');

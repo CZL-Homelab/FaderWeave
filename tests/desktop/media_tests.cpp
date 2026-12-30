@@ -193,12 +193,23 @@ void exercise(unsigned hz,unsigned channels,unsigned frames,bool stop) {
     if (shortClip) check(mixer->readMeters().resyncs==0,"natural end caused mixer reset");
     check(audible>0,"no decoded samples");
     if (stop) {
+        // A complete pause/resume pair may fit between two pump callbacks.
+        // Cancel the old read generation without consuming a new block.
+        const auto beforePause=feed.captured;
+        deck->command(L"pause");
+        deck->command(L"resume");
+        tick(); silent();
+        check(feed.captured==beforePause,"stale generation advanced playhead");
+        tick();
+        check(feed.captured==beforePause+period,"resume did not capture one block");
         deck->command(L"pause");
         check(deck->status().state==MediaState::paused,"pause");
         tick(); silent();
         const auto captured=feed.captured;
+        const auto paused=deck->status();
+        clock+=2*rate;
         tick(); silent();
-        check(captured==feed.captured,"paused playhead moved");
+        check(captured==feed.captured && deck->status()==paused,"paused playhead moved");
         deck->command(L"resume");
         const auto before=audible;
         for (int i=0;i<7;++i) listen();
@@ -214,6 +225,14 @@ void exercise(unsigned hz,unsigned channels,unsigned frames,bool stop) {
         check(deck->status().state==MediaState::ended,"end of stream");
     }
     if (shortClip) {
+        // The synthetic pump can outrun Media Foundation's teardown. The
+        // bounded wet tail begins at the EOF acknowledgement, not at launch.
+        const auto limit=feed.tailFrames(0);
+        for (unsigned n=0;n<limit;n+=period) {
+            const auto previous=feed.captured;
+            tick();
+            if (previous==feed.captured) break;
+        }
         const auto done=feed.captured;
         tick();
         check(done==feed.captured,"late reads after drain");

@@ -143,8 +143,8 @@ export function controlLink({model,state,post,apply,editing,panel,nextRevision,s
     if (!panel || model.live || !model.inUse || state.phase !== 'running' || editing() ||
         !(channels(model.mix).some(item=>item.id===id && item.target) || panel.canPick(model.mix,state.run,id))) return false;
     if (attached) sync();
-    else binding = identity();
-    panel.pick(state.run,id);
+    if (!panel.pick(state.run,id)) return false;
+    if (!attached) binding = identity();
     sync();
     return true;
   }

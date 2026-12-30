@@ -6,6 +6,7 @@ import { panel as form } from './view.mjs';
 
 export const stripMessages = {
   stripTitle:['通道布局','Channel layout'], stripTool:['布局','Layout'],
+  stripLegacy:['使用旧版独立效果窗','Use legacy FX window'],
   stripDensity:['调音台间距','Mixer spacing'], stripRoomy:['宽松','Roomy'], stripCompact:['紧凑','Compact'],
   stripAssigned:['仅看已分配','Assigned only'], stripAll:['全部显示','Show all'],
   stripEmpty:['没有可见的通道','No channels in view'], stripPair:['显示至少一路输入和一路输出，才能在图上接线。','Show an input and an output to patch a cable.'],
@@ -48,6 +49,7 @@ export function stripChain(graph,lang,t) {
 }
 
 export function stripView({model,panel,show,close,render}) {
+  let classic = read('fw.studio.legacyFX')===true;
   let compact = read(key) === 'compact';
   let layout, prefs, owner, lastSelection, focus, storageFailed;
   const visible = new Set();
@@ -124,6 +126,7 @@ export function stripView({model,panel,show,close,render}) {
         <button data-action="strip-all">${t('stripAll')}</button>
       </div>
       <p>${t('stripHelp')}</p>
+      <button type="button" data-action="strip-classic" aria-pressed="${classic}">${t('stripLegacy')}</button>
       <div class="strip-banks">${bank('inputs',mix.inputs)}${bank('buses',mix.buses)}</div>`,
       `<small class="push" role="status">${t(storageFailed?'stripTemporary':mix.probe?'stripTrial':'stripSave')}</small>
        <button class="primary" data-action="cancel-panel">${t('stripDone')}</button>`));
@@ -251,6 +254,12 @@ export function stripView({model,panel,show,close,render}) {
         prefs.hidden.clear();
         update(button);
         break;
+      case 'strip-classic':
+        classic=!classic;
+        try {localStorage.setItem('fw.studio.legacyFX',JSON.stringify(classic));} catch {storageFailed=true;}
+        render();
+        open();
+        break;
       case 'strip-density':
         compact=id==='compact';
         update(button,true);
@@ -261,6 +270,7 @@ export function stripView({model,panel,show,close,render}) {
   }
   return {
     button, refresh, open, hide, handle, jump, summary,
+    get classic() { return classic; },
     get compact() { return compact; },
     visible:id=>visible.has(id),
     takeFocus() { const target=focus; focus=null; return target; },

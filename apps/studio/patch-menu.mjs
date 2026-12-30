@@ -8,7 +8,7 @@ export function patchMenu(canvas,zh) {
   const tr=(cn,en)=>zh?cn:en;
   let dismiss;
   function close() { dismiss?.(); }
-  function open(event,title,commands,insert) {
+  function open(event,title,commands,insert,searchOnly=false) {
     event.preventDefault();
     event.stopPropagation();
     close();
@@ -113,7 +113,7 @@ export function patchMenu(canvas,zh) {
       }
     });
     parent.append(box);
-    home();
+    if (searchOnly && insert) library(); else home();
   }
   return {open,close};
 }

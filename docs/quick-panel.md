@@ -36,10 +36,11 @@ Choose **Silent test â†’ FX canvas**. Pick an assigned send or bus, apply **EQ Â
 
 Choose **Locate** on a card to open the original send or bus in Studio, select the processor and highlight the parameter. Focus lands on the parameter group so arrow keys do not turn a knob on arrival. Finish any pending connection, drag, typed edit or other open dialog first. A locked pad blocks navigation and layout changes.
 
-- Cards show committed settings. They distinguish processor bypass from rack bypass. A setting cannot confirm audio delivery or measure live gain reduction. Notes, recording taps and processors without parameters stay out of the parameter picker.
-- During a run, moving or reordering a processor, adjusting it, bypassing it or reopening the pad preserves its identity. Recreating a node, reapplying a preset or pasting a rack creates fresh instances, even with identical numbers and values. Undo can restore the original processor.
+- Cards show committed settings and distinguish node mute, processor bypass and rack bypass. Muting a processor silences its branch. Other parallel branches can still pass audio. Use **Locate** to review or unmute the node in Studio. Use the channel mute control to silence an entire input.
+- An **Output blocked** status means that rack bypass cannot pass dry audio because the graph has no usable path. Check muted nodes, disconnected cables and mixer inputs. Settings cannot confirm audio delivery or measure live gain reduction. Notes, recording taps and processors without parameters stay out of the parameter picker.
+- During a run, moving or reordering a processor, adjusting it, muting it, bypassing it or reopening the pad preserves its identity. Recreating a node, reapplying a preset or pasting a rack creates fresh instances, even with identical numbers and values. Undo can restore the original processor.
 - Replacing an endpoint, recalling a scene, restarting a rehearsal or relaunching Studio leaves an **Original node unavailable** placeholder without a Locate button. Choose **Edit** to rebind that card to a processor of the same type or remove it. Other cards stay unchanged. The live identity stays in memory. The saved placeholder retains only type, location hints and parameter position.
-- Only the editor receives the list of available processors. The running panel gets selected settings and bypass flags. A settings-only layout requests no levels or engine timing. These cards are read-only and share the eight-card limit.
+- Only the editor receives the list of available processors. The running panel gets selected settings and their mute, bypass and blocked states. A settings-only layout requests no levels or engine timing. These cards are read-only and share the eight-card limit.
 
 ## Current controls and design ideas
 

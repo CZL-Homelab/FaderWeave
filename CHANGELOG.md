@@ -6,7 +6,10 @@ User-visible changes are grouped by version. Preview builds can change before th
 
 - [Choose strip spacing, hide or pin channels and locate a send in either view](docs/routing-controls.md). Hiding a channel leaves its audio, recording and shortcuts active.
 - [Right-click the graph](docs/node-studio.md) to add a processor, inspect a node or build a parallel branch. See send inserts on the routing canvas.
-- The Windows window and tray now use the same status mark.
+- Select effects, make a frame with Ctrl+G, bypass with Ctrl+B or silence with Ctrl+M. Inspect parallel branches and edit parameters on the same canvas. Keep a copy of old scenes before saving new fields for use with earlier builds.
+- Review [Potato effect imports](docs/node-studio.md) and update compatible routes without replacing assignments. The voice color pad uses an independent approximation.
+- Route a [Windows media input](docs/media.md) from a local file or an approved HTTPS audio file.
+- The Windows taskbar and tray now use the same status mark.
 
 ## [0.10.0-dev](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.10.0-dev) · Windows desktop preview
 
