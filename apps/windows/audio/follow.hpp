@@ -79,7 +79,7 @@ private:
         const auto file = [](const auto& device) { return device.title.substr(0,device.title.rfind(L"  ·  PID ")); };
         return _wcsicmp(file(a).c_str(),file(b).c_str()) == 0;
     }
-    Result attempt(bool automatic, const Device& selected) {
+    Result resolve(bool automatic, const Device& selected) {
         Result result{L"waiting",{},{}};
         bool ambiguous = false;
         for (const auto& item : scan()) {
@@ -103,7 +103,6 @@ private:
             return result;
         }
         result.matches.clear();
-        if (!audio.cancel) listen(result.bound,audio,quit);
         return result;
     }
     void launch(bool automatic, Device selected = {}) {
@@ -117,8 +116,13 @@ private:
         try {
             job = std::async(std::launch::async,[this,automatic,selected=std::move(selected)] {
                 Result result;
-                try { result = attempt(automatic,selected); }
-                catch (...) { result.state = L"denied"; }
+                try {
+                    result = resolve(automatic,selected);
+                    if (!result.bound.key.empty() && !audio.cancel) listen(result.bound,audio,quit);
+                } catch (...) { result.state = L"denied"; }
+                // Keep the identity of a stream that started, even on a later
+                // read failure. An unopened candidate can still be retried.
+                if (!audio.live) result.bound = {};
                 audio.live = false;
                 audio.discontinuity(0);
                 return result;

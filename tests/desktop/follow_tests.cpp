@@ -11,7 +11,7 @@ const Device original{Kind::app,L"old",L"Demo.exe  ·  PID 10",L"verified",10,10
 const Device next{Kind::app,L"new",L"Demo.exe  ·  PID 11",L"verified",11,200};
 Catalog candidates;
 std::atomic<int> opened{},closed{},scans{};
-std::atomic<bool> exited{},deny{};
+std::atomic<bool> exited{},deny{},readError{};
 void check(bool ok) { if (!ok) throw std::runtime_error("Follow invariant"); }
 Catalog scan() { ++scans; return candidates; }
 void listen(const Device& app, ReturnAudio& audio, void*) {
@@ -22,6 +22,7 @@ void listen(const Device& app, ReturnAudio& audio, void*) {
     audio.capture(0,std::span(&sample,1));
     while (!audio.cancel && !exited) std::this_thread::sleep_for(1ms);
     ++closed;
+    if (readError) throw Fault::format;
 }
 AppNotice wait(AppReturn& app, std::wstring_view state) {
     for (int i=0; i<1000; ++i) {
@@ -36,8 +37,40 @@ struct Sink {
     void discontinuity(unsigned) { ++resets; }
     void capture(unsigned, std::span<Frame> block) { frames += static_cast<unsigned>(block.size()); }
 };
+void requireFreshReview(bool fault) {
+    const auto starts = opened.load();
+    candidates={next};
+    exited=false;
+    readError=fault;
+    AppReturn app(original,scan,listen,nullptr);
+    app.gone=true;
+    app.request(L"scan",0,0);
+    const auto first=wait(app,L"review");
+    app.request(L"pick",first.review,1);
+    check(!wait(app,L"returned").enabled);
+    exited=true;
+    check(!wait(app,fault ? L"denied" : L"waiting").enabled);
+    check(opened==starts+1 && closed==opened);
+    exited=readError=false;
+    // The previous instance and an older process are both ineligible.
+    candidates.push_back({Kind::app,L"older",L"Demo.exe  ·  PID 12",L"verified",12,150});
+    app.request(L"scan",0,0);
+    check(wait(app,L"missing").choices.empty());
+    // Explicitly re-enabling follow must not waive review of a recycled PID.
+    candidates={{Kind::app,L"reused",L"Demo.exe  ·  PID 11",L"verified",11,300}};
+    app.request(L"enable",0,0);
+    const auto recycled=wait(app,L"review");
+    Sink sink;
+    app.audio.drain(0,sink);
+    check(recycled.choices.size()==1 && opened==starts+1 && !sink.frames);
+    app.request(L"pick",first.review,1);
+    AppNotice event;
+    check(!app.poll(event));
+    app.request(L"pick",recycled.review,1);
+    check(!wait(app,L"returned").enabled && opened==starts+2);
 }
-int main() {
+}
+int main() try {
     candidates={next};
     {
         AppReturn app(original,scan,listen,nullptr);
@@ -110,7 +143,16 @@ int main() {
         deny=true;
         app.request(L"enable",0,0);
         wait(app,L"denied");
+        // An activation denied before capture starts can be retried.
+        deny=false;
+        app.request(L"enable",0,0);
+        wait(app,L"returned");
     }
-    check(opened==3 && closed==3);
-    std::cout << "Synthetic return, overlap, PID reuse, identity, review, denial and cancellation passed.\n";
+    check(opened==4 && closed==4);
+    for (bool fault : {false,true}) requireFreshReview(fault);
+    check(opened==8 && closed==8);
+    std::cout << "Synthetic return, overlap, PID reuse, review after read failure, retry and cancellation passed.\n";
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
 }
