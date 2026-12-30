@@ -84,6 +84,33 @@ Both runs resumed and had zero observed mutations during the hidden sample. The 
 
 Repeat the same sequence against `157c5f2` for the resizing and camera work. The synchronous median for the bare input was 0.4–0.6 ms across both builds and 0.3 ms for the dense board. The mutation counts remained 1,553 and 442, with zero hidden mutations and successful recovery. Dense-board time through the next frame was 5.9–9.1 ms on the baseline and 6.9–7.6 ms on the candidate. The ranges overlap. The test covers movement, not simultaneous resizing of 256 widgets or a hardware audio workload.
 
+### Render budget · 渲染预算（2026-12-31，仅 Node 合成测量）
+
+Scope: large-canvas render path only, at base `f9c4270`. Measured on Linux with Node 24.22.3, without a browser or npm install, using a minimal DOM shim (`tests/canvas-dom-shim.mjs`) that runs the real `canvasBoard`, `canvasWires` and `canvasFrames` modules on synthetic scenes shaped like the large board above: `racks × (4 processors + 12 notes)` plus two bus racks, giving 68 / 132 / 260 cards and 22 / 42 / 82 wires. The shim counts layout offset reads, rect reads, wire `d` attribute writes, style writes and element creation. Operation counts are the primary, deterministic metric; shim wall time is secondary and is never a browser timing. Reproduce with `node tests/canvas-render-budget.bench.mjs` and `node --test --test-concurrency=1 tests/canvas-render-budget.test.mjs`.
+
+Baseline finding: every `place()` render remeasured the whole wire layer even when no cable input had changed — 94 / 182 / 358 offset reads per render (68 / 132 / 260 cards) and 22 / 42 / 82 path rebuilds, with zero DOM writes, because the applied-path cache already suppresses identical `d` values. In a real browser each offset read after an external invalidation forces a synchronous layout, so this was repeated layout work with no observable output.
+
+Change: `apps/studio/canvas-render-budget.mjs` is a pure module (no DOM, timers or audio) that keeps the last applied signature of the six inputs cable geometry depends on — layout reset, card visibility, bus-sum positions, channel boxes, cable bends and line-visibility flags. `canvasBoard.place()` remeasures only when one of them changed. Ordering, class/hidden updates, sum placement and the returned changes map still run every render. Signatures sort map keys, so a journal restore that reorders entries cannot force a redraw; unusable values serialize to a distinct marker and always redraw; sizes stay bounded by the app's own caps (512 bends, 1024 flags, session-sized channel boxes). One signature string plus sum positions per mount: no timers and no growth.
+
+| Scene | Offset reads per no-change render, before → after | First place | 20-move drag, per move |
+| --- | --- | --- | --- |
+| 68 cards / 22 wires | 94 → 0 | unchanged | ~7 offset reads, 6 `d` writes, ~2.9 rect reads |
+| 132 cards / 42 wires | 182 → 0 | unchanged | same |
+| 260 cards / 82 wires | 358 → 0 | unchanged | same |
+
+Disabled and recovery regressions are covered by the tests: the first place, `view.reset()`, a remount and every trigger (hidden sends, moved channel boxes, inserted bends, changed flags, layout reset) force a full remeasure. A skipped render keeps every applied path equal to a brute-force recomputation from the current card, sum and channel geometry, including `.hit` and `.under` alignment for hit testing; board child order and the changes map are unaffected. The full pure suite (257 tests) and `node scripts/check.mjs` pass at the time of writing.
+
+Negative findings, recorded instead of changed:
+
+- The drag path is already minimal: one move rewrites only the affected cable endpoints (6 `d` writes for a mid-chain card = 2 links × 3 paths) and reads the board rect about three times (`point()`, edge-pan bounds, guide width). Its two forced layout cycles per move come from the write→read order (card writes, then anchor reads); removing one would need moved-card anchors computed from model coordinates instead of `offsetLeft`, which can diverge subpixel from browser rounding and cannot be verified without a browser here. Deferred.
+- The duplicated board rect in `positionSelection()` runs only while the selection toolbox is visible, which a drag hides at start. It affects scroll and reposition renders, not per-move drag cost. Not worth the churn.
+- Active smart guides rebuild their `<i>` lines on every move inside `canvas-frames` (outside this task's scope; recorded only).
+- The minimap is already incremental (#41–43) and was left untouched.
+
+Unverified: real browser layout and paint timings, device-pixel rounding of `offsetLeft` against written style coordinates, hidden-card offsets (the shim does not model `display:none` zeroing), minimap mutation counts under real MutationObserver delivery, GPU and paint cost, and audio behaviour beyond the asserted module purity. No hardware, session, GPU or native work was run. No upstream code was ported for this change; the ComfyUI_frontend `f139c90` comparison table above is unaffected. New files carry AGPL-3.0-only headers.
+
+中文摘要：大画布渲染路径改为脏区跳过——纯模块记录上次应用时的六类几何输入签名，仅在变化时重新测量布线；跳过的渲染零布局读取，且每条已应用路径与按当前几何暴力重算逐条一致。首绘、重置、重挂载与各类触发仍全量重测。浏览器实测指标（布局/绘制时间、设备像素取整、小地图变异数）仍未验证。
+
 ## Further validation · 仍需验证
 
 The Shift+drag branch from a reroute point and the reroute edge pan have bounded Node gesture tests (`tests/canvas-advanced-links.test.mjs`); pointer feel, mixed-DPI behaviour and touchpad acceptance remain with the browser gesture checks. Repeat the same route-building task with experienced ComfyUI users, log slips and corrections, and compare completion time. Repeat on mixed-DPI monitors and after sleep. Check accessibility and touchpad gestures at each scale. Record remaining differences before adding new gestures.

@@ -4,7 +4,7 @@ User-visible changes are grouped by version. Preview builds can change before th
 
 ## 0.11.0-dev · In development
 
-- Move frame contents by position, including newly enclosed cards and reroutes. Save reusable groups with internal links, select a navigation mode and use smart guides. Customize card shapes, colors and the dashed bypass tint. [Large boards](docs/canvas-verification.md) update moved endpoints and minimap items incrementally.
+- Move frame contents by position, including newly enclosed cards and reroutes. Save reusable groups with internal links, select a navigation mode and use smart guides. Customize card shapes, colors and the dashed bypass tint. [Large boards](docs/canvas-verification.md) update moved endpoints and minimap items incrementally, and the [render-budget check](docs/canvas-verification.md) records that unchanged renders skip wire remeasurement.
 - [Choose strip spacing, hide or pin channels and locate a send in either view](docs/routing-controls.md). Hiding a channel leaves its audio, recording and shortcuts active.
 - [Right-click the graph](docs/node-studio.md) to add a processor, inspect a node or build a parallel branch. See send inserts on the routing canvas.
 - Add unconnected drafts on the background. Drop cables to branch, preview changes to all destinations and drag reroutes. [Keyboard and pointer checks](docs/canvas-verification.md) cover cancellation, selection, paste, pinning, collapse, link visibility and minimap navigation.
