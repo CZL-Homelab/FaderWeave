@@ -124,6 +124,13 @@ export async function sizingChecks(page) {
   await get('[data-template-save]').click();
   const sizes=await page.evaluate(()=>JSON.parse(localStorage.getItem('fw.studio.templates.v1'))[0].data.parts[0].sizes);
   assert.ok(sizes.some(s=>s && s[0]===larger[2] && s[1]===larger[3]));
+  // Fit remounts the canvas. Current card sizes must not become new
+  // automatic row/column constraints and displace unedited channels.
+  const geometry=()=>view.evaluate(el=>[...el.querySelectorAll('.board,.fx-card,.fx-frame,.node,.wire .line')].map(c=>
+    c.matches('path')?c.getAttribute('d'):[c.offsetLeft,c.offsetTop,c.offsetWidth,c.offsetHeight,c.style.transform && c.matches('.node')?c.style.transform:null]));
+  const saved=await geometry();
+  await btn('fit');
+  assert.deepEqual(await geometry(),saved);
   await frame.locator('.fx-frame-name').click();
   await key('Delete');
   assert.equal(await frame.count(),0);
@@ -131,6 +138,13 @@ export async function sizingChecks(page) {
   const beforeMove=await box(xy);
   await drag(page,xy.locator('.fx-title strong'),-15,12);
   assert.notDeepEqual(await box(xy),beforeMove);
+  await key('Control+z');
+  assert.deepEqual(await box(xy),beforeMove);
+  // Use real pointer capture and native click targeting, not dispatchEvent.
+  await xy.hover();
+  const corner=await grip(xy,'SE').boundingBox();
+  await page.mouse.dblclick(corner.x+corner.width*.75,corner.y+corner.height*.75);
+  assert.deepEqual((await box(xy)).slice(2),baseline[0].slice(2));
   await key('Control+z');
   assert.deepEqual(await box(xy),beforeMove);
   assert.deepEqual(await controls(),initial);

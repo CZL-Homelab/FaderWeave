@@ -44,7 +44,7 @@ export function canvasCamera({board,viewport,state,navigation,changed}) {
     const [x,y]=origin();
     width=w;
     height=h;
-    state.world={w,h};
+    state.extent={w,h};
     project(x,y);
   }
   function apply(op) {

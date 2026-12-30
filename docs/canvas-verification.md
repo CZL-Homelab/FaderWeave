@@ -24,7 +24,7 @@ Use Node 24 and `npm ci --ignore-scripts`. The browser fixtures run a stopped en
 | Area · 操作 | Expected result · 验收要点 | Check |
 | --- | --- | --- |
 | Camera · 视口 | A wheel cycle around a fixed pointer preserves world coordinates and all routes. Fit near a scrollbar threshold, toggle the inspector and wait for a stable map and dimensions. | V |
-| Resize · 尺寸 | Resize XY and notes with their content. Check the wire anchors, opposite corner, eight selection handles, fixed gaps, collapsed and pinned items, template sizes and cancel. | R, M |
+| Resize · 尺寸 | Resize XY and notes with their content. Check the wire anchors, opposite corner, eight selection handles, fixed gaps, collapsed and pinned items, template sizes and cancel. Fit after a resize without reflowing channels. Double-click a corner to restore the original dimensions. | R, M |
 | Arrange · 排列 | Verify six alignments, two distribution axes and both size matches. Disable invalid actions. Undo without restoring an earlier mix. | R, M |
 | Navigation · 导航 | Wheel and drag keep the pointed region in view. Middle or Space drag from a title leaves the card in place. | G, S |
 | Focus · 对焦 | Period frames selected effects. The full graph fits when the selection is empty. | G, P |

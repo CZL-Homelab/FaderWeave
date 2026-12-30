@@ -61,7 +61,9 @@ export function canvasLayout(key) {
     }
     save();
   }
-  return {points,groups,styles,sizes,save,restore};
+  // A camera remount must reuse the same automatic lanes. Adopt edited
+  // dimensions as lane constraints only when explicitly arranging again.
+  return {points,groups,styles,sizes,laneSizes:new Map(sizes),save,restore};
 }
 
 function place(el,{x,y,w,h}) {
@@ -198,14 +200,16 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     if (id && !selection.has(id)) select(id);
     consume(e);
     refocus();
-    viewport.setPointerCapture(e.pointerId);
+    // Keep both native clicks on the same node corner so dblclick reaches it.
+    const capture=id?handle:viewport;
+    capture.setPointerCapture(e.pointerId);
     const targets=multi || !nav.guides?null:snapTargets(new Set(g?[]:ids)).map(t=>visualBox(t,t.channel?0:34));
     if (targets) for (const group of boxes.keys()) {
       if (group!==g) targets.push(visualBox(bounds(group),36));
     }
     handle.classList.add('active');
     drag={kind:'size',g,grip:handle,entries,ids,previous,rect:area,initial:point(e),before:geometry(entries),
-      pointer:e.pointerId,handle:viewport,clientX:e.clientX,clientY:e.clientY,
+      pointer:e.pointerId,handle:capture,clientX:e.clientX,clientY:e.clientY,
       resize:startSizing({entries,area,group:g,dir:handle.dataset.resize,targets,scale:boardScale,show:showGuides})};
     toolbox.update(null);
   }
@@ -948,6 +952,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   }
   function reset() {
     finish(true);
+    layout.laneSizes=new Map(sizes);
     for (const id of points.keys()) if (!pinned(id)) points.delete(id);
     for (const g of groups.values()) if (visible(g.ids).length) { delete g.x; delete g.y; g.w=g.h=0; }
     save();
@@ -960,6 +965,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     let resized=false;
     for (const id of gone) {
       points.delete(id);
+      layout.laneSizes.delete(id);
       if (sizes.delete(id) && cards.has(id)) resized=true;
       if (styles.delete(id) && cards.has(id)) paintStyle(cards.get(id).el);
       selection.delete(id);

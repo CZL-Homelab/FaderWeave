@@ -117,7 +117,7 @@ export function mountGraph(context, choose) {
     }
   }
   const related = relatedNodeIds(session, context.selected);
-  let width, logicalW, logicalH, scale;
+  let width, logicalW, logicalH, laneW, laneH, scale;
   let locations = {};
   let lastSize = '', drag, pan, suppressClick = false;
   const visiblePaths = new Map();
@@ -287,7 +287,7 @@ export function mountGraph(context, choose) {
         Number(context.selected === path.sourceNode || context.selected === path.destinationNode);
       paths.sort((a,b)=>rank(a)-rank(b));
     }
-    const inserts = tools?.place(paths,locations,width,height,logicalW,logicalH);
+    const inserts = tools?.place(paths,locations,width,height,laneW,laneH);
     const labels = [];
     wires.innerHTML = paths.map(path => {
       const rack = inserts?.get(path.id);
@@ -361,6 +361,13 @@ export function mountGraph(context, choose) {
     const compact = logicalW < 630;
     root.classList.toggle('compact', compact);
     width = compact ? Math.round(logicalW * 0.365) : clamp(Math.round(logicalW * 0.285), 216, 290);
+    // Extending the scrollable area must not recenter automatic lanes.
+    laneW=logicalW;
+    laneH=logicalH;
+    if (tools && state.extent) {
+      logicalW=Math.max(logicalW,state.extent.w);
+      logicalH=Math.max(logicalH,state.extent.h);
+    }
     const fitted = Math.min(1, w / logicalW, h / logicalH);
     // Very large sessions remain scrollable at a readable scale.
     scale = context.zoom === 'fit' ? fitted : context.zoom || Math.min(w / logicalW, state ? normal : Math.max(0.72, fitted));
@@ -373,12 +380,12 @@ export function mountGraph(context, choose) {
       root.style.transform = `scale(${scale})`;
     }
     document.getElementById('zoom').textContent = Math.round(scale * 100) + '%';
-    const inset = compact ? 16 : tools?.minWidth ? 28 : Math.round(clamp(logicalW * 0.07, padding, 88));
+    const inset = compact ? 16 : tools?.minWidth ? 28 : Math.round(clamp(laneW * 0.07, padding, 88));
     for (const item of session.nodes) {
       const point = context.positions.get(item.id);
-      const x = point ? point.absolute ? point.x : point.x * (logicalW - width) : item.kind === 'input' ? inset : logicalW - width - inset;
+      const x = point ? point.absolute ? point.x : point.x * (logicalW - width) : item.kind === 'input' ? inset : laneW - width - inset;
       const y = point ? point.absolute ? point.y : point.y * (logicalH - height) :
-        tools?.align?.(item.id,logicalH,height) ?? layout[item.id].y + (logicalH - contentH) / 2;
+        tools?.align?.(item.id,laneH,height) ?? layout[item.id].y + (laneH - contentH) / 2;
       elements.get(item.id).style.width = width + 'px';
       place(item.id, x, y);
     }
@@ -470,6 +477,7 @@ export function mountGraph(context, choose) {
     }
     surface.querySelector('[data-action=arrange]')?.addEventListener('click',()=>{
       delete state.world;
+      delete state.extent;
       delete state.camera;
     });
     const filter = surface.querySelector('#graph-isolate');

@@ -27,7 +27,7 @@ function rows(graph,scope,visual,layout) {
     offsets.set(n.id,sizes[i] || 0);
     const key=scope+'/'+n.id;
     const collapsed=visual.get(key).collapse;
-    const size=collapsed?null:layout.sizes.get(key);
+    const size=collapsed?null:layout.laneSizes.get(key);
     widths[i]=Math.max(widths[i] || 0,(size?.[0] || defaultWidth)+44);
     sizes[i]=(sizes[i] || 0)+Math.max(size?.[1] || 0,widgetHeight(n,collapsed))+32;
   }
