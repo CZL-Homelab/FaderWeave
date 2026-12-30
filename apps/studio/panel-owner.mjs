@@ -38,10 +38,12 @@ export function desktopPanels({post,take,locate,storage,...studio}) {
   };
 }
 
-function rackSummary(rack) {
+function rackSummary(rack,blocked) {
   const nodes = rack?.nodes.filter(n=>n.kind!=='note' && Object.hasOwn(catalog,n.kind)) ?? [];
   // Never project node text, graph parameters, preset names or annotations.
-  return {total:nodes.length,bypassed:nodes.filter(n=>n.bypass).length,bypass:!!rack?.bypass};
+  const muted=nodes.filter(n=>n.muted).length;
+  return {total:nodes.length,bypassed:nodes.filter(n=>n.bypass && !n.muted).length,
+    ...(muted ? {muted} : {}),...(blocked ? {blocked:true} : {}),bypass:!!rack?.bypass};
 }
 
 // Lives in Studio, never in the optional phone bridge. Window and layout
@@ -64,12 +66,13 @@ export function panelOwner(watch,storage,{model,load=()=>{},take=()=>null,locate
     }
   }
   function pick(current,id) {
-    if (run === current && (locked || editing)) return;
+    if (run === current && (locked || editing)) return false;
     if (run !== current || index < 0) index = 0;
     locked = false;
     run = current;
     editing = true;
     selected = id;
+    return true;
   }
   function project(view,mix,changed,state,routeStats) {
     if (run !== view.run) {
@@ -94,6 +97,10 @@ export function panelOwner(watch,storage,{model,load=()=>{},take=()=>null,locate
     // A gain change or send edit must not interrupt a mute-only card.
     const visible = new Map();
     const sends = new Map();
+    // assignRacks already evaluated the real output gate. Project the result
+    // without running the compiler again for each card on each window.
+    const blocked=id=>mix.racks?.[id]?.bypass &&
+      (send(id) ? mix.edges : mix.buses).find(item=>item.id===id)?.rackClosed;
     if (panel.cards.some(card=>card.field==='paths' || send(card.id))) {
       routeStats(mix,view.rows,(edge,reason)=>{
         sends.set(edge.id,{enabled:edge.enabled,open:reason==='open',gain:edge.gain});
@@ -106,7 +113,8 @@ export function panelOwner(watch,storage,{model,load=()=>{},take=()=>null,locate
         const node=graph.nodes.find(n=>n.id===fx.node);
         const spec=parameter(field,fx.kind);
         const value=node?.values?.[fields[field].index];
-        if (!visible.has(id)) visible.set(id,{id,bypass:!!node?.bypass,rackBypass:graph.bypass});
+        if (!visible.has(id)) visible.set(id,{id,bypass:!!node?.bypass,rackBypass:graph.bypass,
+          ...(blocked(fx.scope) ? {blocked:true} : {}),...(node?.muted ? {muted:true} : {})});
         visible.get(id)[field]=Number.isFinite(value) && value>=spec.min && value<=spec.max ? value : null;
         continue;
       }
@@ -127,7 +135,7 @@ export function panelOwner(watch,storage,{model,load=()=>{},take=()=>null,locate
         if (field==='paths') visible.get(id).paths = [row.open,row.total];
         if (fields[field].write) visible.get(id)[field] = row[field];
       }
-      if (field==='effects') visible.get(id).effects = rackSummary(mix.racks?.[id]);
+      if (field==='effects') visible.get(id).effects = rackSummary(mix.racks?.[id],blocked(id));
     }
     view.rows = [...visible.values()];
     return panel.cards.filter(liveCard);

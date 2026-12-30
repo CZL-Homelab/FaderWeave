@@ -3,7 +3,7 @@ import { catalog } from '../../packages/routes/workflow.mjs';
 import { esc } from '../console/ui.mjs';
 
 export const isBand = n=>['eq','lowshelf','highshelf'].includes(n?.kind);
-const hasPad = node=>isBand(node) || (catalog[node.kind].group==='space' && node.values.length>=2);
+const hasPad = node=>isBand(node) || node.kind==='voiceColor' || (catalog[node.kind].group==='space' && node.values.length>=2);
 const fraction = (v,p)=>(v-p.min)/(p.max-p.min);
 const hzX = hz=>Math.log10(hz/20)/3;
 const hzAt = x=>20*1000**x;
@@ -58,7 +58,8 @@ export function padMarkup(graph,node,tr) {
   const list = eq ? bands(graph,node) : [node];
   const axes = params.slice(0,2).map(p=>esc(tr(...p.label)));
   const hint = tr('拖动或用方向键调整，Shift 加速','Drag or use arrow keys. Shift for larger steps.');
-  const title = eq ? tr('串联频响','EQ response') : tr('双轴控制','XY pad');
+  const title = list.some(n=>n.muted) ? tr('节点静音','Node muted') :
+    eq ? tr('串联频响','EQ response') : tr('双轴控制','XY pad');
   const keys = list.length>1 ? `<div class="wf-bands">${list.map((item,i)=>
     `<button type="button" data-wf-band="${item.id}" aria-pressed="${item.id===node.id}"
       title="${esc(tr(...catalog[item.kind].label))} · ${item.id}">${i+1}</button>`).join('')}</div>` : '';
@@ -76,7 +77,7 @@ export function padMarkup(graph,node,tr) {
         `<span class="wf-top">${params[1].max}</span><span class="wf-base">${params[1].min}</span>
         <div class="wf-axis"><span>${params[0].min}</span><span>${params[0].max}</span></div>
         <i class="wf-cross"></i>`}
-        ${list.map((n,i)=>`<i class="wf-dot" data-wf-handle="${n.id}" data-picked="${n.id===node.id}" data-off="${n.bypass}">
+        ${list.map((n,i)=>`<i class="wf-dot" data-wf-handle="${n.id}" data-picked="${n.id===node.id}" data-off="${n.bypass || graph.bypass || !!n.muted}">
           ${list.length>1?i+1:''}</i>`).join('')}
       </div>
     </div>
@@ -92,9 +93,11 @@ export function paintPad(pad,graph,node) {
   const format = (v,i)=>Number(v.toFixed(4))+' '+params[i].unit;
   pad.closest('.wf-chart').querySelector('#wf-read').textContent = node.values.slice(0,2).map(format).join('   /   ');
   if (eq) {
-    const curve = trace(list.filter(n=>!n.bypass && !graph.bypass).map(response));
+    // A muted series has no transfer curve. Keep the editable handles, but
+    // do not present its settings as a live 0 dB (dry) response.
+    const curve = list.some(n=>n.muted) ? '' : trace(list.filter(n=>!n.bypass && !graph.bypass).map(response));
     pad.querySelector('.wf-trace').setAttribute('d',curve);
-    pad.querySelector('.wf-fill').setAttribute('d',curve+' L360 90 H0Z');
+    pad.querySelector('.wf-fill').setAttribute('d',curve ? curve+' L360 90 H0Z' : '');
   }
   for (const n of list) {
     const [x,y] = n.values;

@@ -19,6 +19,8 @@
 
 ![Desktop Studio in Silent test with four synthetic signals, two memory buses and input processing](docs/images/studio-en.png)
 
+**0.11 development branch** · The [single audio canvas](docs/node-studio.md) uses familiar ComfyUI gestures for inline controls, selection, frames and group bypass. Switch to compact strips and hide unused channels. Windows also has [local and HTTPS media input](docs/media.md). The [roadmap](docs/sound-and-routing.md) lists upcoming interactions and hardware checks.
+
 ## Quick start
 
 ### Windows desktop preview · v0.10.0-dev

@@ -21,7 +21,7 @@ export function tools({ t, lang, live, inUse, mix }, state) {
   return interview + remote + deck + imports + mode + utilities(t,lang);
 }
 
-export function toolbar({ t, mix, inUse, past, future, dirty, switching }, state) {
+export function toolbar({ t, mix, inUse, past, future, dirty, switching, strips }, state) {
   const title = mix.rehearsal ? t('rehearse') : mix.probe ? t('silent') : state.title || t('fresh');
   const scene = `<button type="button" class="library" data-action="scenes" title="${t('scenes')}" ${inUse ? 'disabled' : ''}>
     ${icon('layers',18)}<strong>${esc(title)}</strong>${dirty && !mix.probe ? '<i class="changed"></i>' : ''}${inUse ? '' : icon('down',14)}</button>`;
@@ -29,10 +29,14 @@ export function toolbar({ t, mix, inUse, past, future, dirty, switching }, state
       ${!mix.probe ? btn('save','save',t('save') + ' · Ctrl+S','',switching?'disabled':'') : ''}
       <i class="separator"></i>
       ${btn('undo','undo',t('undo'),'',!switching && past.length ? '' : 'disabled')}
-      ${btn('redo','redo',t('redo'),'',!switching && future.length ? '' : 'disabled')}</div>
+      ${btn('redo','redo',t('redo'),'',!switching && future.length ? '' : 'disabled')}
+      ${strips?.button() ?? ''}</div>
     <div class="actions">
+      ${platform.name==='windows' && !mix.probe && mix.inputs.some(item=>item.target==='m:player')
+        ? btn('media-player','music',t('mediaTitle'),t('mediaTitle')) : ''}
       ${btn('signals','pulse',t('signals')+' · '+t('pathTitle'),t('signals'))}
-      ${btn('workflow','graph',t('workflowTitle'),t('workflows')+(mix.racks?' · '+Object.keys(mix.racks).length:''))}
+      ${strips?.classic ? btn('workflow','graph',t('workflowTitle'),t('workflows')) :
+        btn('workflow','plus',t('addProcessor'),t('addProcessor'))}
       ${btn('macros','spark',t('macros'),t('macros') + (mix.macros?.length ? ' · ' + mix.macros.length : ''))}
       ${btn('matrix','matrix',t('matrix'),t('matrix'))}
       ${mix.probe ? '' : btn(inUse?'pick-device':'devices','cable',t('devices'),t('devices'))}
@@ -48,6 +52,8 @@ export function processing(item, t, pick) {
   return `<div class="fx" role="group" aria-label="${t('effects')}">${keys.map(key =>
     `<button data-action="fx" data-id="${item.id}" data-fx="${key}" title="${key === 'gate' && item.gateParams ? item.gateParams.threshold + ' dB' : t(key + 'Tip')}" aria-pressed="${item[key]}">
       <i></i>${t(key)}</button>`).join('')}</div>` +
+    (platform.name==='windows' && item.target==='m:player'
+      ? command('media-player','music',t('mediaTitle'),'class="pick-panel"') : '') +
     (pick ? command('panel-pick','deck',t('pickPanel'),`data-id="${item.id}" class="pick-panel"`) : '');
 }
 
@@ -111,13 +117,13 @@ export const panel = (title, t, body, actions = '') =>
   `<div class="modal-title"><h2 id="panel-title">${title}</h2>${btn('cancel-panel','close',t('close'))}</div>
     ${body}<p id="form-error" role="alert" hidden></p>${actions ? `<div class="form-actions">${actions}</div>` : ''}`;
 
-const groups = { i:'inputDevice', a:'processDevice', l:'loopDevice', o:'outDevice' };
+const groups = { i:'inputDevice', a:'processDevice', l:'loopDevice', m:'mediaTitle', o:'outDevice' };
 function deviceOptions(item, catalog, t) {
   const options = [];
   const available = catalog.some(entry => entry.key === item.target);
   options.push(`<option value="">${t('unassigned')}</option>`);
   if (item.target && !available) options.push(`<option disabled selected value="${esc(item.target)}">${t('missing')}</option>`);
-  for (const prefix of item.kind === 'input' ? ['i','a','l'] : ['o']) {
+  for (const prefix of item.kind === 'input' ? ['i','a','l','m'] : ['o']) {
     const entries = catalog.filter(entry => entry.key.startsWith(prefix + ':'));
     if (!entries.length) continue;
     options.push(`<optgroup label="${t(groups[prefix])}">${entries.map(entry =>
@@ -144,6 +150,7 @@ export function devicePanel(draft, catalog, t) {
   return panel(t('configure'), t, `<p>${draft.layout ? t('vmFirst') : t('mapping')}</p>
     ${!catalog.length ? `<p class="warning">${t('emptyList')}</p>` : ''}
     ${bank('inputs',draft.inputs,limits.inputs)}
+    ${catalog.some(item=>item.key==='m:player')?`<p>${t('mediaExplain')}</p>`:''}
     <p>${t('processInfo')} ${t('signalInfo')}</p>
     ${bank('buses',draft.buses,limits.outputs)}
     <p>${t('outputInfo')}</p>`,

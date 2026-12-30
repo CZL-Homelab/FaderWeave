@@ -12,6 +12,14 @@ The Windows 0.10 preview includes these controls. Start with a silent rehearsal.
 | #005 Partial snapshots | Name a selection of faders and send levels. | Compare, apply selectively and undo during a mix. Reject stale targets and preserve concurrent mutes, wiring and effects. |
 | #006 Output timing | Delay just the earlier output by a known amount. | Default to zero. Compare synthetic impulses with the untouched output. Drop buffered sound on mute and reset. No automatic acoustic measurement. |
 
+## Mixer layout and navigation (development builds)
+
+Open **Layout** beside Undo and Redo in Studio. Choose **Roomy** or **Compact**. **Assigned only** hides unassigned channels in both the mixer and the graph. Assigned channels stay visible when muted, silent or temporarily offline. Pin a spare strip for a future caller.
+
+Use the checkboxes or right-click a strip to hide it. The layout button shows the visible count and total. The count changes to a warning color when an assigned channel is hidden. **Hiding keeps audio, routing and shortcuts intact.** Use the matrix to check every send, or choose **Show all** to restore the full view. Studio remembers visibility locally by slot for scenes with the same layout and bank sizes. A rehearsal keeps its own temporary channel selection.
+
+Use the small graph button on a strip or in a send row to locate the matching input, bus or send. The mixer button under the graph jumps back to the selected send. Locating a disconnected send leaves it disconnected. Details show a read-only summary of the effect chain. Arrows indicate serial processing and a Parallel label marks merged branches. Edit processors and connections in the effects graph.
+
 ## Change a device on a strip or node
 
 While mixing on Windows, click a bound input or output device name, choose another recording or playback device, then select **Review live swap**. Check mute, sends, levels, shortcuts and output delay before **Confirm live swap**. Confirmation opens the new device even if muted. Open routes can transmit immediately. Only the affected path may pause. Names, routing, effects, faders, pan, mute, holds, macros, global shortcuts and timing stay in place. Phones controlling that channel need fresh approval.

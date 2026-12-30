@@ -27,7 +27,7 @@ inline constexpr unsigned maxRacks = 16, maxLength = 16, maxNodes = 64, maxParam
 enum class Kind : std::uint8_t {
     silence, gain, pan, width, mono, swap, invert, mix, highpass, lowpass, softclip,
     eq, lowshelf, highshelf, gate, compressor, limiter, deesser, denoise,
-    delay, reverb, chorus, flanger, tremolo, phaser, dualEcho, shortIR
+    delay, reverb, chorus, flanger, tremolo, phaser, dualEcho, shortIR, voiceColor
 };
 
 // Slots refer to persistent DSP state. The two operands are local, one-based

@@ -6,6 +6,8 @@ import { chromium } from 'playwright-core';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { gestureChecks } from './gesture_checks.mjs';
+import { patchChecks } from './patch_checks.mjs';
 import { programmeChecks } from './programme_checks.mjs';
 import { auditionChecks } from './audition_checks.mjs';
 import assert from 'node:assert/strict';
@@ -13,8 +15,10 @@ import { checkPadTheme } from '../themes.mjs';
 import { checkNodePanel, checkPanel, checkPanelHosts, checkProcessorPanel, checkPanelPair } from './panel_checks.mjs';
 import { engineInfo, meterFrame, wire } from '../fixtures.mjs';
 import { signalPreviews } from './signal_previews.mjs';
+import { stripChecks } from './strip_checks.mjs';
 import { signalChecks } from './signal_checks.mjs';
 import { meterChecks } from './meter_checks.mjs';
+import { mediaChecks } from './media_checks.mjs';
 import { swapChecks } from './swap_checks.mjs';
 
 const output = new URL('../../.private/desktop-review/', import.meta.url);
@@ -51,7 +55,7 @@ const fixtures = [
   {key:dev('o',4),title:'Studio headphones'}, {key:dev('o',5),title:'Virtual cable · send'},
   {key:dev('o',7),title:'<img src=x onerror=bad()> " Lab'}
 ];
-async function create({padOwner, context, platform, shortcuts = false,second=false} = {}) {
+async function create({padOwner, context, platform, shortcuts = false,second=false,media=false} = {}) {
   const viewport = padOwner ? {width:394,height:906} : {width:1440,height:900};
   // The two WebView2 controllers share a profile and origin.
   const page = context ? await context.newPage() : await browser.newPage({viewport,reducedMotion:'reduce',locale:'zh-CN'});
@@ -125,7 +129,7 @@ async function create({padOwner, context, platform, shortcuts = false,second=fal
       }
       if (action === 'stop') queueMicrotask(()=>window.respond({type:'engine',run:window.activeRun,state:'stopped'}));
     };
-  },{items:fixtures,platform,shortcuts,second});
+  },{items:media?[...fixtures,{key:'m:player',title:'Media'}]:fixtures,platform,shortcuts,second});
   if (padOwner) {
     await page.goto(origin+'/apps/studio/deck.html');
     return page;
@@ -137,6 +141,19 @@ async function create({padOwner, context, platform, shortcuts = false,second=fal
 
 const action = (page, key) => page.locator('[data-action="'+key+'"]').first();
 const click = (page, key) => action(page,key).click();
+
+// Exercise the opt-in compatibility window independently of patchChecks,
+// which stays on a fresh profile and must never open a second canvas.
+async function legacyWorkflow(page) {
+  await click(page,'strip-layout');
+  const legacy=action(page,'strip-classic');
+  if (await legacy.getAttribute('aria-pressed')==='false') {
+    await page.locator('.strip-compatibility summary').click();
+    await legacy.click();
+  }
+  await page.keyboard.press('Escape');
+  await click(page,'workflow');
+}
 const pick = (page,id) => page.locator('[data-slot="'+id+'"] select');
 const strip = (page,id) => page.locator('.strip[data-id="'+id+'"]');
 const screenshot = async (page,id) => {
@@ -646,6 +663,63 @@ async function imports() {
   await page.close();
 
   const plain = await create();
+  // A reviewed effects-only update must not bind devices or apply a second
+  // button file. Use synthetic labels and deliberately different levels.
+  const update = await create();
+  const attach = (kind,body)=>update.locator('#vm-'+kind).setInputFiles({
+    name:kind+'.xml',mimeType:'application/xml',buffer:Buffer.from(body)
+  });
+  const richer = xml.replace('audibility_g="2"','audibility_g="2" ColorPanelx="0.2" ColorPanely="0.7" denoiser_g="3"')
+    .replace('dblevel="-3" mute="0"','dblevel="-1" mute="1"');
+  await click(update,'import-vm');
+  await attach('mix',richer);
+  await update.locator('#vm-effects-only').check();
+  assert.ok(await action(update,'apply-import').isDisabled());
+  await click(update,'cancel-panel');
+  await click(update,'import-vm');
+  await attach('mix',xml);
+  await update.waitForSelector('.vm-fx');
+  await attach('buttons',buttons);
+  await update.waitForSelector('.vm-binding');
+  await click(update,'apply-import');
+  await click(update,'import-vm');
+  await attach('mix',richer);
+  await update.waitForSelector('.vm-fx');
+  await attach('buttons',buttons.replace('key="59"','key="58"').replace('Talk','Another'));
+  await update.waitForSelector('.vm-binding');
+  await update.locator('#vm-effects-only').check();
+  assert.equal(await update.locator('.vm-binding').count(),0);
+  assert.equal(await action(update,'vm-match').count(),0);
+  await update.locator('.vm-fx summary').click();
+  assert.match(await update.locator('.vm-fx-scope').innerText(),/IN 01 → A1/);
+  assert.match(await update.locator('.vm-fx').innerText(),/0.2 \/ 0.7/);
+  await screenshot(update,'vm-effects');
+  await click(update,'apply-import');
+  assert.ok(await update.locator('#form-error').isVisible());
+  await click(update,'apply-import');
+  assert.equal(await count(update,'start'),0);
+  assert.equal(await count(update,'devices'),0);
+  assert.equal(await strip(update,'in1').locator('.mute').getAttribute('aria-pressed'),'false');
+  await legacyWorkflow(update);
+  await update.locator('#wf-scope').selectOption('in1:A1');
+  await update.locator('[data-kind="voiceColor"] .wf-pick').click();
+  const xy=update.locator('[data-wf-pad="xy"]');
+  await xy.focus();
+  await xy.press('ArrowLeft');
+  assert.equal(Number(await update.locator('[data-wf-number="0"]').inputValue()),0.199);
+  await screenshot(update,'vm-xy');
+  await update.locator('[data-wf="close"]').click();
+  await click(update,'probe');
+  const fxStart=await update.evaluate(()=>window.traffic.find(msg=>msg.action==='start'));
+  assert.equal(fxStart.plan.processing[0][1],false);
+  assert.equal(fxStart.plan.sends[0][0],10**(-5/20));
+  assert.deepEqual(fxStart.plan.racks[0][2][0],['voiceColor',0,0,0.199,0.7]);
+  assert.doesNotMatch(JSON.stringify(fxStart),/Color XY|Denoiser|Another/);
+  await update.keyboard.press('Control+F7');
+  await update.waitForFunction(()=>window.traffic.at(-1).plan?.sends[0][0]===0);
+  await update.keyboard.press('F8');
+  await action(update,'probe').waitFor();
+  await update.close();
   await click(plain,'import-vm');
   await plain.locator('#vm-buttons').setInputFiles({name:'buttons.xml',mimeType:'application/xml',buffer:Buffer.from(buttons)});
   await plain.waitForSelector('.vm-binding');
@@ -710,7 +784,7 @@ async function imports() {
   await click(patch,'apply-import');
   await click(patch,'probe');
   await patch.waitForFunction(()=>window.traffic.some(m=>m.action==='hotkeys'&&m.keys.length));
-  await click(patch,'workflow');
+  await legacyWorkflow(patch);
   await patch.locator('#wf-scope').selectOption('in1:A1');
   await patch.locator('[data-wf=note]').click();
   await patch.locator('#wf-text').fill('Guest');
@@ -736,7 +810,7 @@ async function recording() {
   const last=()=>page.evaluate(()=>window.traffic.filter(m=>m.action==='record').at(-1));
   const reply=(phase,frames=0,reason='none',slot=0,run=1)=>page.evaluate(data=>window.respond(data),
     {type:'record',run,slot,phase,frames,reason});
-  await click(page,'workflow');
+  await legacyWorkflow(page);
   await scope('bus.A1');
   await wf('recorder');
   assert.ok(await button('rec-start').isDisabled());
@@ -842,7 +916,7 @@ async function workflow() {
       return modal.scrollWidth<=modal.clientWidth+1 && close.right<=innerWidth+1 && close.width>0;
     }),'Canvas controls at '+width);
   };
-  await click(page,'workflow');
+  await legacyWorkflow(page);
   assert.equal(await nodes(),2);
   await preset('parallel');
   assert.equal(await nodes(),5);
@@ -1182,7 +1256,7 @@ async function previews() {
 
 const panelMode = ['--panel-bench','--panel-nodes','--panel-fx','--panel-hosts','--panel-pair','--panel-only'].find(arg=>process.argv.includes(arg));
 async function panels() {
-  const fixture = {browser,create,click,screenshot,rehearseWithPhone};
+  const fixture = {browser,create,click:(page,key)=>key==='workflow'?legacyWorkflow(page):click(page,key),screenshot,rehearseWithPhone};
   if (panelMode==='--panel-pair') return checkPanelPair(fixture);
   if (panelMode==='--panel-hosts') return checkPanelHosts(fixture);
   if (panelMode==='--panel-fx') return checkProcessorPanel(fixture);
@@ -1267,7 +1341,7 @@ async function deviceChecks(page) {
   await strip(page,'in1').locator('.mute').click();
   // Renderer-only take. There is no recorder, file dialog or audio device.
   const wf=key=>page.locator('[data-wf="'+key+'"]').first().click();
-  await click(page,'workflow');
+  await legacyWorkflow(page);
   await page.locator('#wf-scope').selectOption('bus.A1');
   await wf('recorder');
   await wf('rec-start');
@@ -1313,8 +1387,13 @@ async function deviceChecks(page) {
 
 async function run() {
   if (process.argv.includes('--version-only')) return buildIdentity();
+  if (process.argv.includes('--gestures-only')) return gestureChecks(await create());
+  if (process.argv.includes('--patch-only')) return patchChecks(await create());
+  if (process.argv.includes('--strips-only')) return stripChecks(await create(),dev);
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
+  await mediaChecks(await create({media:true}),fixtures[7].key);
+  if (process.argv.includes('--media-only')) return;
   await swapChecks(await create(),screenshot);
   await deviceChecks(await create());
   if (process.argv.includes('--devices-only')) return;
@@ -1322,6 +1401,10 @@ async function run() {
   if (process.argv.includes('--signals-only')) return;
   if (!process.argv.includes('--record-only')) await workflow();
   if (panelMode) return panels();
+  if (!process.argv.includes('--record-only')) {
+    await patchChecks(await create());
+    await gestureChecks(await create());
+  }
   await recording();
   if (process.argv.includes('--effects-only') || process.argv.includes('--record-only')) return;
   await buildIdentity();
@@ -1335,6 +1418,7 @@ async function run() {
   await hostWording('macos','Core Audio');
   await linuxShortcuts();
   await imports();
+  await stripChecks(await create(),dev);
   await exercise();
   if (process.argv.includes('--previews')) await previews();
 }
@@ -1347,6 +1431,7 @@ try {
   if (process.argv.includes('--version-only')) console.log('Studio build identity passed in both languages.');
   else if (process.argv.includes('--audition-only')) console.log('Interview audition UI passed.');
   else if (process.argv.includes('--programme-only')) console.log('Interview programme meter UI passed.');
+  else if (process.argv.includes('--strips-only')) console.log('Studio channel layout and navigation passed.');
   else if (!process.argv.includes('--meter-bench')) console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
 } catch (error) {
   console.error(errors);

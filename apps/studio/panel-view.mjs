@@ -25,7 +25,9 @@ function parameterCard(card,row,t,locked) {
     <strong>${waiting(t)}</strong>
     <small>${t('设备就绪后会自动核对原节点。','Studio will recheck this node when the device is ready.')}</small></article>`;
   if (!row) return missing(title+' · '+source,true,locked,t);
-  const status=row.rackBypass ? t('整链旁通','Rack bypassed') : row.bypass ? t('节点旁通','Bypassed') : t('设定值','Setting');
+  const status=row.muted ? t('节点静音','Node muted') : row.blocked ? t('输出阻断','Output blocked') :
+    row.rackBypass ? t('整链旁通','Rack bypassed') :
+    row.bypass ? t('节点旁通','Bypassed') : t('设定值','Setting');
   const value=row[field], spec=parameter(field,fx.kind);
   const reading=Number.isFinite(value) ? Number(value.toFixed(5))+(spec.unit===':1' ? ':1' : spec.unit ? ' '+spec.unit : '') :
     t('无数据','No data');
@@ -73,9 +75,10 @@ export function quickCards({panel,rows},t) {
       const gate = !enabled ? t('已关闭','Off') : open ? t('已通','Open') : t('被阻断','Blocked');
       value = `<div class="reading">${gate} · ${db(gain)} dB</div>`;
     } else if (field === 'effects') {
-      const {total,bypassed,bypass} = row.effects;
-      const state = bypass ? t('整链旁通','Rack bypassed') : total ?
-        total+t(' 个节点，',' nodes · ')+bypassed+t(' 个旁通',' bypassed') : t('无处理器','No processors');
+      const {total,bypassed,bypass,muted,blocked} = row.effects;
+      const state = blocked ? t('输出阻断','Output blocked') : bypass ? t('整链旁通','Rack bypassed') : !total ? t('无处理器','No processors') :
+        total+t(' 个节点',' nodes')+(muted ? ' · '+muted+t(' 个静音',' muted') : '')+
+        (!muted || bypassed ? ' · '+bypassed+t(' 个旁通',' bypassed') : '');
       value = `<div class="reading">${state}</div>`;
     } else if (field === 'keys') {
       const {active,busy,missing} = row.keys ?? {};

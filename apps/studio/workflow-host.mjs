@@ -46,6 +46,7 @@ export function workflowHost({model,apply,render,recorder,openCard}) {
     dispose?.();
     root.replaceChildren();
     api={lang:model.lang,scopes:scopes(),scope,graph:editGraph(current()),close,
+      mixer:model.strips ? ()=>{ const id=scope; close(); model.strips.showMixer(id); } : undefined,
       pick:model.inUse && openCard ? node=>openCard(processorId(node)) : undefined,
       record:()=>recorder.status(scope), startRecord:()=>recorder.start(scope), stopRecord:()=>recorder.stop(scope),
       canUndo:!!past.length,canRedo:!!future.length,
@@ -124,13 +125,15 @@ export function workflowHost({model,apply,render,recorder,openCard}) {
     else meter.value=peak;
     meter.nextSibling.textContent=label;
   }
-  function open(id) {
+  function open(id,intent) {
     if (root.open || !model.mix || model.live) return;
     const choices=scopes(), own=model.mix.edges.filter(e=>e.sourceNode===model.selected);
     scope=choices.find(item=>item.id===id)?.id ||
       model.mix.buses.find(b=>b.id===model.selected)?.id ||
       own.find(e=>model.mix.racks?.[e.id])?.id || own.find(e=>e.enabled)?.id || own[0]?.id || choices[0].id;
+    if (intent && scope!==id) return;
     showScope(scope);
+    if (intent) api.enter(intent);
   }
   function showScope(id) {
     scope=id;

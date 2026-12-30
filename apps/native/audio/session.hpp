@@ -104,6 +104,7 @@ public:
     void stop();
     Status poll();
     AppControl* application(unsigned i) noexcept { return backend && i < maxInputs ? backend->application(i) : nullptr; }
+    MediaControl* player() noexcept { return backend ? backend->player() : nullptr; }
     bool startRecording(unsigned slot, std::unique_ptr<RecordSink> sink);
     void stopRecording() noexcept { recorder.stop(); }
     RecordStatus recordingStatus() noexcept { return recorder.poll(); }

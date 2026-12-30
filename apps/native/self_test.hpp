@@ -22,8 +22,22 @@ inline constexpr wchar_t smoke[] = LR"JS(
     step=2;
     click('probe');
     await wait(() => find('[data-action="stop-engine"]') && find('[data-peak]')?.textContent.includes('dB'));
-    // Load a real parallel program through the desktop bridge. Operate only
-    // the disposable, muted probe and wait for the bus to re-prime.
+    // On a fresh profile, operate directly on a send in the main canvas.
+    click('graph');
+    find('.graph-route [data-action="workflow"]').click();
+    await wait(() => find('[data-patch="voiceColor"]'));
+    find('[data-patch="voiceColor"]').click();
+    await wait(() => find('.fx-card[data-kind="voiceColor"] [data-fx-xy]') &&
+      document.querySelectorAll('.fx-arc').length===2);
+    if (find('#workflow[open]')) throw Error();
+    find('.fx-card [data-fx-action="delete"]').click();
+    await wait(() => !find('.fx-card'));
+    click('mixer');
+    // Opt into the compatibility editor for the preset, recorder and
+    // two-window focus tests. Only the disposable muted probe may run.
+    click('strip-layout');
+    click('strip-classic');
+    find('#studio-panel [data-action="cancel-panel"]').click();
     click('workflow');
     await wait(() => find('#wf-preset'));
     for (const id of ['podcast','sixband','stage','echo','room']) {

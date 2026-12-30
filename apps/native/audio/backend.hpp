@@ -9,7 +9,7 @@
 
 namespace fw {
 
-enum class Kind { empty, input, output, loopback, app };
+enum class Kind { empty, input, output, loopback, app, media };
 struct Device {
     Kind kind = Kind::empty;
     // The endpoint is private to the platform. Expose only the key, title and optional display metadata.
@@ -44,6 +44,8 @@ public:
     Feed(Mixer& mix, Recorder& take) : mixer(mix), recorder(take) {}
 
     void discontinuity(unsigned slot) noexcept { mixer.discontinuity(slot); }
+    unsigned tailFrames(unsigned slot) const noexcept { return mixer.tailFrames(slot); }
+    void finish(unsigned slot) noexcept { mixer.finishInput(slot); }
     void capture(unsigned slot, std::span<const Frame> block) noexcept {
         mixer.capture(slot, block);
         captured += block.size();
@@ -69,6 +71,21 @@ struct AppControl {
     virtual ~AppControl() = default;
     virtual bool poll(AppNotice&) = 0;
     virtual void request(std::wstring_view op, unsigned review, unsigned choice) = 0;
+};
+
+// Optional local player. Locations come from native foreground approval only.
+// The renderer receives transport state, never a local path or URL.
+enum class MediaState { idle, loading, playing, paused, stopping, ended, failed };
+struct MediaStatus {
+    MediaState state = MediaState::idle;
+    unsigned seconds = 0;
+    bool operator==(const MediaStatus&) const = default;
+};
+struct MediaControl {
+    virtual ~MediaControl() = default;
+    virtual void play(std::wstring location, bool remote) noexcept = 0;
+    virtual void command(std::wstring_view op) noexcept = 0;
+    virtual MediaStatus status() noexcept = 0;
 };
 
 // One run on one platform audio API, in stereo float at fw::rate. The session
@@ -98,6 +115,7 @@ public:
     virtual ~Backend() = default;
 
     virtual AppControl* application(unsigned) noexcept { return nullptr; }
+    virtual MediaControl* player() noexcept { return nullptr; }
     virtual void enter() = 0;
     // Return the buffer size in frames for an output, or zero for an input.
     virtual unsigned open(Side side, unsigned slot, const Device& device) = 0;

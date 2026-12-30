@@ -23,6 +23,19 @@
 .vm-lane code { text-align:right; color:var(--sub); font-size:12px; }
 .vm-lane em { color:var(--danger); font:12px var(--mono); }
 .vm-match { margin-top:14px; }
+.vm-fx { background:var(--well); margin-top:14px; border:1px solid var(--line); border-radius:9px; padding:12px; }
+.vm-fx summary,.vm-keep { color:var(--a); font-size:13px; cursor:pointer; }
+.vm-keep { display:flex; align-items:center; gap:8px; font-weight:600; }
+#studio-panel .vm-keep input { min-height:0; width:16px; height:16px; }
+.vm-fx details { margin-top:10px; }
+.vm-fx-row { display:grid; grid-template-columns:108px minmax(0,1fr); gap:8px; margin-top:8px; padding-top:8px; border-top:1px solid var(--edge); }
+.vm-fx-row b,.vm-fx-scope { color:var(--a); font:600 12px var(--mono); }
+.vm-fx-nodes { display:flex; gap:4px; flex-wrap:wrap; color:var(--sub); font-size:12px; }
+.vm-fx-nodes span { color:var(--a); background:var(--a-bg); padding:2px 5px; border-radius:4px; }
+.vm-fx-nodes [data-bypass="true"] { color:var(--sub); background:var(--raised); }
+.vm-fx-row small { display:block; margin-top:4px; overflow-wrap:anywhere; }
+.vm-fx small,.vm-fx-row { line-height:1.5; }
+@media (max-width:520px) { .vm-fx-row { grid-template-columns:minmax(0,1fr); } }
 .vm-match button,.vm-binding kbd { flex:none; }
 .vm-binding { padding:7px 10px; border-radius:6px; background:var(--well); margin:4px 0; }
 .vm-binding code { margin-left:auto; font-size:12px; color:var(--sub); }

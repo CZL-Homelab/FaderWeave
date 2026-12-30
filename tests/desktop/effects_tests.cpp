@@ -35,6 +35,9 @@ void bounds() {
         {L"unknown"}, {L"mix", 0, 1, {0, 0}}, {L"mono", -1}, {L"swap", 1}, {L"invert", 0, 1},
         {L"gain", 0, 0, {-61}}, {L"gain", 0, 0, {std::numeric_limits<double>::quiet_NaN()}},
         {L"pan", 0, 0, {101}}, {L"width", 0, 0, {-1}}, {L"mix", 0, 0, {0}},
+        {L"voiceColor", 0, 0, {-0.501, 1}}, {L"voiceColor", 0, 0, {0.501, 1}},
+        {L"voiceColor", 0, 0, {0, -0.001}}, {L"voiceColor", 0, 0, {0, 1.001}},
+        {L"voiceColor", 0, 0, {0}}, {L"voiceColor", 0, 1, {0.2, 0.9}},
         {L"highpass", 0, 0, {19}}, {L"lowpass", 0, 0, {20001}}, {L"softclip", 0, 0, {25}}
     }) check(!append(draft, bad), "reject malformed instruction");
     for (const auto& bad : std::initializer_list<Op>{
@@ -93,6 +96,23 @@ void processors() {
     run({{L"mono"}}, {0.1f, 0.1f});
     run({{L"gain", 0, 0, {-20}}}, {0.04f, -0.02f});
     run({{L"pan", 0, 0, {-50}}}, {0.4f, -0.1f});
+    run({{L"voiceColor", 0, 0, {0, 0}}}, {0.4f, -0.2f});
+    for (double tilt : {-0.5, 0., 0.5}) {
+        Matrix m;
+        attach(m, 0, 0, {{L"voiceColor", 0, 0, {tilt, 1}}});
+        const auto rack = m.effects.rack(0, 0);
+        engine->clear(rack);
+        Block sample;
+        sample.fill({0.25f, 0});
+        engine->process(rack, sample);
+        const float expected = 0.25f * static_cast<float>(std::pow(10., -12 * tilt / 20));
+        check(near(sample.back(), {expected, 0}), "voice color DC gain, no crossfeed");
+        if (tilt == 0) check(sample.front().l > 0.4f, "brightness boosts high frequencies");
+        engine->clear(rack);
+        sample.fill({});
+        engine->process(rack, sample);
+        for (auto frame : sample) check(near(frame, {}), "voice color reset");
+    }
     run({{L"width", 0, 0, {200}}}, {0.7f, -0.5f});
     run({{L"softclip", 0, 0, {20}}}, {std::tanh(4.f), -std::tanh(2.f)});
     run({{L"silence"}, {L"mix", 1, 0, {0, -60}}}, {});

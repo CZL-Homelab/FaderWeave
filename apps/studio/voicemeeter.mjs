@@ -2,6 +2,8 @@
 import { cleanName, layouts, studioMix, validatedGate } from '../../packages/routes/studio.mjs';
 import { parsePresetXml } from '../../packages/routes/preset-xml.mjs';
 import { isShortcut, macroFromRequests } from './macros.mjs';
+import { deriveEffects } from './voicemeeter-fx.mjs';
+export { reviewEffects } from './voicemeeter-fx.mjs';
 
 const requireValue = ok => { if (!ok) throw Error('Invalid preset'); };
 const children = (parent, key) => parent.children.filter(node => node.tag === key);
@@ -117,7 +119,8 @@ function decodeMix(root, repaired) {
   }
   const network = one(root,'VBANConfiguration');
   const vban = network && one(network,'VBAN')?.attrs.get('status') === '1';
-  return { mix, repaired, vban, hints };
+  const effects=deriveEffects(block,mix,{one,number});
+  return { mix, repaired, vban, hints, effects };
 }
 
 function shortcut(node) {

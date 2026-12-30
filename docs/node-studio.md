@@ -2,12 +2,33 @@
 
 [简体中文](node-studio.zh-CN.md) · [Architecture](architecture.md) · [Interview routing](multi-device.md)
 
-**0.7 supports stereo graph editing.** Open FX canvas and select a send or output bus. You can also select a cable in Routing and click FX. Each send has its own graph. Each bus processes the sum before the final safety limiter. The routing matrix remains authoritative.
+**The 0.11 development build puts routes and processors on one canvas.** Follow the wires from inputs through parallel branches and bus sums to outputs. The mixer shows essential controls and read-only effect summaries. The public 0.10 preview uses the earlier editor. Each session starts with one canvas. Layout has an optional legacy compatibility check for the current session.
 
-1. Search the palette. Choose a cable and add an effect to insert it. Drag ports, click two ports in turn or select the input in the inspector. Moving a card only changes its position.
-2. Use Earlier and Later to reorder processors. Combine dry and processed branches at a two-input mixer and trim A and B. Bypassing a mixer passes A. An unplugged input contributes silence. A dry comparison restores the original gated path, including when the graph output is unplugged. Mutes always take precedence.
-3. Store a note with your scene. Its text and coordinates stay local. Interview and Silent test discard their edits on stop. Save changes in the normal mixer. Ordinary device reassignment removes affected graphs. A reviewed Windows live swap keeps them.
-4. Allow up to 16 processors and 12 notes per graph. The mix supports up to 16 graphs and 64 processors. One cable per input, multiple branches per output, no feedback cycles. Unplugging the output silences the path. Fixed channel processing and the final limiter remain in place.
+## Work on one canvas
+
+| Task | Gesture |
+| --- | --- |
+| Place a draft | Double-click the background, press Tab or use its context menu. Choose a send or bus. Search by English or Chinese terms, category or alias. Use the arrows and Enter to create an unconnected node. Esc goes back or closes search. Drafts count towards node limits. |
+| Insert | Double-click or right-click a wire to insert before its destination port. The add button below the graph inserts on the current send. Right-click a processor to insert before all its destinations or create a dry/wet split with A and B levels. Live paths change on commit. |
+| Patch | Drag between ports or click each end in one send or bus. Drop an output on empty space for a new branch. Existing destinations stay connected. Drop an input on empty space to search for an insert on that port. Shift-drag a segment to branch. Cancel or blur to leave wiring intact. |
+| Move and unplug | Shift-drag a wired input onto a free input. Shift-drag an output onto another output to preview moving all destinations. Ctrl+Alt-click an input to unplug or an output to preview disconnection. Delete or Backspace on a selected effect wire removes just that wire. Disconnect send turns off the entire send. |
+| Organize | Alt-click an effect cable to add a draggable reroute. Alt-right-click it to remove. Right-click a wire to find either end. L toggles link visibility, P pins positions, Alt+C or double-clicking a title collapses cards while preserving ports and power. These view options last for the current workspace. |
+| Adjust | Drag values, hold Shift for fine control or step with arrows. Click a number or press Enter to type. Enter commits and Esc restores. Drag the Voice color XY pad to adjust balance and brightness. Double-click a channel for settings. |
+| Select and clone | Ctrl-click or Shift-click toggles membership. Ctrl+A selects effect cards. Start a Ctrl-drag rectangle, then hold Shift to add or Alt to subtract. Esc restores the initial selection. Drag titles to move, Shift to snap to grid and Alt to clone. |
+| Frame | Ctrl+G creates a named frame. Double-click its name, drag the header or resize at the bottom right. Each card belongs to one frame. Overlap and resize leave membership unchanged. Ctrl+Shift+G ungroups the selected frame and keeps the cards. |
+| Bypass or mute | Ctrl+B bypasses and Ctrl+M silences the selection. Repeat when all are set to clear them together. Ctrl+Z restores mixed states. Frame buttons can restore prior states on a second press. Use the menu for explicit states. Only visible processors participate. Other branches may still carry sound. Use channel mute for microphone privacy. |
+| Reuse and undo | Ctrl+C within one path, Ctrl+V for independent copies with internal links. Ctrl+Shift+V previews unchanged original inputs and leaves downstream connections out. Deletion bridges only unambiguous linear runs. With canvas focus Ctrl+Z undoes graph edits, Ctrl+Y or Ctrl+Shift+Z redoes them. F8 still stops the mix. |
+| Navigate | Drag the background, middle-drag or Space-drag to pan. Wheel, Alt with equals or minus, and Ctrl+Shift vertical drag zoom. Period or F frames the selection, 0 resets scale. On an overflowing canvas, click, drag or scroll the minimap. Alt+Shift+M toggles it. Jump between mixer and graph in either direction. |
+
+See the [gesture checklist](canvas-verification.md). Groups, pins and reroutes affect layout only. Channel mute and recording remain separate controls.
+
+Send effects are independent. Bus effects follow summation and precede the final limiter. Each input port accepts one cable. Outputs may branch. Feedback is rejected. A disconnected input contributes silence. On newly edited paths, a blocked output remains silent even during a chain bypass. Older explicit dry comparisons keep their original behavior. Keep a copy of old scenes for downgrade.
+
+Each path supports 16 processors and 12 notes. A mix supports 16 processing paths and 64 processors. Frame layout and manual positions stay local. Save the scene to keep effects, notes and wiring. Interview and Silent test discard temporary sound settings on stop.
+
+## Earlier editor reference
+
+The instructions and screenshots below use 0.8–0.10 control names. On the unified canvas right-click an output to add a WAV tap and use its WAV mark for transport. Right-click a wire or channel to apply a preset after checking its target. Recording, device and mute protections still apply.
 
 ## 0.8 · Shape and monitor sound
 
@@ -17,7 +38,14 @@ Start from one of eleven effect templates. In the six-band EQ, select a band and
 - Filters and dynamics include high-pass, low-pass, parametric EQ, low and high shelves, gate, compressor, peak limiter, de-esser and three-band noise reduction.
 - Time and modulation include delay, reverb, chorus, flanger, phaser and tremolo. Up to eight nodes can use delay buffers across the mix. Muting and patching clear affected sample history and can cut a shared reverb tail short.
 
-The processors are independent implementations. Review settings on import. Proprietary effect settings have no automatic conversion.
+## XML effects
+
+In source builds after 0.10, [Import XML](desktop.md#compatibility) creates an editable graph for each enabled send with supported settings. A muted route still gets its graph. An input with no enabled sends appears in the review only. New sends created later start without those inserts. Copy the chain to a new send deliberately. Local notes preserve source numbers and never enter the DSP plan.
+
+- **Voice color XY** uses the [physical color axes](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=67). X tilts the lows and highs by up to 6 dB. Y adds up to 6 dB of brightness. The independent processor has two fixed splits at 200 and 3,200 Hz and adds no echo. Drag the crosshair or use the arrow keys.
+- **Noise reduction** maps the 0–10 amount to a 0–36 dB attenuation range at a starting threshold of −45 dB. Studio estimates noise in memory. Its algorithm and learning behavior differ from Potato. Compression uses the exported threshold, ratio, attack, release and gain when available. Auto makeup and the gate sidechain frequency remain for review. A detailed gate moves to the send when the timings fit. Its detector then sees the fader levels. Basic exports and wide gate timings keep the strip processor.
+- **EQ and space** use the active bank and stereo controls. Three-band EQ uses shelves at 120 Hz and 8 kHz with a bell at 1 kHz. A positive wet return mixes into the existing route after the fader and mute. Send and return amounts each scale from 0 to 10. Studio estimates room size from decay and uses its own damping. The first enabled delay tap supplies the time. Additional taps, pre-fader behavior, proprietary room responses and C5 require review.
+- **Limits** apply to all imported chains together. If the graphs exceed a per-graph or mix budget, no partial set is installed. The preview explains when only basic channel controls can be imported. The effects-only option is unavailable for that file.
 
 ## 0.9 · Record a bus
 

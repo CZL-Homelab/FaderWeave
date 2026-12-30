@@ -3,7 +3,7 @@ import { cleanName } from './studio.mjs';
 
 export const snapshotLimit = 16;
 const validGain = gain=>Number.isFinite(gain) && gain>=-60 && gain<=12;
-const persistent = row=>row.targets.every(id=>/^[ilo]:[a-f0-9]{64}$/.test(id));
+const persistent = row=>row.targets.every(id=>/^(?:m:player|[ilo]:[a-f0-9]{64})$/.test(id));
 export const temporary = snapshot=>snapshot.rows.some(row=>!persistent(row));
 
 // A snapshot contains only gains and the identities of their endpoints. A

@@ -460,6 +460,8 @@ void StudioBridge::request(std::wstring_view json) noexcept {
         } else if (action == L"swapReview" || action == L"swapCommit" || action == L"swapCancel") {
             // A rejected device request never enters the engine fail-stop path.
             swapRequest(request,action);
+        } else if (action == L"media") {
+            try { mediaRequest(request); } catch (const std::invalid_argument&) { return; }
         } else if (action == L"record") {
             // Only the main Studio page reaches this entry point. No raw path,
             // user text, confirmation flag or request from a control pad.
@@ -588,6 +590,14 @@ void StudioBridge::request(std::wstring_view json) noexcept {
             holdEpoch = assignedInputs = 0;
             for (unsigned i=0; i<inputs; ++i)
                 if (probe || patch.inputs[i].kind!=Kind::empty) assignedInputs |= 1u << i;
+            mediaSlot = mediaReview = 0;
+            sentMedia = {};
+            mediaUrl.clear();
+            for (unsigned i=0; i<inputs; ++i) {
+                if (patch.inputs[i].kind != Kind::media) continue;
+                expect(!mediaSlot);
+                mediaSlot=i+1;
+            }
             appMask = 0;
             for (unsigned i = 0; i < inputs; ++i)
                 if (patch.inputs[i].kind == Kind::app) appMask |= 1u << i;
@@ -641,6 +651,64 @@ void StudioBridge::request(std::wstring_view json) noexcept {
         stop();
         publish(LR"({"type":"rejected"})");
     }
+}
+
+void StudioBridge::mediaRequest(const Value& request) {
+    if (test || probe || !mediaSlot || !running() || number(request,L"run") != runId ||
+        number(request,L"slot",inputs) != mediaSlot) return;
+    const auto& op=request[L"op"].string();
+    if (request.size() != (op==L"url" ? 5u : 4u)) return;
+    auto* player=audio.player();
+    if (!player) return;
+    if (op==L"stop") {
+        mediaReview=0;
+        mediaUrl.clear();
+        player->command(op);
+    } else if (op==L"pause" || (op==L"resume" && canSwap())) {
+        player->command(op);
+    } else if ((op==L"file" || op==L"url") && canSwap() && !mediaReview && !inReview && !transfer.ticket) {
+        const auto phase=player->status().state;
+        if (phase!=MediaState::idle && phase!=MediaState::ended && phase!=MediaState::failed) return;
+        if (op==L"url") {
+            const auto& url=request[L"url"].string();
+            if (url.empty() || url.size()>2048) return;
+            mediaUrl=url;
+        }
+        mediaReview=runId;
+    }
+}
+
+void StudioBridge::pollMedia(bool background) {
+    if (inReview) return;
+    if (!running() || !mediaSlot) { mediaReview=0; mediaUrl.clear(); return; }
+    if (mediaReview) {
+        const auto id=mediaReview;
+        std::wstring url;
+        url.swap(mediaUrl);
+        if (canSwap() && !transfer.ticket && id==runId) {
+            // Never show a modal dialog from WebMessageReceived. Stop, a new
+            // session or focus loss inside its message loop cancels approval.
+            inReview=true;
+            auto location=reviewMedia(mediaSlot,zh,url);
+            inReview=false;
+            if (mediaReview==id && running() && runId==id && canSwap() && !transfer.ticket && !location.empty())
+                if (auto* player=audio.player()) player->play(std::move(location),!url.empty());
+        }
+        mediaReview=0;
+    }
+    if (!running()) return;
+    auto* player=audio.player();
+    if (!player) return;
+    const auto status=player->status();
+    if (background || sentMedia==status) return;
+    sentMedia=status;
+    constexpr const wchar_t* states[]={L"idle",L"loading",L"playing",L"paused",L"stopping",L"ended",L"failed"};
+    auto out=message(L"media");
+    out.set(L"run",runId);
+    out.set(L"slot",mediaSlot);
+    out.set(L"state",states[static_cast<unsigned>(status.state)]);
+    out.set(L"seconds",status.seconds);
+    publish(out.text().c_str());
 }
 
 void StudioBridge::publishRecording(RecordStatus state) {
@@ -701,6 +769,8 @@ void StudioBridge::pollRecording() {
 }
 
 void StudioBridge::stop() {
+    mediaReview=0;
+    mediaUrl.clear();
     review={};
     candidates.clear();
     scanId=0;
@@ -722,6 +792,10 @@ void StudioBridge::resetKeys() noexcept {
 }
 
 void StudioBridge::updateAudio() {
+    // An approval opened for an earlier set of sends cannot start playback
+    // after a concurrent shortcut, remote gain edit or routing change.
+    mediaReview=0;
+    mediaUrl.clear();
     review={};
     if ((held && slot) || hold.closed()) {
         auto safe = current;
@@ -846,6 +920,7 @@ void StudioBridge::poll(bool background) {
             publish(out.text().c_str());
             if (last == Phase::failed || last == Phase::stopped) {
                 runId = 0;
+                mediaSlot = 0;
                 bindings={};
                 review=transfer={};
                 unavailable=scanId=0;
@@ -889,6 +964,7 @@ void StudioBridge::poll(bool background) {
         }
     }
     pollComparison(background);
+    if (mediaSlot || mediaReview) pollMedia(background);
     pollRecording();
     if (observing) pollObserver();
 }

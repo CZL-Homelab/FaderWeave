@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { catalog } from '../../packages/routes/workflow.mjs';
+import { icon } from '../console/ui.mjs';
+
+// Search aliases per node kind. Terms stay lowercase and never reach a note,
+// a graph value or a remote message; they only widen the local find string.
+const ALIASES={
+  voiceColor:['音色','染色','timbre','tone','color'],
+  gain:['增益','音量','电平','trim','level','volume','fader'],
+  pan:['声像','平衡','左右','balance','stereo','l/r','LR'],
+  width:['宽度','立体声','side','stereo','width'],
+  mono:['单声道','合并','mono','merge','sum'],
+  swap:['交换','对调','swap','l/r','LR'],
+  invert:['极性','相位','polarity','phase','invert'],
+  mix:['混音','混合','合并','sum','mixer','merge','blend'],
+  highpass:['低切','高通','滤波','hp','highpass','filter','rumble','cut'],
+  lowpass:['高切','低通','滤波','lp','lowpass','filter','roll'],
+  softclip:['饱和','软削波','失真','soft clip','saturation','distortion','clip'],
+  eq:['均衡','equalizer','eq','频点','band','bell'],
+  lowshelf:['低架','低频','shelf','bass','low','weight'],
+  highshelf:['高架','高频','shelf','treble','high','brightness'],
+  gate:['门限','噪声门','闸门','gate','noise gate','threshold','attenuate'],
+  compressor:['压缩','压限','comp','compressor','dynamics','ratio'],
+  limiter:['限幅','限制器','上限','limiter','peak','ceiling'],
+  deesser:['齿音','嘶声','sibilance','de-esser','ess','s'],
+  denoise:['降噪','噪声','底噪','noise reduction','denoise','clean','floor'],
+  delay:['延迟','回声','echo','delay','time','repeat'],
+  dualEcho:['双回声','双抽头','dual echo','two-tap','cross','echo'],
+  shortIR:['卷积','脉冲响应','混响','房间','convolution','ir','impulse','room'],
+  reverb:['混响','空间','大厅','房间','reverb','hall','room','space'],
+  chorus:['合唱','变宽','chorus','widening','modulation'],
+  flanger:['镶边','梳状','flanger','sweep','comb','modulation'],
+  phaser:['移相','相位','phaser','notch','modulation'],
+  tremolo:['颤音','振幅','tremolo','pulse','rate'],
+  note:['便签','文本','note','text','memo']
+};
+// Category names are searchable and rendered as section headers.
+const GROUPS={
+  tone:['音色','Tone'], level:['电平','Level'], space:['空间','Space'],
+  dynamics:['动态','Dynamics'], mix:['混音','Mix'], utility:['实用','Utility']
+};
+
+// Owned by the mounted canvas (a dialog in the FX editor). Every action closes
+// the menu first: a command may replace that canvas and all its listeners.
+export function patchMenu(canvas,zh) {
+  const tr=(cn,en)=>zh?cn:en;
+  let dismiss;
+  function close() { dismiss?.(); }
+  function open(event,title,commands,insert,searchOnly=false,options={}) {
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+    const parent=canvas.closest('dialog') || document.body;
+    const box=document.createElement('div');
+    box.className='patch-menu';
+    box.role='group';
+    box.setAttribute('aria-label',title);
+    const head=document.createElement('strong');
+    head.textContent=head.title=title;
+    box.append(head);
+    const controller=new AbortController();
+    const on=(target,type,fn,capture=false)=>target.addEventListener(type,fn,{capture,signal:controller.signal});
+    const previous=event.target.closest('button,[tabindex]') || canvas;
+    dismiss=()=>{
+      controller.abort();
+      box.remove();
+      dismiss=null;
+    };
+    const exit=()=>{
+      close();
+      if (previous.isConnected) previous.focus({preventScroll:true});
+      else canvas.focus({preventScroll:true});
+    };
+    let layer='home';
+    function position() {
+      const rect=previous.getBoundingClientRect();
+      const x=event.clientX || rect.left+14, y=event.clientY || rect.top+14;
+      box.style.left=Math.max(8,Math.min(x,innerWidth-box.offsetWidth-10))+'px';
+      box.style.top=Math.max(8,Math.min(y,innerHeight-box.offsetHeight-10))+'px';
+    }
+    function button(key,label,run,glyph='next',hint='') {
+      const el=document.createElement('button');
+      el.type='button';
+      el.dataset.patch=key;
+      el.innerHTML=icon(glyph,16);
+      el.append(document.createTextNode(label));
+      if (hint) el.title=hint;
+      el.onclick=e=>{
+        e.stopPropagation();
+        if (key!=='add' && key!=='back') exit();
+        run();
+      };
+      box.append(el);
+      return el;
+    }
+    function home() {
+      layer='home';
+      box.replaceChildren(head);
+      if (insert) button('add',options.addLabel || tr('添加节点','Add node'),library,'plus');
+      for (const row of commands) if (row) button(...row);
+      position();
+      box.querySelector('button')?.focus({preventScroll:true});
+    }
+    function library() {
+      layer='library';
+      box.replaceChildren(head);
+      if (!searchOnly) button('back',tr('返回菜单','Back to menu'),home,'layers');
+      let scope;
+      if (options.scopes?.length) {
+        scope=document.createElement('select');
+        scope.setAttribute('aria-label',tr('放入发送或总线','Target send or bus'));
+        for (const [value,text] of options.scopes) scope.add(new Option(text,value));
+        box.append(scope);
+      }
+      const search=document.createElement('input');
+      search.type='search';
+      search.placeholder=tr('搜索节点…','Search nodes…');
+      search.setAttribute('aria-label',search.placeholder);
+      box.append(search);
+      const list=document.createElement('div');
+      list.className='patch-results';
+      box.append(list);
+      const allow=typeof options.filter==='function'?options.filter:()=>true;
+      // Group candidates by their first appearance, keeping catalog order.
+      const grouped=new Map();
+      for (const [kind,def] of Object.entries(catalog)) {
+        if (!allow(kind)) continue;
+        const key=def.group??'utility';
+        if (!grouped.has(key)) grouped.set(key,[]);
+        grouped.get(key).push([kind,def]);
+      }
+      const sections=[];
+      for (const [group,entries] of grouped) {
+        const header=document.createElement('div');
+        header.className='patch-group';
+        const meta=GROUPS[group];
+        header.textContent=meta?tr(...meta):group;
+        list.append(header);
+        const buttons=[];
+        for (const [kind,def] of entries) {
+          const el=button(kind,tr(...def.label),()=>insert(kind,scope?.value),'plus',tr(...def.hint));
+          el.dataset.find=[kind,...def.label,...def.hint,
+            ...(ALIASES[kind]??[]),...(meta??[group])].join(' ').toLowerCase();
+          list.append(el);
+          buttons.push(el);
+        }
+        sections.push({header,buttons});
+      }
+      const empty=document.createElement('p');
+      empty.textContent=tr('没有匹配的节点','No matching nodes');
+      empty.hidden=true;
+      list.append(empty);
+      const apply=()=>{
+        const q=search.value.trim().toLowerCase();
+        let any=false;
+        for (const {header,buttons} of sections) {
+          let shown=0;
+          for (const el of buttons) {
+            el.hidden=q?!el.dataset.find.includes(q):false;
+            if (!el.hidden) shown++;
+          }
+          header.hidden=!shown;
+          any ||= shown>0;
+        }
+        empty.hidden=any;
+      };
+      search.oninput=apply;
+      apply();
+      position();
+      search.focus({preventScroll:true});
+    }
+    on(document,'pointerdown',e=>{ if (!box.contains(e.target)) close(); },true);
+    on(document,'focusin',e=>{ if (!box.contains(e.target)) close(); },true);
+    on(window,'blur',close);
+    on(window,'resize',close);
+    on(canvas,'scroll',close);
+    on(box,'contextmenu',e=>e.preventDefault());
+    on(box,'keydown',e=>{
+      if (e.key==='F8') { close(); return; }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) { e.stopPropagation(); return; }
+      e.stopPropagation();
+      if (e.key==='Escape') {
+        e.preventDefault();
+        // Step down one layer at a time; only the last Esc restores focus.
+        if (!searchOnly && layer==='library') home(); else exit();
+        return;
+      }
+      if (e.key==='Enter' && e.target.type==='search') {
+        e.preventDefault();
+        box.querySelector('.patch-results button:not([hidden])')?.click();
+        return;
+      }
+      if (e.target.tagName==='SELECT' && e.key!=='Tab') return;
+      const buttons=[...box.querySelectorAll('button:not([hidden]),input,select')];
+      const i=buttons.indexOf(e.target);
+      if (e.key==='Tab' || e.key==='ArrowUp' || e.key==='ArrowDown') {
+        e.preventDefault();
+        const next=e.key==='ArrowUp' || (e.key==='Tab' && e.shiftKey) ? -1:1;
+        buttons[(i+next+buttons.length)%buttons.length].focus();
+      }
+    });
+    parent.append(box);
+    if (searchOnly && insert) library(); else home();
+  }
+  return {open,close};
+}

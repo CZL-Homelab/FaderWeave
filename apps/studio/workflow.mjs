@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { esc, icon } from '../console/ui.mjs';
-import { catalog, createNode, validateGraph, compileGraph, presets, makePreset, arrange,
+import { catalog, createNode, validateGraph, compileGraph, bypassBlocked, onOutputPath, presets, makePreset, arrange,
   withRecorder, withoutRecorder, editGraph, sameGraph, processorId } from '../../packages/routes/workflow.mjs';
+import { editCanvas } from './canvas-edit.mjs';
+import { patchMenu } from './patch-menu.mjs';
 import { isBand, padMarkup, paintPad, padPoint } from './curves.mjs';
 
 const W = 200, H = 128;
@@ -61,12 +63,17 @@ function between(graph,edge) {
   }
   return place(graph,{x:(a.x+b.x)/2,y:(a.y+b.y)/2});
 }
+function acceptsSignal(node,port) {
+  if (node.muted) return false;
+  if (node.bypass) return port===0;
+  return !['gain','mix'].includes(node.kind) || node.values[port]>-60;
+}
 function reachable(graph) {
   const seen = new Set(['src']);
   for (let i=0; i<graph.nodes.length; i++) {
     const size = seen.size;
     for (const edge of graph.links) {
-      if (seen.has(edge.from) && !(edge.port===1 && nodeIn(graph,edge.to).bypass)) seen.add(edge.to);
+      if (seen.has(edge.from) && acceptsSignal(nodeIn(graph,edge.to),edge.port)) seen.add(edge.to);
     }
     if (size===seen.size) break;
   }
@@ -100,10 +107,13 @@ export function mountWorkflow(root,api) {
     return items.length ? `<optgroup label="${kind==='bus' ? tr('总线','Buses') : tr('发送','Sends')}">${items.map(option).join('')}</optgroup>` : '';
   }).join('');
   let graph = editGraph(api.graph);
+  let blocked = false;
   let selected = '', edgeId = '', gesture, armed, hover, timer;
   let tx = 0, ty = 0, scale = 1, fitted = true;
   const count = ()=>graph.nodes.filter(n=>catalog[n.kind] && n.kind!=='note').length;
   const bypass = tr('旁路','Bypass');
+  const muted = tr('节点静音','Node muted');
+  const muteLabel = node=>node.muted ? tr('解除节点静音','Unmute node') : tr('静音节点','Mute node');
   const hint = tr('滚轮缩放 · 拖动空白平移 · 点击连线插入','Wheel to zoom · Drag to pan · Click a cable to insert');
   root.setAttribute('aria-labelledby','wf-title');
   root.dataset.recPhase = 'idle';
@@ -274,6 +284,7 @@ export function mountWorkflow(root,api) {
       return `<strong dir="auto" title="${esc(label)}">${esc(label)}</strong><small>${tr('立体声','Stereo')} · L / R</small>`;
     }
     if (node.kind==='note') return `<span dir="auto">${esc(node.text || tr('点击编辑便签','Select to write a note'))}</span>`;
+    if (node.muted) return `<strong>${glyph('mute',19)} ${muted}</strong>`;
     if (node.kind==='mix') return node.values.map((value,i)=>
       `<div class="wf-mix-level"><b>${i?'B':'A'}</b><strong>${esc(display(catalog.mix.params[i],value))}</strong></div>`).join('');
     const param = catalog[node.kind].params[0];
@@ -295,7 +306,7 @@ export function mountWorkflow(root,api) {
     const sink = node.id==='rec';
     const mark = node.kind==='source' ? 'input' : node.kind==='output' ? 'monitor' : group(node);
     return `<article class="wf-card" data-wf-node="${node.id}" data-kind="${node.kind}" data-tone="${group(node)}"
-      data-color="${esc(node.color||'amber')}" data-bypass="${!!node.bypass}">
+      data-color="${esc(node.color||'amber')}" data-bypass="${!!node.bypass}" data-muted="${!!node.muted}">
       <div class="wf-node-top"><button class="wf-pick" type="button" title="${esc(name(node))}">${glyph(mark,19)}
         <strong>${esc(name(node))}</strong></button>
         ${effect ? control('node-power',bypass,'power',`aria-pressed="${!!node.bypass}"`) : ''}
@@ -316,7 +327,7 @@ export function mountWorkflow(root,api) {
       const a = point(from,'out'), b = point(to,link.port), id = linkId(link);
       const d = path(a,b);
       if (to.id==='rec') return `<path d="${d}" class="wf-rec-wire" aria-hidden="true"/>`;
-      const off = !seen.has(from.id) || (to.bypass && link.port===1);
+      const off = !seen.has(from.id) || !acceptsSignal(to,link.port);
       const plus = Math.abs(a.x-b.x)>50 || Math.abs(a.y-b.y)>64;
       return `<g data-wf-link="${id}" data-tone="${group(from)}" class="${off?'wf-silent':''}">
         <path d="${d}" class="wf-under"/><path d="${d}" class="wf-line"/><path d="${d}" class="wf-hit"/>
@@ -324,7 +335,7 @@ export function mountWorkflow(root,api) {
           <circle r="14"/><path d="M-5 0h10M0 -5v10"/></g>` : ''}
       </g>`;
     }).join('');
-    if (graph.bypass) {
+    if (graph.bypass && !blocked) {
       const d = path(point(byId('src'),'out'),point(byId('out'),0));
       wires.insertAdjacentHTML('beforeend',`<path d="${d}" class="wf-dry"/>`);
     }
@@ -344,6 +355,7 @@ export function mountWorkflow(root,api) {
     card.style.transform = `translate(${node.x}px,${node.y}px)`;
   }
   function paint(keepInspector=false) {
+    blocked = bypassBlocked(graph);
     root.dataset.bypass = String(graph.bypass);
     $('[data-wf=dry]').setAttribute('aria-pressed',String(graph.bypass));
     $('[data-wf=wet]').setAttribute('aria-pressed',String(!graph.bypass));
@@ -357,10 +369,11 @@ export function mountWorkflow(root,api) {
   }
   on(root,'routechange',paintRoute);
   function paintRoute() {
-    const connected = compileGraph(graph)[0]?.[0]!=='silence';
+    const connected = graph.bypass ? !blocked : compileGraph(graph)[0]?.[0]!=='silence';
     const status = $('.wf-status');
-    status.classList.toggle('wf-warning',!scope.active || (!connected && !graph.bypass));
-    status.textContent = !scope.active ? tr('路由未接通','Route closed') : graph.bypass ? tr('原声直通','Dry path') :
+    status.classList.toggle('wf-warning',!scope.active || !connected);
+    status.textContent = !scope.active ? tr('路由未接通','Route closed') : blocked ? tr('输出阻断','Output blocked') :
+      graph.bypass ? tr('原声直通','Dry path') :
       connected ? tr('输出已连接','Output connected') : tr('未连通，输出静音','No path · Output silent');
   }
 
@@ -408,7 +421,7 @@ export function mountWorkflow(root,api) {
           'This send is processed after mute and send gain, before bus summing.') :
           tr('此总线在合并后、限幅之前处理。','This bus is processed after summing, before limiting.')}</p>
         <div class="wf-index">${graph.nodes.map(n=>`<button data-wf-find="${n.id}" data-tone="${group(n)}">
-          ${glyph(n.kind==='source'?'input':n.kind==='output'?'monitor':group(n))}<span>${esc(name(n))}</span><small>${n.id}</small></button>`).join('')}</div>
+          ${glyph(n.muted?'mute':n.kind==='source'?'input':n.kind==='output'?'monitor':group(n))}<span>${esc(name(n))}${n.muted?' · '+muted:''}</span><small>${n.id}</small></button>`).join('')}</div>
         <p>${tr('拖动接口或依次点击两个接口来连线。一个输出可同时送往多个节点。',
           'Drag between ports or click them in turn. An output can feed several nodes.')}</p>`;
     } else if (node.kind==='recorder') {
@@ -433,7 +446,9 @@ export function mountWorkflow(root,api) {
     } else {
       const def = catalog[node.kind];
       const actions = def ? `<p>${esc(local(def.hint))}</p>
-        ${control('bypass',bypass,'power',`aria-pressed="${node.bypass}"`,true)}
+        <div class="wf-order">
+          ${control('bypass',bypass,'power',`aria-pressed="${node.bypass}"`,true)}
+          ${control('mute',muteLabel(node),'mute',`aria-pressed="${!!node.muted}"`,true)}</div>
         ${api.pick && def.params.length ? control('panel',tr('添加到悬浮窗','Add to panel'),'plus','class="wf-major"',true) : ''}
         ${padMarkup(graph,node,tr)}
         <div class="wf-params">${def.params.map((p,i)=>parameter(node,p,i)).join('')}</div>` :
@@ -488,16 +503,21 @@ export function mountWorkflow(root,api) {
     fn(nodeIn(next,id));
     commit(next,id,keep);
   }
-  function add(kind) {
+  function toggle(node,field) {
+    if (!node || !catalog[node.kind] || node.kind==='note') return;
+    const cmd = field==='mute' ? (node.muted?'unmute':'mute') : (node.bypass?'enable':'bypass');
+    commit(editCanvas(graph,cmd,[node.id]),node.id);
+  }
+  function add(kind,at) {
     if (!Object.hasOwn(catalog,kind)) return;
     const next = editGraph(graph);
     const note = kind==='note';
     const anchor = byId(selected);
     const right = outputsOf(graph,selected).filter(edge=>edge.to!=='rec');
     const canSend = anchor && !['output','recorder','note'].includes(anchor.kind);
-    const splice = note ? null : selectedEdge() ||
+    const splice = note || at ? null : selectedEdge() ||
       (right.length===1 ? right[0] : canSend ? null : inputOf(graph,'out'));
-    const mid = logical({x:canvas.clientWidth/2,y:canvas.clientHeight/2});
+    const mid = at || logical({x:canvas.clientWidth/2,y:canvas.clientHeight/2});
     const pos = splice ? between(next,splice) : place(next,{x:mid.x-W/2,y:mid.y-H/2});
     const node = createNode(next,kind,pos.x,pos.y);
     next.nodes.push(node);
@@ -505,7 +525,7 @@ export function mountWorkflow(root,api) {
       const cable = inputOf(next,splice.to,splice.port);
       next.links.push({from:cable.from,to:node.id,port:0});
       cable.from = node.id;
-    } else if (!note && canSend) {
+    } else if (!note && !at && canSend) {
       next.links.push({from:anchor.id,to:node.id,port:0});
     }
     if (!commit(next,node.id)) return;
@@ -531,6 +551,7 @@ export function mountWorkflow(root,api) {
       next.links = next.links.filter(l=>l.to!==selected && (l.from!==selected || from));
       for (const link of next.links) if (link.from===selected) link.from = from;
     } else return;
+    if (onOutputPath(graph,[edge?.to ?? selected])) next.guardBypass = true;
     commit(next,'');
   }
   function parallel(node) {
@@ -569,6 +590,7 @@ export function mountWorkflow(root,api) {
     const next = editGraph(graph);
     next.links = next.links.filter(l=>l.to!==to || l.port!==port);
     if (from) next.links.push({from,to,port});
+    if (onOutputPath(graph,[to])) next.guardBypass = true;
     commit(next,to);
   }
   function parameterEdit(input,save,reset=false) {
@@ -711,7 +733,8 @@ export function mountWorkflow(root,api) {
       case 'redo': if (!$('[data-wf=redo]').disabled) api.redo(); break;
       case 'close': api.close(); break;
       case 'recorder': case 'rec-start': case 'rec-stop': case 'rec-toggle': recordControl(key); break;
-      case 'dry': case 'wet': commit({...graph,bypass:key==='dry'}); break;
+      case 'dry': commit({...graph,bypass:true,guardBypass:true}); break;
+      case 'wet': commit({...graph,bypass:false}); break;
       case 'library': side(library,library.hidden); break;
       case 'inspect': side(inspector,inspector.hidden); break;
       case 'insert': libraryFocus(); break;
@@ -734,7 +757,7 @@ export function mountWorkflow(root,api) {
       case 'panel':
         if (!api.pick?.(node)) message(tr('请先核对当前通道和效果节点。','Check channel assignments and the current processor.'));
         break;
-      case 'bypass': if (node && catalog[node.kind] && node.kind!=='note') editNode(selected,n=>{ n.bypass=!n.bypass; }); break;
+      case 'bypass': case 'mute': toggle(node,key); break;
       case 'deselect': select(); break;
       case 'delete': remove(); break;
       case 'parallel': parallel(node); break;
@@ -807,6 +830,57 @@ export function mountWorkflow(root,api) {
     if (g?.original) { graph = g.original; paint(); }
     if (g?.pad) padPreview(byId(selected).values,false);
   }
+  const menu=patchMenu(canvas,zh);
+  api.enter=({kind,node}={})=>{
+    if (node && byId(node)) {
+      if (small()) side(library,false);
+      scale=Math.max(scale,.8);
+      chooseNode(node,true);
+    }
+    if (kind) {
+      add(kind);
+      if (selected) chooseNode(selected,true);
+    }
+  };
+  function context(e) {
+    if (gesture || armed) { e.preventDefault(); return; }
+    const id=e.target.closest('[data-wf-node]')?.dataset.wfNode;
+    const link=e.target.closest('[data-wf-link]')?.dataset.wfLink;
+    const node=byId(id);
+    const cable=graph.links.find(entry=>linkId(entry)===link);
+    const at=logical(screen(e));
+    const act=key=>()=>{ select(id,link); command(key); };
+    const title=node ? name(node) : cable ? name(byId(cable.from))+' → '+name(byId(cable.to)) :
+      tr('空白处 · 添加未接线节点','Canvas · Add unconnected node');
+    menu.open(e,title,[
+      node && ['settings',tr('节点参数','Node settings'),()=>chooseNode(id,true),'settings'],
+      node && catalog[node.kind] && node.kind!=='note' &&
+        ['bypass',node.bypass?tr('启用节点','Enable node'):tr('旁路节点','Bypass node'),act('bypass'),'pulse'],
+      node && catalog[node.kind] && node.kind!=='note' &&
+        ['mute',muteLabel(node),act('mute'),'mute'],
+      parallelReady(node) && ['parallel',tr('创建干湿并联','Add parallel blend'),act('parallel'),'graph'],
+      adjacent(node,false) && ['earlier',tr('前移一位','Move earlier'),act('earlier'),'undo'],
+      adjacent(node,true) && ['later',tr('后移一位','Move later'),act('later'),'redo'],
+      !node && !cable && ['arrange',tr('自动布局','Arrange'),act('arrange'),'arrange'],
+      !node && !cable && ['fit',tr('适应窗口','Fit view'),fit,'fit'],
+      api.mixer && ['mixer',tr('在调音台中查看','Show in mixer'),api.mixer,'mixer'],
+      (cable || (node && catalog[node.kind])) &&
+        ['delete',cable?tr('断开连线','Disconnect'):tr('删除节点','Delete node'),act('delete'),'trash']
+    ],node?.kind==='recorder'?null:kind=>{
+      select(id,link);
+      add(kind,node || cable ? undefined : at);
+      if (selected && !small()) side(inspector,true);
+    });
+  }
+  on(canvas,'contextmenu',context);
+  on(canvas,'dblclick',e=>{
+    // Pointer capture routes dblclick to the canvas even over a card.
+    const hit=document.elementFromPoint(e.clientX,e.clientY);
+    if (!hit || !canvas.contains(hit) || hit.closest('[data-wf-port],[data-wf]') || gesture || armed) return;
+    const id=hit.closest('[data-wf-node]')?.dataset.wfNode;
+    if (id) { scale=Math.max(scale,.8); chooseNode(id,true); }
+    else if (!hit.closest('[data-wf-link]')) context(e);
+  });
   on(canvas,'pointerdown',e=>{
     if (gesture || e.button>1) return;
     if (!e.button && e.target.closest('[data-wf],[data-wf-link]')) return;
@@ -884,7 +958,7 @@ export function mountWorkflow(root,api) {
     else if (d.wfLink) { select('',d.wfLink); libraryFocus(); }
     else if (d.wf==='node-power') {
       const id = el.closest('[data-wf-node]').dataset.wfNode;
-      editNode(id,n=>{ n.bypass=!n.bypass; });
+      toggle(byId(id),'bypass');
     } else command(d.wf);
   });
   on(root,'keydown',e=>{
@@ -930,6 +1004,7 @@ export function mountWorkflow(root,api) {
   paint();
   fit();
   return ()=>{
+    menu.close();
     listeners.abort();
     observer.disconnect();
     clearTimeout(timer);

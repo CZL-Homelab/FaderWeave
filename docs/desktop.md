@@ -103,14 +103,18 @@ The pad uses the local desktop host. It opens no network listener. A click on a 
 
 The main target is Potato with eight inputs and buses **A1–A5** and **B1–B3**. Studio also recognizes matching 5 × 5 Banana and 3 × 2 Standard layouts. Support depends on the exported fields. A bus label alone cannot create a virtual recording device.
 
+**Source builds after 0.10** can also update a stopped scene. Load it, choose **Import XML**, select the mixer file and check **Update effects only**. Expand **Effect nodes and source values**. Review the matched paths before confirming **Update FX** twice. This replaces entire matching chains. Devices, routing, gains, mutes, macros and the button file stay untouched. Use Undo before saving to discard the edit. A layout mismatch blocks this mode. A changed alias or send, a closed FX graph or a recorder on the target skips the affected scope.
+
 | Setting | What Studio uses |
 | --- | --- |
 | Strips and buses | Labels, fader levels, mute and mono. Inputs also support solo. A bus can swap left and right channels. |
 | Sends and layers | On/off assignments and per-bus levels. Studio subtracts the strip fader from each layer level to get the send gain. For example, a −9 dB layer on a −6 dB strip gives a −3 dB send. |
-| Input processing | Gate threshold, attack, hold, release and damping are approximations in Studio’s own processor. The compressor imports its on/off state and uses Studio’s settings. |
-| Other processing and transport | Import skips VBAN, proprietary effects and denoiser settings. It installs no drivers. You can try Studio's own [three-band noise reduction](node-studio.md) manually. Review the result at the destination before a call. |
+| Input processing | Basic exports retain strip gate and compressor switches. Detailed exports create separate send nodes for gate timings, compressor settings, denoiser and voice color when available. Studio turns off the equivalent strip gate and compressor as it moves them to the graph. |
+| Equalization | Stereo bell bands with matching settings on both sides and three-band virtual input controls. A changed band can stay bypassed when its source EQ is off. Split, surround and unsupported filter modes require review. |
+| Wet returns | A positive active send and return can add a parallel reverb or first delay tap to an existing route. A disabled effect or zero return keeps a bypassed node. No new route is created. |
+| External processing and transport | External FX stay disconnected. Pitch, karaoke, per-channel offsets, VBAN, MIDI, hardware patches and recorder settings cannot start from the file. |
 
-The [sound and routing roadmap](sound-and-routing.md) proposes a per-field migration report and loudness-matched comparisons for alternative processing.
+Studio uses its own DSP. [The canvas guide](node-studio.md#xml-effects) explains the approximations and budget. Check the result at the destination before a call. The [sound and routing roadmap](sound-and-routing.md) covers future listening comparisons.
 
 Use UTF-8 XML up to 2 MiB per file. The reader accepts the export format as plain records with a maximum of 32 levels, 32,768 elements and 128 attributes per element. It rejects DTDs, external entities, namespaces and processing instructions. An unsupported bus mode or out-of-range fader or send can also prevent mixer import. If the preview fails, check the export and selected file type. Keep personal presets and button files private.
 
@@ -141,11 +145,15 @@ To toggle a Studio input while another app has focus, create a button with the s
 3. Start mixing or run **Silent test**. Studio asks Windows to register each enabled shortcut once all its targets have assignments. Test signals count as assignments during a silent test. **Active** means Windows accepted the shortcut. **In use** means registration failed. Studio leaves the other app’s registration alone. Free the shortcut and choose **Retry** in **Macros**, or edit the button and enable **Global** on the new key.
 4. Studio 0.10 keeps an icon in the Windows tray. **−** minimizes to the taskbar. **×** hides Studio while mixing and recording continue. Left-click to restore. Right-click to stop recording, stop mixing or exit. If the shell cannot create an icon, closing asks before exiting. Stopping releases global shortcuts. Bare **F8** stops audio in a focused Studio window. The 0.9 download still exits on close.
 
-The Windows tray keeps the teal and purple FaderWeave mark. If exactly one eligible global button toggles a single input’s mute, the menu can toggle that input. Muting adds a red **×** at the lower right. Unmuting removes it. If the target is ambiguous or a change awaits confirmation, check the tooltip and **Macros**. Other gates can block the path, and other apps can still capture the microphone.
+The development build uses the same status artwork for the Studio taskbar button, title bar and notification area. Windows receives both icon sizes at the current window DPI. The pinned shortcut while Studio is closed keeps its ordinary application mark. The Windows tray keeps the teal and purple FaderWeave mark. If exactly one eligible global button toggles a single input’s mute, the menu can toggle that input. Muting adds a red **×** at the lower right. Unmuting removes it. If the target is ambiguous or a change awaits confirmation, check the tooltip and **Macros**. Other gates can block the path, and other apps can still capture the microphone.
 
-A light square marks a stopped engine and an amber **!** marks an engine failure. Recording uses a separate red dot at the upper right so mute stays visible. The [icon builder](../scripts/desktop-icon.mjs) draws each combination over the same mark at build time. Only a tray state change or shell restore loads the appropriate small icon. [Offline checks](../tests/tray-icons.test.mjs) compare the unaffected pixels and the corners at 16, 24 and 32 pixels.
+A light square marks a stopped engine and an amber **!** marks an engine failure. Recording uses a separate red dot at the upper right so mute stays visible. The [icon builder](../scripts/desktop-icon.mjs) draws each combination over the same mark at build time. The window holds one pair of icons. A change of state, display scaling or shell restart can replace the pair. The [hidden window test](../tests/desktop/tray_window_tests.cpp) compares the rendered icons with resources while a simulated notification area checks the shared handle. [Offline checks](../tests/tray-icons.test.mjs) compare the unaffected pixels and the corners at 16, 24 and 32 pixels.
 
 Studio uses Windows shortcut registration without a keyboard hook. Minimizing hides the WebView and pauses meter updates to reduce background work. The audio engine keeps processing the current mix.
+
+## Media input on Windows
+
+Available in source builds after v0.10.0-dev. See the [player guide](media.md) for local audio, direct HTTPS files and playback controls.
 
 ## Change one assignment
 

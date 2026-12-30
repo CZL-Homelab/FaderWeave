@@ -39,29 +39,58 @@ struct Labels {
 };
 } // namespace
 
+// The shell copies the notification icon. WM_SETICON borrows both icons until
+// replaced, so keep exactly one private pair alive for the Studio window.
+void Tray::synchronize(bool force) noexcept {
+    if (!window) return;
+    const auto id = artwork(state.running, state.mute, state.recording, state.failed);
+    if (!force && current == id) return;
+    const auto dpi = GetDpiForWindow(window);
+    const auto load = [dpi,id](int x, int y) noexcept {
+        return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(id), IMAGE_ICON,
+            GetSystemMetricsForDpi(x,dpi), GetSystemMetricsForDpi(y,dpi), LR_DEFAULTCOLOR));
+    };
+    const auto nextSmall = load(SM_CXSMICON,SM_CYSMICON);
+    const auto nextLarge = load(SM_CXICON,SM_CYICON);
+    if (!nextSmall || !nextLarge) {
+        if (nextSmall) DestroyIcon(nextSmall);
+        if (nextLarge) DestroyIcon(nextLarge);
+        return;
+    }
+    SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(nextSmall));
+    SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(nextLarge));
+    if (smallIcon) DestroyIcon(smallIcon);
+    if (largeIcon) DestroyIcon(largeIcon);
+    smallIcon = nextSmall;
+    largeIcon = nextLarge;
+    current = id;
+}
+
+void Tray::dpiChanged() noexcept {
+    synchronize(true);
+    if (visible()) publish(owner, NIM_MODIFY);
+}
+
 bool Tray::publish(HWND hwnd, DWORD operation) const noexcept {
     auto data = identity(hwnd);
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     data.uCallbackMessage = callback;
     const Labels labels(state.running, state.probe, state.zh, state.registered, state.conflicts, state.mute);
     std::swprintf(data.szTip, std::size(data.szTip), L"%ls%ls\n%ls", state.recording ? L"REC | " : L"", labels.status, labels.keys);
-    const auto module = GetModuleHandleW(nullptr);
-    const auto id = artwork(state.running, state.mute, state.recording, state.failed);
-    const auto icon = static_cast<HICON>(LoadImageW(module, MAKEINTRESOURCEW(id), IMAGE_ICON,
-        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
-    data.hIcon = icon ? icon : LoadIconW(module, MAKEINTRESOURCEW(TrayIcons::plain));
-    const bool added = data.hIcon && Shell_NotifyIconW(operation, &data);
-    if (icon) DestroyIcon(icon);
-    return added;
+    data.hIcon = smallIcon;
+    return data.hIcon && notify(operation, &data);
 }
 
 bool Tray::show(HWND hwnd) noexcept {
     if (visible()) return hwnd == owner;
-    if (!hwnd || !publish(hwnd, NIM_ADD)) return false;
+    if (!hwnd || (window && hwnd != window)) return false;
+    window = hwnd;
+    synchronize();
+    if (!publish(hwnd, NIM_ADD)) return false;
     auto data = identity(hwnd);
     data.uVersion = NOTIFYICON_VERSION_4;
-    if (!Shell_NotifyIconW(NIM_SETVERSION, &data)) {
-        Shell_NotifyIconW(NIM_DELETE, &data);
+    if (!notify(NIM_SETVERSION, &data)) {
+        notify(NIM_DELETE, &data);
         return false;
     }
     owner = hwnd;
@@ -72,7 +101,16 @@ void Tray::hide() noexcept {
     if (visible()) {
         auto data = identity(owner);
         owner = nullptr;
-        Shell_NotifyIconW(NIM_DELETE, &data);
+        notify(NIM_DELETE, &data);
+    }
+    if (window) {
+        SendMessageW(window, WM_SETICON, ICON_SMALL, 0);
+        SendMessageW(window, WM_SETICON, ICON_BIG, 0);
+        window = nullptr;
+        if (smallIcon) DestroyIcon(smallIcon);
+        if (largeIcon) DestroyIcon(largeIcon);
+        smallIcon = largeIcon = nullptr;
+        current = 0;
     }
     if (menuHost) {
         if (tracking) EndMenu();
@@ -91,6 +129,7 @@ void Tray::update(bool running, bool probe, bool zh, unsigned registered, unsign
     const State next{running, probe, zh, registered, conflicts, mute == 0 || mute == 1 ? mute : -1, recording, failed};
     if (next == state) return;
     state = next;
+    synchronize();
     if (visible()) publish(owner, NIM_MODIFY);
 }
 
@@ -153,7 +192,7 @@ Tray::Command Tray::event(WPARAM, LPARAM l) noexcept {
     PostMessageW(host, WM_NULL, 0, 0);
     if (command != Command::restore && command != Command::exit && GetForegroundWindow() == host) {
         auto data = identity(owner);
-        Shell_NotifyIconW(NIM_SETFOCUS, &data);
+        notify(NIM_SETFOCUS, &data);
     }
     if (command == Command::toggle && (!state.running || state.mute < 0 || state != before)) return Command::none;
     if (command == Command::stopRecording && !state.recording) return Command::none;

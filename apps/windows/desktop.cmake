@@ -28,3 +28,10 @@ target_include_directories(FaderWeave SYSTEM PRIVATE "${SDK}/build/native/includ
 target_link_libraries(FaderWeave PRIVATE fw_windows "${SDK}/build/native/x64/WebView2LoaderStatic.lib"
   comctl32 dwmapi shell32 shlwapi user32 gdi32 version oleaut32 advapi32)
 target_link_options(FaderWeave PRIVATE /Brepro /INCREMENTAL:NO)
+
+add_executable(fw_tray_window_tests ../../tests/desktop/tray_window_tests.cpp tray.cpp "${BUNDLE}/bundle.rc")
+add_dependencies(fw_tray_window_tests fw_assets)
+target_include_directories(fw_tray_window_tests PRIVATE "${BUNDLE}" "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_tray_window_tests PRIVATE shell32 user32 gdi32)
+add_test(NAME tray_window COMMAND fw_tray_window_tests)
+set_tests_properties(tray_window PROPERTIES TIMEOUT 15)

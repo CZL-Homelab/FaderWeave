@@ -9,7 +9,7 @@ import { listen } from './live.mjs';
 const $ = selector => document.querySelector(selector);
 const embedded = document.documentElement.dataset.mode === 'studio';
 let live = document.documentElement.dataset.mode === 'hydra';
-let studio;
+let studio, graphHistory;
 let snapshot = structuredClone;
 const model = {
   live, lang: 'zh', t: translator('zh'), view: 'mixer', mix: live ? null : demoMix(),
@@ -179,6 +179,10 @@ function syncValues() {
 function focusKey() {
   const current = document.activeElement;
   if (current?.id && current !== modal) return '#' + current.id;
+  // A graph commit or a shortcut mute rebuilds the viewport. Keep the next
+  // keyboard undo scoped to that canvas even when the focused card was deleted.
+  if (graphHistory && current?.closest('.graph-workspace .viewport'))
+    return '.graph-workspace .viewport';
   const d = current?.dataset;
   if (!d) return '';
   const action = d.action ? `[data-action="${d.action}"]` : d.field ? `[data-field="${d.field}"]` : d.node ? `[data-node="${d.node}"]` : '';
@@ -270,11 +274,12 @@ function remember(previous) {
   model.future.length = 0;
 }
 
-function apply(action, deferCanvas = false) {
+function apply(action, deferCanvas = false, graph = false) {
   if (live) return;
   const previous = snapshot(model.mix);
   action();
-  if (JSON.stringify(previous) !== JSON.stringify(model.mix)) remember(previous);
+  if ((graph && graphHistory?.mark(previous,model.mix)) || JSON.stringify(previous) !== JSON.stringify(model.mix))
+    remember(previous);
   if (deferCanvas && studio) {
     model.dirty = studio.commit();
     studio.syncDeck();
@@ -288,8 +293,16 @@ function finish() {
   render();
 }
 
-function travel(from, to) {
-  if (live || !from.length || (studio && !studio.canTravel(from.at(-1)))) return;
+function travel(from, to, canvas = false) {
+  if (live || !from.length) return;
+  if (canvas && graphHistory) {
+    if (previewChange) return;
+    // Empty or exhausted canvas history cannot undo a microphone mute.
+    if (graphHistory.travel(model,from,to,studio.canTravel)==='moved') finish();
+    return;
+  }
+  if (studio && !studio.canTravel(from.at(-1))) return;
+  graphHistory?.transfer(from.at(-1),model.mix);
   to.push(model.mix);
   model.mix = from.pop();
   finish();
@@ -386,12 +399,15 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('keydown', event => {
-  if (document.querySelector('dialog[open]') || event.target.matches('input,select,textarea') || event.altKey) return;
+  if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]') ||
+      event.target.closest('input,select,textarea,[contenteditable],.patch-menu') || event.altKey) return;
   if (event.ctrlKey || event.metaKey) {
-    if (event.key.toLowerCase() !== 'z' || live) return;
+    const canvas=studio && event.target.closest('.graph-workspace .viewport');
+    const key=event.key.toLowerCase();
+    if (live || (key!=='z' && !(canvas && key==='y' && !event.shiftKey))) return;
     event.preventDefault();
-    if (event.shiftKey) travel(model.future,model.past);
-    else travel(model.past,model.future);
+    if (event.shiftKey || key==='y') travel(model.future,model.past,canvas);
+    else travel(model.past,model.future,canvas);
   } else if (event.key === '1' || event.key === '2') {
     model.view = event.key === '1' ? 'mixer' : 'graph';
     render();
@@ -459,7 +475,8 @@ function changeContext(mix, selected, observer = false) {
 }
 
 if (embedded) {
-  const { mountStudio, mixSnapshot } = await import('../studio/studio.mjs');
+  const { mountStudio, mixSnapshot, canvasHistory } = await import('../studio/studio.mjs');
+  graphHistory = canvasHistory();
   snapshot = mixSnapshot;
   studio = mountStudio({ model, render, apply, receive, changeContext, editing:()=>Boolean(previewChange),
     bindingChanged(id) {

@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { bypassBlocked, catalog } from '../../packages/routes/workflow.mjs';
+import { canvasWires } from './canvas-wires.mjs';
+import { canvasWidget, widgetHeight } from './canvas-widget.mjs';
+
+const pitch=256;
+const move=(el,x,y)=>{ el.style.left=Math.round(x)+'px'; el.style.top=Math.round(y)+'px'; };
+const point=(x,y)=>({x,y});
+export { wirePath as spline } from './canvas-knots.mjs';
+
+// Draw every processor once, with the compiler's actual fan-out and mix
+// inputs. The layout has no influence on the graph or on the device matrix.
+function rows(graph,scope,visual) {
+  const nodes=graph.nodes.filter(n=>Object.hasOwn(catalog,n.kind));
+  const depth=new Map([['src',-1]]);
+  const column=id=>{
+    if (!depth.has(id)) depth.set(id,Math.max(-1,...graph.links.filter(l=>l.to===id).map(l=>column(l.from)))+1);
+    return depth.get(id);
+  };
+  const sizes=[], offsets=new Map();
+  for (const n of nodes) {
+    const i=column(n.id);
+    offsets.set(n.id,sizes[i] || 0);
+    sizes[i]=(sizes[i] || 0)+widgetHeight(n,visual.get(scope+'/'+n.id).collapse)+32;
+  }
+  const h=Math.max(108,...sizes);
+  return {nodes,h,cols:sizes.length,position:n=>point(column(n.id)*pitch,(h-sizes[column(n.id)])/2+offsets.get(n.id))};
+}
+
+export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,session,canPanel,visual}) {
+  const layer=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  layer.classList.add('fx-links');
+  board.querySelector('.nodes').before(layer);
+  const cards=new Map(), sums=new Map(), tracks=new Map(), links=[];
+  let cols=0,busCols=0,top=62;
+  for (const [scope,graph] of racks) {
+    const send=edge(scope);
+    const data=rows(graph,scope,visual);
+    if (!data.cols) continue;
+    if (send) cols=Math.max(cols,data.cols);
+    else busCols=Math.max(busCols,data.cols);
+    tracks.set(scope,{...data,top,send});
+    top+=data.h+42;
+    if (!send) {
+      const sum=document.createElement('button');
+      sum.className='fx-sum';
+      sum.dataset.scope=scope;
+      sum.textContent='Σ '+title(scope);
+      sum.onclick=()=>inspect(scope);
+      board.append(sum);
+      sums.set(scope,sum);
+    }
+    const blocked=bypassBlocked(graph);
+    for (const node of data.nodes) {
+      const key=scope+'/'+node.id;
+      const style=visual.get(key);
+      const el=canvasWidget({scope,node,zh,canPanel,collapsed:!!style.collapse,pinned:!!style.pin,blocked,muted:!!node.muted,bypassed:graph.bypass,
+        change:(index,value)=>command('change',[key],{index,value}),
+        action:(op,value)=>command(op==='bypass'?'toggle-bypass':op,[key],{value})});
+      el.title=title(scope);
+      el.classList.toggle('fx-lines-off',!!style.lines);
+      el.dataset.scope=scope;
+      el.dataset.fxKey=key;
+      el.classList.toggle('fx-offline',!!send && !send.enabled);
+      board.append(el);
+      cards.set(key,el);
+    }
+    for (const link of graph.links) {
+      if (link.to==='rec') continue;
+      const group=document.createElementNS(layer.namespaceURI,'g');
+      group.classList.add('wire','fx-arc');
+      group.dataset.scope=scope;
+      group.dataset.from=link.from;
+      group.dataset.to=link.to;
+      group.dataset.port=String(link.port);
+      group.innerHTML='<title></title><path class="under"/><path class="line"/><path class="hit"/>';
+      group.firstChild.textContent=title(scope);
+      layer.append(group);
+      links.push({scope,group,link});
+    }
+  }
+  const has=tracks.size>0;
+  const minWidth=has?740+pitch*(cols+busCols)+(busCols?130:0):0;
+  const alignments=new Map();
+  // Align channel endpoints to their first insert lane. Additional endpoints
+  // occupy clear rows below it so a dry wire need not cross unrelated cards.
+  let bottom=top;
+  if (has) {
+    for (const [scope,row] of tracks) {
+      const middle=row.top+row.h/2-16;
+      if (row.send) {
+        if (!alignments.has(row.send.sourceNode)) alignments.set(row.send.sourceNode,middle);
+        if (!alignments.has(row.send.destinationNode)) alignments.set(row.send.destinationNode,middle);
+      } else alignments.set(scope,middle);
+    }
+    for (const side of [true,false]) {
+      let y=top+36;
+      for (const n of session.nodes.filter(n=>(n.kind==='input')===side)) {
+        if (alignments.has(n.id)) continue;
+        alignments.set(n.id,y);
+        y+=122;
+        bottom=Math.max(bottom,y-50);
+      }
+    }
+  }
+  const minHeight=has?Math.max(420,bottom+10):0;
+  const align=(id,h,size)=>has?(h-minHeight)/2+alignments.get(id)-size/2:undefined;
+  let view;
+  const source=(id,out)=>point(view.locations[id].x+(out?view.width:0),view.locations[id].y+view.height/2);
+  const target=id=>{
+    const sum=sums.get(id);
+    return sum?point(sum.offsetLeft,sum.offsetTop+16):source(id,false);
+  };
+  function anchor(scope,id,out,port=0) {
+    const {send}=tracks.get(scope);
+    if (id==='src') {
+      if (send) return source(send.sourceNode,true);
+      const el=sums.get(scope);
+      return point(el.offsetLeft+el.offsetWidth,el.offsetTop+16);
+    }
+    if (id==='out') return send?target(send.destinationNode):source(scope,false);
+    const card=cards.get(scope+'/'+id);
+    return point(card.offsetLeft+(out?212:0),card.offsetTop+(out && card.dataset.kind==='mix'?57:46)+port*22);
+  }
+  const wires=canvasWires({board,layer,anchor,visual,links});
+  function redraw() {
+    if (view) wires.redraw();
+  }
+  function place(paths,locations,width,height,w,h) {
+    if (!has) return;
+    const reset=view?.w!==w || view?.h!==h;
+    view={locations,width,height,w,h};
+    const drawn=new Map(paths.map(p=>[p.id,p]));
+    const changes=new Map();
+    for (const [scope,row] of tracks) {
+      const {send}=row;
+      const visible=!send || !send.enabled || drawn.has(scope);
+      const left=(w-minWidth)/2+370+(send?0:cols*pitch+130);
+      const y=(h-minHeight)/2+row.top;
+      if (!send) move(sums.get(scope),left-130,y+row.h/2-32);
+      else changes.set(scope,{replace:true});
+      for (const n of row.nodes) {
+        const el=cards.get(scope+'/'+n.id);
+        el.hidden=!visible;
+        if (reset) {
+          const p=row.position(n);
+          move(el,left+p.x,y+p.y);
+        }
+      }
+    }
+    for (const {scope,group} of links) {
+      const {send}=tracks.get(scope);
+      const path=drawn.get(scope);
+      group.style.display=send?.enabled && !path?'none':'';
+      group.classList.toggle('current',scope===state.edge);
+      group.classList.toggle('gated',!!send && !path?.open);
+      group.classList.toggle('fx-unpatched',!!send && !send.enabled);
+      group.classList.toggle('fx-bus',!send);
+    }
+    for (const p of paths) {
+      if (!tracks.has(p.id) && sums.has(p.destinationNode)) changes.set(p.id,{target:target(p.destinationNode)});
+    }
+    redraw();
+    return changes;
+  }
+  return {cards,layer,tracks,wires,align,minWidth,minHeight,place,redraw,anchor,
+    reset(){ view=null; }};
+}

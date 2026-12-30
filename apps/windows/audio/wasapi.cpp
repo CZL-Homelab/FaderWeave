@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "devices.hpp"
 #include "follow.hpp"
+#include "media.hpp"
+#include <chrono>
 #include <audioclient.h>
 #include <audioclientactivationparams.h>
 #include <avrt.h>
@@ -266,7 +268,8 @@ class Wasapi final : public Backend, private Backend::Exchange {
     std::array<HANDLE, 1 + maxInputs + maxOutputs> wake{};
     DWORD count = 1;
     std::array<std::unique_ptr<AppReturn>,maxInputs> apps;
-    unsigned appSources = 0;
+    unsigned appSources = 0, playerSlot = maxInputs;
+    std::unique_ptr<media::Player> playerInput;
     std::optional<Priority> priority;
 
     PortPtr& port(Side side, unsigned slot) { return side==Side::output ? outs[slot] : ins[slot]; }
@@ -314,6 +317,12 @@ public:
     }
     unsigned open(Side side, unsigned slot, const Device& device) override {
         return guarded([&]() -> unsigned {
+            if (device.kind==Kind::media) {
+                if (side!=Side::input || playerInput || device.key!=L"m:player") throw Fault::device;
+                playerSlot=slot;
+                playerInput=std::make_unique<media::Player>();
+                return 0;
+            }
             port(side,slot) = std::make_unique<Stream>();
             auto& target = stream(side, slot);
             if (device.kind == Kind::app || device.kind == Kind::loopback) ++appSources;
@@ -327,9 +336,11 @@ public:
         // Session opens the entire patch before starting the first port.
         // Release the initial enumerator here, still on its creating thread.
         if (catalog) catalog.Reset();
+        if (side==Side::input && playerSlot==slot) return;
         if (side==Side::input && apps[slot]) apps[slot]->unsafe = appSources!=1;
         guarded([&] { stream(side, slot).start(); });
     }
+    MediaControl* player() noexcept override { return playerInput.get(); }
     AppControl* application(unsigned i) noexcept override { return apps[i].get(); }
     void ready() override {
         guarded([&] { pump.emplace(); });
@@ -339,6 +350,12 @@ public:
         if (WaitForMultipleObjects(count, wake.data(), FALSE, milliseconds) == WAIT_FAILED) throw Fault::stream;
     }
     void read(unsigned slot, Feed& feed) override {
+        if (slot==playerSlot) {
+            using Ticks=std::chrono::duration<std::uint64_t,std::ratio<1,rate>>;
+            const auto now=std::chrono::steady_clock::now().time_since_epoch();
+            playerInput->read(slot,feed,scratch,std::chrono::duration_cast<Ticks>(now).count());
+            return;
+        }
         auto* app = apps[slot].get();
         if (app && app->gone) { app->audio.drain(slot,feed); return; }
         auto& input = stream(Side::input,slot);
@@ -360,6 +377,7 @@ public:
         SetEvent(quit.get());
         outs = {};
         ins = {};
+        if (playerInput) playerInput->close();
         catalog.Reset();
         com.reset();
     }

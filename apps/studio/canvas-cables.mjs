@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { spline } from './canvas-board.mjs';
+
+// A cable end can only move inside the same send or bus. Cross-route edits
+// go through the normal mixer patch and device checks.
+export function canvasCables({board,view,racks,edge,editable,command,search,error,previewFan}) {
+  const abort=new AbortController();
+  const on=(el,type,fn,capture=false)=>el.addEventListener(type,fn,{signal:abort.signal,capture});
+  let drag, armed, armedHandle, marks=[];
+
+  const read=el=>{
+    const port=el?.closest?.('.fx-port');
+    if (!port) return;
+    const card=port.closest('.fx-card');
+    if (!card) return;
+    const scope=card.dataset.scope;
+    const key=card.dataset.fxKey || '';
+    const id=key.startsWith(scope+'/') ? key.slice(scope.length+1) : key.split('/')[1];
+    if (!scope || !id) return;
+    return {scope,id,out:port.dataset.port==='out',port:port.dataset.port==='b'?1:0};
+  };
+  const same=(a,b)=>!!a && !!b && a.scope===b.scope && a.id===b.id &&
+    a.out===b.out && (a.out || a.port===b.port);
+
+  const linksOf=scope=>racks.get(scope)?.links ?? [];
+  function incoming(scope,to,port) {
+    return linksOf(scope).find(link=>link.to===to && (link.port??0)===port);
+  }
+  function hasPath(scope,from,to) {
+    if (!from || !to) return false;
+    if (from===to) return true;
+    const links=linksOf(scope), seen=new Set([from]), queue=[from];
+    for (let i=0;i<queue.length;i++) {
+      for (const link of links) {
+        if (link.from!==queue[i]) continue;
+        if (link.to===to) return true;
+        if (!seen.has(link.to)) { seen.add(link.to); queue.push(link.to); }
+      }
+    }
+    return false;
+  }
+  function normalLink(a,b) {
+    if (!a || !b || a.scope!==b.scope || a.out===b.out) return null;
+    const out=a.out ? a : b, input=a.out ? b : a;
+    if (out.id===input.id || out.id==='out' || input.id==='src') return null;
+    if (hasPath(a.scope,input.id,out.id)) return null;
+    return {from:out.id,to:input.id,port:input.port};
+  }
+  // Moving the input plug keeps the old source when dropped on another input,
+  // and re-sources the old destination when dropped on an output.
+  function moveLink(d,target) {
+    if (!target || target.scope!==d.scope) return null;
+    const from=target.out ? target.id : d.oldFrom;
+    const to=target.out ? d.oldTo : target.id;
+    const port=target.out ? d.oldPort : target.port;
+    if (!from || !to || from===to || from==='out' || to==='src') return null;
+    const occupied=incoming(d.scope,to,port);
+    if (occupied && (to!==d.oldTo || port!==d.oldPort)) return null;
+    if (hasPath(d.scope,to,from)) return null;
+    return {from,to,port};
+  }
+
+  const outgoing=origin=>linksOf(origin.scope).filter(l=>l.from===origin.id && l.to!=='rec');
+  const acceptsFan=(origin,target)=>target?.out && target.scope===origin.scope && target.id!==origin.id &&
+    outgoing(origin).every(l=>!hasPath(origin.scope,l.to,target.id));
+  function clearMarks() {
+    for (const el of marks) el.classList.remove('fx-legal','fx-target','fx-armed');
+    marks=[];
+  }
+  function mark(el,classes) {
+    if (!el) return;
+    for (const name of classes) el.classList.add(name);
+    marks.push(el);
+  }
+  function paint() {
+    clearMarks();
+    board.classList.toggle('fx-wiring',!!((drag && !drag.pending) || armed));
+    const active=drag && !drag.pending ? drag : null;
+    if (!active && !armed) return;
+    const handle=active ? active.handle : armedHandle;
+    if (handle?.isConnected) mark(handle,['fx-armed']);
+    const origin=active ? (active.mode==='move' ? active.grabbed : active.origin) : armed;
+    for (const port of board.querySelectorAll('.fx-port')) {
+      const endpoint=read(port);
+      if (!endpoint) continue;
+      const ok=active?.mode==='fan'?acceptsFan(origin,endpoint):
+        active?.mode==='move' ? !!moveLink(active,endpoint) : !!normalLink(origin,endpoint);
+      if (ok) mark(port,['fx-legal','fx-target']);
+    }
+  }
+  function release(handle,pointer) {
+    try {
+      if (handle?.hasPointerCapture?.(pointer)) handle.releasePointerCapture(pointer);
+    } catch { /* Synthetic or already released pointers. */ }
+  }
+  function finishDrag() {
+    const current=drag;
+    if (!current) return;
+    drag=null;
+    current.ghost?.remove();
+    release(current.handle,current.pointer);
+    paint();
+    return current;
+  }
+  function cancel() {
+    if (drag) {
+      drag.ghost?.remove();
+      release(drag.handle,drag.pointer);
+      drag=null;
+    }
+    armed=null;
+    armedHandle=null;
+    paint();
+  }
+  function ensureGhost(d) {
+    if (d.ghost) return;
+    const ghost=document.createElementNS(view.layer.namespaceURI,'path');
+    ghost.classList.add('fx-ghost');
+    view.layer.append(ghost);
+    d.ghost=ghost;
+  }
+  function drawGhost(d,e) {
+    if (!d.ghost) return;
+    const box=board.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    const b={x:(e.clientX-box.left)*board.offsetWidth/box.width,
+      y:(e.clientY-box.top)*board.offsetHeight/box.height};
+    if (d.mode==='move') {
+      const a=view.anchor(d.scope,d.oldFrom,true,0);
+      d.ghost.setAttribute('d',spline(a,b));
+    } else {
+      const a=view.anchor(d.scope,d.origin.id,d.origin.out,d.origin.port);
+      d.ghost.setAttribute('d',d.origin.out?spline(a,b):spline(b,a));
+    }
+  }
+  function endAt(e) {
+    const el=document.elementFromPoint(e.clientX,e.clientY);
+    const port=el?.closest?.('.fx-port');
+    if (port) return read(port);
+    const {scope,out,mode}=drag;
+    const route=edge(scope);
+    const id=el?.closest?.('[data-node]')?.dataset.node;
+    if ((mode==='move' || out) && id===(route?.destinationNode || scope))
+      return {id:'out',port:0,scope,out:false};
+    if ((mode==='move' || mode==='fan' || !out) &&
+        (id && id===route?.sourceNode || el?.closest?.('.fx-sum')?.dataset.scope===scope))
+      return {id:'src',scope,out:true};
+  }
+
+  function connectClick(from,to) {
+    armed=null;
+    armedHandle=null;
+    paint();
+    if (same(from,to)) return;
+    const plan=normalLink(from,to);
+    if (!plan) return error();
+    command('link',[from.scope],{from:plan.from,to:plan.to,port:plan.port});
+  }
+
+  function start(e) {
+    const arc=e.shiftKey && !e.target.closest('.fx-knot') && e.target.closest('.fx-arc');
+    const handle=arc || e.target.closest('.fx-port');
+    if (!handle || e.button!==0) return;
+    const origin=arc?{scope:arc.dataset.scope,id:arc.dataset.from,out:true,port:0}:read(handle);
+    if (!origin) return;
+    if (!editable()) {
+      if (drag || armed) cancel();
+      return;
+    }
+    if (drag) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (e.altKey) {
+      cancel();
+      if (origin.out && (e.ctrlKey || e.metaKey) && outgoing(origin).length) {
+        previewFan(e,origin,null,outgoing(origin));
+      } else if (!origin.out) {
+        const link=incoming(origin.scope,origin.id,origin.port);
+        if (link) command('unlink',[origin.scope],{to:origin.id,port:origin.port});
+      }
+      return;
+    }
+    if (armed && same(armed,origin)) {
+      cancel();
+      return;
+    }
+
+    let pending;
+    if (armed) {
+      pending=armed;
+      armed=null;
+      armedHandle=null;
+    }
+    const link=!origin.out ? incoming(origin.scope,origin.id,origin.port) : undefined;
+    const mode=pending || arc || !e.shiftKey?'normal':link?'move':
+      origin.out && outgoing(origin).length?'fan':'normal';
+    try { handle.setPointerCapture?.(e.pointerId); } catch { /* Synthetic pointers. */ }
+    drag={scope:origin.scope,origin,out:origin.out,id:origin.id,port:origin.port,
+      mode,oldFrom:mode==='move' ? link.from : undefined,
+      oldTo:mode==='move' ? origin.id : undefined,
+      oldPort:mode==='move' ? origin.port : undefined,
+      grabbed:mode==='move' ? origin : undefined,
+      pending,handle,pointer:e.pointerId,x:e.clientX,y:e.clientY,ghost:null,moved:false};
+    if (!pending) {
+      ensureGhost(drag);
+      drawGhost(drag,e);
+    }
+    paint();
+  }
+  function move(e) {
+    if (!drag || e.pointerId!==drag.pointer) return;
+    if (!drag.moved && Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<4) return;
+    drag.moved=true;
+    if (drag.pending) {
+      drag.pending=null;
+      drag.mode='normal';
+      ensureGhost(drag);
+      paint();
+    }
+    drawGhost(drag,e);
+  }
+  function end(e) {
+    if (!drag || e.pointerId!==drag.pointer) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const d=drag;
+    const moved=d.moved || Math.hypot(d.x-e.clientX,d.y-e.clientY)>=4;
+    if (d.pending && !moved) {
+      const from=d.pending;
+      const to=d.origin;
+      finishDrag();
+      connectClick(from,to);
+      return;
+    }
+    if (!moved) {
+      const origin=d.origin, handle=d.handle;
+      finishDrag();
+      if (d.mode==='normal' && !handle.classList.contains('fx-arc')) {
+        armed=origin;
+        armedHandle=handle;
+        paint();
+      }
+      return;
+    }
+    if (d.pending) {
+      d.pending=null;
+      d.mode='normal';
+    }
+    const target=endAt(e);
+    const origin=d.origin, mode=d.mode, scope=d.scope;
+    const oldFrom=d.oldFrom, oldTo=d.oldTo, oldPort=d.oldPort;
+    finishDrag();
+    if (!editable()) return;
+    if (mode==='fan') {
+      if (acceptsFan(origin,target)) previewFan(e,origin,target.id,outgoing(origin));
+      else if (target) error();
+      return;
+    }
+    if (mode==='move') {
+      if (!target) return;
+      const plan=moveLink({scope,oldFrom,oldTo,oldPort},target);
+      if (!plan) return error();
+      if (plan.from===oldFrom && plan.to===oldTo && plan.port===oldPort) return;
+      command('move-link',[scope],{oldFrom,oldTo,oldPort,...plan});
+      return;
+    }
+    if (target) {
+      const plan=normalLink(origin,target);
+      if (!plan) return error();
+      command('link',[scope],{from:plan.from,to:plan.to,port:plan.port});
+      return;
+    }
+    const hit=document.elementFromPoint(e.clientX,e.clientY);
+    if (hit && board.contains(hit) && !hit.closest('.node,.fx-card,.wire,.fx-frame,.fx-sum,.fx-tap'))
+      search(e,scope,origin.out ? {branchFrom:origin.id} : {to:origin.id,port:origin.port});
+    else error();
+  }
+
+  on(board,'pointerdown',start);
+  on(board,'pointermove',move);
+  on(board,'pointerup',end);
+  on(board,'pointercancel',e=>{if (drag?.pointer===e.pointerId) cancel();});
+  on(board,'lostpointercapture',e=>{if (drag?.pointer===e.pointerId) cancel();});
+  on(document,'pointerdown',e=>{
+    if (!armed) return;
+    if (e.target?.closest?.('.fx-port') && e.button===0) return;
+    const side=e.target?.closest?.('[data-node],.fx-sum');
+    const first=armed, send=edge(first.scope);
+    cancel();
+    if (!side || !board.contains(side) || e.button!==0 || !editable() || e.target.closest('select,.fx-tap')) return;
+    const id=side.dataset.node;
+    const target=first.out && id===(send?.destinationNode || first.scope) ? {id:'out',out:false,port:0} :
+      !first.out && ((id && id===send?.sourceNode) || side.dataset.scope===first.scope) ? {id:'src',out:true}:null;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!target) error();
+    else connectClick(first,{...target,scope:first.scope});
+  },true);
+  on(document,'keydown',e=>{
+    if (e.key!=='Escape' || !(drag || armed)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    cancel();
+  },true);
+  on(window,'blur',cancel);
+  return {busy:()=>!!(drag || armed),dispose(){abort.abort();cancel();}};
+}

@@ -6,7 +6,7 @@ import { platform } from './host.mjs';
 import { cleanMacros } from './macros.mjs';
 import { command, panel as dialog } from './view.mjs';
 
-const kinds = {i:'deviceGroup',a:'appGroup',l:'loopGroup',o:'outDevice'};
+const kinds = {i:'deviceGroup',a:'appGroup',l:'loopGroup',m:'mediaTitle',o:'outDevice'};
 const words = text => text.normalize('NFKC').toLowerCase().trim().split(/\s+/);
 const identity = key => key.replace(/^l:/,'o:');
 const slot = (mix,id) => channels(mix).find(item=>item.id===id);
@@ -20,7 +20,7 @@ export function sanitizeCatalog(rows) {
   for (const item of rows) {
     if (!item || typeof item.title !== 'string') return null;
     const {key,title,hz,channels,preferred} = item;
-    if (typeof key !== 'string' || !/^(?:[ilo]:[a-f0-9]{64}|a:\d{1,10}:\d{1,20})$/.test(key) || seen.has(key)) return null;
+    if (typeof key !== 'string' || !/^(?:m:player|[ilo]:[a-f0-9]{64}|a:\d{1,10}:\d{1,20})$/.test(key) || seen.has(key)) return null;
     seen.add(key);
     const label = String(title ?? '').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu,' ').trim();
     if (!label) return null;
@@ -152,6 +152,7 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
     const original=page.devices.find(d=>d.key===page.from);
     const missing=item.target && (!original || model.unavailable.has(item.id));
     const tabs = input ? ['i','a','l'] : ['o'];
+    if (input && page.devices.some(d=>d.key==='m:player')) tabs.push('m');
     const groups = tabs.map(k=>page.devices.filter(d=>d.key[0]===k));
     const list=groups.flat();
     const channel = entry => `<option value="${entry.id}" ${entry===item?'selected':''}>${tag(entry)} · ${name(entry,t)}</option>`;
@@ -220,7 +221,7 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
       ${hold?`<p>${tag(hold)} · ${t(state.hold.label)}</p>`:''}
       <p class="warning">${t(item.kind==='input'?'swapMic':'swapOut')}</p>
       ${state.remoteLabel?`<p>${t('swapPhone')}</p>`:''}`;
-    const extra = {a:'processInfo',l:'signalInfo',o:'outputInfo'}[page.to[0]];
+    const extra = {a:'processInfo',l:'signalInfo',m:'mediaExplain',o:'outputInfo'}[page.to[0]];
     show('device-review',dialog(t(live?'swapCheck':'reviewDevice'),t,`
       <div class="device-diff"><span dir="auto">${secondaryLabel(item,t)}</span>${icon('next')}
         <strong dir="auto">${dest?esc(source(dest)):t('unassigned')}</strong></div>

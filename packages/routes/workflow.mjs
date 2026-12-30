@@ -14,6 +14,8 @@ const echoFeedback=(zh,en,initial)=>param(zh,en,0,45,initial,1,'%');
 const wet=initial=>pct('湿声','Wet',initial);
 const rate=(max,initial)=>param('速率','Rate',0.1,max,initial,0.1,'Hz');
 export const catalog={
+  voiceColor:node('tone','人声音色 XY','Voice color XY','水平改变低高频平衡，向上提升明亮度。此近似处理不产生回声。','Move across to balance low and high tones. Move up for brightness. This approximation adds no echo.',
+    param('厚重 ↔ 清亮','Warm ↔ bright',-0.5,0.5,0,0.001),param('明亮度','Brightness',0,1,0,0.001)),
   gain:node('level','增益','Gain','按分贝调整，最低档完全静音。','Trim the signal. The lowest setting mutes it.',trim()),
   pan:node('space','声像','Pan','负值偏左，正值偏右。','Shift the balance to the left or right.',param('左右平衡','Balance',-100,100,0,1,'%')),
   width:node('space','立体声宽度','Stereo width','从单声道到双倍侧声，100% 为原声。','Scale the side signal. 100% preserves the field.',param('宽度','Width',0,200,100,1,'%')),
@@ -65,10 +67,20 @@ export function processorId(node) {
   if (!instances.has(node)) instances.set(node,'x'+(++serial).toString(36));
   return instances.get(node);
 }
+// A group may contain effects without parameters (mono, swap, invert).
+// Give those an editor identity without making them eligible for pad cards.
+const canvasOnly=new WeakMap();
+let canvasSerial=0;
+export function canvasId(node) {
+  if (!node || !Object.hasOwn(catalog,node.kind) || node.kind==='note') return;
+  if (catalog[node.kind].params.length) return processorId(node);
+  if (!canvasOnly.has(node)) canvasOnly.set(node,'c'+(++canvasSerial).toString(36));
+  return canvasOnly.get(node);
+}
 function retainProcessors(graph,copy) {
   for (let i=0;i<graph.nodes.length;i++) {
-    const id=processorId(graph.nodes[i]);
-    if (id) instances.set(copy.nodes[i],id);
+    const original=graph.nodes[i], id=canvasId(original);
+    if (id) (canvasOnly.has(original) ? canvasOnly : instances).set(copy.nodes[i],id);
   }
   return copy;
 }
@@ -111,12 +123,13 @@ export function createNode(graph,kind,x,y) {
   return {id:'n'+num,kind,x,y,values:catalog[kind].params.map(p=>p.initial),bypass:false,text:''};
 }
 function check(graph) {
-  requireValue(fields(graph,['nodes','links','bypass']) && typeof graph.bypass==='boolean'
+  requireValue(fields(graph,['nodes','links','bypass','guardBypass']) && typeof graph.bypass==='boolean'
+    && (!Object.hasOwn(graph,'guardBypass') || graph.guardBypass===true)
     && Array.isArray(graph.nodes) && graph.nodes.length<=31 && Array.isArray(graph.links) && graph.links.length<=34);
   const ids=new Map(), incoming=new Map();
   let notes=0, count=0;
   for (const n of graph.nodes) {
-    requireValue(fields(n,['id','kind','x','y','values','bypass','text','color']) && typeof n.id==='string' &&
+    requireValue(fields(n,['id','kind','x','y','values','bypass','muted','text','color']) && typeof n.id==='string' &&
       !ids.has(n.id) && finite(n.x,-4096,8192) && finite(n.y,-4096,8192) && typeof n.kind==='string');
     if (terminal(n.kind)) {
       requireValue(n.id===({source:'src',output:'out',recorder:'rec'})[n.kind] && fields(n,['id','kind','x','y']));
@@ -126,10 +139,11 @@ function check(graph) {
       requireValue(Array.isArray(n.values) && n.values.length===params.length &&
         params.every(({min,max},i)=>finite(n.values[i],min,max)));
       if (n.kind==='note') {
-        requireValue(++notes<=12 && typeof n.text==='string' && n.text.length<=640 &&
+        requireValue(!Object.hasOwn(n,'muted') && ++notes<=12 && typeof n.text==='string' && n.text.length<=640 &&
           !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(n.text)
           && (n.color===undefined || ['amber','mint','rose','blue'].includes(n.color)));
-      } else requireValue(++count<=16 && (n.text===undefined || n.text==='') && n.color===undefined);
+      } else requireValue(++count<=16 && (!Object.hasOwn(n,'muted') || typeof n.muted==='boolean') &&
+        (n.text===undefined || n.text==='') && n.color===undefined);
     }
     ids.set(n.id,n);
     incoming.set(n.id,[]);
@@ -158,16 +172,37 @@ export function arrange(graph) {
   return next;
 }
 
+// Follow cables backwards, including a branch that is currently muted. A
+// detached paste or an edit to a note cannot change a legacy dry comparison.
+export function onOutputPath(graph,ids) {
+  if (!ids.length) return false;
+  const upstream=new Set(['out']);
+  for (const to of upstream) {
+    if (ids.includes(to)) return true;
+    for (const link of graph.links) if (link.to===to) upstream.add(link.from);
+  }
+  return false;
+}
+
+export function bypassBlocked(graph) {
+  return graph.bypass && compileGraph(graph)[0]?.[0]==='silence';
+}
+
 // Output-driven lowering. Skip disconnected islands and notes. Never turn a
 // missing input into dry sound. Slot zero is the single gated stereo source.
 export function compileGraph(graph) {
   const {ids,incoming,ordered}=check(graph);
-  if (graph.bypass) return [];
+  // Keep the dry path explicitly saved by older releases, even if their
+  // comparison rack is unfinished. New bypasses and node mutes honor cuts.
+  if (graph.bypass && !graph.guardBypass &&
+      !onOutputPath(graph,graph.nodes.filter(n=>n.muted).map(n=>n.id))) return [];
   const active=new Set(), signals=new Map([['src',true]]);
   const parents=id=>incoming.get(id);
   for (const id of ordered) {
     if (id==='src') continue;
-    const {kind,values,bypass}=ids.get(id);
+    const {kind,values,bypass,muted}=ids.get(id);
+    // Bypass routes the dry input. Mute closes the entire node, even if bypassed.
+    if (muted) { signals.set(id,false); continue; }
     const [a,b]=parents(id);
     let live=signals.get(a);
     if (!bypass && kind==='gain') live=live && values[0]>-60;
@@ -175,6 +210,7 @@ export function compileGraph(graph) {
     signals.set(id,Boolean(live));
   }
   if (!signals.get('out')) return [['silence',0,0]];
+  if (graph.bypass) return [];
   const visit=id=>{
     if (!signals.get(id) || active.has(id)) return;
     active.add(id);
