@@ -1,0 +1,80 @@
+# ComfyUI parity browser acceptance · ComfyUI 对齐浏览器验收
+
+Test-only preparation for the FaderWeave I canvas gates. The module
+[comfy_next_checks.mjs](../tests/desktop/comfy_next_checks.mjs) adds actual
+pointer, keyboard and viewport gestures that the existing browser fixtures do
+not cover: the selection toolbox across drags, equal-gap labels with the Shift
+grid override, no-op layout history, reroute branch and edge-pan gestures, and
+real browser zoom geometry. It runs on the same synthetic host as every
+[desktop browser check](../tests/desktop/browser.mjs): stopped engine,
+synthetic devices, every non-origin request aborted, no real devices, no audio,
+no GPU workloads and no screenshot-only assertions. Gesture provenance is the
+pinned ComfyUI frontend f139c90 plus the Studio behaviour integrated at
+`b0079e1`. The reroute branch and reroute edge-pan sub-checks require the
+immutable reroute commits `65363ab`/`1595f2e`; on an E-only base they fail
+loudly at the first C-specific assertion instead of skipping. See the
+[canvas checklist](canvas-verification.md) for the surrounding manual gates.
+
+## Fixtures and signature · 夹具与签名
+
+`comfyNextChecks(page)` receives one page built by the runner's `create()`
+(1440 × 900, `reducedMotion: reduce`, `zh-CN`, synthetic bridge, network
+aborted). Each gate is also exported separately and re-enters the graph view,
+enables links and drains layout history on entry, so the exports stay usable
+in any order and on a shared page. Gates never close the page;
+`comfyNextChecks` closes it and finally asserts that no `mix`, `start` or
+`record` action ever reached the host.
+
+| Export · 导出 | Actual gestures · 真实手势 | Key assertions · 关键断言 | Base · 基线 |
+| --- | --- | --- | --- |
+| `mixedSelectionChecks` | title click, Ctrl+click wire, selection drag, Alt+F10, arrow roving, ArrowDown panel, mouse click on an arrange option, Ctrl+Z/Y | count 1 → 2 → 3 (wire joins), delete label for links, toolbar hidden mid-drag, focus stays on the viewport, roving tabindex, align panel opens, center alignment + reversible undo, empty selection hides the toolbar | E `b0079e1` |
+| `equalGapChecks` | place two cards on a free row, drag a third 4 screen px short of the repeated gap, then a mid-drag Shift drag | `.fx-gap` labels show the matched distance, release lands on the slot (±1 px), guide layer clears, Shift releases the measurement and holds the 16 px grid | E `b0079e1` |
+| `historyChecks` | sub-threshold drag, drag + Escape cancel, committed drag, Ctrl+Z/Y | sub-threshold and cancel write no history (undo stays disabled); a committed move is one reversible entry | E `b0079e1` |
+| `rerouteChecks` | Alt+click insert, plain knot drag, blur cancel, Shift+drag branch from the point, empty-canvas branch drop, held drag near the viewport edge | insert/drag are geometry-only and undoable in order; cancel adds no entry; branch arms `fx-wiring` with a ghost, leaves the point alone, adds one link from the wire source; empty drop opens the search menu; edge pan scrolls while held and stops with the gesture | insert/drag/cancel on E; **branch and pan need C `65363ab`** |
+| `zoomGeometryChecks` | real Ctrl+wheel at a pointer, real plain wheel, `in`/`out`/`#zoom` buttons, fit, three real viewport resizes | zoom label tracks board scale, pointed world pixel stays put, plain wheel only pans in standard mode, ±10 % button steps, fit keeps the board inside the client area at 1024 × 640, 1280 × 760 and 1440 × 900 | E `b0079e1` |
+
+## Runner integration hook · 集成钩子
+
+The integrator adds three lines to [tests/desktop/browser.mjs](../tests/desktop/browser.mjs),
+following the existing `--*-only` convention:
+
+```js
+import { comfyNextChecks } from './desktop/comfy_next_checks.mjs';
+// next to the other --*-only flags in run():
+if (process.argv.includes('--comfy-next-only')) return comfyNextChecks(await create());
+// and inside the !record-only block, after canvasToolsChecks(await create()):
+await comfyNextChecks(await create());
+```
+
+An optional `"test:comfy-next": "node tests/desktop/browser.mjs --comfy-next-only"`
+script can alias the flag. No production module, no shared browser fixture and
+no existing check is modified by this work.
+
+## First run and prerequisites · 首次运行与前提
+
+From a Git checkout with Node 24 (tested on 24.22):
+
+```sh
+npm ci --ignore-scripts          # playwright-core 1.66.1; no browser download
+node tests/desktop/browser.mjs --comfy-next-only
+```
+
+The runner launches the system Chrome through `FW_BROWSER` (default `chrome`),
+headless, with `--disable-background-networking`, `--disable-sync` and
+`--disable-component-update`. Do not install or run Chromium for this gate.
+One headless Chrome process and one page serve all five gates; the reroute pan
+sub-check zooms until the board overflows, which is the only memory-sensitive
+step. Waits are bounded (`waitForFunction`/`waitForSelector` on deterministic
+states, one 250 ms stability sample for the rAF pan stop). Playwright keeps a
+disposable temporary profile; the module writes no files, records nothing and
+opens no real device or session. Keep the run off active user sessions.
+
+## Not yet verified at authoring time · 编写时尚未验证
+
+Playwright was intentionally absent from this worktree, so the module was only
+checked statically (syntax, import without Playwright, repository checks) and
+was not executed in a browser. First-run confirmation points: Alt+F10 and
+Ctrl+wheel modifier delivery in headless Chrome, the equal-gap slot lane
+clearance on the default scene, and the two C-dependent sub-checks failing
+loudly until `65363ab` is integrated. No hardware, real-device or audio claim
+is made by this module.
