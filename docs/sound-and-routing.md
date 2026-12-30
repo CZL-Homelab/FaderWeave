@@ -7,7 +7,7 @@
 | Priority | Scope | Acceptance |
 | --- | --- | --- |
 | P0 · 0.11 development | [ComfyUI-style interactions](node-studio.md) with inline processors, ports, parameters, frame controls, compact strips and two-way navigation. | Follow a mic to a call, add a parallel branch, toggle a group twice, restore mixed states and undo without undoing a later mic mute. |
-| P1 · Familiar gestures | Compare with the [official shortcuts](https://docs.comfy.org/interface/shortcuts). Refine reconnect, focus, collapse, pinning, multi-move and keyboard access. Insert templates as visible nodes in frames. | Record individual task outcomes with new and experienced users. Check mixed DPI, narrow screens, foreground, recovery and frame cost before estimating parity. |
+| P1 · Gesture verification | The [canvas checklist](canvas-verification.md) covers click and drag patching, batch previews, marquee, collapse, pinning, copying, reroutes and the minimap. Next come navigation presets, smart guides and framed templates. | Compare with the [official shortcuts](https://docs.comfy.org/interface/shortcuts). Record task outcomes with new and experienced users. Check mixed DPI, narrow screens, foreground, recovery and frame cost. |
 | P2 · Capacity | Extend sources, monitor mixes, effect reuse and synchronized recording. Separate stable channel identities and sparse routing from the fixed matrix. | Today the limit is eight inputs and eight outputs. Measure synthetic 16, 32, 64 and 128 channel scenarios. Bound resource use and preserve mute, stop and rollback under load. |
 | Stable release | Hardware checks throughout development | Verify actual delivery, unplug, sleep and resume, scaling, endurance and rollback before assigning a release date. |
 

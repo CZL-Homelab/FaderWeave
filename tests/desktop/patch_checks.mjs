@@ -14,8 +14,7 @@ export async function patchChecks(page) {
   await action('graph');
   if (await page.locator('#graph-link').getAttribute('aria-pressed')==='false') await click('#graph-link');
   const path=await page.locator('.graph-route [data-action=workflow]').getAttribute('data-id');
-  await blank();
-  await command('add');
+  await click('.graph-route [data-action=workflow]');
   await menu.locator('input').fill('shortIR');
   await menu.locator('input').press('Enter');
   const original=page.locator('[data-fx-key="'+path+'/n1"]');
@@ -50,8 +49,12 @@ export async function patchChecks(page) {
   await page.keyboard.press('Control+b');
   assert.equal(await page.locator('.fx-card[data-bypass=true]').count(),3);
   await page.keyboard.press('Control+b');
-  assert.equal(await page.locator('.fx-card[data-bypass=true]').count(),1);
+  assert.equal(await page.locator('.fx-card[data-bypass=true]').count(),0);
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
   assert.equal(await original.getAttribute('data-bypass'),'true');
+  await view.focus();
+  await page.keyboard.press('Control+a');
   await page.keyboard.press('Control+m');
   assert.equal(await page.locator('.fx-card[data-muted=true]').count(),3);
   await page.keyboard.press('Control+m');

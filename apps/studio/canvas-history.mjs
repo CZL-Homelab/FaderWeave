@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assignRacks, canvasId, mixSnapshot } from '../../packages/routes/workflow.mjs';
 
-function same(a,b) {
+export function sameRack(a,b) {
   // Pasting an identical-looking rack can still replace its processors.
   return a===b || Boolean(a && b && JSON.stringify(a)===JSON.stringify(b) &&
     a.nodes.every((node,i)=>canvasId(node)===canvasId(b.nodes[i])));
@@ -13,7 +13,7 @@ export function canvasHistory() {
   const tags=new WeakMap();
   function mark(before,after) {
     const ids=new Set([...Object.keys(before.racks ?? {}),...Object.keys(after.racks ?? {})]);
-    const scopes=[...ids].filter(id=>!same(before.racks?.[id],after.racks?.[id]));
+    const scopes=[...ids].filter(id=>!sameRack(before.racks?.[id],after.racks?.[id]));
     if (!scopes.length) return false;
     tags.set(before,scopes);
     return true;
@@ -42,7 +42,7 @@ export function canvasHistory() {
       return next;
     };
     const skipped=from.slice(i+1);
-    if (skipped.some(mix=>scopes.some(id=>!same(mix.racks?.[id],model.mix.racks?.[id])))) return 'blocked';
+    if (skipped.some(mix=>scopes.some(id=>!sameRack(mix.racks?.[id],model.mix.racks?.[id])))) return 'blocked';
     let next, rebased;
     try {
       next=project(model.mix);

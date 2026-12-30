@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Only legal same-domain destinations are lit while wiring. Override the
+   broad legacy outline in patch-menu.css so invalid ports stay quiet. */
+.board.fx-wiring .fx-port { outline:0; }
+.board.fx-wiring .fx-port.fx-legal {
+  outline:3px solid var(--a-line); outline-offset:2px; cursor:alias;
+}
+.fx-port.fx-legal::before { background:currentColor; box-shadow:0 0 0 4px var(--a-line); }
+.fx-port.fx-armed { outline:3px solid var(--ink); outline-offset:2px; }
+.fx-ghost { pointer-events:none; }
+.fx-knot { fill:var(--surface); stroke:var(--a); stroke-width:3; cursor:grab; pointer-events:all; touch-action:none }
+.fx-knot:hover,.fx-knot:active { stroke:var(--ink); fill:var(--a) }
+.fx-links .fx-arc.fx-lines-hidden { display:none }
+.fx-links .fx-arc.fx-selected .line { stroke:var(--ink); stroke-width:4px }
+.fx-card.fx-lines-off .fx-port::before { border-style:dashed; background:var(--well) }
+.fx-card.fx-lines-off .fx-title { border-bottom:1px dashed var(--sub) }
+.fx-marquee[data-mode="copy"] { border-style:dashed; border-color:var(--mint) }
+@media (forced-colors:active) {
+  .board.fx-wiring .fx-port.fx-legal { outline:3px solid Highlight; }
+  .fx-port.fx-armed { outline:3px solid CanvasText; }
+}

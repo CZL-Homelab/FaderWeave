@@ -18,11 +18,16 @@
 .patch-menu button:is(:focus-visible,:hover), #workflow .patch-menu button:is(:focus-visible,:hover) {
   background:var(--selected); outline:1px solid var(--line); outline-offset:-1px;
 }
-.patch-menu input[type=search] {
+.patch-menu select,.patch-menu input[type=search] {
   width:calc(100% - 8px); margin:6px 4px; padding:8px; border:1px solid var(--line);
   background:var(--well); color:var(--ink); border-radius:6px;
 }
 .patch-results { overflow:auto; max-height:min(382px,calc(100dvh - 160px)); overscroll-behavior:contain }
+.patch-menu .patch-group {
+  padding:7px 10px 3px; color:var(--sub); font-size:11px; font-weight:600;
+  letter-spacing:.05em; text-transform:uppercase;
+}
+#workflow .patch-menu .patch-group { color:var(--sub) }
 .patch-menu p { padding:10px; color:var(--sub) }
 .patch-menu [hidden], #workflow .patch-menu [hidden] { display:none }
 .fx-links {
@@ -36,7 +41,6 @@
 .fx-card.fx-offline { border:1px dashed var(--muted) }
 .fx-links .fx-arc:hover .line { stroke:var(--ink); stroke-width:4px }
 .fx-ghost { fill:none; stroke:var(--ink); stroke-width:3; stroke-dasharray:5 4 }
-.fx-wiring .fx-port { outline:3px solid var(--a-line) }
 .fx-sum,.fx-tap {
   position:absolute; z-index:3; height:32px; padding:3px 6px;
   color:var(--b); background:var(--surface); border:1px solid currentColor;

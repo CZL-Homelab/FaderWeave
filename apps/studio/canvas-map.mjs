@@ -3,13 +3,29 @@
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const MIN_HOST_WIDTH = 720;
 const ITEM_SELECTOR = '.fx-card,.node';
+const GROUP_SELECTOR = '.fx-frame';
+const WIRE_SELECTOR = '.wire';
+const SVG_NS = 'http://www.w3.org/2000/svg';
 const EDGE = 0.0005;
 let sequence = 0;
+
+function itemState(el) {
+  const get = name => el.getAttribute?.(name);
+  const selected = el.matches('.fx-selected,.selected,.is-selected,[aria-selected="true"],[data-selected="true"]') ||
+    (el.matches('.node') && (get('aria-pressed') === 'true' ||
+      !!el.querySelector('.node-id[aria-pressed="true"]')));
+  const muted = get('data-muted') === 'true' || el.classList.contains('fx-muted') || el.classList.contains('muted');
+  const bypassed = get('data-bypass') === 'true' || get('data-chain-bypass') === 'true' ||
+    el.classList.contains('fx-bypassed') || el.classList.contains('bypassed');
+  const offline = el.classList.contains('fx-offline') || get('data-offline') === 'true';
+  const blocked = get('data-blocked') === 'true';
+  return { selected, muted, bypassed, offline, blocked };
+}
 
 // A compact native-DOM overview for the graph surface. It owns only its
 // presentation, its scroll subscription and pointer capture; graph state and
 // commands stay with the caller.
-export function canvasMap({ board, viewport, zh } = {}) {
+export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
   const inert = () => ({ update() {}, dispose() {} });
   const host = viewport?.parentElement;
   if (typeof document === 'undefined' || !board || !viewport || !host) return inert();
@@ -20,6 +36,8 @@ export function canvasMap({ board, viewport, zh } = {}) {
   const id = `canvas-map-${++sequence}`;
   const cleanups = [];
   const pool = new Map();
+  const groupPool = new Map();
+  const wirePool = new Map();
 
   const root = doc.createElement('div');
   root.className = 'canvas-map';
@@ -43,7 +61,12 @@ export function canvasMap({ board, viewport, zh } = {}) {
   chevron.setAttribute('aria-hidden', 'true');
   chevron.textContent = '▾';
   toggle.append(title, chevron);
-  head.append(toggle);
+
+  const linesToggle = doc.createElement('button');
+  linesToggle.type = 'button';
+  linesToggle.className = 'canvas-map-lines';
+  linesToggle.textContent = tr('线路', 'Links');
+  head.append(toggle, linesToggle);
 
   const body = doc.createElement('div');
   body.className = 'canvas-map-body';
@@ -55,6 +78,17 @@ export function canvasMap({ board, viewport, zh } = {}) {
   map.setAttribute('role', 'group');
   map.setAttribute('aria-label', tr('小地图：点击或拖动跳转视图', 'Minimap: click or drag to move the view'));
 
+  const groupLayer = doc.createElement('div');
+  groupLayer.className = 'canvas-map-groups';
+  groupLayer.setAttribute('aria-hidden', 'true');
+
+  const wireLayer = doc.createElementNS(SVG_NS, 'svg');
+  wireLayer.setAttribute('class', 'canvas-map-wires');
+  wireLayer.setAttribute('aria-hidden', 'true');
+  wireLayer.setAttribute('focusable', 'false');
+  wireLayer.setAttribute('preserveAspectRatio', 'none');
+  wireLayer.setAttribute('hidden', '');
+
   const items = doc.createElement('div');
   items.className = 'canvas-map-items';
   items.setAttribute('aria-hidden', 'true');
@@ -63,7 +97,7 @@ export function canvasMap({ board, viewport, zh } = {}) {
   windowEl.className = 'canvas-map-view';
   windowEl.setAttribute('aria-hidden', 'true');
 
-  map.append(items, windowEl);
+  map.append(groupLayer, wireLayer, items, windowEl);
   body.append(map);
   root.append(head, body);
 
@@ -71,7 +105,9 @@ export function canvasMap({ board, viewport, zh } = {}) {
   if (!hadHostClass) host.classList.add('canvas-map-host');
   host.append(root);
 
-  let collapsed = false;
+  let collapsed = !!prefs.collapsed;
+  let userHidden = !!prefs.hidden;
+  let showWires = prefs.wires!==false;
   let active = false;
   let disposed = false;
   let scrollBound = false;
@@ -83,6 +119,14 @@ export function canvasMap({ board, viewport, zh } = {}) {
     cleanups.push(() => target.removeEventListener(type, fn, options));
   }
 
+  function syncLines() {
+    const hint = showWires ? tr('隐藏线路', 'Hide links') : tr('显示线路', 'Show links');
+    linesToggle.title = hint;
+    linesToggle.setAttribute('aria-label', hint);
+    linesToggle.setAttribute('aria-pressed', String(showWires));
+    root.classList.toggle('canvas-map-no-lines', !showWires);
+  }
+
   function syncToggle() {
     body.hidden = collapsed;
     root.classList.toggle('canvas-map-collapsed', collapsed);
@@ -92,6 +136,7 @@ export function canvasMap({ board, viewport, zh } = {}) {
     toggle.setAttribute('aria-label', hint);
   }
   syncToggle();
+  syncLines();
 
   function positionAboveRoute() {
     let inset = 0;
@@ -118,9 +163,55 @@ export function canvasMap({ board, viewport, zh } = {}) {
       const bottom = clamp((r.bottom - br.top) / br.height, 0, 1);
       const w = right - x, h = bottom - y;
       if (!(w > 0) || !(h > 0)) continue;
-      entries.push({ el, fx: el.matches('.fx-card'), x, y, w, h });
+      entries.push({ el, fx: el.matches('.fx-card'), x, y, w, h, ...itemState(el) });
     }
-    return entries;
+
+    const groups = [];
+    for (const el of board.querySelectorAll(GROUP_SELECTOR)) {
+      if (el.isConnected === false || !board.contains(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0) || !(r.height > 0)) continue;
+      const x = clamp((r.left - br.left) / br.width, 0, 1);
+      const y = clamp((r.top - br.top) / br.height, 0, 1);
+      const right = clamp((r.right - br.left) / br.width, 0, 1);
+      const bottom = clamp((r.bottom - br.top) / br.height, 0, 1);
+      const w = right - x, h = bottom - y;
+      if (!(w > 0) || !(h > 0)) continue;
+      groups.push({
+        el, x, y, w, h,
+        selected: el.matches('.fx-frame-active,.fx-selected,.selected') || el.getAttribute('data-selected') === 'true'
+      });
+    }
+    for (const group of groups) {
+      const {muted,bypassed,mixed}=group.el.dataset;
+      group.muted=muted==='true';
+      group.bypassed=bypassed==='true';
+      group.mixed=mixed==='true';
+    }
+    return { entries, groups };
+  }
+
+  function collectWires() {
+    const wires = [];
+    for (const el of board.querySelectorAll(WIRE_SELECTOR)) {
+      if (el.isConnected === false || !board.contains(el)) continue;
+      if (el.hidden || el.style?.display === 'none' || el.classList.contains('fx-lines-hidden') || el.closest('[hidden]')) continue;
+      const line = el.querySelector('.line') || el.querySelector('path:not(.hit):not(.under)');
+      const d = line?.getAttribute('d');
+      if (!d) continue;
+      const current = el.classList.contains('current');
+      wires.push({
+        el, d,
+        current,
+        selected: current || el.classList.contains('focused') ||
+          el.classList.contains('selected') || el.classList.contains('fx-selected'),
+        gated: el.classList.contains('gated'),
+        bus: el.classList.contains('fx-bus'),
+        offline: el.classList.contains('fx-unpatched') || el.classList.contains('offline'),
+        dim: el.classList.contains('dim')
+      });
+    }
+    return wires;
   }
 
   function visibleRect(br, vr, vw, vh) {
@@ -150,6 +241,45 @@ export function canvasMap({ board, viewport, zh } = {}) {
     windowEl.style.height = `${(vis.h * 100).toFixed(3)}%`;
   }
 
+  function paintGroups(groups) {
+    const frag = doc.createDocumentFragment();
+    const keep = new Set();
+    for (const group of groups) {
+      keep.add(group.el);
+      let node = groupPool.get(group.el);
+      if (!node) {
+        node = doc.createElement('span');
+        node.setAttribute('aria-hidden', 'true');
+        groupPool.set(group.el, node);
+      }
+      const cls = ['canvas-map-group'];
+      if (group.selected) cls.push('canvas-map-group--selected');
+      if (group.muted) cls.push('canvas-map-group--muted');
+      if (group.bypassed) cls.push('canvas-map-group--bypassed');
+      if (group.mixed) cls.push('canvas-map-group--mixed');
+      node.className = cls.join(' ');
+      const frameId = group.el.dataset?.frameId;
+      if (frameId) node.dataset.frameId = frameId;
+      else delete node.dataset.frameId;
+      node.dataset.selected = String(group.selected);
+      node.dataset.muted = String(group.muted);
+      node.dataset.bypassed = String(group.bypassed);
+      node.dataset.mixed = String(group.mixed);
+      node.style.left = `${(group.x * 100).toFixed(3)}%`;
+      node.style.top = `${(group.y * 100).toFixed(3)}%`;
+      node.style.width = `${(group.w * 100).toFixed(3)}%`;
+      node.style.height = `${(group.h * 100).toFixed(3)}%`;
+      frag.append(node);
+    }
+    for (const [el, node] of groupPool) {
+      if (!keep.has(el)) {
+        node.remove();
+        groupPool.delete(el);
+      }
+    }
+    groupLayer.replaceChildren(frag);
+  }
+
   function paintItems(entries) {
     const frag = doc.createDocumentFragment();
     const keep = new Set();
@@ -158,13 +288,21 @@ export function canvasMap({ board, viewport, zh } = {}) {
       let node = pool.get(item.el);
       if (!node) {
         node = doc.createElement('span');
-        node.className = 'canvas-map-item';
         node.setAttribute('aria-hidden', 'true');
         pool.set(item.el, node);
       }
       const kind = item.fx ? 'fx-card' : 'node';
-      node.className = `canvas-map-item canvas-map-item--${kind}`;
+      const cls = ['canvas-map-item', `canvas-map-item--${kind}`];
+      if (item.selected) cls.push('canvas-map-item--selected');
+      if (item.muted) cls.push('canvas-map-item--muted');
+      if (item.bypassed) cls.push('canvas-map-item--bypassed');
+      if (item.offline) cls.push('canvas-map-item--offline');
+      if (item.blocked) cls.push('canvas-map-item--blocked');
+      node.className = cls.join(' ');
       node.dataset.kind = kind;
+      node.dataset.selected = String(item.selected);
+      node.dataset.muted = String(item.muted);
+      node.dataset.bypassed = String(item.bypassed);
       node.style.left = `${(item.x * 100).toFixed(3)}%`;
       node.style.top = `${(item.y * 100).toFixed(3)}%`;
       node.style.width = `${(item.w * 100).toFixed(3)}%`;
@@ -178,6 +316,47 @@ export function canvasMap({ board, viewport, zh } = {}) {
       }
     }
     items.replaceChildren(frag);
+  }
+
+  function paintWires(wires) {
+    const frag = doc.createDocumentFragment();
+    const keep = new Set();
+    for (const wire of wires) {
+      keep.add(wire.el);
+      let node = wirePool.get(wire.el);
+      if (!node) {
+        node = doc.createElementNS(SVG_NS, 'path');
+        node.setAttribute('aria-hidden', 'true');
+        node.setAttribute('vector-effect', 'non-scaling-stroke');
+        wirePool.set(wire.el, node);
+      }
+      const cls = ['canvas-map-wire'];
+      if (wire.bus) cls.push('canvas-map-wire--bus');
+      if (wire.gated) cls.push('canvas-map-wire--gated');
+      if (wire.offline) cls.push('canvas-map-wire--offline');
+      if (wire.dim) cls.push('canvas-map-wire--dim');
+      if (wire.current) cls.push('canvas-map-wire--current');
+      if (wire.selected) cls.push('canvas-map-wire--selected');
+      node.setAttribute('class', cls.join(' '));
+      node.setAttribute('d', wire.d);
+      node.setAttribute('data-current', String(wire.current));
+      node.setAttribute('data-selected', String(wire.selected));
+      node.setAttribute('data-gated', String(wire.gated));
+      frag.append(node);
+    }
+    for (const [el, node] of wirePool) {
+      if (!keep.has(el)) {
+        node.remove();
+        wirePool.delete(el);
+      }
+    }
+    wireLayer.replaceChildren(frag);
+  }
+
+  function clearWires() {
+    for (const node of wirePool.values()) node.remove();
+    wirePool.clear();
+    wireLayer.replaceChildren();
   }
 
   function sizeMap(br) {
@@ -278,9 +457,22 @@ export function canvasMap({ board, viewport, zh } = {}) {
 
   listen(toggle, 'click', () => {
     if (disposed) return;
-    collapsed = !collapsed;
+    prefs.collapsed = collapsed = !collapsed;
     syncToggle();
     if (collapsed) deactivate();
+    update();
+  });
+
+  listen(linesToggle, 'click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (disposed) return;
+    prefs.wires = showWires = !showWires;
+    syncLines();
+    if (!showWires) {
+      wireLayer.setAttribute('hidden', '');
+      clearWires();
+    }
     update();
   });
 
@@ -318,6 +510,22 @@ export function canvasMap({ board, viewport, zh } = {}) {
     jump(event);
   });
 
+  listen(map, 'wheel', event => {
+    if (!active || disposed || typeof zoom !== 'function') return;
+    let dy = Number(event.deltaY) || 0;
+    if (!dy) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.deltaMode === 1) dy *= 16;
+    else if (event.deltaMode === 2) dy *= viewport.clientHeight || 400;
+    dy = clamp(dy, -240, 240);
+    if (!dy) return;
+    const factor = Math.exp(-dy * 0.0015);
+    zoom(factor);
+    jump(event);
+    if (active && !disposed) syncViewport();
+  }, { passive: false });
+
   listen(map, 'keydown', event => {
     if (!active || disposed) return;
     const step = event.shiftKey ? 0.25 : 0.1;
@@ -335,9 +543,21 @@ export function canvasMap({ board, viewport, zh } = {}) {
 
   listen(win, 'blur', () => finishDrag());
 
+  listen(doc, 'keydown', event => {
+    if (disposed || event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.metaKey ||
+        !event.altKey || !event.shiftKey || event.code!=='KeyM' || doc.querySelector('dialog[open],.patch-menu') ||
+        event.target.closest('input,textarea,select,[contenteditable]')) return;
+    event.preventDefault();
+    prefs.hidden = userHidden = !userHidden;
+    if (userHidden) {
+      deactivate();
+      root.hidden = true;
+    } else update();
+  });
+
   function update() {
     if (disposed) return;
-    if (board.isConnected === false || viewport.isConnected === false || host.isConnected === false) {
+    if (userHidden || board.isConnected === false || viewport.isConnected === false || host.isConnected === false) {
       deactivate();
       root.hidden = true;
       return;
@@ -354,11 +574,10 @@ export function canvasMap({ board, viewport, zh } = {}) {
       return;
     }
 
-    const entries = collect(br);
     const vis = visibleRect(br, vr, vw, vh);
     const full = !!vis && vis.x <= EDGE && vis.y <= EDGE &&
       vis.x + vis.w >= 1 - EDGE && vis.y + vis.h >= 1 - EDGE;
-    if (!entries.length || full) {
+    if (full) {
       deactivate();
       root.hidden = true;
       return;
@@ -372,6 +591,18 @@ export function canvasMap({ board, viewport, zh } = {}) {
       return;
     }
 
+    const { entries, groups } = collect(br);
+    paintGroups(groups);
+    if (showWires) {
+      wireLayer.removeAttribute('hidden');
+      const logicalW = board.offsetWidth || br.width;
+      const logicalH = board.offsetHeight || br.height;
+      wireLayer.setAttribute('viewBox', `0 0 ${logicalW} ${logicalH}`);
+      paintWires(collectWires());
+    } else {
+      wireLayer.setAttribute('hidden', '');
+      clearWires();
+    }
     paintItems(entries);
     paintViewport(vis);
     active = true;
@@ -384,11 +615,14 @@ export function canvasMap({ board, viewport, zh } = {}) {
     deactivate();
     for (const off of cleanups) off();
     cleanups.length = 0;
+    for (const node of pool.values()) node.remove();
     pool.clear();
+    for (const node of groupPool.values()) node.remove();
+    groupPool.clear();
+    clearWires();
     root.remove();
     if (!hadHostClass && !host.querySelector('.canvas-map')) host.classList.remove('canvas-map-host');
   }
 
-  update();
   return { update, dispose };
 }

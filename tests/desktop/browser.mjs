@@ -6,6 +6,7 @@ import { chromium } from 'playwright-core';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { gestureChecks } from './gesture_checks.mjs';
 import { patchChecks } from './patch_checks.mjs';
 import { programmeChecks } from './programme_checks.mjs';
 import { auditionChecks } from './audition_checks.mjs';
@@ -146,7 +147,10 @@ const click = (page, key) => action(page,key).click();
 async function legacyWorkflow(page) {
   await click(page,'strip-layout');
   const legacy=action(page,'strip-classic');
-  if (await legacy.getAttribute('aria-pressed')==='false') await legacy.click();
+  if (await legacy.getAttribute('aria-pressed')==='false') {
+    await page.locator('.strip-compatibility summary').click();
+    await legacy.click();
+  }
   await page.keyboard.press('Escape');
   await click(page,'workflow');
 }
@@ -1383,6 +1387,7 @@ async function deviceChecks(page) {
 
 async function run() {
   if (process.argv.includes('--version-only')) return buildIdentity();
+  if (process.argv.includes('--gestures-only')) return gestureChecks(await create());
   if (process.argv.includes('--patch-only')) return patchChecks(await create());
   if (process.argv.includes('--strips-only')) return stripChecks(await create(),dev);
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
@@ -1396,7 +1401,10 @@ async function run() {
   if (process.argv.includes('--signals-only')) return;
   if (!process.argv.includes('--record-only')) await workflow();
   if (panelMode) return panels();
-  if (!process.argv.includes('--record-only')) await patchChecks(await create());
+  if (!process.argv.includes('--record-only')) {
+    await patchChecks(await create());
+    await gestureChecks(await create());
+  }
   await recording();
   if (process.argv.includes('--effects-only') || process.argv.includes('--record-only')) return;
   await buildIdentity();

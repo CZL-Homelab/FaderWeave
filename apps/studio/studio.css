@@ -11,6 +11,7 @@
 @import url('./canvas-map.css');
 @import url('./canvas-widget.css');
 @import url('./canvas-frames.css');
+@import url('./canvas-cables.css');
 @import url('../console/graph-workspace.css');
 [data-role=phone] { --accent:var(--blue); }
 [data-role=tablet] { --accent:var(--b); }

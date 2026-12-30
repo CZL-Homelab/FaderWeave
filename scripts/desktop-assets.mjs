@@ -38,6 +38,7 @@ const files = [
   'apps/studio/canvas-board.mjs', 'apps/studio/canvas-cables.mjs', 'apps/studio/canvas-edit.mjs',
   'apps/studio/canvas-frames.mjs', 'apps/studio/canvas-frames.css', 'apps/studio/canvas-history.mjs',
   'apps/studio/canvas-widget.mjs', 'apps/studio/canvas-widget.css', 'apps/studio/canvas-model.mjs',
+  'apps/studio/canvas-knots.mjs', 'apps/studio/canvas-wires.mjs', 'apps/studio/canvas-cables.css',
   'apps/studio/canvas-map.mjs', 'apps/studio/canvas-map.css',
   'apps/studio/patch-menu.mjs', 'apps/studio/patch-menu.css', 'apps/studio/graph-tools.mjs',
   'apps/studio/workflow.mjs', 'apps/studio/workflow.css', 'apps/studio/workflow-host.mjs', 'apps/studio/curves.mjs', 'apps/studio/recorder.mjs',

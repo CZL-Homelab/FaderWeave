@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { bypassBlocked, catalog } from '../../packages/routes/workflow.mjs';
+import { canvasWires } from './canvas-wires.mjs';
 import { canvasWidget, widgetHeight } from './canvas-widget.mjs';
 
 const pitch=256;
 const move=(el,x,y)=>{ el.style.left=Math.round(x)+'px'; el.style.top=Math.round(y)+'px'; };
 const point=(x,y)=>({x,y});
-export function spline(a,b) {
-  const d=Math.max(46,Math.abs(b.x-a.x)*0.46);
-  return 'M'+a.x+','+a.y+' C'+(a.x+d)+','+a.y+' '+(b.x-d)+','+b.y+' '+b.x+','+b.y;
-}
+export { wirePath as spline } from './canvas-knots.mjs';
 
 // Draw every processor once, with the compiler's actual fan-out and mix
 // inputs. The layout has no influence on the graph or on the device matrix.
-function rows(graph) {
+function rows(graph,scope,visual) {
   const nodes=graph.nodes.filter(n=>Object.hasOwn(catalog,n.kind));
   const depth=new Map([['src',-1]]);
   const column=id=>{
@@ -23,13 +21,13 @@ function rows(graph) {
   for (const n of nodes) {
     const i=column(n.id);
     offsets.set(n.id,sizes[i] || 0);
-    sizes[i]=(sizes[i] || 0)+widgetHeight(n)+32;
+    sizes[i]=(sizes[i] || 0)+widgetHeight(n,visual.get(scope+'/'+n.id).collapse)+32;
   }
   const h=Math.max(108,...sizes);
   return {nodes,h,cols:sizes.length,position:n=>point(column(n.id)*pitch,(h-sizes[column(n.id)])/2+offsets.get(n.id))};
 }
 
-export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,session,canPanel}) {
+export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,session,canPanel,visual}) {
   const layer=document.createElementNS('http://www.w3.org/2000/svg','svg');
   layer.classList.add('fx-links');
   board.querySelector('.nodes').before(layer);
@@ -37,7 +35,7 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
   let cols=0,busCols=0,top=62;
   for (const [scope,graph] of racks) {
     const send=edge(scope);
-    const data=rows(graph);
+    const data=rows(graph,scope,visual);
     if (!data.cols) continue;
     if (send) cols=Math.max(cols,data.cols);
     else busCols=Math.max(busCols,data.cols);
@@ -55,10 +53,12 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
     const blocked=bypassBlocked(graph);
     for (const node of data.nodes) {
       const key=scope+'/'+node.id;
-      const el=canvasWidget({scope,node,zh,canPanel,blocked,muted:!!node.muted,bypassed:graph.bypass,
+      const style=visual.get(key);
+      const el=canvasWidget({scope,node,zh,canPanel,collapsed:!!style.collapse,pinned:!!style.pin,blocked,muted:!!node.muted,bypassed:graph.bypass,
         change:(index,value)=>command('change',[key],{index,value}),
         action:(op,value)=>command(op==='bypass'?'toggle-bypass':op,[key],{value})});
       el.title=title(scope);
+      el.classList.toggle('fx-lines-off',!!style.lines);
       el.dataset.scope=scope;
       el.dataset.fxKey=key;
       el.classList.toggle('fx-offline',!!send && !send.enabled);
@@ -122,12 +122,9 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
     const card=cards.get(scope+'/'+id);
     return point(card.offsetLeft+(out?212:0),card.offsetTop+(out && card.dataset.kind==='mix'?57:46)+port*22);
   }
+  const wires=canvasWires({board,layer,anchor,visual,links});
   function redraw() {
-    if (!view) return;
-    for (const {scope,group,link} of links) {
-      const d=spline(anchor(scope,link.from,true),anchor(scope,link.to,false,link.port));
-      for (const line of group.querySelectorAll('path')) line.setAttribute('d',d);
-    }
+    if (view) wires.redraw();
   }
   function place(paths,locations,width,height,w,h) {
     if (!has) return;
@@ -166,6 +163,6 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
     redraw();
     return changes;
   }
-  return {cards,layer,tracks,align,minWidth,minHeight,place,redraw,anchor,
+  return {cards,layer,tracks,wires,align,minWidth,minHeight,place,redraw,anchor,
     reset(){ view=null; }};
 }

@@ -181,7 +181,7 @@ function focusKey() {
   if (current?.id && current !== modal) return '#' + current.id;
   // A graph commit or a shortcut mute rebuilds the viewport. Keep the next
   // keyboard undo scoped to that canvas even when the focused card was deleted.
-  if (graphHistory && !model.strips?.classic && current?.closest('.graph-workspace .viewport'))
+  if (graphHistory && current?.closest('.graph-workspace .viewport'))
     return '.graph-workspace .viewport';
   const d = current?.dataset;
   if (!d) return '';
@@ -402,10 +402,11 @@ document.addEventListener('keydown', event => {
   if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]') ||
       event.target.closest('input,select,textarea,[contenteditable],.patch-menu') || event.altKey) return;
   if (event.ctrlKey || event.metaKey) {
-    if (event.key.toLowerCase() !== 'z' || live) return;
+    const canvas=studio && event.target.closest('.graph-workspace .viewport');
+    const key=event.key.toLowerCase();
+    if (live || (key!=='z' && !(canvas && key==='y' && !event.shiftKey))) return;
     event.preventDefault();
-    const canvas=studio && !model.strips?.classic && event.target.closest('.graph-workspace .viewport');
-    if (event.shiftKey) travel(model.future,model.past,canvas);
+    if (event.shiftKey || key==='y') travel(model.future,model.past,canvas);
     else travel(model.past,model.future,canvas);
   } else if (event.key === '1' || event.key === '2') {
     model.view = event.key === '1' ? 'mixer' : 'graph';

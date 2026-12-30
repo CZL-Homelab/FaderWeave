@@ -12,9 +12,11 @@ const stop=e=>e.stopPropagation();
 
 // All positions are local, before the parent's translate/scale. The 34 px
 // handle and 24 px port row put the cable anchors at y=46. A mixer adds
-// a second inlet 22 px lower and centers its outlet between the two.
-export function widgetHeight(node) {
-  if (node.kind==='note') return 154;
+// a second inlet 22 px lower and centers its outlet between the two. Collapsed
+// cards keep the title and the port row, so the anchors at y=46 never move.
+export function widgetHeight(node,collapsed=false) {
+  if (node.kind==='note') return collapsed?34:154;
+  if (collapsed) return 58+(node.kind==='mix'?22:0);
   return 68+catalog[node.kind].params.length*29+(node.kind==='mix'?22:node.kind==='voiceColor'?105:0);
 }
 
@@ -64,7 +66,7 @@ function gesture(el,move,restore,commit) {
   },true);
 }
 
-export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true,change,action}) {
+export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true,change,action,collapsed=false,pinned=false}) {
   const tr=(cn,en)=>zh?cn:en;
   const {kind}=node;
   const note=kind==='note', mixer=kind==='mix', xy=kind==='voiceColor';
@@ -74,7 +76,9 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
   card.dataset.fxKey=scope+'/'+node.id;
   card.dataset.kind=kind;
   card.dataset.group=spec.group;
-  card.style.height=widgetHeight(node)+'px';
+  card.dataset.pinned=String(!!pinned);
+  card.dataset.collapsed=String(!!collapsed);
+  card.style.height=widgetHeight(node,collapsed)+'px';
   card.setAttribute('aria-label',name+' · '+scope);
   card.tabIndex=0;
   const by=selector=>card.querySelector(selector);
@@ -84,10 +88,17 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
   const power='<svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M10 2v8M5.7 4.8a7 7 0 1 0 8.6 0"/></svg>';
   const title=`<div class="fx-title">
     ${icon(note?'layers':types[spec.group],15)}
-    <strong title="${esc(tr(...spec.hint))}">${esc(name)}</strong>
+    <strong title="${esc(tr(...spec.hint)+' · '+tr('双击折叠或展开','Double-click to collapse or expand'))}">${esc(name)}</strong>
     ${note?'':button('bypass',tr('旁路此节点','Bypass this node'),power,'aria-pressed="'+bypass+'"')}
+    ${button('pin',tr(pinned?'取消固定此节点':'固定此节点',pinned?'Unpin this node':'Pin this node'),icon('pin',14),'aria-pressed="'+!!pinned+'"')}
     ${button('delete',tr('删除节点','Delete node'),icon('close',14))}
   </div>`;
+  // Double-clicking the title toggles collapse. Title buttons stop their own
+  // double-clicks, so they never collapse the card by accident.
+  const toggleCollapse=()=>by('.fx-title').addEventListener('dblclick',e=>{
+    e.stopPropagation();
+    action('collapse');
+  });
 
   // A commit can replace the entire board. Search from the nearest surviving
   // ancestor and never steal keyboard focus from a newly opened dialog.
@@ -153,6 +164,8 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
       if (value!==(node.text??'')) edit(()=>change(value));
     });
     bindButtons();
+    toggleCollapse();
+    if (collapsed) { area.hidden=true; by('.fx-swatches').hidden=true; }
     return card;
   }
 
@@ -178,7 +191,7 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
     <div class="fx-grid" aria-hidden="true">
       <span>${tr('厚重','Warm')}</span><span>${tr('清亮','Bright')}</span>
       <i></i></div></div>`:'';
-  const tip=tr('左右拖动，Shift 精调。双击或按 Enter 输入数值','Drag horizontally. Shift for precision. Double-click or press Enter to type.');
+  const tip=tr('左右拖动，Shift 精调。单击或按 Enter 输入数值','Drag horizontally. Shift for precision. Click or press Enter to type.');
   const rows=spec.params.map((p,i)=>{
     const label=tr(...p.label);
     const arrow=dir=>`<button type="button" class="fx-step" data-index="${i}" data-dir="${dir}"
@@ -194,7 +207,9 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
   }).join('');
   card.innerHTML=title+io+`<div class="fx-controls">${pad}${rows}</div>`;
   bindButtons();
+  toggleCollapse();
   const controls=by('.fx-controls');
+  if (collapsed) controls.hidden=true;
   for (const type of ['click','dblclick','pointerdown']) controls.addEventListener(type,stop);
   const values=node.values.slice();
   const surface=by('.fx-xy');
@@ -281,7 +296,7 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
         leave(e.key==='Enter',true);
       }
     });
-    field.addEventListener('dblclick',enter);
+    let dragging=false;
     field.addEventListener('keydown',e=>{
       const key=e.key;
       if (key==='Enter' || key===' ') {
@@ -303,10 +318,12 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
     });
     gesture(field,(e,start)=>{
       const dx=e.clientX-start.clientX;
+      if (e===start) dragging=false;
       if (Math.abs(dx)<3) return reset();
+      dragging=true;
       const unit=start.shiftKey?p.step/3:Math.max(p.step/4,(p.max-p.min)/220);
       paint(i,stepped(initial+dx*unit,p));
-    },reset,()=>submit(values[i]));
+    },reset,()=>dragging?submit(values[i]):enter());
   });
   return card;
 }

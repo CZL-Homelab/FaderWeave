@@ -3,6 +3,7 @@ import {
   assignRacks, canvasId, editGraph, emptyGraph, processorId, withRecorder, withoutRecorder, makePreset
 } from '../../packages/routes/workflow.mjs';
 import { editCanvas } from './canvas-edit.mjs';
+import { sameRack } from './canvas-history.mjs';
 
 const byScope=keys=>{
   const result=new Map();
@@ -19,6 +20,15 @@ const byScope=keys=>{
 export function canvasModel({model,apply,recorder,openCard}) {
   let owner, clipboard;
   const restores=new Map();
+  // The optional upstream paste must never bind to a recycled cable address,
+  // another device, another scene or a changed source graph.
+  function upstream(scope) {
+    const part=clipboard?.[0];
+    if (!part || part.scope!==scope || part.owner!==model.positions ||
+        !sameRack(part.source,model.mix.racks?.[scope])) return [];
+    const chosen=new Set(part.ids);
+    return part.source.links.filter(l=>chosen.has(l.to) && !chosen.has(l.from));
+  }
   function change(command,keys,args={}) {
     if (owner!==model.positions) {
       owner=model.positions;
@@ -34,10 +44,10 @@ export function canvasModel({model,apply,recorder,openCard}) {
     if (command==='panel') return !!openCard(processorId(nodes[0]));
     if (command==='copy') {
       if (batches.size!==1) return false;
-      clipboard=[...batches].map(([scope,ids])=>({scope,ids,source:structuredClone(racks[scope])}));
+      clipboard=[...batches].map(([scope,ids])=>({scope,ids,owner:model.positions,source:editGraph(racks[scope])}));
       return true;
     }
-    if (command==='paste') {
+    if (command==='paste' || command==='paste-inputs') {
       if (!clipboard) return false;
       if (batches.size!==1) return false;
     }
@@ -71,9 +81,19 @@ export function canvasModel({model,apply,recorder,openCard}) {
         else if (command==='preset') {
           next=makePreset(args.id);
           if (graph.nodes.some(n=>n.id==='rec')) next=withRecorder(next);
-        } else if (command==='paste') {
+        } else if (command==='duplicate') {
+          next=editCanvas(graph,'paste',[],{source:graph,ids});
+        } else if (command==='paste' || command==='paste-inputs') {
           const part=clipboard[0];
-          next=editCanvas(graph,command,[],{source:part.source,ids:part.ids});
+          next=editCanvas(graph,'paste',[],{source:part.source,ids:part.ids});
+          if (command==='paste-inputs') {
+            const incoming=upstream(scope);
+            if (!incoming.length) return false;
+            const copies=next.nodes.slice(graph.nodes.length);
+            for (const {from,to,port} of incoming) {
+              next=editCanvas(next,'link',[],{from,to:copies[part.ids.indexOf(to)].id,port});
+            }
+          }
         } else next=editCanvas(graph,command,ids,args);
         if (!recorder.allowed(scope,next)) return false;
         for (const n of next.nodes) {
@@ -83,7 +103,7 @@ export function canvasModel({model,apply,recorder,openCard}) {
         if (direct) delete racks[scope];
         else racks[scope]=next;
       }
-      if (JSON.stringify(mix.racks ?? {})===JSON.stringify(racks)) return [];
+      if ([...batches.keys()].every(key=>sameRack(mix.racks?.[key],racks[key]))) return [];
       apply(()=>assignRacks(mix,racks),false,true);
     } catch { return false; }
     if (toggle) {
@@ -93,5 +113,5 @@ export function canvasModel({model,apply,recorder,openCard}) {
     }
     return added;
   }
-  return {change,canPaste:()=>!!clipboard,recorder};
+  return {change,upstream,canPaste:()=>!!clipboard,recorder};
 }

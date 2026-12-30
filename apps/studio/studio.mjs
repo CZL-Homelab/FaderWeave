@@ -120,7 +120,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     return true;
   }
   const legacy = workflowHost({model,apply,render,recorder,openCard});
-  const canvas=graphTools({model,apply,recorder,openCard,action,drawer});
+  const canvas=graphTools({model,apply,recorder,openCard,action,drawer,render});
   model.graphTools=canvas.mount;
   const editor={...legacy,
     open:id=>(strips.classic?legacy:canvas).open(id),

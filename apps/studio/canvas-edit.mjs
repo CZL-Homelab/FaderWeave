@@ -25,14 +25,27 @@ function insertAfter(graph,after,first,last) {
   graph.links.push({from:after,to:first,port:0});
 }
 
-function add(graph,{kind,after,to,port=0,x,y}) {
+function add(graph,{kind,after,to,port=0,x,y,draft=false,branchFrom}) {
+  if (draft) requireEdit(after===undefined && to===undefined && branchFrom===undefined);
+  const branching=branchFrom!==undefined;
+  if (branching) {
+    requireEdit(after===undefined && to===undefined && kind!=='note');
+    const origin=node(graph,branchFrom);
+    requireEdit(branchFrom==='src' || (origin && Object.hasOwn(catalog,origin.kind) &&
+      origin.kind!=='note'));
+  }
   const before=to ?? 'out';
-  const wire=input(graph,before,port);
-  const left=node(graph,after ?? wire?.from), right=node(graph,before);
+  const wire=draft ? undefined : input(graph,before,port);
+  const left=node(graph,after ?? (branching ? branchFrom : wire?.from)), right=node(graph,before);
   const next=createNode(graph,kind,x ?? bound(left ? left.x+280 : right?.x-280),
     y ?? left?.y ?? right?.y);
   graph.nodes.push(next);
-  if (kind==='note') return;
+  if (kind==='note' || draft) return;
+  if (branching) {
+    // A new branch feeds only the new node; existing cables stay untouched.
+    graph.links.push({from:branchFrom,to:next.id,port:0});
+    return;
+  }
   if (after!==undefined && to===undefined) {
     requireEdit(left && left.id===after);
     insertAfter(graph,after,next.id,next.id);
@@ -46,6 +59,27 @@ function add(graph,{kind,after,to,port=0,x,y}) {
       graph.links.push({from:next.id,to:before,port});
     }
   }
+}
+
+function moveLink(graph,{oldTo,oldPort=0,oldFrom,from,to,port=0}) {
+  const old=input(graph,oldTo,oldPort);
+  requireEdit(old && (oldFrom===undefined || old.from===oldFrom) && node(graph,from) && node(graph,to));
+  if (old.to!==to || old.port!==port) requireEdit(old.from===from);
+  // Moving a cable never silently drops another cable, especially Mix A/B.
+  const occupied=input(graph,to,port);
+  requireEdit(!occupied || occupied===old);
+  graph.links.splice(graph.links.indexOf(old),1);
+  graph.links.push({from,to,port});
+}
+
+// The preview describes every destination. If any wire was moved in the
+// meantime the entire edit must fail, including a requested disconnection.
+function fan(graph,{from,replacement,targets}) {
+  const links=outputs(graph,from);
+  requireEdit(links.length && links.length===targets?.length && from!=='out' && from!==replacement);
+  requireEdit(links.every(link=>targets.some(t=>t.to===link.to && t.port===link.port)));
+  if (replacement===null) graph.links=graph.links.filter(l=>l.from!==from);
+  else for (const link of links) link.from=replacement;
 }
 
 function parallel(graph,n) {
@@ -64,7 +98,7 @@ function remove(graph,ids) {
   const gone=new Set(ids), bridge=new Map();
   for (const id of ids) {
     const incoming=graph.links.filter(l=>l.to===id);
-    if (incoming.length===1 && outputs(graph,id).length===1) bridge.set(id,incoming[0].from);
+    if (node(graph,id).kind!=='mix' && incoming.length===1 && outputs(graph,id).length===1) bridge.set(id,incoming[0].from);
   }
   graph.nodes=graph.nodes.filter(n=>!gone.has(n.id));
   // Resolve entire runs on the original graph, regardless of selection order.
@@ -124,12 +158,16 @@ export function editCanvas(graph,cmd,ids=[],args={}) {
       if (cmd==='link') next.links.push({from,to,port});
       break;
     }
+    case 'move-link': moveLink(next,args); break;
+    case 'fan': fan(next,args); break;
     case 'paste': paste(next,args); break;
     default: throw Error('Unknown canvas edit');
   }
   // Only adopt guarded bypass for the edited signal path. In particular,
   // pasting a detached island into a legacy rack must preserve its sound.
-  if (!next.guardBypass && (cmd==='link' || cmd==='unlink' ? onOutputPath(graph,[args.to]) :
+  if (!next.guardBypass && (cmd==='link' || cmd==='unlink' || cmd==='move-link' ?
+    onOutputPath(graph,cmd==='move-link' ? [args.oldTo,args.to] : [args.to]) :
+    cmd==='fan' ? onOutputPath(graph,[args.from]) :
     ['mute','unmute','bypass','enable','delete'].includes(cmd) && onOutputPath(graph,ids)))
     next.guardBypass=true;
   validateGraph(next);

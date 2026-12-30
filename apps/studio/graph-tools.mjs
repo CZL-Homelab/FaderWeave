@@ -6,19 +6,19 @@ import { canvasModel } from './canvas-model.mjs';
 import { canvasFrames } from './canvas-frames.mjs';
 import { canvasBoard } from './canvas-board.mjs';
 import { canvasCables } from './canvas-cables.mjs';
+import { appearance, boardPoint } from './canvas-wires.mjs';
 import { canvasMap } from './canvas-map.mjs';
 
 export function graphTools(options) {
-  const {model,action,drawer}=options;
+  const {model,action,drawer,render}=options;
   const edits=canvasModel(options);
   let lastClick, mounted, arcClick;
   function open(id) {
     const {mix,selected}=model;
     const own=mix.edges.filter(e=>e.sourceNode===selected);
-    const scope=id || mix.buses.find(b=>b.id===selected)?.id ||
-      own.find(e=>e.enabled)?.id || own[0]?.id || mix.edges[0]?.id;
+    const scope=id || mix.buses.find(b=>b.id===selected)?.id || own.find(e=>e.enabled)?.id || own[0]?.id;
     if (model.view!=='graph' && !model.strips.showGraph(scope)) return;
-    mounted?.open(id || mounted.scope() || scope);
+    mounted?.open(id || mounted.scope() || scope,!id);
   }
   function locate(target) {
     if (model.live || !model.inUse) return 'stale';
@@ -29,7 +29,7 @@ export function graphTools(options) {
     if (!model.strips.showGraph(target.scope)) return 'stale';
     return mounted?.reveal(target.scope+'/'+target.node,target.index)?'located':'stale';
   }
-  function mount({viewport,state,choose,session,busy,selectPair}) {
+  function mount({viewport,state,choose,session,busy,zoom}) {
     const {mix,lang,t}=model;
     const zh=lang==='zh', tr=(cn,en)=>zh?cn:en;
     const board=viewport.querySelector('.board');
@@ -67,13 +67,35 @@ export function graphTools(options) {
     toast.onclick=()=>{ toast.hidden=true; };
     viewport.addEventListener('pointerdown',()=>{ toast.hidden=true; },true);
 
-    function command(op,keys,args) {
+    let cursor, selectedArc, updateFrame;
+    const pointer=event=>({target:viewport,preventDefault(){},stopPropagation(){},
+      clientX:event.clientX,clientY:event.clientY});
+    function center() {
+      const r=viewport.getBoundingClientRect();
+      return pointer({clientX:r.left+viewport.clientWidth/2,clientY:r.top+viewport.clientHeight/2});
+    }
+    viewport.addEventListener('pointermove',e=>{cursor=pointer(e);});
+    viewport.addEventListener('pointerleave',()=>{cursor=null;});
+    function command(op,keys,args={}) {
       if (!canEdit()) return;
       const scope=keys[0]?.split('/')[0] || scopeFor();
       if (op==='mixer') return model.strips.showMixer(scope);
       if (['copy','paste'].includes(op) && keys.some(k=>k.split('/')[0]!==scope))
         return error(tr('请在同一发送或总线上复制、粘贴。','Copy and paste within a single send or bus.'));
-      if (!keys.length && op==='paste' && scope) keys=[scope];
+      if (['pin','collapse','lines'].includes(op)) {
+        if (!keys.length) return;
+        if (op==='pin') frames.remember(keys);
+        visual.toggle(keys,op);
+        render();
+        mounted?.frames.select(keys);
+        mounted?.viewport.focus({preventScroll:true});
+        return;
+      }
+      if (['paste','paste-inputs'].includes(op)) {
+        if (!scope) return model.strips.open();
+        keys=[scope];
+        args={...args,point:args.point || boardPoint(board,cursor || center())};
+      }
       const result=edits.change(op,keys,args);
       if (!result) return error();
       if (result===true) return;
@@ -83,34 +105,86 @@ export function graphTools(options) {
       const select=result.length?result:keys.filter(id=>id.includes('/'));
       const current=mounted?.frames;
       if (!current) return;
+      if (result.length && args.point) current.placeAt(result,args.point);
       current.select(select);
-      if (result.length) current.fit(result);
-      if (result.length===1) mounted.reveal(result[0]);
+      if (result.length && !args.point) current.fit(result);
       mounted.viewport.focus({preventScroll:true});
     }
     const racks=new Map(Object.entries(mix.racks || {}).filter(([id])=>bus(id)||shown(edge(id))));
-    const view=canvasBoard({board,racks,edge,zh,command,title,state,inspect,session,canPanel:!!model.inUse});
-    const map=canvasMap({board,viewport,zh});
+    const visual=appearance(state,racks);
+    const view=canvasBoard({board,racks,edge,zh,command,title,state,inspect,session,visual,canPanel:!!model.inUse});
+    const map=canvasMap({board,viewport,zh,zoom,prefs:state.map ??= {}});
+    const updateMap=()=>{
+      if (!updateFrame && viewport.isConnected && !document.hidden)
+        updateFrame=requestAnimationFrame(()=>{updateFrame=null;map.update();});
+    };
+    view.wires.subscribe(updateMap);
     const frames=canvasFrames({
       board,viewport,zh,key:mix.probe?'':[mix.layout || 'local',mix.inputs.length,mix.buses.length].join('.'),
       editable:canEdit,action:command,menu:(e,rows)=>menu.open(e,tr('分组','Group'),rows),
-      focus:key=>{ state.fx=key; },change:()=>{view.redraw();map.update();}
+      focus:key=>{ state.fx=key; },zoom,selectionChanged:updateMap,change:()=>{view.redraw();updateMap();}
     });
-    const search=(e,scope,args={})=>{
-      if (canEdit() && scope) menu.open(e,title(scope),[],kind=>command('add',[scope],{kind,...args}),true);
-    };
-    const cables=canvasCables({board,view,edge,editable:canEdit,command,search,error});
+    // Choosing a send or bus on the background only decides where a draft
+    // lives. Edits to a live path require a wire or an explicit channel action.
+    function addMenu(e,scope,rows,args,only=false) {
+      if (!canEdit()) return;
+      const draft=!!args.draft;
+      const loose=draft || args.branchFrom!==undefined || args.drop;
+      const choices=draft?[...new Set([scope,...mix.edges.filter(shown).map(s=>s.id),
+        ...mix.buses.filter(b=>node(b.id)).map(b=>b.id)].filter(Boolean))]:[];
+      if (!scope && !choices.length) {
+        if (only) return model.strips.open();
+        return menu.open(e,title(scope),rows);
+      }
+      const heading=draft?tr('新节点 · 暂不接线','New node · unconnected'):title(scope);
+      const scopes=choices.map(id=>[id,title(id)]);
+      const point=loose?boardPoint(board,e):null;
+      const addLabel=draft?tr('添加未连接节点','Add unconnected node'):
+        args.after?tr('插入到全部下游之前','Insert before all outputs'):tr('在线上插入节点','Insert on path');
+      menu.open(e,heading,rows,(kind,chosen)=>{
+        const path=chosen || scope;
+        if (!canEdit() || !path || !(bus(path)||shown(edge(path)))) return;
+        command('add',[path],{...args,kind,point});
+      },only,{scopes,addLabel,filter:kind=>kind!=='note' || draft});
+    }
+    const search=(e,scope,args={})=>addMenu(e,scope,[],args,true);
+    const cables=canvasCables({board,view,racks,edge,editable:canEdit,command,error,
+      previewFan:(e,{scope,id:from},replacement,targets)=>{
+        const text=replacement===null?tr('断开全部下游','Disconnect all outputs'):from+' → '+replacement;
+        const list=targets.map(l=>l.to+' '+(l.port?'B':'A')).join(', ');
+        menu.open(e,title(scope)+' · '+text,[
+          ['confirm-fan',tr('确认 ','Confirm ')+targets.length+tr(' 条 · ',' links · ')+list,
+            ()=>command('fan',[scope],{from,replacement,targets}),'cable'],
+          ['cancel',tr('取消','Cancel'),()=>{},'close']
+        ]);
+      },
+      search:(e,scope,args)=>search(e,scope,{...args,drop:true})});
+    function previewPaste(e,scope) {
+      const links=edits.upstream(scope);
+      if (!links.length) return error(tr('当前路径与复制时不一致，或没有外部输入。','Source path changed or there are no external inputs.'));
+      const point=boardPoint(board,e);
+      const rows=links.map(l=>l.from+' → '+l.to+' '+(l.port?'B':'A'));
+      menu.open(e,title(scope)+' · '+tr('保留上游','Keep inputs'),[
+        ['paste-inputs',tr('接入并粘贴 · ','Connect & paste · ')+rows.join(', '),()=>command('paste-inputs',[scope],{point}),'cable'],
+        ['cancel',tr('取消','Cancel'),()=>{},'close']
+      ]);
+    }
     function reveal(key,index) {
       const card=view.cards.get(key);
       if (!card || card.hidden) return false;
+      if (Number.isInteger(index) && visual.get(key).collapse) {
+        command('collapse',[key]);
+        return mounted?.viewport!==viewport && mounted?.reveal(key,index);
+      }
       frames.select(key);
       frames.fit([key]);
       const target=Number.isInteger(index) && card.querySelector('[data-fx-param="'+index+'"]');
       (target || card).focus({preventScroll:true});
       return true;
     }
-    function library(scope) {
-      if (!scope) return model.strips.open();
+    function library(scope,draft=false) {
+      if (!scope && !draft) return model.strips.open();
+      if (draft) return search(center(),scope,{draft:true});
       const r=viewport.getBoundingClientRect();
       const e={preventDefault(){},stopPropagation(){},target:viewport,clientX:r.left+Math.max(4,r.width/2-145),clientY:r.top+24};
       search(e,scope);
@@ -149,6 +223,15 @@ export function graphTools(options) {
       tap.onpointerdown=e=>e.stopPropagation();
       parent.append(tap);
     }
+    function follow(scope,id) {
+      if (view.cards.has(scope+'/'+id)) return reveal(scope+'/'+id);
+      const route=edge(scope);
+      const target=id==='src'?route?.sourceNode:(route?.destinationNode || scope);
+      const el=target?board.querySelector('[data-node="'+target+'"]'):board.querySelector('.fx-sum[data-scope="'+scope+'"]');
+      if (!el) return;
+      el.scrollIntoView({block:'center',inline:'center'});
+      (el.querySelector('button.node-id') || el).focus({preventScroll:true});
+    }
     function context(e) {
       if (!canEdit() || cables.busy() || e.target.closest('textarea,input,.fx-frame')) return;
       lastClick=null;
@@ -163,16 +246,34 @@ export function graphTools(options) {
       const fx=key && racks.get(scope).nodes.find(n=>n.id===key.split('/')[1]);
       const effect=fx && fx.kind!=='note';
       const wire=arc && {to:arc.dataset.to,port:Number(arc.dataset.port)};
-      const add=scope?kind=>command('add',[scope],{kind,...(wire || (effect?{after:fx.id}:{}))}):null;
+      const knot=e.target.closest('.fx-knot');
+      const port=e.target.closest('.fx-port')?.dataset.port;
+      const incoming=port && port!=='out' && racks.get(scope)?.links.find(l=>l.to===fx?.id && l.port===(port==='b'?1:0));
+      if (knot && e.altKey) {
+        e.preventDefault();
+        return view.wires.bend(arc,e,Number(knot.dataset.index));
+      }
+      const args=wire || (port==='out'?{branchFrom:fx.id}:port?{to:fx.id,port:port==='b'?1:0}:
+        effect?{after:fx.id}:!id || fx?{draft:true}:{});
+      const count=ids.length>1?' · '+ids.length:'';
       const run=cmd=>()=>command(cmd,ids);
       const rows=[
+        incoming && ['unlink',tr('断开此输入','Disconnect input'),()=>command('unlink',[scope],incoming),'cable'],
+        arc && ['upstream',tr('定位上游','Go to upstream'),()=>follow(scope,arc.dataset.from),'undo'],
+        arc && ['downstream',tr('定位下游','Go to downstream'),()=>follow(scope,arc.dataset.to),'next'],
+        arc && [knot?'remove-knot':'bend',knot?tr('删除转接点','Remove reroute'):tr('新增转接点 · Alt+单击','Add reroute · Alt+click'),
+          ()=>view.wires.bend(arc,e,knot?Number(knot.dataset.index):undefined),'cable'],
         effect && ['edit',tr('节点参数','Node settings'),()=>reveal(key,0),'settings'],
-        effect && ['bypass',fx.bypass?tr('启用 · Ctrl+B','Enable · Ctrl+B'):tr('旁路 · Ctrl+B','Bypass · Ctrl+B'),run('toggle-bypass'),'pulse'],
-        effect && ['mute',fx.muted?tr('恢复信号 · Ctrl+M','Unmute · Ctrl+M'):tr('静音节点 · Ctrl+M','Mute · Ctrl+M'),run('toggle-mute'),'input'],
+        effect && ['bypass',(fx.bypass?tr('启用','Enable'):tr('旁路','Bypass'))+count,run(fx.bypass?'enable':'bypass'),'pulse'],
+        effect && ['mute',(fx.muted?tr('恢复信号','Unmute'):tr('静音节点','Mute'))+count,run(fx.muted?'unmute':'mute'),'input'],
         effect && fx.kind!=='mix' && ['parallel',tr('并联干湿分支','Parallel dry / wet'),()=>command('parallel',[key]),'layers'],
         !!ids.length && ['group',tr('为所选节点分组 · Ctrl+G','Group selection · Ctrl+G'),()=>frames.group(),'layers'],
-        fx && ['copy',tr('复制 · Ctrl+C','Copy · Ctrl+C'),run('copy'),'layers'],
-        scope && edits.canPaste() && ['paste',tr('粘贴 · Ctrl+V','Paste · Ctrl+V'),()=>command('paste',[scope]),'plus'],
+        fx && ['pin',(visual.all(ids,'pin')?tr('取消固定 · P','Unpin · P'):tr('固定位置 · P','Pin · P'))+count,run('pin'),'pin'],
+        fx && ['collapse',(visual.all(ids,'collapse')?tr('展开 · Alt+C','Expand · Alt+C'):tr('折叠 · Alt+C','Collapse · Alt+C'))+count,run('collapse'),'layers'],
+        effect && ['lines',(visual.all(ids,'lines')?tr('显示连线 · L','Show links · L'):tr('隐藏连线 · L','Hide links · L'))+count,run('lines'),'cable'],
+        fx && ['copy',tr('复制 · Ctrl+C','Copy · Ctrl+C')+count,run('copy'),'layers'],
+        scope && edits.canPaste() && ['paste',tr('粘贴 · Ctrl+V','Paste · Ctrl+V'),()=>command('paste',[scope],{point:boardPoint(board,e)}),'plus'],
+        scope && edits.upstream(scope).length>0 && ['preview-inputs',tr('预览带输入粘贴','Preview paste with inputs'),()=>previewPaste(e,scope),'layers'],
         item && ['settings',tr('通道设置','Channel settings'),()=>inspect(item.id),'settings'],
         item && ['device',tr('选择音频设备','Select device'),()=>action('pick-device',item.id),'cable'],
         item?.target==='m:player' && ['media',tr('媒体播放器','Media player'),()=>action('media-player'),'music'],
@@ -183,28 +284,37 @@ export function graphTools(options) {
         !id && ['layout',tr('布局与可见通道','Layout and visibility'),()=>model.strips.open(),'layers'],
         !id && ['arrange',t('arrange'),()=>document.querySelector('.graph-tools [data-action=arrange]').click(),'arrange'],
         !id && ['fit',t('fit'),()=>document.querySelector('.graph-tools [data-action=fit]').click(),'fit'],
-        ...outputMenu(scope),
-        scope && !fx && ['presets',tr('替换为预设…','Replace with preset…'),()=>menu.open(e,title(scope),
+        ...(id?outputMenu(scope):[]),
+        id && scope && !fx && ['presets',tr('替换为预设…','Replace with preset…'),()=>menu.open(e,title(scope),
           presets.map(p=>[p.id,tr(...p.label),()=>command('preset',[scope],{id:p.id}),'pulse'])),'layers'],
-        racks.has(scope) && !fx && ['chain',racks.get(scope).bypass?tr('启用整条链','Enable chain'):tr('旁路整条链','Bypass chain'),()=>command('chain',[scope]),'pulse'],
+        id && racks.has(scope) && !fx && ['chain',racks.get(scope).bypass?tr('启用整条链','Enable chain'):tr('旁路整条链','Bypass chain'),()=>command('chain',[scope]),'pulse'],
         arc && ['unlink',tr('断开此连接','Remove link'),()=>command('unlink',[scope],wire),'cable'],
         (cable || arc && edge(scope)?.enabled) && ['disconnect',tr('断开发送','Disconnect send'),()=>{
           const route=edge(scope);
           if (canEdit() && route?.enabled) model.patch(route.sourceNode,route.destinationNode);
         },'cable'],
-        fx && ['delete',tr('删除所选 · Delete','Delete selection · Delete'),run('delete'),'close']
+        fx && ['delete',tr('删除所选 · Delete','Delete selection · Delete')+count,run('delete'),'close']
       ];
-      menu.open(e,title(scope),rows,add);
+      addMenu(e,scope,rows,args);
     }
     viewport.oncontextmenu=context;
     viewport.ondblclick=e=>{
       if (!canEdit() || e.target.closest('.node,.fx-card,.wire,.fx-frame,.fx-sum,button,input,textarea')) return;
-      search(e,scopeFor());
+      search(e,scopeFor(),{draft:true});
     };
+    function clearArc() {
+      selectedArc?.classList.remove('fx-selected');
+      selectedArc=null;
+    }
+    viewport.addEventListener('pointerdown',clearArc,true);
     board.addEventListener('click',e=>{
       const arc=e.target.closest('.fx-arc');
-      if (!arc || !canEdit()) return;
-      const {scope,to,port}=arc.dataset, route=edge(scope);
+      if (!arc || !canEdit() || e.shiftKey || e.target.closest('.fx-knot')) return;
+      const {scope,to,port}=arc.dataset;
+      if (e.altKey) {
+        arcClick=null;
+        return view.wires.bend(arc,e);
+      }
       if (arcClick?.mix===mix && arcClick.scope===scope && arcClick.to===to &&
           arcClick.port===port && e.timeStamp-arcClick.time<430) {
         arcClick=null;
@@ -212,8 +322,10 @@ export function graphTools(options) {
         return;
       }
       arcClick={scope,to,port,mix,time:e.timeStamp};
-      if (route && state.edge!==scope) selectPair(route.sourceNode,route.destinationNode,route.sourceNode);
-      else if (!route) inspect(scope);
+      frames.clear();
+      selectedArc=arc;
+      arc.classList.add('fx-selected');
+      viewport.focus({preventScroll:true});
     });
     const inputDrop=(e,source)=>{
       const scope=scopeFor(source);
@@ -221,7 +333,7 @@ export function graphTools(options) {
       if (!scope || !hit || !board.contains(hit) || hit.closest('.node,.fx-frame,.fx-sum,.wire')) return;
       const target=hit.closest('.fx-port');
       if (!target) {
-        if (!hit.closest('.fx-card')) search(e,scope,{after:'src'});
+        if (!hit.closest('.fx-card')) search(e,scope,{branchFrom:'src'});
         return;
       }
       const card=target.closest('.fx-card'), id=card.dataset.scope;
@@ -229,31 +341,67 @@ export function graphTools(options) {
       command('link',[id],{from:'src',to:card.dataset.fxKey.split('/')[1],port:target.dataset.port==='b'?1:0});
     };
     viewport.addEventListener('keydown',e=>{
-      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input,textarea,select,button,[role=slider]')) return;
-      if (e.key==='.' && !e.shiftKey) {
+      if (e.defaultPrevented || e.isComposing || e.target.closest('input,textarea,select,button,[contenteditable],[role=slider],.fx-xy')) return;
+      const mod=e.ctrlKey || e.metaKey, k=e.key.toLowerCase();
+      if (view.wires.busy() && k==='escape') { e.preventDefault(); view.wires.cancel(); return; }
+      if (!canEdit() || cables.busy() || frames.busy() || view.wires.busy()) return;
+      const ids=frames.selected();
+      const path=ids[0]?.split('/')[0] || scopeFor();
+      if (mod) {
+        if (e.shiftKey && !e.altKey && k==='v') {
+          e.preventDefault();
+          if (!e.repeat) previewPaste(cursor || center(),path);
+        }
+        return;
+      }
+      if (e.shiftKey) return;
+      if (e.altKey && ['=','-'].includes(k)) {
         e.preventDefault();
-        if (frames.selected().length) frames.fit();
+        return zoom(k==='='?1.15:1/1.15);
+      }
+      const op=e.altKey?(k==='c'?'collapse':null):({p:'pin',l:'lines'})[k];
+      if (op && ids.length) {
+        e.preventDefault();
+        if (!e.repeat) command(op,ids);
+        return;
+      }
+      if (e.altKey) return;
+      if (selectedArc && !ids.length) {
+        if (k==='escape') { e.preventDefault();clearArc();updateMap();return; }
+        if (k==='backspace' || k==='delete') {
+          e.preventDefault();
+          const {scope,to,port}=selectedArc.dataset;
+          if (!e.repeat) command('unlink',[scope],{to,port:Number(port)});
+          return;
+        }
+      }
+      if (['.','f','0'].includes(k)) {
+        e.preventDefault();
+        if (k==='0') viewport.parentElement.querySelector('#zoom').click();
+        else if (ids.length) frames.fit(ids,true);
         else viewport.parentElement.querySelector('[data-action=fit]').click();
       }
-      if (e.key==='Tab' && !e.shiftKey && e.target===viewport && scopeFor()) {
+      if (k==='tab' && e.target===viewport) {
         e.preventDefault();
-        library(scopeFor());
+        search(cursor || center(),path,{draft:true});
       }
     });
     viewport.parentElement.querySelector('[data-action=arrange]')?.addEventListener('click',()=>frames.reset());
-    mounted={viewport,frames,reveal,busy:()=>busy()||cables.busy(),scope:()=>scopeFor(),open:library};
-    return {activate,inputDrop,align:view.align,minWidth:view.minWidth,minHeight:view.minHeight,
+    mounted={viewport,frames,reveal,busy:()=>busy()||cables.busy()||frames.busy()||view.wires.busy(),scope:()=>scopeFor(),open:library};
+    return {activate,inputDrop,busy:mounted.busy,align:view.align,minWidth:view.minWidth,minHeight:view.minHeight,
       place(...args) {
         const result=view.place(...args);
         frames.refresh();
-        map.update();
+        updateMap();
         return result;
       },
       dispose() {
         if (mounted?.viewport===viewport) mounted=null;
         menu.close();
+        view.wires.dispose();
         cables.dispose();
         frames.dispose();
+        cancelAnimationFrame(updateFrame);
         map.dispose();
       }
     };

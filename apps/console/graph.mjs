@@ -157,8 +157,9 @@ export function mountGraph(context, choose) {
     }
     context.patch(source,bus);
   }
-  let cable;
-  const tools = state && context.graphTools?.({viewport,state,choose,session,selectPair,busy:()=>!!(drag || cable || pan)});
+  let cable, zoomAt, zoomDrag;
+  const tools = state && context.graphTools?.({viewport,state,choose,session,selectPair,
+    zoom:(factor,point)=>zoomAt?.(scale*factor,point),busy:()=>!!(drag || cable || pan || zoomDrag)});
   function endPatch() {
     if (!cable) return;
     if (cable.scroll) cancelAnimationFrame(cable.scroll);
@@ -405,7 +406,7 @@ export function mountGraph(context, choose) {
     };
 
     // Anchor zoom at the pointer or at the viewport centre for toolbar clicks.
-    const zoomAt = (factor,point) => {
+    zoomAt = (factor,point) => {
       if (drag || cable || pan) return;
       const rect = viewport.getBoundingClientRect();
       const x = point?.clientX ?? rect.left + viewport.clientWidth/2;
@@ -419,7 +420,8 @@ export function mountGraph(context, choose) {
       viewport.scrollBy(next.left + next.width*u - x, next.top + next.height*v - y);
     };
     viewport.addEventListener('wheel',event=>{
-      if (!event.deltaY || event.shiftKey) return;
+      if (event.defaultPrevented || !event.deltaY || event.shiftKey) return;
+      if (tools?.busy()) {event.preventDefault(); return;}
       event.preventDefault();
       const dy = event.deltaY * (event.deltaMode ? 16 : 1);
       zoomAt(scale * Math.exp(-clamp(dy,-240,240) * 0.0015),event);
@@ -454,7 +456,28 @@ export function mountGraph(context, choose) {
   if (tools) {
     const opt={capture:true,signal:navigation.signal};
     let space=false;
+    const endZoom=cancel=>{
+      if (!zoomDrag) return;
+      const {id,initial,point}=zoomDrag;
+      zoomDrag=null;
+      if (viewport.hasPointerCapture(id)) viewport.releasePointerCapture(id);
+      if (cancel) zoomAt(initial,point);
+    };
+    viewport.addEventListener('pointermove',event=>{
+      if (zoomDrag?.id!==event.pointerId) return;
+      const {point,initial}=zoomDrag;
+      zoomAt(initial*Math.exp((point.clientY-event.clientY)*0.008),point);
+    },opt);
+    for (const type of ['pointerup','pointercancel','lostpointercapture']) viewport.addEventListener(type,e=>{
+      if (zoomDrag?.id===e.pointerId) endZoom(type!=='pointerup');
+    },opt);
+    window.addEventListener('blur',()=>endZoom(true),opt);
     document.addEventListener('keydown',e=>{
+      if (e.key==='Escape' && zoomDrag) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return endZoom(true);
+      }
       if (e.code!=='Space' || e.ctrlKey || e.altKey || e.metaKey || e.isComposing ||
           e.target.closest('button,dialog,input,textarea,select,[contenteditable],[role=slider]')) return;
       if (e.target!==document.body && !viewport.contains(e.target)) return;
@@ -466,7 +489,17 @@ export function mountGraph(context, choose) {
     document.addEventListener('keyup',e=>{ if (e.code==='Space') releaseSpace(); },opt);
     window.addEventListener('blur',releaseSpace,opt);
     viewport.addEventListener('pointerdown',event=>{
-      if (!space || event.button!==0 || drag || cable || pan) return;
+      if (tools.busy()) return;
+      if (!space && (event.ctrlKey || event.metaKey) && event.shiftKey && event.button===0 &&
+          !event.target.closest('.node,.wire,.fx-card,.fx-frame,.fx-sum,button,input,textarea,select')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        zoomDrag={id:event.pointerId,initial:scale,point:event};
+        viewport.setPointerCapture(event.pointerId);
+        return;
+      }
+      if (!(space && event.button===0 || event.button===1) || drag || cable || pan ||
+          event.target.closest('input,textarea,select,[contenteditable]')) return;
       event.stopImmediatePropagation();
       event.preventDefault();
       pan={pointer:event.pointerId,x:event.clientX+viewport.scrollLeft,y:event.clientY+viewport.scrollTop};

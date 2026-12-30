@@ -38,6 +38,7 @@
 }
 .fx-title [data-fx-action="bypass"] { color:var(--fx-color); }
 .fx-title [data-fx-action="bypass"][aria-pressed="true"] { color:var(--muted); background:var(--well); }
+.fx-title [data-fx-action="pin"][aria-pressed="true"] { color:var(--fx-color); background:var(--well); }
 .fx-title [data-fx-action="delete"]:hover { background:var(--danger-bg); color:var(--danger); }
 .fx-card:is([data-bypass="true"],[data-chain-bypass="true"]) .fx-title { background:var(--hover); }
 .fx-io {

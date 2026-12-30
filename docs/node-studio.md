@@ -2,19 +2,25 @@
 
 [简体中文](node-studio.zh-CN.md) · [Architecture](architecture.md) · [Interview routing](multi-device.md)
 
-**The 0.11 development build puts routes and processors on one canvas.** Follow the wires from inputs through parallel branches and bus sums to outputs. The mixer shows essential controls and read-only effect summaries. The public 0.10 preview uses the earlier editor. An optional legacy FX window remains available in Layout.
+**The 0.11 development build puts routes and processors on one canvas.** Follow the wires from inputs through parallel branches and bus sums to outputs. The mixer shows essential controls and read-only effect summaries. The public 0.10 preview uses the earlier editor. Each session starts with one canvas. Layout has an optional legacy compatibility check for the current session.
 
 ## Work on one canvas
 
 | Task | Gesture |
 | --- | --- |
-| Add an effect | Double-click empty space for search or right-click a channel, wire, node or the background and choose Add node. Check the target in the menu header. Search in English or Chinese and press Enter. Changes on a live path take effect on commit. |
-| Edit a parameter | Drag its value, use the arrows or double-click the number for precise entry. Drag the Voice color XY pad to adjust balance and brightness. Double-click a channel for settings. |
-| Patch a branch | Right-click an ordinary processor for Parallel dry / wet. Adjust A and B on its mixer. Drag a port to another port or drop it on the background to search. Insert or disconnect at a wire. Route across sends with the matrix. |
-| Select and group | Ctrl-drag a rectangle, Shift to add, Ctrl+A for all effect cards. Ctrl+G creates a frame. Double-click its name, drag the header or resize at the bottom right. The header controls affect members together. Ungroup keeps the nodes. |
-| Bypass or mute | Ctrl+B passes dry audio. Ctrl+M silences selected node outputs. Other branches may still carry sound. A second group toggle restores the prior mixed selection. Use channel mute for microphone privacy. |
-| Reuse and undo | Ctrl+C copies a selection within one path. Ctrl+V pastes independent processors with internal links, ready to connect. Delete removes selected cards. With canvas focus Ctrl+Z and Ctrl+Shift+Z travel through graph edits only. F8 still stops the mix. |
-| Navigate | Drag the background, zoom around the pointer or use the minimap on an overflowing canvas. Jump from a strip or send. Right-click a node or wire to show its mixer control. |
+| Place a draft | Double-click the background, press Tab or use its context menu. Choose a send or bus. Search by English or Chinese terms, category or alias. Use the arrows and Enter to create an unconnected node. Esc goes back or closes search. Drafts count towards node limits. |
+| Insert | Double-click or right-click a wire to insert before its destination port. The add button below the graph inserts on the current send. Right-click a processor to insert before all its destinations or create a dry/wet split with A and B levels. Live paths change on commit. |
+| Patch | Drag between ports or click each end in one send or bus. Drop an output on empty space for a new branch. Existing destinations stay connected. Drop an input on empty space to search for an insert on that port. Shift-drag a segment to branch. Cancel or blur to leave wiring intact. |
+| Move and unplug | Shift-drag a wired input onto a free input. Shift-drag an output onto another output to preview moving all destinations. Ctrl+Alt-click an input to unplug or an output to preview disconnection. Delete or Backspace on a selected effect wire removes just that wire. Disconnect send turns off the entire send. |
+| Organize | Alt-click an effect cable to add a draggable reroute. Alt-right-click it to remove. Right-click a wire to find either end. L toggles link visibility, P pins positions, Alt+C or double-clicking a title collapses cards while preserving ports and power. These view options last for the current workspace. |
+| Adjust | Drag values, hold Shift for fine control or step with arrows. Click a number or press Enter to type. Enter commits and Esc restores. Drag the Voice color XY pad to adjust balance and brightness. Double-click a channel for settings. |
+| Select and clone | Ctrl-click or Shift-click toggles membership. Ctrl+A selects effect cards. Start a Ctrl-drag rectangle, then hold Shift to add or Alt to subtract. Esc restores the initial selection. Drag titles to move, Shift to snap to grid and Alt to clone. |
+| Frame | Ctrl+G creates a named frame. Double-click its name, drag the header or resize at the bottom right. Each card belongs to one frame. Overlap and resize leave membership unchanged. Ctrl+Shift+G ungroups the selected frame and keeps the cards. |
+| Bypass or mute | Ctrl+B bypasses and Ctrl+M silences the selection. Repeat when all are set to clear them together. Ctrl+Z restores mixed states. Frame buttons can restore prior states on a second press. Use the menu for explicit states. Only visible processors participate. Other branches may still carry sound. Use channel mute for microphone privacy. |
+| Reuse and undo | Ctrl+C within one path, Ctrl+V for independent copies with internal links. Ctrl+Shift+V previews unchanged original inputs and leaves downstream connections out. Deletion bridges only unambiguous linear runs. With canvas focus Ctrl+Z undoes graph edits, Ctrl+Y or Ctrl+Shift+Z redoes them. F8 still stops the mix. |
+| Navigate | Drag the background, middle-drag or Space-drag to pan. Wheel, Alt with equals or minus, and Ctrl+Shift vertical drag zoom. Period or F frames the selection, 0 resets scale. On an overflowing canvas, click, drag or scroll the minimap. Alt+Shift+M toggles it. Jump between mixer and graph in either direction. |
+
+See the [gesture checklist](canvas-verification.md). Groups, pins and reroutes affect layout only. Channel mute and recording remain separate controls.
 
 Send effects are independent. Bus effects follow summation and precede the final limiter. Each input port accepts one cable. Outputs may branch. Feedback is rejected. A disconnected input contributes silence. On newly edited paths, a blocked output remains silent even during a chain bypass. Older explicit dry comparisons keep their original behavior. Keep a copy of old scenes for downgrade.
 

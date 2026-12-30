@@ -48,7 +48,7 @@ function place(el,{x,y,w,h}) {
   if (h!==undefined) el.style.height=h+'px';
 }
 
-export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,action}) {
+export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,action,selectionChanged,zoom}) {
   const tr=(cn,en)=>zh?cn:en;
   const {points,groups,save}=layout(key);
   const cards=new Map(), boxes=new Map();
@@ -62,6 +62,12 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
   marquee.hidden=true;
   let selection=new Set(), width=0, height=0, drag, pending, suppressed=false;
   const visible=ids=>ids.filter(id=>cards.has(id));
+  const effectIds=ids=>visible(ids).filter(id=>cards.get(id).el.dataset.kind!=='note');
+  const pinned=id=>cards.get(id)?.el.dataset.pinned==='true';
+  const nodeState=id=>{
+    const data=cards.get(id).el.dataset;
+    return {muted:data.muted==='true',bypass:data.bypass==='true'};
+  };
   const selected=()=>[...selection];
   const label=g=>g.name || tr('分组 ','Group ')+g.id;
   const refocus=()=>viewport.focus({preventScroll:true});
@@ -74,6 +80,7 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     selection=new Set(visible(ids));
     highlight();
     if (notify && selection.size) focus(selected().at(-1));
+    selectionChanged?.();
   }
   function select(ids) { choose(Array.isArray(ids)?ids:[ids]); }
   function clear() { choose([]); }
@@ -89,9 +96,14 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     }
     return {x,y,w:right-x,h:bottom-y};
   }
-  function fit(ids=selected()) {
+  function fit(ids=selected(),scale=false) {
     if (typeof ids==='string') ids=[ids];
     if (!visible(ids).length) return;
+    if (scale && zoom) {
+      const r=extent(ids);
+      const target=Math.min(1.5,viewport.clientWidth/(r.w+88),viewport.clientHeight/(r.h+88));
+      zoom(target*width/board.getBoundingClientRect().width);
+    }
     const {x,y,w,h}=extent(ids);
     const area=viewport.getBoundingClientRect(), rect=board.getBoundingClientRect();
     if (!width || !height) return;
@@ -136,7 +148,9 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     groups.set(id,{id,ids,name:'',w:0,h:0});
     drawFrames();
     save();
+    selectionChanged?.();
     refocus();
+    rename(groups.get(id));
   }
   function rename(g) {
     const el=boxes.get(g)?.querySelector('.fx-frame-name');
@@ -182,10 +196,12 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       ['rename',tr('重命名分组','Rename group'),()=>rename(g),'settings'],
       ['fit',tr('定位分组','Center group'),()=>fit(ids),'fit']
     ];
-    if (editable()) rows.push(
-      ['bypass',tr('整组旁路','Bypass group'),()=>batch('bypass',ids),'pulse'],
-      ['enable',tr('启用整组','Enable group'),()=>batch('enable',ids),'check'],
-      ['toggle-mute',tr('切换整组静音','Toggle group mute'),()=>batch('toggle-mute',ids),'mute']
+    const fx=effectIds(ids);
+    if (editable() && fx.length) rows.push(
+      ['enable',tr('启用可见效果','Enable visible effects'),()=>batch('enable',fx),'check'],
+      ['bypass',tr('旁路可见效果','Bypass visible effects'),()=>batch('bypass',fx),'pulse'],
+      ['mute',tr('静音可见效果','Mute visible effects'),()=>batch('mute',fx),'mute'],
+      ['unmute',tr('取消静音可见效果','Unmute visible effects'),()=>batch('unmute',fx),'mute']
     );
     rows.push(['ungroup',tr('解散分组','Ungroup'),()=>remove(g),'layers']);
     menu(e,rows);
@@ -196,19 +212,42 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     for (const g of groups.values()) {
       const ids=visible(g.ids);
       if (!ids.length) continue;
+      const fx=effectIds(ids), states=fx.map(nodeState);
+      const muted=states.filter(s=>s.muted).length, bypassed=states.filter(s=>s.bypass).length;
+      const mixedMute=!!fx.length && muted>0 && muted<fx.length;
+      const mixedBypass=!!fx.length && bypassed>0 && bypassed<fx.length;
+      const mixed=mixedMute || mixedBypass;
+      const hidden=g.ids.length-ids.length;
       const box=document.createElement('div');
       box.className='fx-frame';
       box.dataset.frameId=g.id;
+      box.dataset.effects=String(fx.length);
+      box.dataset.hidden=String(hidden);
+      box.dataset.mixed=String(mixed);
+      box.dataset.muted=String(muted>0);
+      box.dataset.bypassed=String(bypassed>0);
+      box.dataset.mixedBypass=String(mixedBypass);
+      box.dataset.mixedMute=String(mixedMute);
       const head=document.createElement('div');
       head.className='fx-frame-head';
       head.tabIndex=0;
       head.role='group';
+      head.dataset.mixed=String(mixed);
+      head.dataset.effects=String(fx.length);
       head.title=tr('拖动整组 · 双击改名 · 右键更多','Drag group · Double-click to rename · Right-click for more');
       const name=document.createElement('span'), count=document.createElement('small');
       name.className='fx-frame-name';
       name.textContent=name.title=label(g);
-      count.textContent=ids.length;
+      count.textContent=String(fx.length)+(hidden?' +'+hidden+tr('隐',' hidden'):'');
+      count.title=tr('可见效果 ','Visible effects ')+fx.length+(hidden?tr(' · 隐藏成员 ',' · hidden members ')+hidden:'');
       head.append(name,count);
+      if (mixed) {
+        const badge=document.createElement('small');
+        badge.className='fx-frame-mixed';
+        badge.textContent=tr('混合','Mixed');
+        badge.title=tr('可见效果状态不一致','Visible effects have mixed states');
+        head.append(badge);
+      }
       function tool(cmd,glyph,hint) {
         const button=document.createElement('button');
         button.type='button';
@@ -224,10 +263,15 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
           batch(cmd,ids);
         };
         head.append(button);
+        return button;
       }
-      if (editable()) {
-        tool('toggle-bypass','pulse',tr('旁路或恢复整组','Bypass or restore group')+' · Ctrl+B');
-        tool('toggle-mute','mute',tr('静音或恢复整组','Mute or restore group')+' · Ctrl+M');
+      if (editable() && fx.length) {
+        const bypass=tool('toggle-bypass','pulse',tr('旁路或还原先前状态','Bypass or restore previous states'));
+        bypass.dataset.mixed=String(mixedBypass);
+        bypass.setAttribute('aria-pressed',String(!!fx.length && bypassed===fx.length));
+        const mute=tool('toggle-mute','mute',tr('静音或还原先前状态','Mute or restore previous states'));
+        mute.dataset.mixed=String(mixedMute);
+        mute.setAttribute('aria-pressed',String(!!fx.length && muted===fx.length));
       }
       tool('menu','settings',tr('分组菜单','Group menu'));
       const handle=document.createElement('span');
@@ -249,13 +293,15 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
   }
   function start(e) {
     suppressed=false;
+    if (editable && !editable()) return;
     if (board.classList.contains('fx-space')) return;
     if (drag || e.button!==0 || !width || !height || !cards.size || board.classList.contains('patching')) return;
     const target=e.target;
     if (target.closest(control)) return;
     const g=frameOf(target);
     const id=target.closest(cardSelector)?.dataset.fxKey;
-    const add=e.ctrlKey || e.metaKey || e.shiftKey;
+    const ctrl=e.ctrlKey || e.metaKey;
+    const add=ctrl || e.shiftKey;
     const previous=selected();
     let kind='move', handle;
     if (g) {
@@ -277,20 +323,25 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
         if (add) { consume(e); suppressed=true; refocus(); }
         return;
       }
+      if (e.altKey && !ctrl && !e.shiftKey) kind='duplicate';
     } else {
       if (target.closest('.node,.wire,[data-node],.fx-card')) return;
-      if (!add) { clear(); return; } // Let the host pan on an unmodified drag.
+      if (ctrl && e.shiftKey) return;
+      if (!add || e.altKey) { clear(); return; } // Let the host pan on an unmodified drag.
       kind='box';
       handle=viewport;
       if (!e.shiftKey) clear();
     }
+    const ids=selected();
+    const movable=ids.filter(k=>!pinned(k));
+    if (kind==='move' && (pinned(id) || !movable.length)) { refocus(); return; }
     consume(e);
     refocus();
     handle.setPointerCapture(e.pointerId);
-    const ids=selected();
     drag={kind,g,handle,id,add,ids,previous,initial:point(e),pointer:e.pointerId,
-      clientX:e.clientX,clientY:e.clientY,rect:g?bounds(g):extent(ids),startW:g?.w,startH:g?.h,
-      positions:ids.map(k=>[k,cards.get(k).x,cards.get(k).y])};
+      clientX:e.clientX,clientY:e.clientY,
+      rect:g?bounds(g):extent(kind==='duplicate'?ids:movable),startW:g?.w,startH:g?.h,
+      positions:movable.map(k=>[k,cards.get(k).x,cards.get(k).y])};
   }
   function move(e) {
     const d=drag;
@@ -304,9 +355,21 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       const w=Math.abs(p.x-d.initial.x),h=Math.abs(p.y-d.initial.y);
       marquee.hidden=false;
       place(marquee,{x,y,w,h});
-      const ids=[...d.ids];
+      const hits=[];
       for (const [id,c] of cards)
-        if (c.x<x+w && c.y<y+h && c.x+c.w>x && c.y+c.h>y) ids.push(id);
+        if (c.x<x+w && c.y<y+h && c.x+c.w>x && c.y+c.h>y) hits.push(id);
+      let ids;
+      if (e.altKey) {
+        marquee.dataset.mode='remove';
+        const remove=new Set(hits);
+        ids=d.previous.filter(id=>!remove.has(id));
+      } else if (e.shiftKey) {
+        marquee.dataset.mode='add';
+        ids=[...new Set([...d.previous,...hits])];
+      } else {
+        marquee.dataset.mode='replace';
+        ids=hits;
+      }
       choose(ids,false);
       return;
     }
@@ -316,8 +379,16 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       positionFrames();
       return;
     }
-    const x=clamp(dx,-r.x,width-r.x-r.w);
-    const y=clamp(dy,-r.y,height-r.y-r.h);
+    const snap=(v,pos)=>e.shiftKey?Math.round((pos+v)/16)*16-pos:v;
+    const x=clamp(snap(dx,r.x),-r.x,width-r.x-r.w);
+    const y=clamp(snap(dy,r.y),-r.y,height-r.y-r.h);
+    if (d.kind==='duplicate') {
+      d.point={x:r.x+x,y:r.y+y};
+      marquee.dataset.mode='copy';
+      marquee.hidden=false;
+      place(marquee,{...r,...d.point});
+      return;
+    }
     for (const [id,left,upper] of d.positions) {
       const c=cards.get(id);
       c.x=left+x;
@@ -327,29 +398,38 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     positionFrames();
     change();
   }
+  function restorePositions(d) {
+    for (const [id,x,y] of d.positions || []) {
+      const c=cards.get(id);
+      if (!c) continue;
+      c.x=x;
+      c.y=y;
+      place(c.el,{x,y});
+    }
+  }
   function finish(cancel=false) {
     const d=drag;
     if (!d) return;
     drag=null;
     cancelAnimationFrame(pending);
     marquee.hidden=true;
+    delete marquee.dataset.mode;
     suppressed=d.moved || d.add;
     if (d.handle.hasPointerCapture(d.pointer)) d.handle.releasePointerCapture(d.pointer);
     if (cancel) {
       choose(d.previous,false);
       if (d.kind==='resize') { d.g.w=d.startW; d.g.h=d.startH; }
-      if (d.kind==='move') for (const [id,x,y] of d.positions) {
-        const c=cards.get(id);
-        c.x=x;
-        c.y=y;
-        place(c.el,{x,y});
-      }
+      if (d.kind==='move' || d.kind==='duplicate') restorePositions(d);
       positionFrames();
       if (d.kind==='move' && d.moved) change();
     } else if (d.kind==='box') {
       if (selection.size) focus(selected().at(-1));
+    } else if (d.kind==='duplicate') {
+      restorePositions(d);
+      positionFrames();
+      if (d.moved && d.point && editable()) action('duplicate',d.ids,{point:d.point});
     } else if (d.moved) {
-      if (d.kind==='move') for (const id of d.ids) {
+      if (d.kind==='move') for (const [id] of d.positions) {
         const {x,y}=cards.get(id);
         points.delete(id);
         points.set(id,{x,y});
@@ -358,7 +438,7 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     } else if (d.id && !d.add && selection.size>1) select(d.id);
   }
   function shortcut(e) {
-    if (e.defaultPrevented || e.isComposing || e.altKey || e.target.closest(control) || board.classList.contains('patching')) return;
+    if (e.defaultPrevented || e.isComposing || e.target.closest(control) || board.classList.contains('patching')) return;
     const code=e.key.toLowerCase(), mod=e.ctrlKey || e.metaKey;
     const g=frameOf(e.target);
     if (code==='escape' && (drag || selection.size)) {
@@ -366,15 +446,24 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       if (drag) finish(true); else clear();
       return;
     }
-    if (drag || (!cards.size && !(mod && code==='v'))) return;
+    if (e.altKey || drag || (!cards.size && !(mod && code==='v'))) return;
     if (g && (code==='enter' || code==='f2')) { consume(e); rename(g); return; }
     const ids=selected();
     let command;
     if (mod && !e.shiftKey) {
       if (code==='a') { consume(e); choose([...cards.keys()]); return; }
-      command={g:'group',b:'toggle-bypass',m:'toggle-mute',c:'copy',v:'paste'}[code];
+      if (code==='b' || code==='m') {
+        const fx=effectIds(ids);
+        if (!fx.length) return;
+        const bypass=code==='b';
+        const all=fx.every(id=>nodeState(id)[bypass?'bypass':'muted']);
+        consume(e);
+        if (!e.repeat) batch(bypass?(all?'enable':'bypass'):(all?'unmute':'mute'),ids);
+        return;
+      }
+      command={g:'group',c:'copy',v:'paste'}[code];
     } else if (mod && e.shiftKey && code==='g') command='ungroup';
-    else if (!mod && !e.shiftKey && code==='delete') command='delete';
+    else if (!mod && !e.shiftKey && ['delete','backspace'].includes(code)) command='delete';
     if (!command || (!ids.length && command!=='paste')) return;
     consume(e);
     if (e.repeat) return;
@@ -454,9 +543,34 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     drawFrames();
     if (moved) change();
   }
+  function placeAt(ids,{x,y}={}) {
+    if (!Array.isArray(ids)) ids=ids?[ids]:[];
+    const movable=visible(ids).filter(id=>!pinned(id));
+    if (!movable.length || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const r=extent(movable);
+    let dx=x-r.x, dy=y-r.y;
+    if (width && height) {
+      dx=clamp(dx,-r.x,Math.max(-r.x,width-r.x-r.w));
+      dy=clamp(dy,-r.y,Math.max(-r.y,height-r.y-r.h));
+    }
+    let changed=false;
+    for (const id of movable) {
+      const c=cards.get(id);
+      const nx=c.x+dx, ny=c.y+dy;
+      if (nx!==c.x || ny!==c.y) changed=true;
+      c.x=nx;
+      c.y=ny;
+      place(c.el,{x:nx,y:ny});
+      points.delete(id);
+      points.set(id,{x:nx,y:ny});
+    }
+    positionFrames();
+    save();
+    if (changed) change();
+  }
   function reset() {
     finish(true);
-    points.clear();
+    for (const id of points.keys()) if (!pinned(id)) points.delete(id);
     for (const g of groups.values()) g.w=g.h=0;
     save();
     refresh();
@@ -483,5 +597,12 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     layer.remove();
     marquee.remove();
   }
-  return {refresh,dispose,selected,group,clear,fit,select,reset,forget};
+  function remember(ids) {
+    for (const id of visible(ids)) {
+      const {x,y}=cards.get(id);
+      points.set(id,{x,y});
+    }
+    save();
+  }
+  return {refresh,dispose,selected,group,clear,fit,select,reset,forget,placeAt,remember,busy:()=>!!drag};
 }

@@ -15,7 +15,7 @@ export async function frameChecks(page) {
   const box=view.locator('.fx-frame-active').first();
   const name=box.locator('.fx-frame-name');
   const input=box.locator('.fx-frame-rename');
-  await name.dblclick();
+  assert.ok(await input.isVisible());
   await input.fill('Demo FX');
   await input.press('Control+a');
   await input.press('Delete');
