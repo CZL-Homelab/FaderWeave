@@ -115,7 +115,18 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   outline.className='fx-selection-bounds';
   outline.hidden=true;
   sizeHandles(outline,'selection',zh);
-  const toolbox=canvasToolbox({zh,run:arrange,viewport});
+  // Selection toolbar integration. Resolve targets here, against the current
+  // selection, and use the same edits and journal as shortcuts and menus.
+  const toolbox=canvasToolbox({zh,viewport,board,cards,boxes,bounds,editable,control,run:arrange,commands:{
+    fit:()=>fit([...selection],true),
+    rename:g=>g?rename(g):renameCard(selection.values().next().value),
+    style:g=>editStyle([...selection],g),
+    group:()=>group(),ungroup:g=>selectedFrame===g?remove(g):removeMixed([]),clear,
+    copy:()=>batch('copy',selected()),
+    pin:()=>batch('pin',selected()),
+    collapse:()=>batch('collapse',selected()),
+    delete:()=>extras.size?removeMixed([]):batch('delete',selected())
+  }});
   const marquee=document.createElement('div');
   marquee.className='fx-marquee';
   marquee.hidden=true;
@@ -166,34 +177,27 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     return visible(ids).map(id=>[id,cards.get(id)]);
   }
   function positionSelection() {
-    if (outline.hidden) return;
-    const r=extent(selection),scale=boardScale();
-    const gap=10/scale;
-    place(outline,{x:r.x-gap,y:r.y-gap,w:r.w+gap*2,h:r.h+gap*2});
-    outline.style.setProperty('--grip',Math.min(14/scale,16)+'px');
-    outline.style.setProperty('--hair',1/scale+'px');
-    if (!toolbox.el.hidden) {
-      const b=board.getBoundingClientRect();
-      // A selected frame can extend above the card outline. Leave room for
-      // its draggable header even when the selection touches the viewport.
-      let left=r.x,top=r.y,right=r.x+r.w,bottom=r.y+r.h;
-      for (const item of extras) {
-        if (!boxes.has(item)) continue;
-        const frame=bounds(item);
-        left=Math.min(left,frame.x);
-        top=Math.min(top,frame.y);
-        right=Math.max(right,frame.x+frame.w);
-        bottom=Math.max(bottom,frame.y+frame.h);
-      }
-      toolbox.position({x:b.left+left*scale,y:b.top+top*scale,w:(right-left)*scale,h:(bottom-top)*scale});
+    if (viewport.ownerDocument.hidden || outline.hidden && !toolbox.active) return;
+    const r=selection.size?extent(selection):null, b=board.getBoundingClientRect();
+    const scale=boardScale(b);
+    if (!outline.hidden) {
+      const gap=10/scale;
+      place(outline,{x:r.x-gap,y:r.y-gap,w:r.w+gap*2,h:r.h+gap*2});
+      outline.style.setProperty('--grip',Math.min(14/scale,16)+'px');
+      outline.style.setProperty('--hair',1/scale+'px');
     }
+    if (toolbox.active) toolbox.position(r,b,scale);
   }
   function syncSelection() {
     outline.hidden=!!selectedFrame || selection.size<2 || drag?.kind==='box';
-    if (outline.hidden) return toolbox.update(null);
-    const plan=arrangeSelection(selectedCards());
-    outline.classList.toggle('locked',!plan.resizable);
-    toolbox.update(drag?null:plan.can);
+    const plan=outline.hidden?null:arrangeSelection(selectedCards());
+    if (plan) outline.classList.toggle('locked',!plan.resizable);
+    if (drag || !(selection.size || extras.size || selectedFrame) || !editable()) toolbox.update(null);
+    else {
+      const ids=selected();
+      toolbox.update({selection,extras,selectedFrame,can:plan?.can,copyCount:ids.length,
+        canGroup:selection.size>1 && groups.size<128 && ids.length<=512 && !matchingGroup(ids)});
+    }
     positionSelection();
   }
   function geometry(entries) {
@@ -485,12 +489,14 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       selectionChanged?.();
     });
   }
+  function matchingGroup(ids) {
+    return [...groups.values()].find(g=>g.ids.length===ids.length && g.ids.every(id=>selection.has(id)));
+  }
   function group(name,style) {
     const ids=selected();
     if (!selection.size || ids.length>512) return;
     const end=startVisual([groups],ids);
-    const same=[...groups.values()].find(g=>g.ids.length===ids.length && g.ids.every(id=>selection.has(id)));
-    if (same && typeof name!=='string') { refocus(); return; }
+    if (typeof name!=='string' && matchingGroup(ids)) { refocus(); return; }
     if (groups.size>=128) return;
     remember(ids);
     let id=1;
@@ -545,7 +551,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     }
     input.onblur=()=>finish(true);
     input.onkeydown=e=>{
-      if (e.isComposing || !['Escape','Enter'].includes(e.key)) return;
+      if (e.isComposing || e.keyCode===229 || !['Escape','Enter'].includes(e.key)) return;
       e.preventDefault();
       e.stopPropagation();
       finish(e.key==='Enter');
@@ -706,8 +712,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     guideLayer.append(fragment);
     guideLayer.hidden=false;
   }
-  function boardScale() {
-    const r=board.getBoundingClientRect();
+  function boardScale(r=board.getBoundingClientRect()) {
     return width && r.width ? r.width/width : 1;
   }
   function snapTargets(exclude) {
@@ -926,7 +931,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     syncSelection();
   }
   function shortcut(e) {
-    if (e.defaultPrevented || e.isComposing || board.classList.contains('patching')) return;
+    if (e.defaultPrevented || e.isComposing || e.keyCode===229 || board.classList.contains('patching')) return;
     const code=e.key.toLowerCase(), mod=e.ctrlKey || e.metaKey;
     if (!drag && !mod && !e.altKey && code==='f2' && e.target.matches('.node-id')) {
       const node=e.target.closest('.node');
@@ -999,6 +1004,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   });
   for (const type of ['pointercancel','lostpointercapture']) on(viewport,type,e=>{
     if (e.pointerId===drag?.pointer) finish(true);
+    else if (type==='lostpointercapture' && extras.has(e.target)) positionSelection();
   });
   window.addEventListener('blur',()=>finish(true),{signal:lifetime.signal});
   on(viewport,'click',e=>{
