@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { canvasId } from '../../packages/routes/workflow.mjs';
+import { edgePan } from './canvas-camera.mjs';
 import { insertKnot, wirePath } from './canvas-knots.mjs';
+
+// The pinned upstream at f139c90 gives a reroute point two distinct grabs
+// (LGraphCanvas case 'reroute'): a plain button 0 drag moves the point, while
+// Shift turns the same grab into a branch drag (LinkConnector.dragFromReroute)
+// that canvas-cables resolves against the wire's source output. Any other
+// press leaves the point to its normal owners. One predicate keeps both
+// modules on the same contract.
+export function knotGesture(hit={}) {
+  const {button=0,shiftKey=false,knot=false}=hit||{};
+  if (button!==0 || !knot) return null;
+  return shiftKey ? 'branch' : 'move';
+}
 
 export function boardPoint(board,event) {
   const r=board.getBoundingClientRect();
@@ -141,6 +154,7 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend}) {
   }
   function finish(cancel) {
     if (!move) return;
+    pan.stop();
     const {handle,pointer,row,before,commit}=move;
     move=null;
     if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
@@ -148,9 +162,13 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend}) {
     else commit();
   }
   let move, changed;
+  // Reroute drags reuse the shared edge speed curve, like cable drags and
+  // card moves. One pending frame only while the held pointer stays near an
+  // edge; finish, cancel and dispose all stop it.
+  const pan=edgePan(board.closest('.viewport'),e=>{ if (move) drag(e,true); });
   layer.addEventListener('pointerdown',e=>{
     const handle=e.target.closest('.fx-knot');
-    if (!handle || e.button!==0 || move) return;
+    if (!handle || move || knotGesture({button:e.button,shiftKey:e.shiftKey,knot:true})!=='move') return;
     e.stopPropagation();
     e.preventDefault();
     const row=byArc.get(handle.closest('.fx-arc'));
@@ -158,11 +176,12 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend}) {
     handle.setPointerCapture(e.pointerId);
     board.closest('.viewport').focus({preventScroll:true});
   });
-  function drag(e) {
+  function drag(e,fromPan=false) {
     if (!move || e.pointerId!==move.pointer) return;
     const next=move.before.slice();
     next[move.index]=boardPoint(board,e);
     set(move.row,next);
+    if (!fromPan) pan.update(e);
   }
   layer.addEventListener('pointermove',drag);
   layer.addEventListener('pointerup',e=>{
