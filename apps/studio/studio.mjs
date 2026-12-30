@@ -3,6 +3,7 @@ import { channels, inputGate } from '../../packages/routes/mix.mjs';
 export { mixSnapshot } from '../../packages/routes/workflow.mjs';
 import { cleanName, configure, limits, loadScene, plan, readScenes, routingIssue, saveScene, studioMix, targets, testMix } from '../../packages/routes/studio.mjs';
 import { mountMacros } from './macros.mjs';
+import { stripView, stripMessages } from './strip-view.mjs';
 import { programmeMeter } from './programme.mjs';
 import { globalShortcuts } from './shortcuts.mjs';
 import { mountImport } from './import.mjs';
@@ -89,6 +90,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     if (panel.open) panel.close();
     panel.replaceChildren();
   }
+  const strips = model.strips = stripView({model,panel,show,close,render});
   const signals = mountSignals({model,state,panel,show,close,render,drawer,post,apply,editing,sendMix,workflow:id=>editor.open(id)});
   const globals = globalShortcuts({model,state,post,fire:button=>macros.fireGlobal(button),
     refresh() { macros.refresh(); render(); }});
@@ -459,6 +461,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
 
   function action(key, id, button) {
     const { t, mix, inUse, live } = model;
+    if (strips.handle(key,id,button)) return true;
     if (picker.handle(key,id,button) || signals.handle(key,id,button) || remote.handle(key,id) || importer.handle(key,id) || macros.handle(key,id,button)) return true;
     switch (key) {
       case 'lang': post({action:'language',zh:model.lang !== 'zh'}); return false;
@@ -599,9 +602,9 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     }
   });
   return {
-    messages:{...messages,...signalMessages}, action, update, canTravel:mix=>!model.switching && recorder.canTravel(mix) &&
+    messages:{...messages,...signalMessages,...stripMessages}, action, update, canTravel:mix=>!model.switching && recorder.canTravel(mix) &&
       !mix.macros?.some(button=>model.holdKeys?.includes(button.key)),
-    syncDeck() { signals.refresh(); deck.sync(); remote.sync(); editor.refresh(); recorder.refresh(); },
+    syncDeck() { strips.refresh(); signals.refresh(); deck.sync(); remote.sync(); editor.refresh(); recorder.refresh(); },
     commit() { sendMix(); globals.sync(); return baseline !== serialize(model.mix); },
     notice:() => ui.notice(model,state), tools:() => ui.tools(model,state),
     toolbar() { programme.sync(); return ui.toolbar(model,state); },

@@ -21,7 +21,7 @@ export function tools({ t, lang, live, inUse, mix }, state) {
   return interview + remote + deck + imports + mode + utilities(t,lang);
 }
 
-export function toolbar({ t, mix, inUse, past, future, dirty, switching }, state) {
+export function toolbar({ t, mix, inUse, past, future, dirty, switching, strips }, state) {
   const title = mix.rehearsal ? t('rehearse') : mix.probe ? t('silent') : state.title || t('fresh');
   const scene = `<button type="button" class="library" data-action="scenes" title="${t('scenes')}" ${inUse ? 'disabled' : ''}>
     ${icon('layers',18)}<strong>${esc(title)}</strong>${dirty && !mix.probe ? '<i class="changed"></i>' : ''}${inUse ? '' : icon('down',14)}</button>`;
@@ -29,7 +29,8 @@ export function toolbar({ t, mix, inUse, past, future, dirty, switching }, state
       ${!mix.probe ? btn('save','save',t('save') + ' · Ctrl+S','',switching?'disabled':'') : ''}
       <i class="separator"></i>
       ${btn('undo','undo',t('undo'),'',!switching && past.length ? '' : 'disabled')}
-      ${btn('redo','redo',t('redo'),'',!switching && future.length ? '' : 'disabled')}</div>
+      ${btn('redo','redo',t('redo'),'',!switching && future.length ? '' : 'disabled')}
+      ${strips?.button() ?? ''}</div>
     <div class="actions">
       ${btn('signals','pulse',t('signals')+' · '+t('pathTitle'),t('signals'))}
       ${btn('workflow','graph',t('workflowTitle'),t('workflows')+(mix.racks?' · '+Object.keys(mix.racks).length:''))}

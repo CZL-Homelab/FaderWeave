@@ -110,13 +110,15 @@ function strip(item, context, paths) {
   const state = input ? inputGate(mix, item) : item.mute ? 'busMuted' : item.gain <= -60 ? 'busOff' : 'open';
   const locked = live ? 'disabled' : '';
   const toggle = (action, txt, on) => `<button class="pad ${action}" data-action="${action}" data-id="${key}" aria-label="${title} · ${txt}" title="${txt}" aria-pressed="${on}" ${locked}>${action === 'mute' ? icon('mute', 15) : '<b>S</b>'}${txt}</button>`;
-  const destinations = paths.filter(p => p.input === item);
+  const strips = live ? null : context.strips;
+  const destinations = paths.filter(p => p.input === item && (!strips || strips.visible(p.bus.id)));
   const feeds = paths.filter(p => p.bus === item && p.open);
   return `<article class="strip ${key === selected ? 'selected' : ''}" data-id="${key}" data-role="${role(item)}" data-gate="${state}">
     <button class="strip-head" data-action="select" data-id="${key}" aria-pressed="${key === selected}" title="${title} · ${secondary}">
       <span class="identity">${pic(item)}<span class="tag">${tag(item)}</span></span>
       <strong dir="auto">${title}</strong>${item.local && !mix.probe ? '' : `<small dir="auto">${secondary || '—'}</small>`}
     </button>
+    ${strips?.jump(key,title) ?? ''}
     ${deviceButton(item,context)}
     <div class="rack">
       <div class="fader">
@@ -140,36 +142,47 @@ function strip(item, context, paths) {
 export function consoleMarkup(context) {
   const { mix, t } = context;
   const paths = trace(mix);
-  const jump = key => mix.inputs[0]?.local && mix.inputs.length + mix.buses.length > 6 ?
+  const strips = context.live ? null : context.strips;
+  const rows = bank => strips ? bank.filter(item=>strips.visible(item.id)) : bank;
+  const inputs=rows(mix.inputs), buses=rows(mix.buses);
+  const count = inputs.length + buses.length;
+  const jump = key => mix.inputs[0]?.local && inputs.length && buses.length && count > 6 ?
     `<button type="button" data-action="jump-bank" data-id="${key}">${t(key)}${icon('next',13)}</button>` : '';
   const group = (key, items) => !items.length ? '' :
     `<section class="bank ${key}"><h2>${t(key)} <span>${String(items.length).padStart(2,'0')}</span>${jump(key === 'inputs' ? 'buses' : 'inputs')}</h2>
       <div class="bank-strips">${items.map(channel => strip(channel, context, paths)).join('')}</div></section>`;
-  return `<div class="desk" id="surface">${group('inputs',mix.inputs)}${group('buses',mix.buses)}</div>`;
+  const dense = strips?.compact ? ' strip-compact' + (count>10?' strip-many':'') : '';
+  const empty = count || !strips ? '' : btn('strip-layout','deck',t('stripTool'),t('stripEmpty')+' · '+t('stripTool'));
+  return `<div class="desk${dense}" id="surface">${group('inputs',inputs)}${group('buses',buses)}${empty}</div>`;
 }
 
-function sendRow(path, input, t, live) {
+function sendRow(path, input, t, live, strips) {
   const other = input ? path.bus : path.input;
   const title = name(other, t);
   const desc = name(path.input,t) + ' → ' + name(path.bus,t);
-  return `<div class="send-row" data-role="${role(other)}">
+  return `<div class="send-row" data-role="${role(other)}" data-strip-send="${path.id}">
     <div class="send-title">
       <button data-action="select" data-id="${other.id}" title="${title}"><b>${tag(other)}</b><span dir="auto">${title}</span></button>
+      ${strips?.jump(path.id,desc) ?? ''}
       <button class="toggle" data-action="route" data-id="${path.id}" aria-label="${desc}" aria-pressed="${path.enabled}" ${live ? 'disabled' : ''}><i></i></button>
     </div>
     <div class="level-line">
       <input type="range" min="-60" max="12" step="0.5" value="${path.gain}" data-field="send" data-id="${path.id}" aria-label="${desc} · ${t('adjust')}" ${live || !path.enabled ? 'disabled' : ''}>
       <output data-send="${path.id}">${path.enabled ? db(path.gain) + ' dB' : t('disconnected')}</output>
     </div>
+    ${strips?.summary(path.id) ?? ''}
     ${path.enabled && !path.open ? `<small class="reason">${t(path.reason)}</small>` : ''}
   </div>`;
 }
 
-export function inspector({ mix, selected, t, live, processing }) {
+export function inspector({ mix, selected, t, live, processing, strips }) {
+  if (live) strips=null;
   const item = channels(mix).find(channel => channel.id === selected);
+  if (!item && strips) return `<div class="no-selection">${t('stripEmpty')}${strips.button()}</div>`;
   if (!item) return `<div class="no-selection">${icon('info',26)}<strong>${t('unknown')}</strong><p>${t('noFocus')}</p></div>`;
   const input = item.kind === 'input';
-  const paths = trace(mix).filter(p => (input ? p.input : p.bus) === item);
+  const paths = trace(mix).filter(p => (input ? p.input : p.bus) === item &&
+    (!strips || strips.visible((input ? p.bus : p.input).id)));
   return `<div data-role="${role(item)}" class="details">
     <div class="detail-title">${pic(item, 24)}
       <div><span class="tag">${tag(item)}</span><strong dir="auto">${name(item,t)}</strong></div>
@@ -188,20 +201,24 @@ export function inspector({ mix, selected, t, live, processing }) {
       <div><span>L</span><input id="balance" data-field="pan" data-id="${item.id}" type="range" min="-100" max="100" step="1" value="${item.pan}" ${live ? 'disabled' : ''}><span>R</span></div>
     </div>` : ''}
     ${item.local && processing ? processing(item, t) : ''}
+    ${strips?.summary(item.id) ?? ''}
     <h3>${t(input ? 'outputTo' : 'feeds')}<span>${paths.filter(p => p.open).length} / ${paths.length}</span></h3>
-    <div class="send-list">${paths.map(path => sendRow(path, input, t, live)).join('') || `<small>${t('noLinks')}</small>`}</div>
-    <section class="preview"><h3>${t('outputPreview')}${icon('spark',17)}</h3>${preview(mix,t)}</section>
+    <div class="send-list">${paths.map(path => sendRow(path, input, t, live, strips)).join('') || `<small>${t('noLinks')}</small>`}</div>
+    <section class="preview"><h3>${t('outputPreview')}${icon('spark',17)}</h3>${preview(mix,t,strips)}</section>
     ${hasSoloConflict(item) ? `<p class="warning">${t('mutedSolo')}</p>` : ''}
   </div>`;
 }
 
-function preview(mix, t) {
+function preview(mix, t, strips) {
   const paths = trace(mix);
-  return mix.buses.map(bus => {
-    const open = paths.filter(p => p.bus === bus && p.open);
+  return mix.buses.filter(bus=>!strips || strips.visible(bus.id)).map(bus => {
+    const full = paths.filter(p => p.bus === bus && p.open);
+    const open = full.filter(p=>!strips || strips.visible(p.input.id));
+    const hidden = full.length - open.length;
     return `<div class="summary" data-role="${role(bus)}">
       <button class="tag" data-action="select" data-id="${bus.id}">${bus.label}</button>
-      <div>${open.map(({input}) => `<button data-action="select" data-id="${input.id}" data-role="${role(input)}" title="${name(input,t)}"><i class="dot"></i>${name(input,t)}</button>`).join('') || `<small>${t('noSignals')}</small>`}</div>
+      <div>${open.map(({input}) => `<button data-action="select" data-id="${input.id}" data-role="${role(input)}" title="${name(input,t)}"><i class="dot"></i>${name(input,t)}</button>`).join('') || (hidden?'':`<small>${t('noSignals')}</small>`)}
+        ${hidden?`<small>+${hidden} ${t('stripHidden')}</small>`:''}</div>
     </div>`;
   }).join('');
 }

@@ -14,6 +14,7 @@ import { checkPadTheme } from '../themes.mjs';
 import { checkNodePanel, checkPanel, checkPanelHosts, checkProcessorPanel, checkPanelPair } from './panel_checks.mjs';
 import { engineInfo, meterFrame, wire } from '../fixtures.mjs';
 import { signalPreviews } from './signal_previews.mjs';
+import { stripChecks } from './strip_checks.mjs';
 import { signalChecks } from './signal_checks.mjs';
 import { meterChecks } from './meter_checks.mjs';
 import { swapChecks } from './swap_checks.mjs';
@@ -1315,6 +1316,7 @@ async function deviceChecks(page) {
 async function run() {
   if (process.argv.includes('--version-only')) return buildIdentity();
   if (process.argv.includes('--patch-only')) return patchChecks(await create());
+  if (process.argv.includes('--strips-only')) return stripChecks(await create(),dev);
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
   await swapChecks(await create(),screenshot);
@@ -1338,6 +1340,7 @@ async function run() {
   await hostWording('macos','Core Audio');
   await linuxShortcuts();
   await imports();
+  await stripChecks(await create(),dev);
   await exercise();
   if (process.argv.includes('--previews')) await previews();
 }
@@ -1350,6 +1353,7 @@ try {
   if (process.argv.includes('--version-only')) console.log('Studio build identity passed in both languages.');
   else if (process.argv.includes('--audition-only')) console.log('Interview audition UI passed.');
   else if (process.argv.includes('--programme-only')) console.log('Interview programme meter UI passed.');
+  else if (process.argv.includes('--strips-only')) console.log('Studio channel layout and navigation passed.');
   else if (!process.argv.includes('--meter-bench')) console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
 } catch (error) {
   console.error(errors);

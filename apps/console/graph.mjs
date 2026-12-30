@@ -5,24 +5,34 @@ import { bezierLength, cometKeyframes } from '../../third_party/audiorouter/moti
 import { graph, trace } from '../../packages/routes/mix.mjs';
 import { btn, db, deviceButton, icon, meter, name, pic, role, tag, secondaryLabel } from './ui.mjs';
 
+// Visibility affects presentation only. Always trace and gate against the full mix.
+function shown(context,edge) {
+  return !context.strips || context.live ||
+    (context.strips.visible(edge.sourceNode) && context.strips.visible(edge.destinationNode));
+}
+
 // Presentation state follows the layout, never the saved or live mix.
 const workspaces = new WeakMap();
 function workspace(context) {
   if (context.live || !context.patch || !context.mix.inputs[0]?.local) return null;
   const {mix,positions,selected} = context;
   const state = workspaces.get(positions) || { isolate:mix.edges.filter(e=>e.enabled).length > 48 };
-  if (selected !== state.selected || !mix.edges.some(edge=>edge.id === state.edge)) {
-    const adjacent = mix.edges.filter(edge=>edge.sourceNode === selected || edge.destinationNode === selected);
-    state.edge = (adjacent.find(edge=>edge.enabled) || adjacent[0] || mix.edges[0]).id;
+  const focus = context.strips?.takeFocus();
+  if (focus) state.locate = focus;
+  const edges = mix.edges.filter(edge=>shown(context,edge));
+  if (focus || selected !== state.selected || !edges.some(edge=>edge.id === state.edge)) {
+    const adjacent = edges.filter(edge=>edge.sourceNode === selected || edge.destinationNode === selected);
+    state.edge = (adjacent.find(edge=>edge.id===focus) || adjacent.find(edge=>edge.enabled) || adjacent[0] || edges[0])?.id;
     state.selected = selected;
   }
   workspaces.set(positions,state);
   return state;
 }
 
-function routeEditor({mix,t,lang}, state) {
+function routeEditor({mix,t,lang,strips}, state) {
+  if (!state.edge) return `<div class="strip-empty">${t('stripPair')}${strips.button()}</div>`;
   const path = trace(mix).find(edge=>edge.id === state.edge);
-  const options = (items,active) => items.map(item =>
+  const options = (items,active) => items.filter(item=>!strips || strips.visible(item.id)).map(item =>
     `<option value="${item.id}" ${item === active ? 'selected' : ''}>${tag(item)} · ${name(item,t)}</option>`).join('');
   const action = lang === 'zh' ? (path.enabled ? '断开发送' : '接通发送') : (path.enabled ? 'Disconnect send' : 'Connect send');
   return `<div class="graph-route" role="group" aria-label="${t('connections')}">
@@ -31,7 +41,10 @@ function routeEditor({mix,t,lang}, state) {
     <select id="graph-bus" aria-label="${t('buses')}">${options(mix.buses,path.bus)}</select>
     <button id="graph-link" data-status="${path.reason}" aria-pressed="${path.enabled}" title="${action}" aria-label="${action} · ${t(path.reason)}">
       <i aria-hidden="true"></i>${t(path.reason)}</button>
-    <button type="button" data-action="workflow" data-id="${path.id}" class="rack-edit" title="${t('workflowTitle')}">${icon('graph',15)} FX${mix.racks?.[path.id]?' •':''}</button>
+    <div class="strip-path-actions">
+      <button type="button" data-action="workflow" data-id="${path.id}" class="rack-edit" title="${t('workflowTitle')}">${icon('graph',15)} FX${mix.racks?.[path.id]?' •':''}</button>
+      ${strips?btn('strip-mixer','mixer',t('stripMixer'),'',`data-id="${path.id}"`):''}
+    </div>
     <div class="level-line">
       <input type="range" id="graph-send" min="-60" max="12" step="0.5" value="${path.gain}"
         data-field="send" data-id="${path.id}" aria-label="${t('adjust')}" ${path.enabled ? '' : 'disabled'}>
@@ -83,9 +96,15 @@ export function mountGraph(context, choose) {
   const wires = root.querySelector('.wires');
   const lights = root.querySelector('.lights');
   const session = graph(mix);
+  if (state && context.strips) {
+    session.nodes = session.nodes.filter(item=>context.strips.visible(item.id));
+    session.edges = session.edges.filter(edge=>shown(context,edge));
+  }
   const dense = session.edges.length > 48;
   if (!state && dense) document.querySelector('.legend').textContent = t('dense');
-  const packed = state && Math.max(mix.inputs.length,mix.buses.length) > 4;
+  const banks = state ? [session.nodes.filter(item=>item.kind==='input'),session.nodes.filter(item=>item.kind!=='input')] : [];
+  const rows = state && Math.max(banks[0].length,banks[1].length);
+  const packed = rows > 4;
   const height = packed ? (mix.probe ? 70 : 86) : 98;
   if (packed) root.classList.add('packed');
   const sizes = Object.fromEntries(session.nodes.map(item => [item.id, { width: 230, height }]));
@@ -93,8 +112,7 @@ export function mountGraph(context, choose) {
   const layout = state ? {} : smartLayout(session, sizes);
   if (state) {
     const step = height + (packed ? 13 : 16);
-    const rows = Math.max(mix.inputs.length,mix.buses.length);
-    for (const bank of [mix.inputs,mix.buses]) {
+    for (const bank of banks) {
       bank.forEach((item,i)=>{ layout[item.id] = {y:step * (i + (rows-bank.length)/2)}; });
     }
   }
@@ -201,13 +219,13 @@ export function mountGraph(context, choose) {
     // A level-only update keeps this canvas mounted. Always read the latest
     // edge gains when a drag, resize or change of motion settings redraws it.
     const isolate = state ? state.isolate : dense;
-    const paths = trace(context.mix).filter(path => path.enabled && (!isolate || !context.selected
+    const paths = trace(context.mix).filter(path => path.enabled && shown(context,path) && (!isolate || !context.selected
       || context.selected === path.sourceNode || context.selected === path.destinationNode));
     if (state) {
       const near = new Set(paths.flatMap(path=>[path.sourceNode,path.destinationNode]));
       const edge = mix.edges.find(e=>e.id === state.edge);
       for (const [id,node] of elements) {
-        const pair = edge.sourceNode === id || edge.destinationNode === id;
+        const pair = edge?.sourceNode === id || edge?.destinationNode === id;
         node.classList.toggle('paired',pair);
         node.classList.toggle('unrelated',!pair && (isolate ? !near.has(id) : related.size > 0 && !related.has(id)));
       }
@@ -369,9 +387,11 @@ export function mountGraph(context, choose) {
 
   if (state) {
     const source = surface.querySelector('#graph-source'), bus = surface.querySelector('#graph-bus');
-    source.onchange = () => selectPair(source.value,bus.value,source.value,true);
-    bus.onchange = () => selectPair(source.value,bus.value,bus.value,true);
-    surface.querySelector('#graph-link').onclick = () => context.patch(source.value,bus.value);
+    if (source && bus) {
+      source.onchange = () => selectPair(source.value,bus.value,source.value,true);
+      bus.onchange = () => selectPair(source.value,bus.value,bus.value,true);
+      surface.querySelector('#graph-link').onclick = () => context.patch(source.value,bus.value);
+    }
     const filter = surface.querySelector('#graph-isolate');
     filter.onclick = () => {
       state.isolate = !state.isolate;
@@ -437,7 +457,18 @@ export function mountGraph(context, choose) {
     viewport.onscroll = () => {
       if (positions === context.positions) context.scroll = {x:viewport.scrollLeft,y:viewport.scrollTop};
     };
-    if (state.reveal) {
+    if (state.locate) {
+      const target=elements.get(state.locate) ?? wires.querySelector(`.wire[data-path="${state.locate}"]`) ?? elements.get(context.selected);
+      if (target) {
+        const rect=target.getBoundingClientRect(), frame=viewport.getBoundingClientRect();
+        viewport.scrollBy(rect.left + rect.width/2 - frame.left - frame.width/2,
+          rect.top + rect.height/2 - frame.top - frame.height/2);
+        target.classList.add('strip-located');
+        (target.querySelector('.node-id:is(button)') ?? (target.matches('button')?target:viewport)).focus({preventScroll:true});
+      }
+      delete state.locate;
+    }
+    if (elements.has(state.reveal)) {
       const node = elements.get(state.reveal).getBoundingClientRect();
       const frame = viewport.getBoundingClientRect();
       if (node.left < frame.left || node.right > frame.right || node.top < frame.top || node.bottom > frame.bottom) {
