@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Dimensions match widgetHeight() and the external cable anchors. The outline
-   is painted outside the card so focus and selection never move the ports. */
+/* Dimensions match widgetHeight() and the external cable anchors. Inline
+   width and height may be changed externally; flexible content absorbs the
+   extra space and min-height clamps to --fx-base-height. The outline is
+   painted outside the card so focus and selection never move the ports. */
 .fx-card {
   --fx-color:var(--a);
-  position:absolute; width:212px; margin:0; padding:0; border:0; border-radius:10px;
+  position:absolute; display:flex; flex-direction:column; width:212px; min-width:172px;
+  min-height:var(--fx-base-height,auto); margin:0; padding:0; border:0; border-radius:10px;
   background:var(--surface); color:var(--ink); text-align:left; overflow:visible;
   box-shadow:0 0 0 1px color-mix(in srgb,var(--fx-color) 32%,var(--border)),0 5px 13px var(--shadow);
   cursor:default; user-select:none; font-size:12px; line-height:1.3;
 }
-.fx-card [hidden] { display:none!important; }
+.fx-card[hidden],.fx-card [hidden] { display:none!important; }
 .fx-card[data-group="tone"],.fx-card[data-color="amber"] { --fx-color:var(--gold); }
 .fx-card[data-group="space"],.fx-card[data-color="blue"] { --fx-color:var(--blue); }
 .fx-card[data-group="mix"] { --fx-color:var(--b); }
@@ -27,7 +30,7 @@
 .fx-card button svg { pointer-events:none; }
 .fx-card button:hover { background:color-mix(in srgb,var(--ink) 10%,transparent); color:var(--ink); }
 .fx-title {
-  display:flex; align-items:center; height:34px; gap:4px; padding:0 6px 0 10px; color:var(--fx-color);
+  display:flex; align-items:center; flex:none; height:34px; gap:4px; padding:0 6px 0 10px; color:var(--fx-color);
   background:color-mix(in srgb,var(--fx-color) 17%,var(--raised)); border-radius:10px 10px 0 0;
   cursor:grab; touch-action:none;
 }
@@ -42,7 +45,7 @@
 .fx-title [data-fx-action="delete"]:hover { background:var(--danger-bg); color:var(--danger); }
 .fx-card:is([data-bypass="true"],[data-chain-bypass="true"]) .fx-title { background:var(--hover); }
 .fx-io {
-  display:flex; gap:2px; align-items:center; height:24px; padding:0 12px;
+  display:flex; flex:none; gap:2px; align-items:center; height:24px; padding:0 12px;
   color:var(--sub); font:600 10px/22px var(--mono);
 }
 .fx-card[data-kind="mix"] .fx-io { height:46px; }
@@ -70,10 +73,14 @@
 }
 .fx-port:is([data-port="out"],[data-wired="true"],.connected)::before { background:currentColor; }
 .fx-port:is(:hover,:focus-visible)::before { box-shadow:0 0 0 3px var(--ink); }
-.fx-controls { display:grid; gap:4px; padding:4px 10px 0; }
+.fx-controls {
+  display:flex; flex:1 1 auto; flex-direction:column; gap:4px; min-width:0; min-height:0;
+  padding:4px 10px 0;
+}
+.fx-card[data-kind="voiceColor"] .fx-controls { padding-bottom:10px; }
 .fx-row {
   display:grid; grid-template-columns:21px minmax(0,1fr) 21px; align-items:stretch;
-  height:25px; min-width:0; background:var(--well); border-radius:7px;
+  flex:0 0 25px; height:25px; min-width:0; background:var(--well); border-radius:7px;
   box-shadow:inset 0 0 0 1px var(--edge);
 }
 .fx-row:hover,.fx-row:focus-within { box-shadow:inset 0 0 0 1px var(--line); }
@@ -99,7 +106,7 @@
 }
 .fx-card .fx-entry[aria-invalid="true"] { color:var(--danger); outline:2px solid var(--danger); outline-offset:-2px; }
 .fx-xy {
-  position:relative; height:101px; margin:0; border-radius:6px; color:var(--fx-color);
+  position:relative; flex:1 1 101px; height:auto; min-height:101px; margin:0; border-radius:6px; color:var(--fx-color);
   box-shadow:inset 0 0 0 1px var(--border); cursor:crosshair; touch-action:none; background:var(--well);
 }
 .fx-xy .fx-grid {
@@ -119,12 +126,12 @@
   width:12px; height:12px; border-radius:50%; background:currentColor; box-shadow:0 0 0 2px var(--well),0 0 0 3px currentColor;
 }
 .fx-card .fx-note {
-  display:block; width:calc(100% - 18px); height:82px; margin:7px 9px 0; padding:4px 5px; border:none;
+  display:block; flex:1 1 82px; width:calc(100% - 18px); height:auto; min-height:82px; margin:7px 9px 0; padding:4px 5px; border:none;
   border-radius:5px; resize:none; color:var(--ink); background:transparent; white-space:pre-wrap; overflow-wrap:anywhere;
   user-select:text; font:12px/1.5 'Segoe UI','Microsoft YaHei UI',sans-serif; scrollbar-width:thin;
 }
 .fx-card .fx-note:focus { background:var(--well); }
-.fx-swatches { display:flex; justify-content:flex-end; padding:3px 8px 0; }
+.fx-swatches { display:flex; flex:none; justify-content:flex-end; margin-bottom:6px; padding:3px 8px 0; }
 .fx-card .fx-swatches button::before {
   content:""; width:11px; height:11px; border-radius:50%; background:var(--dot); box-sizing:border-box;
 }

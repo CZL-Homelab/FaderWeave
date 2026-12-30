@@ -11,7 +11,8 @@
   height:32px; min-width:48px; padding:3px; border-radius:6px; color:var(--sub); font:12px var(--mono);
 }
 .graph-workspace #zoom:hover { background:var(--hover); color:var(--ink) }
-.graph-workspace .viewport { cursor:grab; touch-action:none; overscroll-behavior:contain; background-attachment:local }
+.graph-workspace .bounds { margin:0; overflow:clip; }
+.graph-workspace .viewport { overflow-anchor:none; cursor:grab; touch-action:none; overscroll-behavior:contain; background-attachment:local }
 .graph-workspace .viewport.panning { cursor:grabbing; user-select:none }
 .graph-workspace .viewport.panning * { pointer-events:none }
 .graph-workspace .packed .node { padding:7px 13px; gap:2px; height:70px; border-radius:11px }

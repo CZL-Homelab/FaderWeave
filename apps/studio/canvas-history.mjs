@@ -11,6 +11,24 @@ export function sameRack(a,b) {
 // Context changes, device rebinds and history eviction need no separate reset.
 export function canvasHistory() {
   const tags=new WeakMap();
+  // Layout snapshots share the stack order and eviction policy with graph
+  // edits, but travel never installs their carrier mix or reaches the host.
+  const layouts=new WeakMap();
+  function markLayout(entry,layout,before,after) {
+    layouts.set(entry,{layout,before,after});
+  }
+  function travelLayout(from,to,canvas,refresh) {
+    const i=canvas?from.findLastIndex(e=>tags.has(e) || layouts.has(e)):from.length-1;
+    const entry=from[i], edit=layouts.get(entry);
+    if (!edit) return false;
+    const {layout,before,after}=edit;
+    from.splice(i,1);
+    to.push(entry);
+    layouts.set(entry,{layout,before:after,after:before});
+    layout.restore(before);
+    refresh?.(layout,before);
+    return true;
+  }
   function mark(before,after) {
     const ids=new Set([...Object.keys(before.racks ?? {}),...Object.keys(after.racks ?? {})]);
     const scopes=[...ids].filter(id=>!sameRack(before.racks?.[id],after.racks?.[id]));
@@ -55,5 +73,5 @@ export function canvasHistory() {
     model.mix=next;
     return 'moved';
   }
-  return {mark,transfer,travel};
+  return {mark,transfer,travel,markLayout,travelLayout};
 }

@@ -6,6 +6,8 @@ import { chromium } from 'playwright-core';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { cameraChecks } from './camera_checks.mjs';
+import { sizingChecks } from './sizing_checks.mjs';
 import { canvasToolsChecks } from './canvas_tools_checks.mjs';
 import { gestureChecks } from './gesture_checks.mjs';
 import { patchChecks } from './patch_checks.mjs';
@@ -45,6 +47,7 @@ for (const entry of table.matchAll(/\{L"([^"]+)", L"([^"]+)", (\d+)\}/g)) {
 const origin = 'https://studio.faderweave.invalid';
 const browser = await chromium.launch({
   channel:process.env.FW_BROWSER || 'chrome',headless:true,
+  ignoreDefaultArgs:process.argv.includes('--camera-only')?['--hide-scrollbars']:[],
   args:['--disable-background-networking','--disable-sync','--disable-component-update']
 });
 const errors = [];
@@ -1388,6 +1391,16 @@ async function deviceChecks(page) {
 
 async function run() {
   if (process.argv.includes('--version-only')) return buildIdentity();
+  if (process.argv.includes('--camera-only')) {
+    for (const deviceScaleFactor of [1,1.25,1.5,2]) {
+      const context=await browser.newContext({deviceScaleFactor,reducedMotion:'reduce',locale:'zh-CN'});
+      try { await cameraChecks(await create({context}),48); }
+      finally { await context.close(); }
+      console.log('Canvas stabilized at '+deviceScaleFactor*100+'% DPI');
+    }
+    return;
+  }
+  if (process.argv.includes('--sizing-only')) return sizingChecks(await create());
   if (process.argv.includes('--canvas-tools-only')) return canvasToolsChecks(await create());
   if (process.argv.includes('--gestures-only')) return gestureChecks(await create());
   if (process.argv.includes('--patch-only')) return patchChecks(await create());
@@ -1407,6 +1420,8 @@ async function run() {
     await patchChecks(await create());
     await gestureChecks(await create());
     await canvasToolsChecks(await create());
+    await sizingChecks(await create());
+    await cameraChecks(await create());
   }
   await recording();
   if (process.argv.includes('--effects-only') || process.argv.includes('--record-only')) return;

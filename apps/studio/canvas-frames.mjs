@@ -3,10 +3,13 @@ import { cleanStyle, paintStyle, styleEditor } from './canvas-style.mjs';
 import { recomputeInsideNodes, overlapBounding } from '../../third_party/litegraph/groups.js';
 import { icon } from '../console/ui.mjs';
 import { smartSnap } from './canvas-guides.mjs';
+import { arrangeSelection, defaultWidth, roundedBox, sizeHandles, startSizing, validSizePair, visualBox } from './canvas-sizing.mjs';
+import { edgePan } from './canvas-camera.mjs';
+import { canvasToolbox } from './canvas-toolbox.mjs';
 
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
 const cardSelector='section.fx-card[data-fx-key]';
-const control='input,select,textarea,button,a,[contenteditable],[role=slider],[role=textbox],.fx-port,.fx-controls';
+const control='input,select,textarea,button,a,[contenteditable],[role=slider],[role=textbox],.fx-port,.fx-row,.fx-xy';
 const pad=18, top=48;
 const rect=({x,y,w,h})=>[x,y,w,h];
 const validId=id=>typeof id==='string' && /^[\w.:-]{1,36}\/[\w.:-]{1,36}$/.test(id);
@@ -16,8 +19,8 @@ const title=text=>typeof text==='string' ? [...text.normalize('NFC').replace(/[^
 
 // Positions are logical CSS pixels. Keep source names, parameters, bindings and
 // transport state out of this local layout, including when the view is filtered.
-function layout(key) {
-  const points=new Map(), groups=new Map(), styles=new Map();
+export function canvasLayout(key) {
+  const points=new Map(), groups=new Map(), styles=new Map(), sizes=new Map();
   const slot=key && 'fw.canvas.v1.'+key;
   try {
     const raw=slot && localStorage.getItem(slot);
@@ -26,6 +29,9 @@ function layout(key) {
       if (!Array.isArray(row)) continue;
       const [id,x,y]=row;
       if (validId(id) && validSize(x) && validSize(y)) points.set(id,{x,y});
+    }
+    if (Array.isArray(data?.sizes)) for (const row of data.sizes.slice(-512)) {
+      if (Array.isArray(row) && validId(row[0]) && validSizePair(row[1])) sizes.set(row[0],row[1]);
     }
     if (Array.isArray(data?.styles)) for (const row of data.styles.slice(-512)) {
       if (!Array.isArray(row)) continue;
@@ -44,10 +50,18 @@ function layout(key) {
   function save() {
     if (!slot) return;
     const rows=[...points].slice(-512).map(([id,{x,y}])=>[id,x,y]);
-    try { localStorage.setItem(slot,JSON.stringify({points:rows,groups:[...groups.values()],styles:[...styles].slice(-512)})); }
+    try { localStorage.setItem(slot,JSON.stringify({points:rows,sizes:[...sizes].slice(-512),groups:[...groups.values()],styles:[...styles].slice(-512)})); }
     catch { /* Keep the current canvas usable without persistence. */ }
   }
-  return {points,groups,styles,save};
+  function restore(rows) {
+    for (const [id,p,size] of rows) {
+      points.set(id,p);
+      if (size) sizes.set(id,size);
+      else sizes.delete(id);
+    }
+    save();
+  }
+  return {points,groups,styles,sizes,save,restore};
 }
 
 function place(el,{x,y,w,h}) {
@@ -57,10 +71,10 @@ function place(el,{x,y,w,h}) {
   if (h!==undefined) el.style.height=h+'px';
 }
 
-export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,action,selectionChanged,zoom,navigation,onTemplate,dialog,channelHandles,reroutes}) {
+export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,menu,focus,editable,action,selectionChanged,zoom,navigation,onTemplate,dialog,channelHandles,reroutes}) {
   const tr=(cn,en)=>zh?cn:en;
   const nav=navigation || {mode:'drag',guides:true};
-  const {points,groups,styles,save}=layout(key);
+  const {points,groups,styles,sizes,save}=layout;
   const channels=new Map([...board.querySelectorAll('.node[data-node]')].map(el=>['@'+el.dataset.node,el]));
   for (const [id,el] of channels) if (styles.has(id)) paintStyle(el,styles.get(id));
   const cards=new Map(), boxes=new Map();
@@ -73,10 +87,16 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
   guideLayer.className='fx-guides';
   guideLayer.hidden=true;
   guideLayer.setAttribute('aria-hidden','true');
+  const outline=document.createElement('div');
+  outline.className='fx-selection-bounds';
+  outline.hidden=true;
+  sizeHandles(outline,'selection',zh);
+  const toolbox=canvasToolbox({zh,run:arrange,viewport});
   const marquee=document.createElement('div');
   marquee.className='fx-marquee';
   marquee.hidden=true;
-  let selection=new Set(), width=0, height=0, drag, pending, suppressed=false;
+  const pan=edgePan(viewport,e=>{ if (drag?.pointer===e.pointerId) move(e); });
+  let selectedFrame, selection=new Set(), width=0, height=0, drag, pending, suppressed=false;
   const visible=ids=>ids.filter(id=>cards.has(id));
   const effectIds=ids=>visible(ids).filter(id=>cards.get(id).el.dataset.kind!=='note');
   const pinned=id=>cards.get(id)?.el.dataset.pinned==='true';
@@ -88,14 +108,140 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
   const label=g=>g.name || tr('分组 ','Group ')+g.id;
   const refocus=()=>viewport.focus({preventScroll:true});
 
+  function selectedCards(ids=selected()) {
+    return visible(ids).map(id=>[id,cards.get(id)]);
+  }
+  function positionSelection() {
+    if (outline.hidden) return;
+    const r=extent(selected()),scale=boardScale();
+    const gap=10/scale;
+    place(outline,{x:r.x-gap,y:r.y-gap,w:r.w+gap*2,h:r.h+gap*2});
+    outline.style.setProperty('--grip',Math.min(14/scale,16)+'px');
+    outline.style.setProperty('--hair',1/scale+'px');
+    if (!toolbox.el.hidden) {
+      const b=board.getBoundingClientRect();
+      toolbox.position({x:b.left+r.x*scale,y:b.top+r.y*scale,w:r.w*scale});
+    }
+  }
+  function syncSelection() {
+    outline.hidden=!!selectedFrame || selection.size<2 || drag?.kind==='box';
+    if (outline.hidden) return toolbox.update(null);
+    const plan=arrangeSelection(selectedCards());
+    outline.classList.toggle('locked',!plan.resizable);
+    toolbox.update(drag?null:plan.can);
+    positionSelection();
+  }
+  function geometry(entries) {
+    return entries.map(([id,{x,y,w,h}])=>[id,{x,y},sizes.get(id),w,h]);
+  }
+  function expand(w,h) {
+    if (w<=width && h<=height) return;
+    width=Math.max(width,Math.ceil(w));
+    height=Math.max(height,Math.ceil(h));
+    grow(width,height);
+  }
+  function paint(entries) {
+    const changed=[];
+    for (const [id,box] of entries) {
+      const c=cards.get(id);
+      const r=roundedBox(c,box);
+      if (r.x===c.x && r.y===c.y && r.w===c.w && r.h===c.h) continue;
+      Object.assign(c,r);
+      place(c.el,r);
+      changed.push(id);
+    }
+    if (changed.length) {
+      const r=extent(changed);
+      expand(r.x+r.w,r.y+r.h);
+      change(changed);
+      positionSelection();
+    }
+  }
+  function record(before) {
+    const changed=before.filter(([id,p,,w,h])=>{
+      const c=cards.get(id);
+      return c && (c.w!==w || c.h!==h || c.x!==p.x || c.y!==p.y);
+    });
+    if (!changed.length) return;
+    for (const [id] of changed) {
+      const {x,y,w,h,el,minH}=cards.get(id);
+      points.delete(id);
+      points.set(id,{x,y});
+      if (el.dataset.collapsed!=='true') {
+        sizes.delete(id);
+        if (w!==defaultWidth || h!==minH) sizes.set(id,[w,h]);
+      }
+    }
+    const after=geometry(selectedCards(changed.map(([id])=>id)));
+    recordLayout?.(layout,changed,after);
+    drawFrames();
+    save();
+    selectionChanged?.();
+  }
+  function arrange(action,ids=selected()) {
+    if (drag || !editable()) return;
+    const entries=selectedCards(ids);
+    const moves=arrangeSelection(entries).run(action);
+    if (!moves.length) return;
+    const before=geometry(entries);
+    paint(moves);
+    record(before);
+    refocus();
+  }
+  function sizeStart(e,handle,g,id) {
+    const entries=selectedCards(id?[id]:selected());
+    if (!g && !arrangeSelection(entries).resizable) return;
+    const ids=entries.map(([k])=>k);
+    const area=g?bounds(g):extent(ids);
+    const multi=handle.classList.contains('selection-handle');
+    const previous=selected();
+    if (id && !selection.has(id)) select(id);
+    consume(e);
+    refocus();
+    viewport.setPointerCapture(e.pointerId);
+    const targets=multi || !nav.guides?null:snapTargets(new Set(g?[]:ids)).map(t=>visualBox(t,t.channel?0:34));
+    if (targets) for (const group of boxes.keys()) {
+      if (group!==g) targets.push(visualBox(bounds(group),36));
+    }
+    handle.classList.add('active');
+    drag={kind:'size',g,grip:handle,entries,ids,previous,rect:area,initial:point(e),before:geometry(entries),
+      pointer:e.pointerId,handle:viewport,clientX:e.clientX,clientY:e.clientY,
+      resize:startSizing({entries,area,group:g,dir:handle.dataset.resize,targets,scale:boardScale,show:showGuides})};
+    toolbox.update(null);
+  }
+  function sizeMove(d,dx,dy,grid) {
+    const next=d.resize(dx,dy,grid);
+    if (d.g) {
+      const b=next[0];
+      Object.assign(d.g,{x:b.x,y:b.y,w:Math.min(b.width,width-b.x),h:Math.min(b.height,height-b.y)});
+      positionFrames();
+      selectionChanged?.();
+    } else {
+      paint(d.ids.map((id,i)=>[id,next[i]]));
+    }
+  }
+  function sizeFinish(d,cancel) {
+    d.grip.classList.remove('active');
+    if (cancel) {
+      if (d.g) { Object.assign(d.g,d.rect);positionFrames(); }
+      else paint(d.before.map(([id,{x,y},,w,h])=>[id,{x,y,width:w,height:h}]));
+      choose(d.previous,false);
+    } else if (d.moved) {
+      if (d.g) { drawFrames();save();selectionChanged?.(); }
+      else record(d.before);
+    }
+    syncSelection();
+  }
   function highlight() {
+    syncSelection();
     for (const [id,{el}] of cards) el.classList.toggle('fx-selected',selection.has(id));
     for (const [group,box] of boxes) {
       const ids=visible(group.ids);
       box.classList.toggle('fx-frame-active',ids.length>0 && ids.every(id=>selection.has(id)));
     }
   }
-  function choose(ids,notify=true) {
+  function choose(ids,notify=true,frame) {
+    selectedFrame=frame;
     selection=new Set(visible(ids));
     highlight();
     if (notify && selection.size) focus(selected().at(-1));
@@ -177,6 +323,7 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
   }
   function remove(g) {
     groups.delete(g.id);
+    if (selectedFrame===g) clear();
     drawFrames();
     save();
     selectionChanged?.();
@@ -361,10 +508,8 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
         mute.setAttribute('aria-pressed',String(!!fx.length && muted===fx.length));
       }
       tool('menu','settings',tr('分组菜单','Group menu'));
-      const handle=document.createElement('span');
-      handle.className='fx-frame-resize';
-      handle.title=tr('拖动调整分组大小','Drag to resize group');
-      box.append(head,handle);
+      box.append(head);
+      sizeHandles(box,'group',zh);
       boxes.set(g,box);
       layer.append(box);
     }
@@ -384,6 +529,14 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     const fragment=document.createDocumentFragment();
     guideLayer.style.setProperty('--guide-width',1.5/boardScale()+'px');
     for (const guide of guides) {
+      if (guide?.kind==='size') {
+        const line=document.createElement('i');
+        line.className='fx-guide measure';
+        const n=guide.to-guide.from;
+        place(line,guide.axis==='x'?{x:guide.from,y:guide.cross,w:n,h:2}:{x:guide.cross,y:guide.from,w:2,h:n});
+        fragment.append(line);
+        continue;
+      }
       if (!guide || !['x','y'].includes(guide.axis) || !Number.isFinite(guide.at) ||
           !Number.isFinite(guide.from) || !Number.isFinite(guide.to)) continue;
       const line=document.createElement('i');
@@ -419,7 +572,7 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       if (el.dataset.node===channel) continue;
       const r=el.getBoundingClientRect();
       if (!(r.width>0) || !(r.height>0)) continue;
-      targets.push({x:(r.left-br.left)/scale,y:(r.top-br.top)/scale,w:r.width/scale,h:r.height/scale});
+      targets.push({channel:true,x:(r.left-br.left)/scale,y:(r.top-br.top)/scale,w:r.width/scale,h:r.height/scale});
     }
     return targets;
   }
@@ -436,16 +589,18 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     if (target.closest(control)) return;
     const g=frameOf(target);
     const id=target.closest(cardSelector)?.dataset.fxKey;
+    const grip=target.closest('.fx-size-handle');
+    if (grip) return sizeStart(e,grip,g,id);
     const ctrl=e.ctrlKey || e.metaKey;
     const add=ctrl || e.shiftKey;
     const previous=selected();
     let kind='move', handle;
     if (g) {
-      handle=target.closest('.fx-frame-head,.fx-frame-resize');
+      handle=target.closest('.fx-frame-head');
       if (!handle) return;
-      if (handle.classList.contains('fx-frame-resize')) kind='resize';
-      choose(visible(g.ids));
+      choose(visible(g.ids),true,g);
     } else if (cards.has(id)) {
+      if (selectedFrame) choose([id]);
       if (add && selection.has(id)) {
         consume(e);
         choose(previous.filter(k=>k!==id));
@@ -454,11 +609,7 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
         return;
       }
       if (!selection.has(id)) choose(add?[...previous,id]:[id]);
-      handle=target.closest('.fx-title');
-      if (!handle) {
-        if (add) { consume(e); suppressed=true; refocus(); }
-        return;
-      }
+      handle=target.closest('.fx-title') || cards.get(id).el;
       if (e.altKey && !ctrl && !e.shiftKey) kind='duplicate';
     } else {
       if (target.closest('.node,.wire,[data-node],.fx-card')) return;
@@ -481,10 +632,12 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     refocus();
     handle.setPointerCapture(e.pointerId);
     clearGuides();
+    toolbox.update(null);
     const targets=kind==='move' && nav.guides!==false ? snapTargets(new Set(ids)) : null;
     drag={kind,g,handle,id,add,ids,previous,initial:point(e),pointer:e.pointerId,
       clientX:e.clientX,clientY:e.clientY,
-      rect:g?bounds(g):extent(kind==='duplicate'?ids:movable),startW:g?.w,startH:g?.h,
+      rect:g?bounds(g):extent(kind==='duplicate'?ids:movable),
+      before:kind==='move' && !g?geometry(selectedCards(movable)):null,
       targets,box:kind==='move'?(g?bounds(g):extent(movable)):null,affected:movable.slice(),
       carry:g && kind==='move'?contents(g):null,
       positions:movable.map(k=>[k,cards.get(k).x,cards.get(k).y])};
@@ -519,14 +672,7 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       choose(ids,false);
       return;
     }
-    if (d.kind==='resize') {
-      clearGuides();
-      d.g.w=clamp(r.w+dx,172,width-r.x);
-      d.g.h=clamp(r.h+dy,72,height-r.y);
-      positionFrames();
-      selectionChanged?.();
-      return;
-    }
+    if (d.kind==='size') return sizeMove(d,dx,dy,e.shiftKey?16:0);
     const snap=(v,pos)=>e.shiftKey?Math.round((pos+v)/16)*16-pos:v;
     let x=snap(dx,r.x), y=snap(dy,r.y), guides=null;
     if (d.kind==='move' && !e.shiftKey && d.targets && nav.guides!==false && d.box) {
@@ -557,6 +703,7 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       place(c.el,{x:c.x,y:c.y});
     }
     if (d.g) positionFrames();
+    if (!outline.hidden) positionSelection();
     change(d.affected);
   }
   function restorePositions(d) {
@@ -572,15 +719,16 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     const d=drag;
     if (!d) return;
     drag=null;
+    pan.stop();
     cancelAnimationFrame(pending);
     clearGuides();
     marquee.hidden=true;
     delete marquee.dataset.mode;
     suppressed=d.moved || d.add;
     if (d.handle.hasPointerCapture(d.pointer)) d.handle.releasePointerCapture(d.pointer);
+    if (d.kind==='size') return sizeFinish(d,cancel);
     if (cancel) {
       choose(d.previous,false);
-      if (d.kind==='resize') { d.g.w=d.startW; d.g.h=d.startH; }
       if (d.moved) d.carry?.(0,0);
       if (d.kind==='move' || d.kind==='duplicate') restorePositions(d);
       positionFrames();
@@ -591,6 +739,8 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       restorePositions(d);
       positionFrames();
       if (d.moved && d.point && editable()) action('duplicate',d.ids,{point:d.point});
+    } else if (d.moved && d.before) {
+      record(d.before);
     } else if (d.moved) {
       if (d.kind==='move') for (const [id] of d.positions) {
         const {x,y}=cards.get(id);
@@ -603,17 +753,24 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       }
       save();
     } else if (d.id && !d.add && selection.size>1) select(d.id);
+    syncSelection();
   }
   function shortcut(e) {
     if (e.defaultPrevented || e.isComposing || e.target.closest(control) || board.classList.contains('patching')) return;
     const code=e.key.toLowerCase(), mod=e.ctrlKey || e.metaKey;
-    const g=frameOf(e.target);
-    if (code==='escape' && (drag || selection.size)) {
+    const g=frameOf(e.target) || selectedFrame;
+    if (code==='escape' && (drag || selection.size || selectedFrame)) {
       consume(e);
       if (drag) finish(true); else clear();
       return;
     }
-    if (e.altKey || drag || (!cards.size && !(mod && code==='v'))) return;
+    if (e.altKey || drag) return;
+    if (g && !mod && !e.shiftKey && ['delete','backspace'].includes(code)) {
+      consume(e);
+      if (!e.repeat) remove(g);
+      return;
+    }
+    if (!g && !cards.size && !(mod && code==='v')) return;
     if (g && (code==='enter' || code==='f2')) { consume(e); rename(g); return; }
     const ids=selected();
     let command;
@@ -642,13 +799,18 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     }
     batch(command,ids);
   }
+  on(viewport,'scroll',positionSelection);
   on(viewport,'keydown',shortcut);
   on(viewport,'pointerdown',start);
   on(viewport,'pointermove',e=>{
     if (e.pointerId!==drag?.pointer) return;
     consume(e);
     cancelAnimationFrame(pending);
-    pending=requestAnimationFrame(()=>move(e));
+    drag.last=e;
+    pending=requestAnimationFrame(()=>{
+      move(e);
+      if (drag?.moved && ['move','duplicate'].includes(drag.kind)) pan.update(e);
+    });
   });
   on(viewport,'pointerup',e=>{
     if (e.pointerId!==drag?.pointer) return;
@@ -669,14 +831,18 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     if (g && !e.target.closest('input')) { consume(e); commands(e,g); }
   });
   on(viewport,'dblclick',e=>{
+    if (e.target.closest('.node-handle')) {
+      consume(e);
+      return arrange('reset',[e.target.closest(cardSelector).dataset.fxKey]);
+    }
     const g=frameOf(e.target);
     if (g && !e.target.closest(control)) { consume(e); rename(g); }
   });
   on(viewport,'focusin',e=>{
     const g=frameOf(e.target);
-    if (g && e.target.matches('.fx-frame-head')) choose(visible(g.ids));
+    if (g && e.target.matches('.fx-frame-head')) choose(visible(g.ids),true,g);
     const id=e.target.dataset.fxKey;
-    if (cards.has(id) && !selection.has(id)) select(id);
+    if (cards.has(id) && (!selection.has(id) || selectedFrame)) select(id);
   });
 
   function refresh() {
@@ -684,11 +850,32 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     if (!board.contains(layer)) board.prepend(layer);
     if (!board.contains(guideLayer)) board.append(guideLayer);
     if (!board.contains(marquee)) board.append(marquee);
+    if (!board.contains(outline)) board.append(outline);
     width=board.offsetWidth;
     height=board.offsetHeight;
     if (!width || !height) return;
     const next=new Map();
-    for (const el of board.querySelectorAll(cardSelector)) {
+    const elements=board.querySelectorAll(cardSelector);
+    const resized=new Set();
+    let right=width,bottom=height;
+    for (const el of elements) {
+      const id=el.dataset.fxKey;
+      if (el.dataset.collapsed==='true') continue;
+      const size=sizes.get(id),pos=points.get(id);
+      const w=size?.[0] ?? defaultWidth;
+      const h=Math.max(size?.[1] || 0,parseInt(el.style.getPropertyValue('--fx-base-height'),10));
+      if (el.style.height!==h+'px' || (el.style.width || defaultWidth+'px')!==w+'px') {
+        el.style.width=w+'px';
+        el.style.height=h+'px';
+        resized.add(id);
+      }
+      if (size && pos && !el.hidden) {
+        right=Math.max(right,pos.x+w);
+        bottom=Math.max(bottom,pos.y+h);
+      }
+    }
+    expand(right,bottom);
+    for (const el of elements) {
       const id=el.dataset.fxKey;
       if (!validId(id) || !el.offsetWidth || !el.offsetHeight) continue;
       const old=points.get(id), current=cards.get(id);
@@ -698,7 +885,8 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       const pos=old ?? defaults.get(el);
       const x=clamp(pos.x,0,width-el.offsetWidth);
       const y=clamp(pos.y,0,height-el.offsetHeight);
-      next.set(id,{el,x,y,w:el.offsetWidth,h:el.offsetHeight,reposition:x!==left || y!==upper});
+      const minH=parseInt(el.style.getPropertyValue('--fx-base-height'),10);
+      next.set(id,{el,x,y,minH,w:el.offsetWidth,h:el.offsetHeight,reposition:resized.has(id) || x!==left || y!==upper});
     }
     cards.clear();
     const movedIds=[];
@@ -711,6 +899,21 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     selection=new Set(visible(selected()));
     drawFrames();
     if (movedIds.length) change(movedIds);
+  }
+  function copyLayout(keys) {
+    const ids=[...new Set(keys.map(id=>id.split('/')[0]))].flatMap(scope=>keys.filter(id=>id.startsWith(scope+'/')));
+    if (!ids.length || ids.some(id=>!cards.has(id))) return;
+    const {x,y}=extent(ids);
+    return {sizes:ids.map(id=>sizes.get(id)),offsets:ids.map(id=>({x:cards.get(id).x-x,y:cards.get(id).y-y}))};
+  }
+  function setSizes(ids,values) {
+    let changed=false;
+    ids.forEach((id,i)=>{
+      if (!validSizePair(values[i])) return;
+      sizes.set(id,values[i].slice());
+      changed=true;
+    });
+    if (changed) refresh();
   }
   function placeAt(ids,{x,y}={},offsets) {
     if (!Array.isArray(ids)) ids=ids?[ids]:[];
@@ -726,6 +929,7 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       const top=Number.isFinite(p?.y)?p.y:c.y-r.y;
       return {id,c,left,top};
     });
+    expand(Math.max(...next.map(v=>v.left+v.c.w)),Math.max(...next.map(v=>v.top+v.c.h)));
     const dx=clamp(x,0,Math.max(0,width-Math.max(...next.map(v=>v.left+v.c.w))));
     const dy=clamp(y,0,Math.max(0,height-Math.max(...next.map(v=>v.top+v.c.h))));
     const changedIds=[];
@@ -753,8 +957,10 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
   // an accepted deletion should forget membership, never hiding or filtering.
   function forget(ids) {
     const gone=new Set(ids);
+    let resized=false;
     for (const id of gone) {
       points.delete(id);
+      if (sizes.delete(id) && cards.has(id)) resized=true;
       if (styles.delete(id) && cards.has(id)) paintStyle(cards.get(id).el);
       selection.delete(id);
     }
@@ -763,7 +969,8 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       g.ids=g.ids.filter(k=>!gone.has(k));
       if (!g.ids.length) groups.delete(id);
     }
-    drawFrames();
+    if (resized) refresh();
+    else drawFrames();
     save();
   }
   function dispose() {
@@ -773,6 +980,8 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
     layer.remove();
     guideLayer.remove();
     marquee.remove();
+    outline.remove();
+    toolbox.dispose();
   }
   function remember(ids) {
     for (const id of visible(ids)) {
@@ -791,7 +1000,12 @@ export function canvasFrames({viewport,board,zh,key,change,menu,focus,editable,a
       return {x:rect.x+dx,y:rect.y+dy};
     };
   }
-  return {refresh,dispose,selected,group,clear,fit,select,reset,forget,placeAt,remember,busy:()=>!!drag,
+  return {refresh,dispose,sizing:()=>drag?.kind==='size',
+    reproject() {
+      if (drag?.kind==='size' && drag.last) move(drag.last);
+      positionSelection();
+    },
+    selected,arrange,copyLayout,setSizes,sizeOf:id=>sizes.get(id),group,clear,fit,select,reset,forget,placeAt,remember,busy:()=>!!drag,
     addFrame,channelSnap,clearGuides,editStyle,setStyles,styleOf:id=>styles.get(id),
     canGroup:()=>groups.size<128,
     positions:ids=>ids.map(id=>{const {x,y}=cards.get(id);return {x,y};})};

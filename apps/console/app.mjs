@@ -293,10 +293,21 @@ function finish() {
   render();
 }
 
+function historyButtons() {
+  for (const [action,stack] of [['undo', model.past], ['redo', model.future]]) {
+    const button = document.querySelector('[data-action="'+action+'"]');
+    if (button) button.disabled = !stack.length;
+  }
+}
+
 function travel(from, to, canvas = false) {
   if (live || !from.length) return;
+  if (graphHistory && (previewChange || model.layoutBusy?.())) return;
+  if (graphHistory?.travelLayout(from,to,canvas,model.refreshLayout)) {
+    historyButtons();
+    return;
+  }
   if (canvas && graphHistory) {
-    if (previewChange) return;
     // Empty or exhausted canvas history cannot undo a microphone mute.
     if (graphHistory.travel(model,from,to,studio.canTravel)==='moved') finish();
     return;
@@ -478,6 +489,12 @@ if (embedded) {
   const { mountStudio, mixSnapshot, canvasHistory } = await import('../studio/studio.mjs');
   graphHistory = canvasHistory();
   snapshot = mixSnapshot;
+  model.recordLayout = (layout,before,after) => {
+    const entry = snapshot(model.mix);
+    graphHistory.markLayout(entry,layout,before,after);
+    remember(entry);
+    historyButtons();
+  };
   studio = mountStudio({ model, render, apply, receive, changeContext, editing:()=>Boolean(previewChange),
     bindingChanged(id) {
       previewChange=null;

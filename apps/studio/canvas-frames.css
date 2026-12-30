@@ -92,26 +92,6 @@
   color:var(--sub);
 }
 .fx-frame-head button:is(:hover,:focus-visible) { background:var(--surface); color:var(--ink) }
-.fx-frame-resize {
-  position:absolute;
-  z-index:5;
-  width:20px;
-  height:20px;
-  bottom:0;
-  right:0;
-  cursor:nwse-resize;
-  touch-action:none;
-  pointer-events:auto;
-}
-.fx-frame-resize::after {
-  content:"";
-  position:absolute;
-  inset:4px;
-  border-right:3px double var(--sub);
-  border-bottom:3px double var(--sub);
-  border-bottom-right-radius:9px;
-}
-.fx-frame-resize:hover::after { border-color:var(--a) }
 .fx-guides {
   position:absolute;
   inset:0;
