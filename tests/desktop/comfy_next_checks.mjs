@@ -15,28 +15,35 @@
 // Runner integration hook (added by the integrator; see
 // docs/comfy-next-browser-acceptance.md):
 //   import { comfyNextChecks } from './comfy_next_checks.mjs';
-//   if (process.argv.includes('--comfy-next-only')) return comfyNextChecks(await create());
+//   if (process.argv.includes('--comfy-next-only')) return comfyNextChecks(create);
 //
-// Every gate is exported separately so staged runs can reuse one page; the
-// gates never close it, comfyNextChecks does.
+// Every gate is exported separately so staged runs can drive it directly.
+// Manual card positions stay local and survive scene recalls, so one page can
+// only serve gates that leave no position edits; staged runs and
+// comfyNextChecks give every gate its own fresh page. Gates never close a page
+// they did not create.
 import assert from 'node:assert/strict';
 
 const cardSel = id => '.fx-card[data-fx-key$="/' + id + '"]';
 
 // Shared baseline. Each gate re-establishes the fixture and finishes with
-// Escape, so the exports stay usable in any order and on a shared page.
+// Escape. Manual card positions stay local (fw.canvas.v1.*,
+// docs/node-studio.md) and a recall keeps them as edited, so gates that edit
+// positions cannot share one page; comfyNextChecks gives every gate its own
+// fresh page.
 // The synthetic host boots without a rack, and canvas keyboard travel
 // intentionally never undoes unrelated mixer entries: an empty or exhausted
 // canvas history cannot undo a microphone mute or the graph-link patch. The
 // fixture therefore establishes the chain explicitly and pins it through the
 // scene UI. Recall is the only sanctioned reset - changeContext empties both
 // stacks and remounts the canvas, while loadScene restores the exact racks
-// and routes. The board centers its content on the live viewport width
-// (place(): left=(w-minWidth)/2+370+...) and the remount recomputes that
-// width, so a recall can translate every card by the same amount; card sizes
-// and offsets between cards are the geometry invariants, not the absolute
-// origin. The baseline therefore pins the inserted fixture geometry and chain
-// at save time, recalls before any inspection and compares them relatively.
+// and routes but not the local positions. The board centers its content on
+// the live viewport width (place(): left=(w-minWidth)/2+370+...) and the
+// remount recomputes that width, so a recall can translate every card by the
+// same amount; card sizes and offsets between cards are the geometry
+// invariants, not the absolute origin. The baseline therefore pins the
+// inserted fixture geometry and chain at save time, recalls before any
+// inspection and compares them relatively.
 // Scenes stay inside localStorage, so no baseline action reaches the host
 // channel.
 const SCENE_TITLE = 'Comfy acceptance';
@@ -49,6 +56,18 @@ const savedPages = new WeakMap();
 const relative = geometry =>
   geometry.map(r => ({ dx: r.x - geometry[0].x, dy: r.y - geometry[0].y, w: r.w, h: r.h }));
 
+const FIXTURE_CHAIN = ['n1>n2:0', 'n2>n3:0', 'n3>out:0', 'src>n1:0'];
+
+// Recall the pinned fixture scene: the only sanctioned history reset. A dirty
+// mix warns before the second click; scenes live in localStorage only.
+async function recallScene(page) {
+  const get = s => page.locator(s);
+  await get('[data-action="scenes"]').first().click();
+  await get('[data-action="load-scene"]').first().click();
+  if (await get('#studio-panel[open]').count()) await get('[data-action="load-scene"]').first().click();
+  await page.waitForSelector('#studio-panel:not([open])', { state: 'attached', timeout: 5000 });
+}
+
 async function baseline(page) {
   const get = s => page.locator(s), key = k => page.keyboard.press(k);
   await get('[data-action="graph"]').first().click();
@@ -57,7 +76,7 @@ async function baseline(page) {
   await get('.viewport').focus();
   const geometry = async () => Promise.all(['n1', 'n2', 'n3'].map(id => cardRect(page, cardSel(id))));
   const chain = async () => (await edges(page)).map(e => e[1] + '>' + e[2] + ':' + e[3]).sort();
-  const expected = ['n1>n2:0', 'n2>n3:0', 'n3>out:0', 'src>n1:0'];
+  const expected = FIXTURE_CHAIN;
   let saved = savedPages.get(page);
   if (!saved) {
     // First gate on this page: build the chain exactly as the workflow menu
@@ -85,12 +104,10 @@ async function baseline(page) {
     savedPages.set(page, saved);
   }
   // Recall the pinned scene before any inspection: clean histories, preserved
-  // routes and the fixture geometry under one common translation. Later gates
-  // enter on state an earlier gate may have modified, so they never inspect it.
-  await get('[data-action="scenes"]').first().click();
-  await get('[data-action="load-scene"]').first().click();
-  if (await get('#studio-panel[open]').count()) await get('[data-action="load-scene"]').first().click();
-  await page.waitForSelector('#studio-panel:not([open])', { state: 'attached', timeout: 5000 });
+  // routes and the fixture geometry under one common translation. Inspections
+  // run only after the recall, never on state an earlier gesture may have
+  // modified.
+  await recallScene(page);
   assert.ok(await get('[data-action="undo"]').isDisabled(), 'recall must leave the undo stack empty');
   assert.ok(await get('[data-action="redo"]').isDisabled(), 'recall must leave the redo stack empty');
   assert.equal(await get('#graph-link').getAttribute('aria-pressed'), 'true',
@@ -101,7 +118,7 @@ async function baseline(page) {
   assert.deepEqual(relative(await geometry()), relative(saved.geometry),
     'recall preserves the exact relative card geometry under one common translation');
   await get('.viewport').focus();
-  return { get, key };
+  return { get, key, saved };
 }
 
 const cardRect = (page, sel) => page.locator(sel).evaluate(el =>
@@ -287,7 +304,7 @@ export async function mixedSelectionChecks(page) {
 // distance and the release must land exactly on the slot. Shift releases the
 // measurement and holds the 16px grid instead.
 export async function equalGapChecks(page) {
-  const { get, key } = await baseline(page);
+  const { get, key, saved } = await baseline(page);
   const n3sel = cardSel('n3');
   await get('[data-action="fit"]').first().click();
   const board = await boardBox(page);
@@ -372,6 +389,29 @@ export async function equalGapChecks(page) {
     'Shift snapped to the 16px grid: ' + gridded.x + ' vs ' + cell);
   assert.notEqual(gridded.x, cur + dx, 'the raw offset was overridden');
   await key('Escape');
+  // Positive regression for the intended production contract: manual card
+  // positions stay in the local canvas layout (fw.canvas.v1.*, saved
+  // synchronously on release; docs/node-studio.md) and never enter the scene,
+  // so a same-layout recall restores the mix, empties both stacks and keeps
+  // the edited positions. The recall may translate the board, so compare
+  // relative geometry exactly; the edits must differ from the pinned baseline
+  // or this check would be vacuous.
+  const edited = await Promise.all([n1sel, n2sel, n3sel].map(sel => cardRect(page, sel)));
+  assert.ok(await page.evaluate(() =>
+    Object.keys(localStorage).some(k => k.startsWith('fw.canvas.v1.'))),
+  'the edited positions persist in the local canvas layout');
+  assert.notDeepEqual(relative(edited), relative(saved.geometry),
+    'the fixture edits must differ from the pinned baseline or this regression is vacuous');
+  await recallScene(page);
+  assert.ok(await get('[data-action="undo"]').isDisabled(), 'the regression recall leaves the undo stack empty');
+  assert.ok(await get('[data-action="redo"]').isDisabled(), 'the regression recall leaves the redo stack empty');
+  assert.equal(await get('#graph-link').getAttribute('aria-pressed'), 'true',
+    'the regression recall preserves the configured route');
+  assert.deepEqual((await edges(page)).map(e => e[1] + '>' + e[2] + ':' + e[3]).sort(), FIXTURE_CHAIN,
+    'the regression recall preserves the fixture chain');
+  assert.deepEqual(
+    relative(await Promise.all([n1sel, n2sel, n3sel].map(sel => cardRect(page, sel)))),
+    relative(edited), 'a same-layout scene recall preserves the edited local positions');
 }
 
 // Gate 3 · No-op drags write no history; a committed move is one reversible entry.
@@ -620,18 +660,22 @@ export async function zoomGeometryChecks(page) {
   await key('Escape');
 }
 
-// The staged runner entry. Gates share one synthetic page; each baseline
-// recalls the pinned scene, so every gate starts from clean histories and the
-// exact fixture. None of them may touch the host action channel: saving and
-// recalling scenes stays inside localStorage.
-export async function comfyNextChecks(page) {
-  await mixedSelectionChecks(page);
-  await equalGapChecks(page);
-  await historyChecks(page);
-  await rerouteChecks(page);
-  await zoomGeometryChecks(page);
-  const traffic = await page.evaluate(() =>
-    window.traffic.filter(e => ['mix', 'start', 'record'].includes(e.action)).length);
-  assert.equal(traffic, 0, 'the canvas acceptance must not touch the host action channel');
-  await page.close();
+// The staged runner entry. Manual card positions stay local and survive scene
+// recalls, so gates cannot share one page: every exported gate runs on its own
+// fresh page from the runner's create() factory - browser.mjs create() opens a
+// fresh browser context, so each gate gets isolated storage - and the context
+// closes in finally even when a gate fails. No page may touch the host action
+// channel: saving and recalling scenes stays inside localStorage.
+export async function comfyNextChecks(create) {
+  for (const gate of [mixedSelectionChecks, equalGapChecks, historyChecks, rerouteChecks, zoomGeometryChecks]) {
+    const page = await create();
+    try {
+      await gate(page);
+      const traffic = await page.evaluate(() =>
+        window.traffic.filter(e => ['mix', 'start', 'record'].includes(e.action)).length);
+      assert.equal(traffic, 0, gate.name + ': the canvas acceptance must not touch the host action channel');
+    } finally {
+      await page.context().close();
+    }
+  }
 }

@@ -1405,7 +1405,7 @@ async function run() {
   if (process.argv.includes('--interactions-only')) return interactionChecks(create);
   if (process.argv.includes('--sizing-only')) return sizingChecks(await create());
   if (process.argv.includes('--canvas-tools-only')) return canvasToolsChecks(await create());
-  if (process.argv.includes('--comfy-next-only')) return comfyNextChecks(await create());
+  if (process.argv.includes('--comfy-next-only')) return comfyNextChecks(create);
   if (process.argv.includes('--gestures-only')) return gestureChecks(await create());
   if (process.argv.includes('--patch-only')) return patchChecks(await create());
   if (process.argv.includes('--strips-only')) return stripChecks(await create(),dev);
@@ -1424,7 +1424,7 @@ async function run() {
     await patchChecks(await create());
     await gestureChecks(await create());
     await canvasToolsChecks(await create());
-    await comfyNextChecks(await create());
+    await comfyNextChecks(create);
     await sizingChecks(await create());
     await interactionChecks(create);
     await cameraChecks(await create());
