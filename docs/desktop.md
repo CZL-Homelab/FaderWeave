@@ -60,7 +60,7 @@ In a new mix, choose **Silent test**. The native engine creates four synthetic i
 | **Ctrl+Z**, **Ctrl+Shift+Z** | Undo or redo mix changes in the current configuration. |
 | **Ctrl+S** | Save a scene, including while mixing. |
 | **Signal path** | [Trace a pair, follow one Windows app, hold to talk or mute, recall selected levels and align outputs](routing-controls.md). Available in source builds after 0.9. |
-| **F8** | Stop the audio engine while the app has focus. Closing the window also stops it. |
+| **F8** | Stop the audio engine while the app has focus. In 0.10, **×** hides Studio and keeps mixing and recording. To quit, choose **Exit FaderWeave** in the tray. |
 
 ## Effects and recording
 

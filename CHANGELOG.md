@@ -4,7 +4,9 @@ User-visible changes are grouped by version. Preview builds can change before th
 
 ## 0.10.0-dev · Unreleased
 
-- Open **Help & version** in Studio to identify the build channel, version and [source revision](docs/desktop.md#build-identity). The existing download still points to the published Windows preview below.
+- Open **Help & version** in Studio to identify the build channel, version and [source revision](docs/desktop.md#build-identity). In Windows 0.10, **×** hides Studio while mixing and recording continue. Press **F8** in the app to stop, or exit from the tray.
+- [Follow an application](docs/routing-controls.md#003--follow-app) for one run, trace a send, hold to talk, recall selected levels and align outputs. A recycled process ID needs review even after a capture read error.
+- Set up two independent [control pads](docs/quick-panel.md) and [choose a theme](docs/themes.md). Check [programme loudness](docs/programme-meter.md) during Interview and compare one listener's synthetic mix at a time.
 - The [Windows tray](docs/desktop.md#global-shortcuts-and-the-system-tray) keeps the FaderWeave mark when you mute. Separate corner badges show input mute, recording, stop and engine failure.
 - [Swap a Windows recording or playback device](docs/routing-controls.md#change-a-device-on-a-strip-or-node) on one running channel after review. Keep its routes, processing, levels, mute, timing and shortcuts. Other channels continue if that device disconnects.
 - [Both Windows panels](docs/quick-panel.md) keep their own normal and compact sizes when a display disappears. The remaining screen's scale and window borders determine the restored content area.
