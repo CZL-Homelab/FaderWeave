@@ -292,11 +292,15 @@ export async function equalGapChecks(page) {
   await get('[data-action="fit"]').first().click();
   const board = await boardBox(page);
   const n1sel = cardSel('n1'), n2sel = cardSel('n2');
-  const n1 = await cardRect(page, n1sel), n3 = await cardRect(page, n3sel);
-  // Build one free row well below the routed chain so channels stay out of the lanes.
+  const n1 = await cardRect(page, n1sel), n2r = await cardRect(page, n2sel), n3 = await cardRect(page, n3sel);
+  // Build one free row well below the routed chain so channels stay out of the
+  // lanes. The row carries every placed card and the mix is taller than the
+  // gains; a card that would hang over the board bottom is clamped and the
+  // guides clear mid-drag, so the lane must fit the tallest card unclipped.
+  const tall = Math.max(n1.h, n2r.h, n3.h);
   let rowY = n1.y + 200;
-  if (rowY + n1.h + 8 > board.height) rowY = Math.max(8, n1.y - 200);
-  assert.ok(rowY + n1.h + 8 <= board.height, 'no free row for the equal-gap fixture');
+  if (rowY + tall + 8 > board.height) rowY = Math.max(8, n1.y - 200);
+  assert.ok(rowY + tall + 8 <= board.height, 'no free row for the equal-gap fixture');
   const place = async (sel, x, y) => {
     const cur = await cardRect(page, sel);
     const from = await center(page.locator(sel + ' .fx-title strong').first());
@@ -462,12 +466,16 @@ export async function rerouteChecks(page) {
   assert.deepEqual(await knotPos(), insert);
   // Window blur cancels the captured drag like any other lost pointer. The
   // Node contract (65363ab) covers a real window switch; dispatching blur on
-  // the same one-line listener keeps the headless session alive.
+  // the same one-line listener keeps the headless session alive. Release the
+  // physical button next: production ignores the pointerup once the drag is
+  // cancelled, but the synthetic pointer would otherwise stay pressed into
+  // the branch gesture that follows.
   c = await knotClient();
   await page.mouse.move(c.x, c.y);
   await page.mouse.down();
   await page.mouse.move(c.x + 40, c.y + 25, { steps: 4 });
   await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.mouse.up();
   assert.deepEqual(await knotPos(), insert, 'blur restores the point');
   await travel(page, get, 'Control+z');
   assert.equal(await knot().count(), 0, 'the cancelled drag added no history entry');
