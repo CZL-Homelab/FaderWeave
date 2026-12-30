@@ -34,6 +34,7 @@ const files = [
   'apps/studio/devices.mjs', 'apps/studio/devices.css',
   'apps/studio/shortcuts.mjs', 'apps/studio/host.mjs',
   'apps/studio/interview.mjs', 'apps/studio/control.mjs', 'apps/console/graph-workspace.css',
+  'apps/studio/patch-menu.mjs', 'apps/studio/patch-menu.css', 'apps/studio/graph-tools.mjs',
   'apps/studio/workflow.mjs', 'apps/studio/workflow.css', 'apps/studio/workflow-host.mjs', 'apps/studio/curves.mjs', 'apps/studio/recorder.mjs',
   'apps/studio/programme.mjs', 'apps/studio/programme.css',
   'apps/studio/audition.mjs', 'apps/studio/submix.mjs', 'apps/studio/ambience.mjs',

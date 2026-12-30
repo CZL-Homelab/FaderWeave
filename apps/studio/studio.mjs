@@ -14,6 +14,7 @@ import { interviewMix } from './interview.mjs';
 import { mountRemote } from './remote.mjs';
 import { recorderTransport } from './recorder.mjs';
 import { workflowHost } from './workflow-host.mjs';
+import { graphTools } from './graph-tools.mjs';
 import { host } from './host.mjs';
 import { devicePicker, sanitizeCatalog } from './devices.mjs';
 import { mountSignals, signalMessages } from './signals.mjs';
@@ -114,6 +115,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     return true;
   }
   const editor = workflowHost({model,apply,render,recorder,openCard});
+  model.graphTools=graphTools({model,editor,action,drawer});
   const remote = mountRemote({model,panel,apply,show,post,state,render,editing});
   const importer = mountImport({model,panel,show,scan,accept(next,preset) {
     if (!preset) {

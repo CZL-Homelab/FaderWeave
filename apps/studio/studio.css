@@ -6,6 +6,7 @@
 @import url('./import.css');
 @import url('./remote.css');
 @import url('./workflow.css');
+@import url('./patch-menu.css');
 @import url('../console/graph-workspace.css');
 [data-role=phone] { --accent:var(--blue); }
 [data-role=tablet] { --accent:var(--b); }
@@ -14,7 +15,7 @@
   color:var(--a); background:var(--a-bg); border:1px solid var(--a-line); border-radius:8px; }
 .details .pick-panel:hover { border-color:var(--a); }
 #tools [data-action=rehearse] { color:var(--b); }
-@media(max-width:1380px) {
+@media(max-width:1620px) {
   header .top { grid-template-columns:auto auto 1fr; gap:20px; }
 }
 @media(max-width:1100px) {

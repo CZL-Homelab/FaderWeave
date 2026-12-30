@@ -2,6 +2,7 @@
 import { esc, icon } from '../console/ui.mjs';
 import { catalog, createNode, validateGraph, compileGraph, presets, makePreset, arrange,
   withRecorder, withoutRecorder, editGraph, sameGraph, processorId } from '../../packages/routes/workflow.mjs';
+import { patchMenu } from './patch-menu.mjs';
 import { isBand, padMarkup, paintPad, padPoint } from './curves.mjs';
 
 const W = 200, H = 128;
@@ -488,16 +489,16 @@ export function mountWorkflow(root,api) {
     fn(nodeIn(next,id));
     commit(next,id,keep);
   }
-  function add(kind) {
+  function add(kind,at) {
     if (!Object.hasOwn(catalog,kind)) return;
     const next = editGraph(graph);
     const note = kind==='note';
     const anchor = byId(selected);
     const right = outputsOf(graph,selected).filter(edge=>edge.to!=='rec');
     const canSend = anchor && !['output','recorder','note'].includes(anchor.kind);
-    const splice = note ? null : selectedEdge() ||
+    const splice = note || at ? null : selectedEdge() ||
       (right.length===1 ? right[0] : canSend ? null : inputOf(graph,'out'));
-    const mid = logical({x:canvas.clientWidth/2,y:canvas.clientHeight/2});
+    const mid = at || logical({x:canvas.clientWidth/2,y:canvas.clientHeight/2});
     const pos = splice ? between(next,splice) : place(next,{x:mid.x-W/2,y:mid.y-H/2});
     const node = createNode(next,kind,pos.x,pos.y);
     next.nodes.push(node);
@@ -505,7 +506,7 @@ export function mountWorkflow(root,api) {
       const cable = inputOf(next,splice.to,splice.port);
       next.links.push({from:cable.from,to:node.id,port:0});
       cable.from = node.id;
-    } else if (!note && canSend) {
+    } else if (!note && !at && canSend) {
       next.links.push({from:anchor.id,to:node.id,port:0});
     }
     if (!commit(next,node.id)) return;
@@ -807,6 +808,55 @@ export function mountWorkflow(root,api) {
     if (g?.original) { graph = g.original; paint(); }
     if (g?.pad) padPreview(byId(selected).values,false);
   }
+  const menu=patchMenu(canvas,zh);
+  api.enter=({kind,node}={})=>{
+    if (node && byId(node)) {
+      if (small()) side(library,false);
+      scale=Math.max(scale,.8);
+      chooseNode(node,true);
+    }
+    if (kind) {
+      add(kind);
+      if (selected) chooseNode(selected,true);
+    }
+  };
+  function context(e) {
+    if (gesture || armed) { e.preventDefault(); return; }
+    const id=e.target.closest('[data-wf-node]')?.dataset.wfNode;
+    const link=e.target.closest('[data-wf-link]')?.dataset.wfLink;
+    const node=byId(id);
+    const cable=graph.links.find(entry=>linkId(entry)===link);
+    const at=logical(screen(e));
+    const act=key=>()=>{ select(id,link); command(key); };
+    const title=node ? name(node) : cable ? name(byId(cable.from))+' → '+name(byId(cable.to)) :
+      tr('空白处 · 添加未接线节点','Canvas · Add unconnected node');
+    menu.open(e,title,[
+      node && ['settings',tr('节点参数','Node settings'),()=>chooseNode(id,true),'settings'],
+      node && catalog[node.kind] && node.kind!=='note' &&
+        ['bypass',node.bypass?tr('启用节点','Enable node'):tr('旁路节点','Bypass node'),act('bypass'),'pulse'],
+      parallelReady(node) && ['parallel',tr('创建干湿并联','Add parallel blend'),act('parallel'),'graph'],
+      adjacent(node,false) && ['earlier',tr('前移一位','Move earlier'),act('earlier'),'undo'],
+      adjacent(node,true) && ['later',tr('后移一位','Move later'),act('later'),'redo'],
+      !node && !cable && ['arrange',tr('自动布局','Arrange'),act('arrange'),'arrange'],
+      !node && !cable && ['fit',tr('适应窗口','Fit view'),fit,'fit'],
+      api.mixer && ['mixer',tr('在调音台中查看','Show in mixer'),api.mixer,'mixer'],
+      (cable || (node && catalog[node.kind])) &&
+        ['delete',cable?tr('断开连线','Disconnect'):tr('删除节点','Delete node'),act('delete'),'trash']
+    ],node?.kind==='recorder'?null:kind=>{
+      select(id,link);
+      add(kind,node || cable ? undefined : at);
+      if (selected && !small()) side(inspector,true);
+    });
+  }
+  on(canvas,'contextmenu',context);
+  on(canvas,'dblclick',e=>{
+    // Pointer capture routes dblclick to the canvas even over a card.
+    const hit=document.elementFromPoint(e.clientX,e.clientY);
+    if (!hit || !canvas.contains(hit) || hit.closest('[data-wf-port],[data-wf]') || gesture || armed) return;
+    const id=hit.closest('[data-wf-node]')?.dataset.wfNode;
+    if (id) { scale=Math.max(scale,.8); chooseNode(id,true); }
+    else if (!hit.closest('[data-wf-link]')) context(e);
+  });
   on(canvas,'pointerdown',e=>{
     if (gesture || e.button>1) return;
     if (!e.button && e.target.closest('[data-wf],[data-wf-link]')) return;
@@ -930,6 +980,7 @@ export function mountWorkflow(root,api) {
   paint();
   fit();
   return ()=>{
+    menu.close();
     listeners.abort();
     observer.disconnect();
     clearTimeout(timer);

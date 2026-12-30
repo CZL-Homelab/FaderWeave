@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import assert from 'node:assert/strict';
+
+export async function patchChecks(page) {
+  const click=selector=>page.locator(selector).first().click();
+  const command=key=>click('.patch-menu [data-patch="'+key+'"]');
+  const wf=key=>click('[data-wf="'+key+'"]');
+  const view=page.locator('.viewport');
+  const menu=page.locator('.patch-menu');
+  const right=async selector=>page.locator(selector).first().click({button:'right'});
+  const nodes=()=>page.locator('[data-wf-node]').count();
+  const blank=async el=>el.click({button:'right',position:{x:13,y:15}});
+  const both=async selector=>{
+    await right(selector);
+    await command('add');
+    await command('gain');
+  };
+  await click('[data-action=graph]');
+  if (await page.locator('#graph-link').getAttribute('aria-pressed')==='false') await click('#graph-link');
+  const path=await page.locator('.graph-route [data-action=workflow]').getAttribute('data-id');
+  await blank(view);
+  await command('add');
+  await menu.locator('input').fill('shortIR');
+  await menu.locator('input').press('Enter');
+  assert.equal(await page.locator('#wf-scope').inputValue(),path);
+  assert.equal(await nodes(),3);
+  assert.equal(await page.locator('[data-wf-link]').count(),2);
+  await page.locator('[data-wf-node=n1]').dblclick();
+  assert.equal(await menu.count(),0);
+  assert.ok(await page.locator('#wf-inspector').isVisible());
+  await right('[data-kind=shortIR] .wf-pick');
+  await command('parallel');
+  assert.equal(await nodes(),4);
+  await right('[data-kind=shortIR] .wf-pick');
+  await command('bypass');
+  assert.equal(await page.locator('[data-kind=shortIR]').getAttribute('data-bypass'),'true');
+  await blank(page.locator('.wf-canvas'));
+  await command('add');
+  await command('chorus');
+  assert.equal(await nodes(),5);
+  assert.equal(await page.locator('[data-wf-link]').count(),4);
+  await right('[data-kind=chorus] .wf-pick');
+  await page.keyboard.press('Escape');
+  assert.equal(await menu.count(),0);
+  assert.equal(await page.locator('#workflow[open]').count(),1);
+  await right('[data-kind=chorus] .wf-pick');
+  await command('delete');
+  assert.equal(await nodes(),4);
+  await both('.wf-plus');
+  assert.equal(await nodes(),5);
+  await wf('undo');
+  assert.equal(await nodes(),4);
+  await wf('close');
+  const rack=page.locator('[data-rack-scope="'+path+'"]');
+  await rack.locator('[data-fx-node=n1]').click();
+  await page.locator('#workflow [data-wf-number]').first().waitFor();
+  await wf('close');
+  const spot=await page.locator('.wire.current .hit').evaluate(line=>{
+    const p=line.getPointAtLength(line.getTotalLength()*.14).matrixTransform(line.getScreenCTM());
+    return {x:p.x,y:p.y};
+  });
+  await page.mouse.click(spot.x,spot.y,{button:'right'});
+  await command('workflow');
+  assert.equal(await page.locator('#wf-scope').inputValue(),path);
+  await wf('close');
+  await right('.node.sink .node-id');
+  await command('add');
+  await command('gain');
+  assert.match(await page.locator('#wf-scope').inputValue(),/^bus\./);
+  await wf('close');
+  await page.locator('.insert-bus button').first().click();
+  assert.match(await page.locator('#wf-scope').inputValue(),/^bus\./);
+  await wf('close');
+  await page.locator('.node.src .node-id').first().dblclick();
+  await page.waitForSelector('body.inspecting',{state:'attached'});
+  await page.setViewportSize({width:800,height:560});
+  await page.keyboard.press('Escape');
+  await blank(view);
+  await command('add');
+  assert.ok(await menu.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return r.left>=0 && r.top>=0 && r.right<=innerWidth && r.bottom<=innerHeight;
+  }));
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(()=>window.traffic.filter(x=>['start','mix','record'].includes(x.action)).length),0);
+  await page.close();
+}

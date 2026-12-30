@@ -458,6 +458,7 @@ public:
         } catch (...) { detach(); }
     }
 
+    void dpiChanged() noexcept { tray.dpiChanged(); }
     void begin() {
         bridge.attach(hwnd);
         if (!test) tray.show(hwnd);
@@ -613,6 +614,7 @@ LRESULT CALLBACK window(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         else if (w == 2) app->fail(16);
         return 0;
     case WM_DPICHANGED: {
+        app->dpiChanged();
         auto* r = reinterpret_cast<RECT*>(l);
         SetWindowPos(hwnd, nullptr, r->left, r->top, r->right-r->left, r->bottom-r->top, SWP_NOACTIVATE | SWP_NOZORDER);
         return 0;

@@ -9,6 +9,12 @@
 3. Store a note with your scene. Its text and coordinates stay local. Interview and Silent test discard their edits on stop. Save changes in the normal mixer. Ordinary device reassignment removes affected graphs. A reviewed Windows live swap keeps them.
 4. Allow up to 16 processors and 12 notes per graph. The mix supports up to 16 graphs and 64 processors. One cable per input, multiple branches per output, no feedback cycles. Unplugging the output silences the path. Fixed channel processing and the final limiter remain in place.
 
+## Context menus in development builds
+
+- Right-click empty space or a send in the routing graph. Check the input and destination at the top of the menu, choose **Add node**, then search and press Enter. Right-click an output to work on the bus sum. Inserting on a connected live path can change the sound immediately.
+- Double-click a channel for settings or a send to open its FX graph. Click an insert on a cable to locate its parameters. The overview marks parallel processing and bypassed effects. Open the editor to see the exact wiring.
+- In the FX editor, right-click empty space for an unconnected node or a cable to insert a processor. Right-click a node to inspect, bypass, blend in parallel or delete it. Escape dismisses the menu. Removing a processor can reconnect its prior input. Disconnecting the output cuts the signal.
+
 ## 0.8 · Shape and monitor sound
 
 Start from one of eleven effect templates. In the six-band EQ, select a band and drag horizontally for frequency or vertically for gain. Enter Q separately. The response plot models the EQ stages in series. Parallel room reverb sends the direct signal to A. Adjust the return on B. The XY pad controls size and damping independently of the wet level. Copy and paste work within one editing session. The footer shows the post-limiter peak of the entire destination bus.

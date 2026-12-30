@@ -1,0 +1,58 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+.patch-menu {
+  position:fixed; z-index:105; width:min(286px,calc(100vw - 18px)); max-height:calc(100dvh - 20px);
+  overflow:auto; overscroll-behavior:contain; padding:6px; background:var(--raised);
+  border:1px solid var(--line); border-radius:12px; color:var(--ink); box-shadow:0 14px 46px var(--shadow);
+  font:14px/1.35 'Segoe UI Variable','Segoe UI','Microsoft YaHei UI',sans-serif;
+}
+.patch-menu strong {
+  display:block; padding:7px 10px 10px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  border-bottom:1px solid var(--border); margin-bottom:4px; color:var(--sub); font-size:12px;
+}
+.patch-menu button:not([hidden]), #workflow .patch-menu button:not([hidden]) {
+  display:flex; align-items:center; justify-content:flex-start; gap:10px; width:100%; min-height:35px;
+  background:transparent; border:0; padding:7px 10px; border-radius:6px; text-align:left; color:var(--ink);
+}
+.patch-menu button svg { color:var(--a); flex:none }
+.patch-menu button[data-patch=delete] svg { color:var(--danger) }
+.patch-menu button:is(:focus-visible,:hover), #workflow .patch-menu button:is(:focus-visible,:hover) {
+  background:var(--selected); outline:1px solid var(--line); outline-offset:-1px;
+}
+.patch-menu input[type=search] {
+  width:calc(100% - 8px); margin:6px 4px; padding:8px; border:1px solid var(--line);
+  background:var(--well); color:var(--ink); border-radius:6px;
+}
+.patch-results { overflow:auto; max-height:min(382px,calc(100dvh - 160px)); overscroll-behavior:contain }
+.patch-menu p { padding:10px; color:var(--sub) }
+.patch-menu [hidden], #workflow .patch-menu [hidden] { display:none }
+.route-inserts { position:absolute; inset:0; pointer-events:none; z-index:1 }
+.route-inserts section {
+  position:absolute; top:0; left:0; pointer-events:auto; background:var(--surface); box-shadow:0 3px 12px var(--shadow);
+  border:1px solid var(--line); border-radius:10px; font-size:12px; color:var(--ink);
+}
+.route-inserts section[hidden] { display:none }
+.route-inserts section.current { border-color:var(--a) }
+.insert-head { padding:1px 7px; color:var(--sub); font:11px/16px var(--mono) }
+.insert-items { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; padding:0 4px 6px }
+.insert-items:has(button:only-child) { grid-template-columns:1fr }
+.insert-items:has(button:nth-child(2):last-child) { grid-template-columns:1fr 1fr }
+.insert-items button { height:42px }
+.insert-items button[data-tone=space] { border-color:var(--blue) }
+.insert-items button[data-tone=dynamics] { border-color:var(--pink) }
+.insert-items button[data-tone=tone] { border-color:var(--gold) }
+.insert-items button[data-tone=mix] { border-color:var(--b) }
+.route-inserts button {
+  display:grid; min-width:0; padding:4px 8px; color:var(--ink);
+  background:var(--raised); border-left:2px solid var(--a); border-radius:6px; text-align:left;
+}
+.route-inserts .insert-items button.is-dry, .insert-bus button.is-dry { border-color:var(--line); color:var(--muted) }
+.route-inserts button:is(:hover,:focus-visible) { background:var(--selected); color:var(--a) }
+.route-inserts button :is(b,small) { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.route-inserts button small { color:var(--sub); font:11px/16px var(--mono) }
+.insert-bus button { display:flex; align-items:center; font:11px/15px var(--mono); padding:2px 5px; border-color:var(--b) }
+.insert-bus button small { display:none }
+.board.patching .route-inserts section { pointer-events:none }
+@media (forced-colors:active) {
+  .route-inserts button { border:1px solid ButtonText }
+  .route-inserts section.current { outline:2px solid Highlight }
+}

@@ -6,6 +6,7 @@ import { chromium } from 'playwright-core';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { patchChecks } from './patch_checks.mjs';
 import { programmeChecks } from './programme_checks.mjs';
 import { auditionChecks } from './audition_checks.mjs';
 import assert from 'node:assert/strict';
@@ -1313,6 +1314,7 @@ async function deviceChecks(page) {
 
 async function run() {
   if (process.argv.includes('--version-only')) return buildIdentity();
+  if (process.argv.includes('--patch-only')) return patchChecks(await create());
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
   await swapChecks(await create(),screenshot);
@@ -1322,6 +1324,7 @@ async function run() {
   if (process.argv.includes('--signals-only')) return;
   if (!process.argv.includes('--record-only')) await workflow();
   if (panelMode) return panels();
+  if (!process.argv.includes('--record-only')) await patchChecks(await create());
   await recording();
   if (process.argv.includes('--effects-only') || process.argv.includes('--record-only')) return;
   await buildIdentity();

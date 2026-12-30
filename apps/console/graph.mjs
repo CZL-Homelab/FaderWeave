@@ -45,7 +45,7 @@ export function graphMarkup(context) {
   const state = workspace(context);
   const zh = context.lang === 'zh';
   const focus = zh ? '仅看所选' : 'Trace selection';
-  const hint = zh ? '滚轮缩放 · 拖动画布平移 · 点击连线调整发送' : 'Wheel to zoom · Drag to pan · Click a cable to edit';
+  const hint = zh ? '右键添加节点 · 双击设置 · 滚轮缩放' : 'Right-click to add · Double-click to edit · Wheel to zoom';
   return `<section id="surface" class="graph-surface${state ? ' graph-workspace' : ''}">
     <div class="graph-tools">
       ${state ? `<button id="graph-isolate" class="tool" aria-pressed="${state.isolate}">${icon('graph',16)}${focus}</button>` : ''}
@@ -140,6 +140,7 @@ export function mountGraph(context, choose) {
     context.patch(source,bus);
   }
   let cable;
+  const tools = state && context.graphTools?.({viewport,state,choose,session,busy:()=>!!(drag || cable || pan)});
   function endPatch() {
     if (!cable) return;
     if (cable.scroll) cancelAnimationFrame(cable.scroll);
@@ -219,21 +220,24 @@ export function mountGraph(context, choose) {
         Number(context.selected === path.sourceNode || context.selected === path.destinationNode);
       paths.sort((a,b)=>rank(a)-rank(b));
     }
+    const inserts = tools?.place(paths,locations,width,height,logicalW,logicalH);
     const labels = [];
     wires.innerHTML = paths.map(path => {
       const from = locations[path.sourceNode], to = locations[path.destinationNode];
       const x1 = from.x + width, y1 = from.y + height / 2, x2 = to.x, y2 = to.y + height / 2;
       const dx = Math.max(55, Math.abs(x2 - x1) * 0.52);
-      const line = `M ${x1},${y1} C ${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+      const rack = inserts?.get(path.id);
+      const line = rack ? `M ${x1},${y1} C ${x1+30},${y1} ${rack.left-30},${rack.y} ${rack.left},${rack.y} L ${rack.right},${rack.y} C ${rack.right+30},${rack.y} ${x2-30},${y2} ${x2},${y2}` :
+        `M ${x1},${y1} C ${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
       const selected = context.selected === path.sourceNode || context.selected === path.destinationNode;
       const current = state && path.id === state.edge;
       const fade = (related.size && !related.has(path.sourceNode)) || (state && !selected && paths.length > 8);
-      if (path.open && !fade && paths.length <= 32) visiblePaths.set(path.id, { line, path });
+      if (!rack && path.open && !fade && paths.length <= 32) visiblePaths.set(path.id, { line, path });
       const caption = name(path.input,t) + ' → ' + name(path.bus,t) + ' · ' + t(path.reason) + ' · ';
       const middleX = (x1 + x2) / 2, middleY = (y1 + y2) / 2;
       const space = Math.abs(x2 - x1) > 130 && labels.every(([x,y]) =>
         Math.abs(x - middleX) >= 69 || Math.abs(y - middleY) >= 25);
-      const showGain = state ? current && Math.abs(x2-x1) > 130 :
+      const showGain = state ? !rack && current && Math.abs(x2-x1) > 130 :
         paths.length <= 14 && space && !fade && (selected || path.gain !== 0);
       if (showGain) labels.push([middleX,middleY]);
       return `<g data-role="${role(path.bus)}" data-path="${path.id}" class="wire ${current ? 'current' : ''} ${selected ? 'focused' : ''} ${fade ? 'dim' : ''} ${path.open ? '' : 'gated'}">
@@ -268,9 +272,9 @@ export function mountGraph(context, choose) {
     if (!w || !h || lastSize === w + ':' + h) return;
     lastSize = w + ':' + h;
     const contentH = Math.max(0, ...Object.values(layout).map(p => p.y + height));
-    logicalH = Math.max(h, contentH + (state ? 36 : padding * 2));
+    logicalH = Math.max(h, tools?.minHeight || 0, contentH + (state ? 36 : padding * 2));
     const normal = clamp(h/logicalH,0.76,1);
-    logicalW = state ? Math.max(510,Math.floor(w/normal)) : Math.max(462, w);
+    logicalW = state ? Math.max(510,tools?.minWidth || 0,Math.floor(w/normal)) : Math.max(462, w);
     const compact = logicalW < 630;
     root.classList.toggle('compact', compact);
     width = compact ? Math.round(logicalW * 0.365) : clamp(Math.round(logicalW * 0.285), 216, 290);
@@ -349,7 +353,7 @@ export function mountGraph(context, choose) {
   nodes.onclick = event => {
     if (event.target.closest('.assign')) return;
     const node = event.target.closest('[data-node]');
-    if (node && (!suppressClick || event.detail === 0)) choose(node.dataset.node);
+    if (node && (!suppressClick || event.detail === 0) && !tools?.activate(event,node.dataset.node)) choose(node.dataset.node);
     suppressClick = false;
   };
   wires.onclick = event => {
@@ -359,7 +363,7 @@ export function mountGraph(context, choose) {
     }
     const id = event.target.closest('.wire')?.dataset.path;
     const edge = mix.edges.find(item=>item.id === id);
-    if (edge) selectPair(edge.sourceNode,edge.destinationNode,
+    if (edge && !tools?.activate(event,id)) selectPair(edge.sourceNode,edge.destinationNode,
       context.selected === edge.destinationNode ? edge.destinationNode : edge.sourceNode);
   };
 
@@ -404,7 +408,7 @@ export function mountGraph(context, choose) {
     };
     viewport.onpointerdown = event => {
       if (drag || cable || pan) return;
-      if (event.button !== 1 && (event.button !== 0 || event.target.closest('.node,.wire'))) return;
+      if (event.button !== 1 && (event.button !== 0 || event.target.closest('.node,.wire,.route-inserts section'))) return;
       event.preventDefault();
       pan = {pointer:event.pointerId, x:event.clientX+viewport.scrollLeft, y:event.clientY+viewport.scrollTop};
       viewport.setPointerCapture(event.pointerId);
@@ -446,6 +450,7 @@ export function mountGraph(context, choose) {
   return () => {
     endPatch();
     clearLights();
+    tools?.dispose();
     document.removeEventListener('keydown', cancelPatch);
     if (positions === context.positions) context.scroll = { x: viewport.scrollLeft, y: viewport.scrollTop };
     observer.disconnect();

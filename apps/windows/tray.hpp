@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include <windows.h>
+#include <shellapi.h>
 
 namespace fw::desktop {
 
@@ -10,7 +11,8 @@ public:
     enum class Command { none, restore, stop, exit, toggle, stopRecording, panel, secondPanel };
     static constexpr UINT callback = WM_APP + 70;
 
-    Tray() = default;
+    using Notify = decltype(&Shell_NotifyIconW);
+    explicit Tray(Notify shell = Shell_NotifyIconW) noexcept : notify(shell) {}
     ~Tray() { hide(); }
     Tray(const Tray&) = delete;
     Tray& operator=(const Tray&) = delete;
@@ -19,6 +21,7 @@ public:
     void hide() noexcept;
     bool visible() const noexcept { return owner != nullptr; }
     bool restart(HWND hwnd) noexcept;
+    void dpiChanged() noexcept;
     // mute describes a single Studio input, or -1 if there is no unique target.
     void update(bool running, bool probe, bool zh, unsigned registered, unsigned conflicts, int mute,
                 bool recording, bool failed) noexcept;
@@ -32,7 +35,11 @@ private:
         bool recording = false, failed = false;
         bool operator==(const State&) const = default;
     } state;
-    HWND owner{}, menuHost{};
+    const Notify notify;
+    HWND owner{}, menuHost{}, window{};
+    HICON smallIcon{}, largeIcon{};
+    unsigned current{};
+    void synchronize(bool force = false) noexcept;
     bool tracking = false;
     bool publish(HWND hwnd, DWORD operation) const noexcept;
 };
