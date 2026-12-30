@@ -2,6 +2,12 @@
 
 User-visible changes are grouped by version. Preview builds can change before the first stable release.
 
+## 0.11.0-dev · In development
+
+- [Choose strip spacing, hide or pin channels and locate a send in either view](docs/routing-controls.md). Hiding a channel leaves its audio, recording and shortcuts active.
+- [Right-click the graph](docs/node-studio.md) to add a processor, inspect a node or build a parallel branch. See send inserts on the routing canvas.
+- The Windows window and tray now use the same status mark.
+
 ## [0.10.0-dev](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.10.0-dev) · Windows desktop preview
 
 - The unsigned x64 ZIP and matching source use [622012bd](https://github.com/CZL-Homelab/FaderWeave/commit/622012bdfa2bfc31e78a6a9f74cdced1ed5e7db4). [Verify the download](docs/desktop.md#download-and-verify) and start with Silent test.
