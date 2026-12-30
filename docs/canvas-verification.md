@@ -12,6 +12,7 @@ Use Node 24 and `npm ci --ignore-scripts`. The browser fixtures run a stopped en
 
 | Check | Command |
 | --- | --- |
+| I · [Mixed selection, links, channels and transfer](../tests/desktop/interaction_checks.mjs) | `node tests/desktop/browser.mjs --interactions-only` |
 | V · [Viewport, occupied scrollbars and 4 display scales](../tests/desktop/camera_checks.mjs) | `node tests/desktop/browser.mjs --camera-only` |
 | R · [Node and selection sizing](../tests/desktop/sizing_checks.mjs) | `node tests/desktop/browser.mjs --sizing-only` |
 | C · [Groups, templates and appearance](../tests/desktop/canvas_tools_checks.mjs) | `node tests/desktop/browser.mjs --canvas-tools-only` |
@@ -29,7 +30,7 @@ Use Node 24 and `npm ci --ignore-scripts`. The browser fixtures run a stopped en
 | Navigation · 导航 | Wheel and drag keep the pointed region in view. Middle or Space drag from a title leaves the card in place. | G, S |
 | Focus · 对焦 | Period frames selected effects. The full graph fits when the selection is empty. | G, P |
 | Selection · 点选 | Toggling membership and opening a context menu on a member preserve the intended set. | G, P |
-| Marquee · 框选 | Shift adds and Alt subtracts from the initial snapshot. Esc restores it. | G |
+| Marquee · 框选 | Shift adds and Alt subtracts from the initial snapshot. Esc restores it. Move a channel, cards, a reroute and their enclosing group by exactly the same displacement. Undo and redo, then delete two selected effect wires and undo. | G, I |
 | Movement · 移动 | Pinned cards stay put. Alt-drag creates an independent copy without external edges. | G, M |
 | Search · 检索 | Background creation offers a target and adds a detached card at the pointer. Aliases work across languages. | G |
 | Drop on background · 拖空 | Cancelling changes nothing. A branch keeps the old destinations. Only wireable choices appear. | G, M |
@@ -43,7 +44,7 @@ Use Node 24 and `npm ci --ignore-scripts`. The browser fixtures run a stopped en
 | Group controls · 整组开关 | Only visible processors are eligible. Notes, devices, hidden members and recording controls stay independent. | G, M |
 | Mixed states · 混合态 | Keyboard commands set or clear the entire selection. Undo restores mixed states. Header buttons have a separate restore function. | P, M |
 | Presentation · 显示 | Pin, collapse or hide wires without changing DSP. Ports remain available. | G, W |
-| Clipboard · 粘贴 | Copies get fresh identities. Optional upstream paste previews the unchanged source and never reconnects external outputs. | G, M |
+| Clipboard · 粘贴 | Paste cards from two sends into one bus. Check names, size, internal cables, unchanged original paths and undo/redo. Copies get fresh identities. Optional upstream paste previews the unchanged source and never reconnects external outputs. | G, I, M |
 | History · 历史 | Delete does not bridge a fork or mixer. Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y stay within graph edits, preserving later channel mutes. | G, M, P |
 | Parameters · 参数 | Click to type, drag to adjust. Enter commits once, Esc restores. F8 remains a host action. | G, W, S |
 | Minimap · 小地图 | Show frames, links and viewport, navigate, hide links or hide the entire map. Hidden views have no polling loop. | G, P |
@@ -61,12 +62,12 @@ Studio uses its own audio port checks, guarded mute and recording locks. Header 
 | Reference at f139c90 | Studio result or next check · 当前差异与下一步 |
 | --- | --- |
 | [DragAndScale](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/DragAndScale.ts#L150-L205) and [wheel input](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts#L3896-L3943) | Ported the camera and wheel recognition. The graph stays in logical pixels with native scroll. 视口变换独立于节点位置。画布仍有边界。 |
-| [Corner resize](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/packages/graph-model/src/arrange/cornerResize.ts) and [snap solver](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/packages/graph-model/src/arrange/snapSolver.ts) | Direct ports for effects, notes and frames. 四角固定对角。尺寸下限按内容计算。硬件输入输出卡仍按通道布局定宽。 |
+| [Corner resize](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/packages/graph-model/src/arrange/cornerResize.ts) and [snap solver](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/packages/graph-model/src/arrange/snapSolver.ts) | Direct ports for channels, effects, notes and frames. 四角固定对角。尺寸下限按内容计算。检查改动两端设备尺寸后端口与线头重合。 |
 | [Selection resize](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/browser_tests/tests/selection/selectionResize.spec.ts) and [alignment](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/renderer/core/canvas/smartGuides/useAlignSelection.ts) | Ported the two layout algorithms and exposed all ten actions. 多选缩放保留间距。支持卡片移动、缩放、排列撤销。分布后继续拖动保持等间距仍待接入。 |
 | [Edge pan](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/renderer/core/canvas/useAutoPan.ts) | Card and FX cable drags reuse the speed curve. 到边界自动滚动。移出边缘、取消或失去焦点时停止。设备接线使用宿主的停靠逻辑。 |
-| [Group and link selection](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts) | Header Delete dissolves the frame. P1 · 框选目前以效果卡和便签为主。下一步按上游处理框选多线、转接点、通道和组的混选，先验证删除范围和撤销。 |
-| [Link drag](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts) | P1 · Test dropping on a compatible body and moving an occupied input. 目前接线需要指定端口，移动已接输入需 Shift。保留音频环路和跨发送校验。 |
-| [Selection toolbox](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/components/graph/SelectionToolbox.vue) | P2 · Add direct title and color actions. 当前从右键调整配色。还需核对普通卡片改名、组编辑与样式历史、跨发送复制和粘贴。 |
+| [Group and link selection](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts) | Header Delete dissolves the frame. Reuse [selection intent](../third_party/comfyui/selectionIntent.js) and [hit tests](../third_party/litegraph/marquee.js). 先选卡片、分组和转接点，空选区再判断连线。可按 Ctrl 逐条追加。 |
+| [Link drag](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts) | Drop on a compatible body and move a connected input. [Free slot lookup](../third_party/litegraph/slots.js) runs for both preview and drop. 优先空输入，满载、环路、跨发送和取消时原线不变。 |
+| [Selection toolbox](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/components/graph/SelectionToolbox.vue) | F2 and context menus edit local titles. Right-click for colors. 改名、样式与分组编辑可撤销。跨路径粘贴只带内部连线。后续核对选区工具栏快捷入口与等距保持。 |
 
 In a stopped synthetic graph, the previous fit calculation for a 1,764-pixel board in a 966 × 440 viewport rounded up to 967 pixels. Classic scrollbars then changed the measured space. At `157c5f2`, 43 transitions occurred over 44 animation frames. After separating the camera from layout, only the initial resize changed the sample. Check V with three threshold widths (966, 967, 973), 32 anchored wheel steps, two chains, moved channels, a frame and a note. At each of 100%, 125%, 150% and 200% browser display scale, discard five frames after each change and compare the following 48. Verify the scroll ranges, card or frame position, scale and minimap visibility together. Check the logical layout and SVG paths before and after the wheel cycle, details panel and fit.
 

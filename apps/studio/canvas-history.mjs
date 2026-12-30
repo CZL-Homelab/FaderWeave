@@ -13,7 +13,10 @@ export function canvasHistory() {
   const tags=new WeakMap();
   // Layout snapshots share the stack order and eviction policy with graph
   // edits, but travel never installs their carrier mix or reaches the host.
-  const layouts=new WeakMap();
+  const layouts=new WeakMap(),attached=new WeakMap();
+  function attach(entry,layout,before,after) {
+    if (tags.has(entry)) attached.set(entry,{layout,before,after});
+  }
   function markLayout(entry,layout,before,after) {
     layouts.set(entry,{layout,before,after});
   }
@@ -38,6 +41,13 @@ export function canvasHistory() {
   }
   function transfer(entry,inverse) {
     if (tags.has(entry)) tags.set(inverse,tags.get(entry));
+    const change=attached.get(entry);
+    if (change) {
+      const {layout,before,after}=change;
+      layout.restore(before);
+      attached.set(inverse,{layout,before:after,after:before});
+      attached.delete(entry);
+    }
     tags.delete(entry);
   }
 
@@ -73,5 +83,5 @@ export function canvasHistory() {
     model.mix=next;
     return 'moved';
   }
-  return {mark,transfer,travel,markLayout,travelLayout};
+  return {mark,transfer,travel,markLayout,travelLayout,attach};
 }

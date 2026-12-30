@@ -8,6 +8,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { cameraChecks } from './camera_checks.mjs';
 import { sizingChecks } from './sizing_checks.mjs';
+import { interactionChecks } from './interaction_checks.mjs';
 import { canvasToolsChecks } from './canvas_tools_checks.mjs';
 import { gestureChecks } from './gesture_checks.mjs';
 import { patchChecks } from './patch_checks.mjs';
@@ -1400,6 +1401,7 @@ async function run() {
     }
     return;
   }
+  if (process.argv.includes('--interactions-only')) return interactionChecks(create);
   if (process.argv.includes('--sizing-only')) return sizingChecks(await create());
   if (process.argv.includes('--canvas-tools-only')) return canvasToolsChecks(await create());
   if (process.argv.includes('--gestures-only')) return gestureChecks(await create());
@@ -1421,6 +1423,7 @@ async function run() {
     await gestureChecks(await create());
     await canvasToolsChecks(await create());
     await sizingChecks(await create());
+    await interactionChecks(create);
     await cameraChecks(await create());
   }
   await recording();

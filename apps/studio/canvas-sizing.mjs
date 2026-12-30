@@ -47,7 +47,7 @@ export function arrangeSelection(entries) {
     return candidates(action).length>=2;
   }
   function run(action) {
-    if (action==='reset') return resizable.map(([id,c])=>[id,{...visualBox(c),width:defaultWidth,height:c.minH}]);
+    if (action==='reset') return resizable.map(([id,c])=>[id,{...visualBox(c),width:c.normalW ?? defaultWidth,height:c.normalH ?? c.minH}]);
     if (!can(action)) return [];
     const before=new Map(candidates(action).map(([id,c])=>[id,{position:{x:c.x,y:c.y},box:visualBox(c)}]));
     return [...arrangePlacements(before,action)].map(([id,{box}])=>[id,box]);
@@ -63,7 +63,7 @@ export function startSizing({entries,dir,area,group,targets,scale,show}) {
   const start=visualBox(area,group?36:34);
   const west=hasWestEdge(dir) || dir==='W', north=hasNorthEdge(dir) || dir==='N';
   const stretch=multi && selectionResizer(entries.map(([,c])=>({
-    ...visualBox(c),...isCollapsed(c)?{moveOnly:true}:{minWidth,minHeight:c.minH}
+    ...visualBox(c),...isCollapsed(c)?{moveOnly:true}:{minWidth:c.minW ?? minWidth,minHeight:c.minH}
   })),{
     x:dir.length===2 || dir==='E' || dir==='W'?west?'start':'end':undefined,
     y:dir.length===2 || dir==='N' || dir==='S'?north?'start':'end':undefined
@@ -84,7 +84,7 @@ export function startSizing({entries,dir,area,group,targets,scale,show}) {
     if (stretch) return stretch({x,y});
     if (grid) { attachment={};show([]); }
     const round=n=>grid?Math.ceil(n/grid)*grid:n;
-    const minAt=()=>({width:round(minWidth),height:round(group?72:entries[0][1].minH)});
+    const minAt=()=>({width:round(group?minWidth:entries[0][1].minW ?? minWidth),height:round(group?72:entries[0][1].minH)});
     const b=resizeBox(start,dir,{x,y},{grid,minAt,snap:targets && !grid?snap:undefined});
     const max=group?100000:limit;
     b.width=Math.min(max,Math.round(b.width),west?area.x+area.w:Infinity);
@@ -98,6 +98,6 @@ export function startSizing({entries,dir,area,group,targets,scale,show}) {
 export function roundedBox(c,b) {
   const x=Math.max(0,Math.round(b.x)), y=Math.max(0,Math.round(b.y));
   if (isCollapsed(c)) return {x,y,w:c.w,h:c.h};
-  return {x,y,w:Math.max(minWidth,Math.min(limit,Math.round(b.x+b.width)-x)),
+  return {x,y,w:Math.max(c.minW ?? minWidth,Math.min(limit,Math.round(b.x+b.width)-x)),
     h:Math.max(c.minH,Math.min(limit,Math.round(b.y+b.height)-y))};
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
-  assignRacks, canvasId, editGraph, emptyGraph, processorId, withRecorder, withoutRecorder, makePreset
+  assignRacks, canvasId, catalog, editGraph, emptyGraph, processorId, withRecorder, withoutRecorder, makePreset
 } from '../../packages/routes/workflow.mjs';
 import { editCanvas } from './canvas-edit.mjs';
 import { instantiateTemplate } from './canvas-templates.mjs';
@@ -22,9 +22,11 @@ export function canvasModel({model,apply,recorder,openCard}) {
   let owner, clipboard;
   const restores=new Map();
   // The optional upstream paste must never bind to a recycled cable address,
-  // another device, another scene or a changed source graph.
+  // another device, another scene or a changed source graph. A merged
+  // clipboard spanning several sends or buses has no single upstream to keep.
   function upstream(scope) {
-    const part=clipboard?.[0];
+    if (clipboard?.length!==1) return [];
+    const part=clipboard[0];
     if (!part || part.scope!==scope || part.owner!==model.positions ||
         !sameRack(part.source,model.mix.racks?.[scope])) return [];
     const chosen=new Set(part.ids);
@@ -37,6 +39,12 @@ export function canvasModel({model,apply,recorder,openCard}) {
     }
     const {mix}=model, racks={...mix.racks}, batches=byScope(keys);
     const added=[];
+    if (command==='delete' && args.links) {
+      for (const {scope} of args.links) {
+        if (!racks[scope]) return false;
+        if (!batches.has(scope)) batches.set(scope,[]);
+      }
+    }
     if (!batches.size) return false;
     const template=command==='template';
     if (template && (!Array.isArray(args.parts) || args.parts.length!==keys.length ||
@@ -48,13 +56,26 @@ export function canvasModel({model,apply,recorder,openCard}) {
     });
     if (command==='panel') return !!openCard(processorId(nodes[0]));
     if (command==='copy') {
-      if (batches.size!==1) return false;
-      clipboard=[...batches].map(([scope,ids])=>({scope,ids,owner:model.positions,source:editGraph(racks[scope])}));
+      const parts=[];
+      for (const [scope,ids] of batches) {
+        const rack=racks[scope];
+        if (!rack) return false;
+        const source=editGraph(rack);
+        // A recorder stays on its bus. Reject stale keys before replacing a
+        // valid clipboard so the visual metadata cannot shift to another card.
+        const chosen=ids.filter(id=>id!=='rec');
+        if (chosen.some(id=>!source.nodes.some(n=>n.id===id && Object.hasOwn(catalog,n.kind)))) return false;
+        if (!chosen.length) continue;
+        parts.push({scope,ids:chosen,owner:model.positions,source});
+      }
+      if (!parts.length) return false;
+      clipboard=parts;
       return true;
     }
     if (command==='paste' || command==='paste-inputs') {
-      if (!clipboard) return false;
+      if (!clipboard?.length || ![...mix.edges,...mix.buses].some(n=>n.id===keys[0])) return false;
       if (batches.size!==1) return false;
+      if (command==='paste-inputs' && clipboard.length!==1) return false;
     }
     const toggle=command.startsWith('toggle-');
     const field=command==='toggle-mute'?'muted':'bypass';
@@ -91,16 +112,29 @@ export function canvasModel({model,apply,recorder,openCard}) {
         } else if (command==='duplicate') {
           next=editCanvas(graph,'paste',[],{source:graph,ids});
         } else if (command==='paste' || command==='paste-inputs') {
-          const part=clipboard[0];
-          next=editCanvas(graph,'paste',[],{source:part.source,ids:part.ids});
+          // Every copied source merges into the one target in clipboard
+          // (byScope) order; each part keeps only its own internal cables and
+          // receives independent IDs from the target graph.
+          next=graph;
+          for (const part of clipboard)
+            next=editCanvas(next,'paste',[],{source:part.source,ids:part.ids});
           if (command==='paste-inputs') {
             const incoming=upstream(scope);
             if (!incoming.length) return false;
+            const part=clipboard[0];
             const copies=next.nodes.slice(graph.nodes.length);
             for (const {from,to,port} of incoming) {
               next=editCanvas(next,'link',[],{from,to:copies[part.ids.indexOf(to)].id,port});
             }
           }
+        } else if (command==='delete' && args.links) {
+          next=graph;
+          for (const link of args.links) {
+            if (link.scope!==scope) continue;
+            if (link.to==='rec' || !next.links.some(l=>l.from===link.from && l.to===link.to && l.port===link.port)) return false;
+            next=editCanvas(next,'unlink',[],link);
+          }
+          if (ids.length) next=editCanvas(next,'delete',ids);
         } else next=editCanvas(graph,command,ids,args);
         if (!recorder.allowed(scope,next)) return false;
         for (const n of next.nodes) {

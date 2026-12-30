@@ -1,9 +1,11 @@
 {
-  "reviewed": "2026-12-30",
+  "reviewed": "2026-12-31",
   "comfyGraphModel": {
     "url": "https://github.com/Comfy-Org/ComfyUI_frontend",
     "revision": "f139c90ddbb00255dc312dc386aeea0af560311e",
     "sourceBlobs": {
+      "src/core/selection/selectionIntent.ts": "1d01adfc17ddf48d45da63854501dd7ccd5428bd",
+      "src/renderer/core/layout/utils/layoutMath.ts": "c030d830b6bd6e138d8c7f55a4bd71a17edf3654",
       "packages/graph-model/src/arrange/arrange.ts": "4166d99340abc771a477cea35d1cb89119c4b90a",
       "packages/graph-model/src/arrange/cornerResize.ts": "8fd45d1a9aa2b0bac7d13608cc3a47b091bdeece",
       "packages/graph-model/src/arrange/selectionResize.ts": "b153436ca19475d96970bc9a5ce6be1aa14fb3d2",
@@ -13,12 +15,13 @@
     "licenseBlob": "f288702d2fa16d3cdf0035b15a9fcbc552cd88e7",
     "copyright": "ComfyUI_frontend contributors",
     "license": "GPL-3.0-only",
-    "integration": "Converted complete layout modules and extracted edge pan speed with Node 24 on 2026-12-30"
+    "integration": "Converted complete layout modules and extracted edge pan speed with Node 24 on 2026-12-30. Converted complete selection and layout math modules on 2026-12-31."
   },
   "liteGraphNavigation": {
     "url": "https://github.com/Comfy-Org/ComfyUI_frontend",
     "revision": "f139c90ddbb00255dc312dc386aeea0af560311e",
     "sourceBlobs": {
+      "src/lib/litegraph/src/LGraphNode.ts": "3f9e21e4d4c170d99f3e74ad463eec1775c4e6db",
       "src/lib/litegraph/src/DragAndScale.ts": "30c7f179fa569b3351a8f677a3f5631575a01896",
       "src/lib/litegraph/src/CanvasPointer.ts": "e4a8751bdc639f430f64f9cae3cd8d45d28e30e1",
       "src/lib/litegraph/src/LGraphCanvas.ts": "ead97a001531c5f89aa26b08f84be989962dbec1"
@@ -26,7 +29,7 @@
     "licenseBlob": "1b52aa11c186c25f8d66f1de74c0d378851bfcff",
     "copyright": "Copyright (C) 2013 by Javi Agenjo",
     "license": "MIT",
-    "integration": "Extracted camera conversion, zoom, device detection and navigation from the wheel handler for the Studio viewport on 2026-12-30"
+    "integration": "Extracted camera conversion, zoom, device detection and navigation from the wheel handler for the Studio viewport on 2026-12-30. Extracted marquee selection and free slot search on 2026-12-31."
   },
   "liteGraphGroups": {
     "url": "https://github.com/Comfy-Org/ComfyUI_frontend",

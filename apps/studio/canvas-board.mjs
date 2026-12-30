@@ -37,7 +37,7 @@ function rows(graph,scope,visual,layout) {
   return {nodes,h,span:left.at(-1),position:n=>point(left[column(n.id)],(h-sizes[column(n.id)])/2+offsets.get(n.id))};
 }
 
-export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,session,canPanel,visual,layout}) {
+export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,session,canPanel,visual,layout,beginBend}) {
   const layer=document.createElementNS('http://www.w3.org/2000/svg','svg');
   layer.classList.add('fx-links');
   board.querySelector('.nodes').before(layer);
@@ -117,7 +117,7 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
   const minHeight=has?Math.max(420,bottom+10):0;
   const align=(id,h,size)=>has?(h-minHeight)/2+alignments.get(id)-size/2:undefined;
   let view;
-  const source=(id,out)=>point(view.locations[id].x+(out?view.width:0),view.locations[id].y+view.height/2);
+  const source=(id,out)=>point(view.locations[id].x+(out?view.locations[id].w:0),view.locations[id].y+view.locations[id].h/2);
   const target=id=>{
     const sum=sums.get(id);
     return sum?point(sum.offsetLeft,sum.offsetTop+16):source(id,false);
@@ -133,7 +133,7 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
     const card=cards.get(scope+'/'+id);
     return point(card.offsetLeft+(out?card.offsetWidth:0),card.offsetTop+(out && card.dataset.kind==='mix'?57:46)+port*22);
   }
-  const wires=canvasWires({board,layer,anchor,visual,links});
+  const wires=canvasWires({board,layer,anchor,visual,links,beginBend});
   const terminals=new Map();
   const index=(id,key)=>{
     if (!terminals.has(id)) terminals.set(id,[]);

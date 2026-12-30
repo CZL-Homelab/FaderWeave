@@ -8,6 +8,7 @@ import { canvasBoard } from './canvas-board.mjs';
 import { canvasCables } from './canvas-cables.mjs';
 import { appearance, boardPoint } from './canvas-wires.mjs';
 import { canvasMap } from './canvas-map.mjs';
+import { beginVisual } from './canvas-journal.mjs';
 import { canvasCamera } from './canvas-camera.mjs';
 import { canvasNavigation } from './canvas-navigation.mjs';
 import { templateDialog } from './template-dialog.mjs';
@@ -29,7 +30,13 @@ export function graphTools(options) {
   model.layoutBusy=()=>mounted?.busy();
   model.refreshLayout=(layout,rows)=>{
     if (mounted?.layout!==layout) return;
-    mounted.frames.refresh();
+    if (rows.changes) {
+      render();
+      mounted?.frames.select(rows.ids);
+      mounted?.viewport.focus({preventScroll:true});
+      return;
+    }
+    mounted.frames.refresh(rows);
     mounted.frames.select(rows.map(([id])=>id));
   };
   function open(id) {
@@ -87,7 +94,7 @@ export function graphTools(options) {
     toast.onclick=()=>{ toast.hidden=true; };
     viewport.addEventListener('pointerdown',()=>{ toast.hidden=true; },true);
 
-    let cursor, selectedArc, updateFrame;
+    let cursor, updateFrame;
     const pointer=event=>({target:viewport,preventDefault(){},stopPropagation(){},
       clientX:event.clientX,clientY:event.clientY});
     function center() {
@@ -100,12 +107,12 @@ export function graphTools(options) {
       if (!canEdit()) return;
       const scope=keys[0]?.split('/')[0] || scopeFor();
       if (op==='mixer') return model.strips.showMixer(scope);
-      if (['copy','paste'].includes(op) && keys.some(k=>k.split('/')[0]!==scope))
-        return error(tr('请在同一发送或总线上复制、粘贴。','Copy and paste within a single send or bus.'));
       if (['pin','collapse','lines'].includes(op)) {
         if (!keys.length) return;
+        const end=beginVisual(layout,[visual.flags,layout.points],keys);
         if (op==='pin') frames.remember(keys);
         visual.toggle(keys,op);
+        end(model.recordLayout);
         render();
         mounted?.frames.select(keys);
         mounted?.viewport.focus({preventScroll:true});
@@ -117,11 +124,16 @@ export function graphTools(options) {
         args={...args,point:args.point || boardPoint(board,cursor || center())};
       }
       const capture=op==='copy' || op==='duplicate'?frames.copyLayout(keys):null;
+      const meta=['paste','paste-inputs','duplicate','delete','preset'].includes(op)
+        ?beginVisual(layout,[layout.styles,layout.labels,layout.groups,layout.sizes,layout.points,visual.bends],keys):null;
       const result=edits.change(op,keys,args);
       if (!result) return error();
       if (op==='copy') copied=capture;
       if (result===true) return;
-      if (op==='delete') mounted?.frames.forget(keys);
+      if (op==='delete') {
+        mounted?.frames.forget(keys);
+        mounted?.frames.removeExtras(args);
+      }
       if (!mounted) return;
       if (op==='preset') mounted?.frames.forget([...view.cards.keys()].filter(id=>id.startsWith(scope+'/')));
       const select=result.length?result:keys.filter(id=>id.includes('/'));
@@ -130,9 +142,14 @@ export function graphTools(options) {
       if (result.length && op!=='preset') current.forget(result);
       if (result.length && args.point) {
         const transfer=op==='duplicate'?capture:op==='paste' || op==='paste-inputs'?copied:null;
-        if (transfer) current.setSizes(result,transfer.sizes);
+        if (transfer) {
+          current.setSizes(result,transfer.sizes);
+          current.setStyles(result,transfer.styles);
+          current.setLabels(result,transfer.labels);
+        }
         current.placeAt(result,args.point,transfer?.offsets);
       }
+      meta?.(model.recordLayout,true);
       current.select(select);
       if (result.length && !args.point) current.fit(result);
       mounted.viewport.focus({preventScroll:true});
@@ -140,7 +157,10 @@ export function graphTools(options) {
     const racks=new Map(Object.entries(mix.racks || {}).filter(([id])=>bus(id)||shown(edge(id))));
     const visual=appearance(state,racks);
     const layout=state.canvasLayout??=canvasLayout(mix.probe?'':[mix.layout || 'local',mix.inputs.length,mix.buses.length].join('.'));
-    const view=canvasBoard({board,racks,layout,edge,zh,command,title,state,inspect,session,visual,canPanel:!!model.inUse});
+    const view=canvasBoard({board,racks,layout,edge,zh,command,title,state,inspect,session,visual,canPanel:!!model.inUse,beginBend:()=>{
+      const end=beginVisual(layout,[visual.bends]);
+      return ()=>end(model.recordLayout);
+    }});
     const map=canvasMap({board,viewport,zh,zoom,prefs:state.map ??= {}});
     const updateMap=()=>{
       if (!updateFrame && viewport.isConnected && !document.hidden)
@@ -189,7 +209,7 @@ export function graphTools(options) {
       catch { error(tr('设置只在当前窗口有效。','Settings apply only to this window.')); }
     }});
     const frames=canvasFrames({
-      navigation,dialog,channelHandles,reroutes:view.wires.reroutes,onTemplate:(selection,label,style)=>templates({selection,label,style}),
+      navigation,dialog,channelHandles,channelPositions:model.positions,visual,reroutes:view.wires.reroutes,onTemplate:(selection,label,style)=>templates({selection,label,style}),
       board,viewport,zh,layout,grow,recordLayout:model.recordLayout,
       editable:canEdit,action:command,menu:(e,rows)=>menu.open(e,tr('分组','Group'),rows),
       focus:key=>{ state.fx=key; },zoom,selectionChanged:updateMap,change:ids=>{view.redraw(ids);updateMap();}
@@ -346,8 +366,9 @@ export function graphTools(options) {
         fx && ['pin',(visual.all(ids,'pin')?tr('取消固定 · P','Unpin · P'):tr('固定位置 · P','Pin · P'))+count,run('pin'),'pin'],
         fx && ['collapse',(visual.all(ids,'collapse')?tr('展开 · Alt+C','Expand · Alt+C'):tr('折叠 · Alt+C','Collapse · Alt+C'))+count,run('collapse'),'layers'],
         effect && ['lines',(visual.all(ids,'lines')?tr('显示连线 · L','Show links · L'):tr('隐藏连线 · L','Hide links · L'))+count,run('lines'),'cable'],
-        (fx || item) && ['style',tr('节点外观…','Node style…')+(fx?count:''),()=>frames.editStyle(fx?ids:['@'+item.id]),'settings'],
-        fx && ['size-reset',tr('还原节点大小','Reset node size')+count,()=>frames.arrange('reset',ids),'fit'],
+        (fx || item) && ['rename',tr('重命名节点 · F2','Rename node · F2'),()=>frames.renameCard(key || '@'+item.id),'settings'],
+        (fx || item) && ['style',tr('节点外观…','Node style…')+(fx?count:''),()=>frames.editStyle(fx || frames.allSelected().includes('@'+item.id)?frames.allSelected():['@'+item.id]),'settings'],
+        (fx || item) && ['size-reset',tr('还原节点大小','Reset node size')+count,()=>frames.arrange('reset',fx?frames.allSelected():['@'+item.id]),'fit'],
         fx && ['template',tr('所选存为模板…','Save selection as template…')+count,()=>templates({selection:ids}),'save'],
         (!id || item || cable || arc) && ['templates',tr('分组模板…','Group templates…'),()=>templates({at:e,scope}),'layers'],
         fx && ['copy',tr('复制 · Ctrl+C','Copy · Ctrl+C')+count,run('copy'),'layers'],
@@ -382,11 +403,6 @@ export function graphTools(options) {
       if (!canEdit() || e.target.closest('.node,.fx-card,.wire,.fx-frame,.fx-sum,button,input,textarea')) return;
       search(e,scopeFor(),{draft:true});
     };
-    function clearArc() {
-      selectedArc?.classList.remove('fx-selected');
-      selectedArc=null;
-    }
-    viewport.addEventListener('pointerdown',clearArc,true);
     board.addEventListener('click',e=>{
       const arc=e.target.closest('.fx-arc');
       if (!arc || !canEdit() || e.shiftKey || e.target.closest('.fx-knot')) return;
@@ -402,16 +418,18 @@ export function graphTools(options) {
         return;
       }
       arcClick={scope,to,port,mix,time:e.timeStamp};
-      frames.clear();
-      selectedArc=arc;
-      arc.classList.add('fx-selected');
+      frames.select([arc]);
       viewport.focus({preventScroll:true});
     });
     const inputDrop=(e,source)=>{
       const scope=scopeFor(source);
       const hit=document.elementFromPoint(e.clientX,e.clientY);
       if (!scope || !hit || !board.contains(hit) || hit.closest('.node,.fx-frame,.fx-sum,.wire')) return;
-      const target=hit.closest('.fx-port');
+      const body=hit.closest('.fx-card');
+      const target=hit.closest('.fx-port') || (body && [...body.querySelectorAll('.fx-port:not([data-port=out])')].find(el=>{
+        const id=body.dataset.scope;
+        return !racks.get(id)?.links.some(l=>l.to===body.dataset.fxKey.split('/')[1] && l.port===(el.dataset.port==='b'?1:0));
+      }));
       if (!target) {
         if (!hit.closest('.fx-card')) search(e,scope,{branchFrom:'src'});
         return;
@@ -446,15 +464,6 @@ export function graphTools(options) {
         return;
       }
       if (e.altKey) return;
-      if (selectedArc && !ids.length) {
-        if (k==='escape') { e.preventDefault();clearArc();updateMap();return; }
-        if (k==='backspace' || k==='delete') {
-          e.preventDefault();
-          const {scope,to,port}=selectedArc.dataset;
-          if (!e.repeat) command('unlink',[scope],{to,port:Number(port)});
-          return;
-        }
-      }
       if (['.','f','0'].includes(k)) {
         e.preventDefault();
         if (k==='0') viewport.parentElement.querySelector('#zoom').click();
@@ -468,7 +477,11 @@ export function graphTools(options) {
     });
     viewport.parentElement.querySelector('[data-action=arrange]')?.addEventListener('click',()=>frames.reset());
     mounted={viewport,frames,layout,reveal,busy:()=>busy()||cables.busy()||frames.busy()||view.wires.busy(),scope:()=>scopeFor(),open:library};
-    return {activate,inputDrop,camera,sizing:frames.sizing,busy:mounted.busy,navigation,channelSnap:frames.channelSnap,clearGuides:frames.clearGuides,align:view.align,minWidth:view.minWidth,minHeight:view.minHeight,
+    return {activate,inputDrop,camera,channelSize:frames.channelSize,sizing:frames.sizing,busy:mounted.busy,navigation,channelSnap:frames.channelSnap,clearGuides:frames.clearGuides,align:view.align,minWidth:view.minWidth,minHeight:view.minHeight,
+      beginChannelMove(id) {
+        const end=beginVisual(layout,[model.positions],['@'+id]);
+        return ()=>end(model.recordLayout);
+      },
       channelMoved(id) {
         view.channelMoved(id);
         updateMap();

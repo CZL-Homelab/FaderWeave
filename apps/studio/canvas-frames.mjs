@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { cleanStyle, paintStyle, styleEditor } from './canvas-style.mjs';
-import { recomputeInsideNodes, overlapBounding } from '../../third_party/litegraph/groups.js';
+import { cleanLabel, editLabel } from './canvas-labels.mjs';
+import { beginVisual, restoreVisual } from './canvas-journal.mjs';
+import { marqueeHits, selectMarquee, toggleItem } from './canvas-marquee.mjs';
+import { recomputeInsideNodes } from '../../third_party/litegraph/groups.js';
 import { icon } from '../console/ui.mjs';
 import { smartSnap } from './canvas-guides.mjs';
 import { arrangeSelection, defaultWidth, roundedBox, sizeHandles, startSizing, validSizePair, visualBox } from './canvas-sizing.mjs';
@@ -13,6 +16,7 @@ const control='input,select,textarea,button,a,[contenteditable],[role=slider],[r
 const pad=18, top=48;
 const rect=({x,y,w,h})=>[x,y,w,h];
 const validId=id=>typeof id==='string' && /^[\w.:-]{1,36}\/[\w.:-]{1,36}$/.test(id);
+const channelId=id=>typeof id==='string' && /^@[\w.:-]{1,36}$/.test(id);
 const validSize=n=>Number.isFinite(n) && n>=0 && n<=100000;
 const title=text=>typeof text==='string' ? [...text.normalize('NFC').replace(/[^\p{L}\p{M}\p{N} ._+·()（）&-]/gu,'')
   .trim().replace(/ +/g,' ')].slice(0,36).join('') : '';
@@ -20,7 +24,7 @@ const title=text=>typeof text==='string' ? [...text.normalize('NFC').replace(/[^
 // Positions are logical CSS pixels. Keep source names, parameters, bindings and
 // transport state out of this local layout, including when the view is filtered.
 export function canvasLayout(key) {
-  const points=new Map(), groups=new Map(), styles=new Map(), sizes=new Map();
+  const points=new Map(), groups=new Map(), styles=new Map(), sizes=new Map(), labels=new Map();
   const slot=key && 'fw.canvas.v1.'+key;
   try {
     const raw=slot && localStorage.getItem(slot);
@@ -30,8 +34,13 @@ export function canvasLayout(key) {
       const [id,x,y]=row;
       if (validId(id) && validSize(x) && validSize(y)) points.set(id,{x,y});
     }
+    if (Array.isArray(data?.labels)) for (const row of data.labels.slice(-512)) {
+      if (!Array.isArray(row) || !(validId(row[0]) || channelId(row[0]))) continue;
+      const name=cleanLabel(row[1]);
+      if (name) labels.set(row[0],name);
+    }
     if (Array.isArray(data?.sizes)) for (const row of data.sizes.slice(-512)) {
-      if (Array.isArray(row) && validId(row[0]) && validSizePair(row[1])) sizes.set(row[0],row[1]);
+      if (Array.isArray(row) && (validId(row[0]) || channelId(row[0])) && validSizePair(row[1])) sizes.set(row[0],row[1]);
     }
     if (Array.isArray(data?.styles)) for (const row of data.styles.slice(-512)) {
       if (!Array.isArray(row)) continue;
@@ -49,11 +58,16 @@ export function canvasLayout(key) {
   } catch { /* Private browsing or a damaged layout. */ }
   function save() {
     if (!slot) return;
-    const rows=[...points].slice(-512).map(([id,{x,y}])=>[id,x,y]);
-    try { localStorage.setItem(slot,JSON.stringify({points:rows,sizes:[...sizes].slice(-512),groups:[...groups.values()],styles:[...styles].slice(-512)})); }
+    const rows=[...points].filter(([id])=>validId(id)).slice(-512).map(([id,{x,y}])=>[id,x,y]);
+    try { localStorage.setItem(slot,JSON.stringify({points:rows,labels:[...labels].slice(-512),sizes:[...sizes].slice(-512),groups:[...groups.values()],styles:[...styles].slice(-512)})); }
     catch { /* Keep the current canvas usable without persistence. */ }
   }
   function restore(rows) {
+    if (rows.changes) {
+      restoreVisual(rows);
+      save();
+      return;
+    }
     for (const [id,p,size] of rows) {
       points.set(id,p);
       if (size) sizes.set(id,size);
@@ -63,7 +77,7 @@ export function canvasLayout(key) {
   }
   // A camera remount must reuse the same automatic lanes. Adopt edited
   // dimensions as lane constraints only when explicitly arranging again.
-  return {points,groups,styles,sizes,laneSizes:new Map(sizes),save,restore};
+  return {points,groups,styles,sizes,labels,laneSizes:new Map(sizes),save,restore};
 }
 
 function place(el,{x,y,w,h}) {
@@ -73,12 +87,19 @@ function place(el,{x,y,w,h}) {
   if (h!==undefined) el.style.height=h+'px';
 }
 
-export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,menu,focus,editable,action,selectionChanged,zoom,navigation,onTemplate,dialog,channelHandles,reroutes}) {
+export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,menu,focus,editable,action,selectionChanged,zoom,navigation,onTemplate,dialog,channelHandles,channelPositions,visual,reroutes}) {
   const tr=(cn,en)=>zh?cn:en;
   const nav=navigation || {mode:'drag',guides:true};
-  const {points,groups,styles,sizes,save}=layout;
+  const {points,groups,styles,sizes,labels,save}=layout;
+  const renameTargets=new WeakMap();
+  const startVisual=(maps,ids=[])=>beginVisual(layout,maps,ids);
   const channels=new Map([...board.querySelectorAll('.node[data-node]')].map(el=>['@'+el.dataset.node,el]));
-  for (const [id,el] of channels) if (styles.has(id)) paintStyle(el,styles.get(id));
+  for (const [id,el] of channels) {
+    if (styles.has(id)) paintStyle(el,styles.get(id));
+    el.classList.add('channel-sized');
+    sizeHandles(el,'node',zh);
+    applyLabel(id,el);
+  }
   const cards=new Map(), boxes=new Map();
   const defaults=new WeakMap();
   const lifetime=new AbortController();
@@ -100,29 +121,70 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   const pan=edgePan(viewport,e=>{ if (drag?.pointer===e.pointerId) move(e); });
   let selectedFrame, selection=new Set(), width=0, height=0, drag, pending, suppressed=false;
   const visible=ids=>ids.filter(id=>cards.has(id));
-  const effectIds=ids=>visible(ids).filter(id=>cards.get(id).el.dataset.kind!=='note');
+  const effectIds=ids=>visible(ids).filter(id=>!channelId(id) && cards.get(id).el.dataset.kind!=='note');
   const pinned=id=>cards.get(id)?.el.dataset.pinned==='true';
   const nodeState=id=>{
     const data=cards.get(id).el.dataset;
     return {muted:data.muted==='true',bypass:data.bypass==='true'};
   };
-  const selected=()=>[...selection];
+  let extras=new Set();
+  const selected=()=>[...selection].filter(id=>!channelId(id));
+  const snapshot=()=>[...selection,...extras];
   const label=g=>g.name || tr('分组 ','Group ')+g.id;
   const refocus=()=>viewport.focus({preventScroll:true});
 
-  function selectedCards(ids=selected()) {
+  function applyLabel(id,el) {
+    const heading=el.querySelector(channelId(id)?'.node-copy strong':'.fx-title strong');
+    if (!heading) return;
+    if (!renameTargets.has(heading)) renameTargets.set(heading,heading.textContent);
+    if (!heading.isContentEditable) heading.textContent=labels.get(id) || renameTargets.get(heading);
+  }
+  function renameCard(id) {
+    const el=cards.get(id)?.el;
+    const heading=el?.querySelector(channelId(id)?'.node-copy strong':'.fx-title strong');
+    if (!heading || !editable()) return;
+    editLabel({el:heading,value:labels.get(id) ?? heading.textContent,zh,signal:lifetime.signal,commit:value=>{
+      if (!el.isConnected || !editable()) return;
+      const end=startVisual([labels],[id]);
+      if (value && value!==renameTargets.get(heading)) labels.set(id,value);
+      else labels.delete(id);
+      applyLabel(id,el);
+      save();
+      end(recordLayout);
+    }});
+  }
+  function channelSize(id,w,h) {
+    const override=sizes.get('@'+id);
+    return override?[Math.max(210,override[0]),Math.max(Math.min(86,h),override[1])]:[w,h];
+  }
+  function write(c,positionOnly=false) {
+    if (c.handle) c.handle.update(c.x,c.y,c.w,c.h);
+    else place(c.el,positionOnly?{x:c.x,y:c.y}:c);
+  }
+  function selectedCards(ids=[...selection]) {
     return visible(ids).map(id=>[id,cards.get(id)]);
   }
   function positionSelection() {
     if (outline.hidden) return;
-    const r=extent(selected()),scale=boardScale();
+    const r=extent(selection),scale=boardScale();
     const gap=10/scale;
     place(outline,{x:r.x-gap,y:r.y-gap,w:r.w+gap*2,h:r.h+gap*2});
     outline.style.setProperty('--grip',Math.min(14/scale,16)+'px');
     outline.style.setProperty('--hair',1/scale+'px');
     if (!toolbox.el.hidden) {
       const b=board.getBoundingClientRect();
-      toolbox.position({x:b.left+r.x*scale,y:b.top+r.y*scale,w:r.w*scale});
+      // A selected frame can extend above the card outline. Leave room for
+      // its draggable header even when the selection touches the viewport.
+      let left=r.x,top=r.y,right=r.x+r.w,bottom=r.y+r.h;
+      for (const item of extras) {
+        if (!boxes.has(item)) continue;
+        const frame=bounds(item);
+        left=Math.min(left,frame.x);
+        top=Math.min(top,frame.y);
+        right=Math.max(right,frame.x+frame.w);
+        bottom=Math.max(bottom,frame.y+frame.h);
+      }
+      toolbox.position({x:b.left+left*scale,y:b.top+top*scale,w:(right-left)*scale,h:(bottom-top)*scale});
     }
   }
   function syncSelection() {
@@ -149,7 +211,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       const r=roundedBox(c,box);
       if (r.x===c.x && r.y===c.y && r.w===c.w && r.h===c.h) continue;
       Object.assign(c,r);
-      place(c.el,r);
+      write(c);
       changed.push(id);
     }
     if (changed.length) {
@@ -166,12 +228,12 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     });
     if (!changed.length) return;
     for (const [id] of changed) {
-      const {x,y,w,h,el,minH}=cards.get(id);
+      const {x,y,w,h,el,minH,normalH,normalW}=cards.get(id);
       points.delete(id);
       points.set(id,{x,y});
       if (el.dataset.collapsed!=='true') {
         sizes.delete(id);
-        if (w!==defaultWidth || h!==minH) sizes.set(id,[w,h]);
+        if (w!==(normalW ?? defaultWidth) || h!==(normalH ?? minH)) sizes.set(id,[w,h]);
       }
     }
     const after=geometry(selectedCards(changed.map(([id])=>id)));
@@ -180,7 +242,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     save();
     selectionChanged?.();
   }
-  function arrange(action,ids=selected()) {
+  function arrange(action,ids=[...selection]) {
     if (drag || !editable()) return;
     const entries=selectedCards(ids);
     const moves=arrangeSelection(entries).run(action);
@@ -191,12 +253,12 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     refocus();
   }
   function sizeStart(e,handle,g,id) {
-    const entries=selectedCards(id?[id]:selected());
+    const entries=selectedCards(id?[id]:[...selection]);
     if (!g && !arrangeSelection(entries).resizable) return;
     const ids=entries.map(([k])=>k);
     const area=g?bounds(g):extent(ids);
     const multi=handle.classList.contains('selection-handle');
-    const previous=selected();
+    const previous=snapshot();
     if (id && !selection.has(id)) select(id);
     consume(e);
     refocus();
@@ -208,7 +270,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       if (group!==g) targets.push(visualBox(bounds(group),36));
     }
     handle.classList.add('active');
-    drag={kind:'size',g,grip:handle,entries,ids,previous,rect:area,initial:point(e),before:geometry(entries),
+    drag={kind:'size',g,end:g?startVisual([groups]):null,grip:handle,entries,ids,previous,rect:area,initial:point(e),before:geometry(entries),
       pointer:e.pointerId,handle:capture,clientX:e.clientX,clientY:e.clientY,
       resize:startSizing({entries,area,group:g,dir:handle.dataset.resize,targets,scale:boardScale,show:showGuides})};
     toolbox.update(null);
@@ -231,7 +293,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       else paint(d.before.map(([id,{x,y},,w,h])=>[id,{x,y,width:w,height:h}]));
       choose(d.previous,false);
     } else if (d.moved) {
-      if (d.g) { drawFrames();save();selectionChanged?.(); }
+      if (d.g) { drawFrames();save();d.end(recordLayout);selectionChanged?.(); }
       else record(d.before);
     }
     syncSelection();
@@ -241,14 +303,29 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     for (const [id,{el}] of cards) el.classList.toggle('fx-selected',selection.has(id));
     for (const [group,box] of boxes) {
       const ids=visible(group.ids);
-      box.classList.toggle('fx-frame-active',ids.length>0 && ids.every(id=>selection.has(id)));
+      box.classList.toggle('fx-frame-active',extras.has(group) || ids.length>0 && ids.every(id=>selection.has(id)));
+      box.classList.toggle('canvas-selected',extras.has(group));
     }
   }
   function choose(ids,notify=true,frame) {
     selectedFrame=frame;
     selection=new Set(visible(ids));
+    const next=new Set(ids.filter(v=>typeof v!=='string' && (boxes.has(v) || v?.isConnected)));
+    // Mark only wires whose reroutes changed. Avoid a descendant query
+    // in style matching for every wire on every pointer move.
+    const changed=new Set();
+    const mark=(el,on)=>{
+      if (!el.classList) return;
+      el.classList.toggle('canvas-selected',on);
+      el.classList.toggle('fx-selected',on);
+      if (el.matches('.fx-knot')) changed.add(el.closest('.wire'));
+    };
+    for (const el of extras) if (!next.has(el)) mark(el,false);
+    for (const el of next) if (!extras.has(el)) mark(el,true);
+    for (const wire of changed) wire?.classList.toggle('knot-selected',!!wire.querySelector('.fx-knot.canvas-selected'));
+    extras=next;
     highlight();
-    if (notify && selection.size) focus(selected().at(-1));
+    if (notify && selected().length) focus(selected().at(-1));
     selectionChanged?.();
   }
   function select(ids) { choose(Array.isArray(ids)?ids:[ids]); }
@@ -279,7 +356,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     viewport.scrollBy(rect.left+(x+w/2)*rect.width/width-area.left-viewport.clientWidth/2,
       rect.top+(y+h/2)*rect.height/height-area.top-viewport.clientHeight/2);
   }
-  function wrap(g) {
+  function wrap(g,target=g) {
     if (!visible(g.ids).length) return;
     const c=extent(g.ids);
     // Near the top edge put the title below the cards, keeping their controls reachable.
@@ -287,7 +364,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     const x=Math.max(0,c.x-pad), y=Math.max(0,c.y-(lower?pad:top));
     const w=clamp(Math.max(c.x+c.w+pad-x,g.w),0,width-x);
     const h=clamp(Math.max(c.y+c.h+(lower?top:pad)-y,g.h),0,height-y);
-    Object.assign(g,{x,y,w,h,lower});
+    Object.assign(target,{x,y,w,h,lower});
   }
   function bounds(g) {
     const w=Math.min(width,g.w),h=Math.min(height,g.h);
@@ -297,7 +374,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   // contents. Read membership at geometry boundaries, never per pointer move.
   function recompute() {
     if (!groups.size) return;
-    const nodes=[...cards].map(([id,c])=>({id,boundingRect:rect(c)}));
+    const nodes=[...cards].filter(([id])=>!channelId(id)).map(([id,c])=>({id,boundingRect:rect(c)}));
     for (const g of groups.values()) {
       if (g.x===undefined) wrap(g);
       if (g.x===undefined) continue;
@@ -310,13 +387,25 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   // dropped in a frame, fully enclosed frames, channels and cable bends.
   function contents(g) {
     const children=[...boxes.keys()].map(group=>({group,boundingRect:rect(bounds(group))}));
-    const items=recomputeInsideNodes(rect(bounds(g)),channelHandles(),reroutes(),children);
-    const moved=[{group:g},...items].map(item=>{
-      if (!item.group) return item;
-      const {group}=item,{x,y}=bounds(group);
-      return {move:(dx,dy)=>{group.x=x+dx;group.y=y+dy;}};
-    });
-    return (dx,dy,only=false)=>moved.forEach(({move},i)=>only && i?move(0,0):move(dx,dy));
+    const hardware=channelHandles().filter(n=>!selection.has(n.id)),knots=reroutes();
+    const moved=new Set();
+    const primary=new Set();
+    for (const child of children) {
+      if (child.group!==g && !extras.has(child.group)) continue;
+      primary.add(child);
+      moved.add(child);
+      for (const item of recomputeInsideNodes(child.boundingRect,hardware,knots,children)) moved.add(item);
+    }
+    for (const k of knots) if (extras.has(k.el)) moved.add(k);
+    return (dx,dy,only=false)=>{
+      for (const item of moved) {
+        const x=only && !primary.has(item)?0:dx,y=only && !primary.has(item)?0:dy;
+        if (item.group) {
+          item.group.x=clamp(item.boundingRect[0]+x,0,width-item.boundingRect[2]);
+          item.group.y=clamp(item.boundingRect[1]+y,0,height-item.boundingRect[3]);
+        } else item.move(x,y);
+      }
+    };
   }
   function positionFrames() {
     for (const [g,box] of boxes) {
@@ -325,8 +414,46 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       place(box,r);
     }
   }
+  function removeMixed(ids) {
+    if (!editable()) return;
+    const links=[],frames=[],knots=[];
+    for (const v of extras) {
+      if (boxes.has(v)) frames.push(v.id);
+      if (!v.isConnected) continue;
+      if (v.matches('.fx-arc')) {
+        const {scope,from,to,port}=v.dataset;
+        links.push({scope,from,to,port:Number(port)});
+      }
+    }
+    for (const k of reroutes()) if (extras.has(k.el)) knots.push({key:k.key,index:k.index});
+    // Native devices and send switches have explicit controls. Marquee
+    // deletion can remove inserts, their wires, bends and visual frames.
+    if (links.length || ids.length) return action('delete',ids,{links,frames,knots});
+    const end=startVisual([groups,visual.bends]);
+    removeExtras({frames,knots});
+    end(recordLayout);
+    clear();
+  }
+  function removeExtras({frames=[],knots=[]}) {
+    if (!frames.length && !knots.length) return;
+    for (const id of frames) groups.delete(id);
+    for (const key of new Set(knots.map(k=>k.key))) {
+      const pts=visual.bends.get(key);
+      if (!pts) continue;
+      const cut=new Set(knots.filter(k=>k.key===key).map(k=>k.index));
+      const rest=pts.filter((_,i)=>!cut.has(i));
+      if (rest.length) visual.bends.set(key,rest);
+      else visual.bends.delete(key);
+    }
+    drawFrames();
+    save();
+    change();
+    selectionChanged?.();
+  }
   function remove(g) {
+    const end=startVisual([groups]);
     groups.delete(g.id);
+    end(recordLayout);
     if (selectedFrame===g) clear();
     drawFrames();
     save();
@@ -346,17 +473,20 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   function editStyle(ids,g) {
     const heading=g?tr('分组外观','Group style'):tr('节点外观','Node style')+(ids.length>1?' · '+ids.length:'');
     styleEditor(dialog,zh,heading,g?g.style:styles.get(ids[0]),update=>{
+      const end=startVisual([g?groups:styles],ids);
       if (g) {
         g.style=update(g.style);
         drawFrames();
         save();
       } else setStyles(ids,ids.map(id=>update(styles.get(id))));
+      end(recordLayout);
       selectionChanged?.();
     });
   }
   function group(name,style) {
     const ids=selected();
-    if (!ids.length || ids.length>512) return;
+    if (!selection.size || ids.length>512) return;
+    const end=startVisual([groups],ids);
     const same=[...groups.values()].find(g=>g.ids.length===ids.length && g.ids.every(id=>selection.has(id)));
     if (same && typeof name!=='string') { refocus(); return; }
     if (groups.size>=128) return;
@@ -364,8 +494,11 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     let id=1;
     while (groups.has(id)) ++id;
     const preset=typeof name==='string';
-    groups.set(id,{id,ids,name:preset?title(name):'',style:cleanStyle(style),w:0,h:0});
+    const created={id,ids,name:preset?title(name):'',style:cleanStyle(style),w:0,h:0};
+    groups.set(id,created);
+    if (selection.size!==ids.length) wrap({...created,ids:[...selection]},created);
     drawFrames();
+    if (!preset) end(recordLayout);
     save();
     selectionChanged?.();
     refocus();
@@ -377,8 +510,10 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     while (groups.has(id)) ++id;
     const w=Math.min(352,width),h=Math.min(230,height);
     const g={id,ids:[],name:'',x:clamp(x,0,width-w),y:clamp(y,0,height-h),w,h};
+    const end=startVisual([groups]);
     groups.set(id,g);
     drawFrames();
+    end(recordLayout);
     save();
     selectionChanged?.();
     rename(g);
@@ -397,7 +532,9 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     function finish(commit) {
       input.onblur=null;
       if (commit && boxes.get(g)?.contains(input)) {
+        const end=startVisual([groups]);
         g.name=title(input.value);
+        end(recordLayout);
         el.textContent=el.title=label(g);
         save();
       }
@@ -429,7 +566,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     ];
     rows.push(['style',tr('分组外观…','Group style…'),()=>editStyle(ids,g),'settings']);
     if (ids.length) rows.push(['wrap',tr('贴合组内节点','Fit group to nodes'),
-      ()=>{ g.w=g.h=0; wrap(g);drawFrames();save();selectionChanged?.(); },'fit']);
+      ()=>{ const end=startVisual([groups]);g.w=g.h=0; wrap(g);drawFrames();save();end(recordLayout);selectionChanged?.(); },'fit']);
     if (ids.length && onTemplate) rows.push(['template',tr('保存可见成员为模板…','Save visible nodes as template…'),
       ()=>onTemplate(ids,label(g),g.style),'save']);
     const fx=effectIds(ids);
@@ -569,11 +706,11 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   function snapTargets(exclude,channel) {
     const targets=[];
     for (const [id,c] of cards)
-      if (!exclude.has(id)) targets.push({x:c.x,y:c.y,w:c.w,h:c.h});
+      if (!channelId(id) && !exclude.has(id)) targets.push({x:c.x,y:c.y,w:c.w,h:c.h});
     const br=board.getBoundingClientRect(), scale=boardScale();
     if (!br.width || !scale) return targets;
     for (const el of channels.values()) {
-      if (el.dataset.node===channel) continue;
+      if (el.dataset.node===channel || exclude.has('@'+el.dataset.node)) continue;
       const r=el.getBoundingClientRect();
       if (!(r.width>0) || !(r.height>0)) continue;
       targets.push({channel:true,x:(r.left-br.left)/scale,y:(r.top-br.top)/scale,w:r.width/scale,h:r.height/scale});
@@ -590,31 +727,51 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     if (board.classList.contains('fx-space')) return;
     if (drag || e.button!==0 || !width || !height || board.classList.contains('patching')) return;
     const target=e.target;
-    if (target.closest(control)) return;
+    const channel=target.closest('.node[data-node]');
+    if (target.closest(control) && !target.closest('.node-id') && !target.closest('.node-handle')) return;
+    if (target.closest('[contenteditable],.assign,.patch-jack,.fx-tap')) return;
     const g=frameOf(target);
-    const id=target.closest(cardSelector)?.dataset.fxKey;
+    const id=channel?'@'+channel.dataset.node:target.closest(cardSelector)?.dataset.fxKey;
     const grip=target.closest('.fx-size-handle');
     if (grip) return sizeStart(e,grip,g,id);
     const ctrl=e.ctrlKey || e.metaKey;
     const add=ctrl || e.shiftKey;
-    const previous=selected();
+    const previous=snapshot();
+    const knot=target.closest('.fx-knot'),wire=target.closest('.wire');
+    if ((knot || wire) && ctrl) {
+      consume(e);
+      choose(toggleItem(previous,knot || wire,e),false);
+      suppressed=true;
+      refocus();
+      return;
+    }
+    if (channel && !add && !(selection.has(id) && previous.length>1)) {
+      clear();
+      return;
+    }
     let kind='move', handle;
     if (g) {
       handle=target.closest('.fx-frame-head');
       if (!handle) return;
-      choose(visible(g.ids),true,g);
+      if (add && !ctrl) {
+        consume(e);
+        choose(toggleItem(previous,g,e),false);
+        refocus();
+        return;
+      }
+      if (!extras.has(g)) choose(visible(g.ids),true,g);
     } else if (cards.has(id)) {
       if (selectedFrame) choose([id]);
-      if (add && selection.has(id)) {
+      if (add && (selection.has(id) || channel)) {
         consume(e);
-        choose(previous.filter(k=>k!==id));
+        choose(toggleItem(previous,id,e));
         refocus();
         suppressed=true;
         return;
       }
-      if (!selection.has(id)) choose(add?[...previous,id]:[id]);
+      if (!selection.has(id)) choose(add?toggleItem(previous,id,e):[id]);
       handle=target.closest('.fx-title') || cards.get(id).el;
-      if (e.altKey && !ctrl && !e.shiftKey) kind='duplicate';
+      if (!channel && e.altKey && !ctrl && !e.shiftKey) kind='duplicate';
     } else {
       if (target.closest('.node,.wire,[data-node],.fx-card')) return;
       if (ctrl && e.shiftKey) return;
@@ -629,7 +786,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
         if (!e.shiftKey) clear();
       }
     }
-    const ids=selected();
+    const ids=kind==='duplicate'?selected():[...selection];
     const movable=ids.filter(k=>!pinned(k));
     if (!g && kind==='move' && (pinned(id) || !movable.length)) { refocus(); return; }
     consume(e);
@@ -638,12 +795,15 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     clearGuides();
     toolbox.update(null);
     const targets=kind==='move' && nav.guides!==false ? snapTargets(new Set(ids)) : null;
+    const compound=kind==='move' && (g || extras.size);
     drag={kind,g,handle,id,add,ids,previous,initial:point(e),pointer:e.pointerId,
+      end:compound?startVisual([groups,points,channelPositions,visual.bends],ids):null,
+      candidates:kind==='box'?marqueeHits(cards,boxes,bounds,reroutes):null,
       clientX:e.clientX,clientY:e.clientY,
       rect:g?bounds(g):extent(kind==='duplicate'?ids:movable),
-      before:kind==='move' && !g?geometry(selectedCards(movable)):null,
+      before:kind==='move' && !compound?geometry(selectedCards(movable)):null,
       targets,box:kind==='move'?(g?bounds(g):extent(movable)):null,affected:movable.slice(),
-      carry:g && kind==='move'?contents(g):null,
+      carry:compound?contents(g):null,
       positions:movable.map(k=>[k,cards.get(k).x,cards.get(k).y])};
   }
   function move(e) {
@@ -658,22 +818,11 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       const w=Math.abs(p.x-d.initial.x),h=Math.abs(p.y-d.initial.y);
       marquee.hidden=false;
       place(marquee,{x,y,w,h});
-      const hits=[];
-      for (const [id,c] of cards)
-        if (overlapBounding([x,y,w,h],rect(c))) hits.push(id);
-      let ids;
-      if (e.altKey) {
-        marquee.dataset.mode='remove';
-        const remove=new Set(hits);
-        ids=d.previous.filter(id=>!remove.has(id));
-      } else if (e.shiftKey) {
-        marquee.dataset.mode='add';
-        ids=[...new Set([...d.previous,...hits])];
-      } else {
-        marquee.dataset.mode='replace';
-        ids=hits;
-      }
-      choose(ids,false);
+      d.boxRect=[x,y,w,h];
+      d.mods={shiftKey:e.shiftKey,altKey:e.altKey};
+      const result=selectMarquee(d.candidates,d.boxRect,d.previous,d.mods);
+      marquee.dataset.mode=result.mode;
+      choose(result.ids,false);
       return;
     }
     if (d.kind==='size') return sizeMove(d,dx,dy,e.shiftKey?16:0);
@@ -704,9 +853,9 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       const c=cards.get(id);
       c.x=clamp(left+x,0,width-c.w);
       c.y=clamp(upper+y,0,height-c.h);
-      place(c.el,{x:c.x,y:c.y});
+      write(c,true);
     }
-    if (d.g) positionFrames();
+    if (d.carry) positionFrames();
     if (!outline.hidden) positionSelection();
     change(d.affected);
   }
@@ -716,7 +865,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       if (!c) continue;
       c.x=x;
       c.y=y;
-      place(c.el,{x,y});
+      write(c,true);
     }
   }
   function finish(cancel=false) {
@@ -738,7 +887,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       positionFrames();
       if (d.kind==='move' && d.moved) change(d.affected);
     } else if (d.kind==='box') {
-      if (selection.size) focus(selected().at(-1));
+      if (d.boxRect) choose(selectMarquee(d.candidates,d.boxRect,d.previous,d.mods,board).ids);
+      else if (selected().length) focus(selected().at(-1));
     } else if (d.kind==='duplicate') {
       restorePositions(d);
       positionFrames();
@@ -756,14 +906,20 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
         selectionChanged?.();
       }
       save();
+      d.end?.(recordLayout);
     } else if (d.id && !d.add && selection.size>1) select(d.id);
     syncSelection();
   }
   function shortcut(e) {
-    if (e.defaultPrevented || e.isComposing || e.target.closest(control) || board.classList.contains('patching')) return;
+    if (e.defaultPrevented || e.isComposing || board.classList.contains('patching')) return;
     const code=e.key.toLowerCase(), mod=e.ctrlKey || e.metaKey;
+    if (!drag && !mod && !e.altKey && code==='f2' && e.target.matches('.node-id')) {
+      const node=e.target.closest('.node');
+      if (node) { consume(e); renameCard('@'+node.dataset.node); return; }
+    }
+    if (e.target.closest(control)) return;
     const g=frameOf(e.target) || selectedFrame;
-    if (code==='escape' && (drag || selection.size || selectedFrame)) {
+    if (code==='escape' && (drag || selection.size || selectedFrame || extras.size)) {
       consume(e);
       if (drag) finish(true); else clear();
       return;
@@ -774,12 +930,15 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       if (!e.repeat) remove(g);
       return;
     }
-    if (!g && !cards.size && !(mod && code==='v')) return;
+    if (!g && !cards.size && !extras.size && !(mod && code==='v')) return;
     if (g && (code==='enter' || code==='f2')) { consume(e); rename(g); return; }
     const ids=selected();
+    if (!mod && code==='f2' && selection.size===1) {
+      consume(e);renameCard([...selection][0]);return;
+    }
     let command;
     if (mod && !e.shiftKey) {
-      if (code==='a') { consume(e); choose([...cards.keys()]); return; }
+      if (code==='a') { consume(e); choose([...cards.keys()].filter(id=>!channelId(id))); return; }
       if (code==='b' || code==='m') {
         const fx=effectIds(ids);
         if (!fx.length) return;
@@ -792,7 +951,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       command={g:'group',c:'copy',v:'paste'}[code];
     } else if (mod && e.shiftKey && code==='g') command='ungroup';
     else if (!mod && !e.shiftKey && ['delete','backspace'].includes(code)) command='delete';
-    if (!command || (!ids.length && command!=='paste')) return;
+    if (!command || (!ids.length && command!=='paste' && !(command==='group' && selection.size) && !(command==='delete' && extras.size))) return;
     consume(e);
     if (e.repeat) return;
     if (command==='group') return group();
@@ -801,6 +960,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       if (current) remove(current);
       return;
     }
+    if (command==='delete' && extras.size) return removeMixed(ids);
     batch(command,ids);
   }
   on(viewport,'scroll',positionSelection);
@@ -827,7 +987,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   });
   window.addEventListener('blur',()=>finish(true),{signal:lifetime.signal});
   on(viewport,'click',e=>{
-    if (suppressed && e.detail) consume(e);
+    if (e.target.closest('.node-handle') || suppressed && e.detail) consume(e);
     suppressed=false;
   });
   on(viewport,'contextmenu',e=>{
@@ -837,7 +997,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   on(viewport,'dblclick',e=>{
     if (e.target.closest('.node-handle')) {
       consume(e);
-      return arrange('reset',[e.target.closest(cardSelector).dataset.fxKey]);
+      const channel=e.target.closest('[data-node]');
+      return arrange('reset',[channel?'@'+channel.dataset.node:e.target.closest(cardSelector).dataset.fxKey]);
     }
     const g=frameOf(e.target);
     if (g && !e.target.closest(control)) { consume(e); rename(g); }
@@ -849,7 +1010,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     if (cards.has(id) && (!selection.has(id) || selectedFrame)) select(id);
   });
 
-  function refresh() {
+  function refresh(rows) {
     if (lifetime.signal.aborted || drag) return;
     if (!board.contains(layer)) board.prepend(layer);
     if (!board.contains(guideLayer)) board.append(guideLayer);
@@ -859,6 +1020,16 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     height=board.offsetHeight;
     if (!width || !height) return;
     const next=new Map();
+    for (const handle of channelHandles()) {
+      const {id,el,width:normalW,height:normalH}=handle;
+      const [x,y,w,h]=handle.boundingRect;
+      const pos=rows?.find(r=>r[0]===id)?.[1];
+      const [cw,ch]=channelSize(id.slice(1),normalW,normalH);
+      const c={el,handle,x:pos?.x ?? x,y:pos?.y ?? y,w:cw,h:ch,normalW,normalH,minH:Math.min(86,normalH),minW:210};
+      next.set(id,c);
+      expand(c.x+cw,c.y+ch);
+      if (pos || cw!==w || ch!==h) write(c);
+    }
     const elements=board.querySelectorAll(cardSelector);
     const resized=new Set();
     let right=width,bottom=height;
@@ -883,6 +1054,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       const id=el.dataset.fxKey;
       if (!validId(id) || !el.offsetWidth || !el.offsetHeight) continue;
       const old=points.get(id), current=cards.get(id);
+      if (current?.el!==el) applyLabel(id,el);
       if (current?.el!==el && styles.has(id)) paintStyle(el,styles.get(id));
       const left=el.offsetLeft,upper=el.offsetTop;
       if (current?.el!==el || current.x!==left || current.y!==upper) defaults.set(el,{x:left,y:upper});
@@ -900,7 +1072,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       movedIds.push(id);
       place(c.el,{x:c.x,y:c.y});
     }
-    selection=new Set(visible(selected()));
+    selection=new Set(visible([...selection]));
     drawFrames();
     if (movedIds.length) change(movedIds);
   }
@@ -908,7 +1080,17 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     const ids=[...new Set(keys.map(id=>id.split('/')[0]))].flatMap(scope=>keys.filter(id=>id.startsWith(scope+'/')));
     if (!ids.length || ids.some(id=>!cards.has(id))) return;
     const {x,y}=extent(ids);
-    return {sizes:ids.map(id=>sizes.get(id)),offsets:ids.map(id=>({x:cards.get(id).x-x,y:cards.get(id).y-y}))};
+    return {sizes:ids.map(id=>sizes.get(id)),styles:ids.map(id=>styles.get(id)),labels:ids.map(id=>labels.get(id)),offsets:ids.map(id=>({x:cards.get(id).x-x,y:cards.get(id).y-y}))};
+  }
+  function setLabels(ids,values) {
+    ids.forEach((id,i)=>{
+      const value=cleanLabel(values[i]);
+      if (value) labels.set(id,value);
+      else labels.delete(id);
+      const el=cards.get(id)?.el;
+      if (el) applyLabel(id,el);
+    });
+    save();
   }
   function setSizes(ids,values) {
     let changed=false;
@@ -966,6 +1148,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     for (const id of gone) {
       points.delete(id);
       layout.laneSizes.delete(id);
+      labels.delete(id);
       if (sizes.delete(id) && cards.has(id)) resized=true;
       if (styles.delete(id) && cards.has(id)) paintStyle(cards.get(id).el);
       selection.delete(id);
@@ -1011,7 +1194,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       if (drag?.kind==='size' && drag.last) move(drag.last);
       positionSelection();
     },
-    selected,arrange,copyLayout,setSizes,sizeOf:id=>sizes.get(id),group,clear,fit,select,reset,forget,placeAt,remember,busy:()=>!!drag,
+    channelSize,renameCard,setLabels,removeExtras,selected,allSelected:()=>[...selection],arrange,copyLayout,setSizes,sizeOf:id=>sizes.get(id),group,clear,fit,select,reset,forget,placeAt,remember,busy:()=>!!drag,
     addFrame,channelSnap,clearGuides,editStyle,setStyles,styleOf:id=>styles.get(id),
     canGroup:()=>groups.size<128,
     positions:ids=>ids.map(id=>{const {x,y}=cards.get(id);return {x,y};})};

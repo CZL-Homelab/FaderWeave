@@ -35,6 +35,8 @@ const files = [
   'apps/studio/shortcuts.mjs', 'apps/studio/host.mjs',
   'apps/studio/strip-view.mjs', 'apps/studio/strip-view.css',
   'apps/studio/interview.mjs', 'apps/studio/control.mjs', 'apps/console/graph-workspace.css',
+  'third_party/comfyui/selectionIntent.js', 'third_party/comfyui/layoutMath.js', 'third_party/litegraph/marquee.js', 'third_party/litegraph/slots.js',
+  'apps/studio/canvas-journal.mjs', 'apps/studio/canvas-labels.mjs', 'apps/studio/canvas-marquee.mjs', 'apps/studio/channel-sizing.css',
   'apps/studio/canvas-board.mjs', 'apps/studio/canvas-cables.mjs', 'apps/studio/canvas-edit.mjs',
   'apps/studio/canvas-frames.mjs', 'apps/studio/canvas-frames.css', 'apps/studio/canvas-history.mjs',
   'third_party/comfyui/arrange.js', 'third_party/comfyui/cornerResize.js', 'third_party/comfyui/selectionResize.js', 'third_party/comfyui/snapSolver.js',

@@ -413,7 +413,7 @@ document.addEventListener('keydown', event => {
   if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]') ||
       event.target.closest('input,select,textarea,[contenteditable],.patch-menu') || event.altKey) return;
   if (event.ctrlKey || event.metaKey) {
-    const canvas=studio && event.target.closest('.graph-workspace .viewport');
+    const canvas=studio && event.target.closest('.graph-workspace');
     const key=event.key.toLowerCase();
     if (live || (key!=='z' && !(canvas && key==='y' && !event.shiftKey))) return;
     event.preventDefault();
@@ -489,7 +489,8 @@ if (embedded) {
   const { mountStudio, mixSnapshot, canvasHistory } = await import('../studio/studio.mjs');
   graphHistory = canvasHistory();
   snapshot = mixSnapshot;
-  model.recordLayout = (layout,before,after) => {
+  model.recordLayout = (layout,before,after,attach=false) => {
+    if (attach) return graphHistory.attach(model.past.at(-1),layout,before,after);
     const entry = snapshot(model.mix);
     graphHistory.markLayout(entry,layout,before,after);
     remember(entry);
