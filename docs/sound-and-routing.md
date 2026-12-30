@@ -63,7 +63,7 @@ flowchart LR
 
 ## 4. Turn good chains into reusable nodes
 
-The [quick panel](quick-panel.md) in the source build shows one peak per input or output alongside mute and gain. Separate left and right peaks and effect readings such as compressor gain reduction are planned.
+The [quick panel](quick-panel.md) in 0.10 shows a combined peak or separate left and right peaks alongside mute and gain. Compressor gain reduction is still planned.
 
 - Borrow [ComfyUI subgraphs](https://docs.comfy.org/custom-nodes/js/subgraphs) to collapse a selection into an expandable Voice, Music ducking or Room node. Expose frequent controls with keyboard access, numeric entry, bypass and reset. Version templates, preview upgrade differences and edit copies independently. Folding, moving, notes and layout undo must leave audio and subsequent mute changes intact.
 - Separate audio, sidechain and read-only meter ports. Expand subgraphs during compilation and check cycles, channels, delay, memory and existing node limits. Share work only across **identical inputs and processing state on one clock**. At a join, compensate processing latency while preserving intentional echo and pre-delay. Align parallel direct paths to within one sample in an impulse test.

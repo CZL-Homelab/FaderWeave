@@ -27,4 +27,4 @@ For a defect isolated to an upstream component, follow its own disclosure proces
 
 ## Downloads
 
-The [v0.9.0-dev Windows preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev) is **unsigned**. [Verify the ZIP](docs/desktop.md#download-and-verify) against `SHA256SUMS.txt` from the same release. The [v0.1.0 browser tools](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0) have a separate checksum list. Preview attachments can be replaced. A checksum alone cannot authenticate the publisher.
+The [v0.10.0-dev Windows preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.10.0-dev) is **unsigned**. [Verify the ZIP](docs/desktop.md#download-and-verify) against `SHA256SUMS.txt` from the same release. The [v0.1.0 browser tools](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0) have a separate checksum list. Preview attachments can be replaced. A checksum alone cannot authenticate the publisher.

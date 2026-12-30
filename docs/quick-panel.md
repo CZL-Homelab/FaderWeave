@@ -2,7 +2,7 @@
 
 [简体中文](quick-panel.zh-CN.md) · [Current control pad](desktop.md#control-pad) · [Multi-device roadmap](multi-device.md) · [Sound and routing](sound-and-routing.md)
 
-**Windows source builds support two control pads at once.** Linux and macOS retain one regular pad. Try **Interview** for a silent rehearsal or open **Control pad** during a running mix.
+**The Windows 0.10 preview supports two control pads at once.** Linux and macOS retain one regular pad. Try **Interview** for a silent rehearsal or open **Control pad** during a running mix.
 
 1. Select **Panel → Meeting → Edit**. Pick the host mic under **Node**, choose **Mute** under **Field**, press **+**, then **Done**. To add several mutes, star channels under Inputs or Outputs and choose **Starred mutes** in the editor.
 2. On Windows, use **Compact** to put the tools away and the pin to keep the pad on top. Press the pin again to unpin. **Expand** returns to the previous size. Use **Show control pad** in the tray to find it again. Closing the pad keeps mixing. A newly opened window starts unpinned.
@@ -73,8 +73,8 @@ Refreshing, restoring a layout or changing the window layer must never request k
 
 | Order | Scope and acceptance |
 | --- | --- |
-| 1 · One small window, in source | The [Windows pad](../apps/windows/pad.cpp) supports pinning, compact mode and tray recovery. Compact mode starts with a 300 × 185 client area and a minimum of 230 × 144 logical pixels. Each mode keeps its own size and location for the lifetime of Studio. [Studio](../apps/studio/control.mjs) checks lock, permissions and request freshness. |
-| 2 · Nodes and status, in source | The [field list](../apps/studio/panel-fields.mjs) limits node types, units, ranges, writes and meter demand. Channels, sends, rack summaries, read-only processor settings, navigation and Studio status are available. The picker excludes subgraphs, notes and unknown nodes. |
+| 1 · One small window, 0.10 | The [Windows pad](../apps/windows/pad.cpp) supports pinning, compact mode and tray recovery. Compact mode starts with a 300 × 185 client area and a minimum of 230 × 144 logical pixels. Each mode keeps its own size and location for the lifetime of Studio. [Studio](../apps/studio/control.mjs) checks lock, permissions and request freshness. |
+| 2 · Nodes and status, 0.10 | The [field list](../apps/studio/panel-fields.mjs) limits node types, units, ranges, writes and meter demand. Channels, sends, rack summaries, read-only processor settings, navigation and Studio status are available. The picker excludes subgraphs, notes and unknown nodes. |
 | 3 · Multiple displays and extensions | Windows supports two pads with independent position, size and layout. All hosts support card names and sizes. Edge snapping, pointer pass-through, effect writes and phone layout sync remain outside this implementation. |
 
 ### Implementation and safeguards

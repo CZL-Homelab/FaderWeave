@@ -4,13 +4,13 @@
 
 <p align="center">
   <a href="https://github.com/CZL-Homelab/FaderWeave/actions/workflows/checks.yml"><img src="https://github.com/CZL-Homelab/FaderWeave/actions/workflows/checks.yml/badge.svg?branch=main" alt="FaderWeave checks"></a>
-  <a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev"><img src="https://img.shields.io/badge/preview-v0.9.0--dev-a99afa?style=flat" alt="预览版 v0.9.0-dev"></a>
+  <a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.10.0-dev"><img src="https://img.shields.io/badge/preview-v0.10.0--dev-a99afa?style=flat" alt="预览版 v0.10.0-dev"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A522.14-65dfbb?style=flat" alt="Node.js 22.14+"></a>
   <a href="THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-AGPLv3_%2B_GPLv3-7896b9?style=flat" alt="AGPL-3.0-only and GPL-3.0-only components"></a>
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong>　 · 　<a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev">下载预览版</a> · <a href="docs/architecture.md">技术设计</a> · <a href="https://github.com/CZL-Homelab/FaderWeave/discussions">社区讨论</a>
+  <a href="README.md">English</a> · <strong>简体中文</strong>　 · 　<a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.10.0-dev">下载预览版</a> · <a href="docs/architecture.md">技术设计</a> · <a href="https://github.com/CZL-Homelab/FaderWeave/discussions">社区讨论</a>
 </p>
 
 **织声台 · 一套混音，两种视图。** 麦克风和播放器各占一个推子，可以一起送进通话，也可以只让音乐进入耳机。按下麦克风静音，再切到节点图，就能看见哪一路仍通往通话总线。
@@ -21,13 +21,13 @@
 
 ## 快速上手
 
-### Windows 桌面预览版 · v0.9.0-dev
+### Windows 桌面预览版 · v0.10.0-dev
 
-**[下载织声台 · Windows 11 x64](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/FaderWeave-0.9.0-dev-x64-ca444483.zip)** · [SHA-256 校验文件](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/SHA256SUMS.txt) · [对应源码](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/FaderWeave-0.9.0-dev-source-ca444483.zip)
+**[下载织声台 · Windows 11 x64](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.10.0-dev/FaderWeave-0.10.0-dev-preview-x64-622012bd.zip)** · [SHA-256 校验文件](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.10.0-dev/SHA256SUMS.txt) · [对应源码](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.10.0-dev/FaderWeave-0.10.0-dev-source-622012bd.zip)
 
 此预览版**尚未签名**。先[核对 ZIP 的 SHA-256](docs/desktop.md#download-and-verify)，完整解压后双击 `FaderWeave.exe`。桌面版需要 WebView2 运行时，支持 **8 路输入 × 8 路输出**、48 kHz 立体声混音，无需安装 Node 或 Hydra。也可[从源码构建](docs/desktop.md#build-and-launch)。
 
-**从源码构建时**，点右上角 **?（使用说明与版本）** 查看[当前版本](package.json)、构建渠道和来源提交。「开发版」「预览版」「本地定制版」分别标明构建用途。若显示本地修改，提交号仅代表修改前的基线。归档来源只标明导出时的提交，来源缺失时显示「未知」。上方下载仍为已发布的 0.9 预览版。
+点右上角 **?（使用说明与版本）** 查看[当前版本](package.json)、构建渠道和来源提交。「开发版」「预览版」「本地定制版」分别标明构建用途。若显示本地修改，提交号仅代表修改前的基线。归档来源只标明导出时的提交，来源缺失时显示「未知」。上方下载的程序应显示「预览版」，来源提交以 `622012bd` 开头。
 
 启动时音频保持关闭。建议先点 **静音试运行**。要使用真实声音，进入 **音频设备** 手动分配输入和播放设备，接通 **A1**，点 **启动混音** 核对后确认。窗口内按 <kbd>F8</kbd> 停止。应用捕获会保留原来的播放，通话软件接收混音需要已有的虚拟线缆或其他录音端点。[中文快速上手](docs/desktop-quickstart.txt)。
 
@@ -37,13 +37,13 @@
 
 #### 在连线上插入效果
 
-点 **采访演练 → 效果图**，选择一路发送，在左下套用「并行 · 干声与饱和」。点一条连线再添加效果，或从输出圆点拖到输入圆点。右侧可改参数、调整前后顺序和旁路。**A 原声 / B 处理** 可快速比较。演练在内存中运行，停止即恢复原稿。要保留修改，请在普通调音台编辑并保存场景。0.9 预览版内置 24 种处理器和 11 套效果模板，支持六段均衡曲线和双轴触控。0.10 开发版新增双抽头回声和短卷积，共 26 种处理器。[节点操作与限制](docs/node-studio.zh-CN.md)
+点 **采访演练 → 效果图**，选择一路发送，在左下套用「并行 · 干声与饱和」。点一条连线再添加效果，或从输出圆点拖到输入圆点。右侧可改参数、调整前后顺序和旁路。**A 原声 / B 处理** 可快速比较。演练在内存中运行，停止即恢复原稿。要保留修改，请在普通调音台编辑并保存场景。0.10 预览版内置 26 种处理器和 11 套模板。双抽头回声和短卷积可以用在发送或总线上。[节点操作与限制](docs/node-studio.zh-CN.md)
 
 ![独立发送上的并行房间混响和双轴参数面板](docs/images/effects-zh.png)
 
 要录一路总线，在左上选 **A2**，点 **录音机**。确认新的本地文件才会录制。[录音步骤与限制](docs/node-studio.zh-CN.md)
 
-**源码版可用** · 在采访演练里查看[节目响度和真峰值](docs/programme-meter.zh-CN.md)，[同响度比较合成片段](docs/audition.zh-CN.md)，或[分别预览各位听众的混音](docs/listener-submix.zh-CN.md)。[人声触发音乐闪避](docs/music-ducking.zh-CN.md)只处理该听众的 B 路合成副本，可选全频或 [500 Hz 动态均衡](docs/dynamic-eq.zh-CN.md)。演练不出声，不改变实时混音和录音。[音质与路由路线图](docs/sound-and-routing.zh-CN.md)
+**比较混音** · 在采访演练里查看[节目响度和真峰值](docs/programme-meter.zh-CN.md)，[同响度比较合成片段](docs/audition.zh-CN.md)，或[分别预览各位听众的混音](docs/listener-submix.zh-CN.md)。[人声触发音乐闪避](docs/music-ducking.zh-CN.md)只处理该听众的 B 路合成副本，可选全频或 [500 Hz 动态均衡](docs/dynamic-eq.zh-CN.md)。演练不出声，不改变实时混音和录音。[音质与路由路线图](docs/sound-and-routing.zh-CN.md)
 
 [路由与现场控制](docs/routing-controls.zh-CN.md) · 查找声音中断位置、跟随重启的应用、按住说话、只恢复所选电平和对齐输出。
 
@@ -55,7 +55,7 @@
 
 滚轮缩放，拖动空白处平移，点选连线可调发送电平。**仅看所选** 只筛选显示。副屏控制窗和混音引擎运行在同一台电脑上。
 
-**源码版可用** · 混音或演练时，在选中通道的详情中点「添加到悬浮窗」，或打开 **副屏控制 → 悬浮窗 → 会议 → 编辑**。麦克风静音、按 1 dB 调节的增益控件，可以搭配双声道电平、削波风险、路径、发送、效果链、录音时长、快捷键状态和引擎负载。点「完成」保存。效果参数卡上的「定位」可直接返回原节点。Windows 版还可[置顶、切换紧凑模式或从托盘找回小窗](docs/quick-panel.zh-CN.md)。展开副屏后点「打开副屏 2」，即可使用另一套独立布局和锁定设置。
+**自选悬浮窗** · 混音或演练时，在选中通道的详情中点「添加到悬浮窗」，或打开 **副屏控制 → 悬浮窗 → 会议 → 编辑**。麦克风静音、按 1 dB 调节的增益控件，可以搭配双声道电平、削波风险、路径、发送、效果链、录音时长、快捷键状态和引擎负载。点「完成」保存。效果参数卡上的「定位」可直接返回原节点。Windows 版还可[置顶、切换紧凑模式或从托盘找回小窗](docs/quick-panel.zh-CN.md)。展开副屏后点「打开副屏 2」，即可使用另一套独立布局和锁定设置。
 
 在语言按钮旁打开「外观」，可以[预览四套主题、自定义强调色或分别设置系统明暗配色](docs/themes.zh-CN.md)。在主题卡片上按 Enter 确认，Esc 取消。副屏默认跟随 Studio，点副屏上的调色板可单独换色或恢复「跟随主窗口」。手机在页面底部单独选择内置主题。
 
@@ -85,7 +85,7 @@
 
 快捷键默认仅在织声台窗口内生效。要在其他应用中使用某个按钮，请在导入预览或 **宏按钮** 面板为它开启 **全局**，再保存场景。混音或静音试运行期间，检查按钮是否显示 **已生效**。如提示 **已占用**，先在原软件释放该组合键再点 **重试**，或直接换键。
 
-**Windows 源码版** · **−** 最小化到任务栏，**×** 收到常驻托盘。混音和正在进行的录音会继续。左键托盘图标恢复，右键可停止或退出。窗口内按 <kbd>F8</kbd> 急停。旧版 0.9 下载包仍是最小化到托盘、关闭即退出。[全局快捷键和托盘静音](docs/desktop.md#global-shortcuts-and-the-system-tray)
+**Windows 0.10** · **−** 最小化到任务栏，**×** 收到常驻托盘。混音和正在进行的录音会继续。左键托盘图标恢复，右键可停止或退出。窗口内按 <kbd>F8</kbd> 急停。[旧版 0.9 下载包](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev)仍是最小化到托盘、关闭即退出。[全局快捷键和托盘静音](docs/desktop.md#global-shortcuts-and-the-system-tray)
 
 点调音台通道或节点上的设备名，运行中也能浏览、筛选、预选和核对。Windows 下选「核对热切换」可保留原接线、效果和快捷键，其他通道继续混音。普通重绑会停机并清除相关接线。[信号链](docs/routing-controls.zh-CN.md)可对比原始、门前、处理后和总线电平，并分别读取 Windows 输入与输出静音状态。
 

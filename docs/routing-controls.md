@@ -2,7 +2,7 @@
 
 [简体中文](routing-controls.zh-CN.md) · [Home](../README.md) · [Architecture](architecture.md) · [Verification](verification.md)
 
-This roadmap covers Studio after 0.9. The downloadable preview predates these changes. Each step needs a local control, a reversible operation and a device-free failure test.
+The Windows 0.10 preview includes these controls. Start with a silent rehearsal. To change a live device, review the replacement in Studio.
 
 | Step | User outcome | Acceptance criteria |
 | --- | --- | --- |

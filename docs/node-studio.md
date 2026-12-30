@@ -31,7 +31,7 @@ One 48 kHz, 24-bit stereo PCM take uses about 1.04 GB per hour and stops near 4 
 
 ## Live echo and short convolution
 
-The 0.10 development build adds two optional effects to the existing 24. Choose a single send to color one source, or a bus to process its entire mix. Select a cable, search the effects library and add a node. The signal follows the current mute and gain. Send inserts run before output alignment, bus inserts after summing and before the final safety limiter. Post-limiter recording includes the active effects.
+The 0.10 preview adds two optional effects to the existing 24. Choose a single send to color one source, or a bus to process its entire mix. Select a cable, search the effects library and add a node. The signal follows the current mute and gain. Send inserts run before output alignment, bus inserts after summing and before the final safety limiter. Post-limiter recording includes the active effects.
 
 - **Two-tap echo** returns one echo on the same side and the other on the opposite side. Drag the XY pad or set the two times independently from 20 to 500 ms. The defaults are 120 and 210 ms. Each feedback control spans 0–45%. Zero keeps the first reflection only. The two returns are trimmed to −9 and −15 dB.
 - **Short convolution** uses a fixed synthetic stereo room at 48 kHz. Its 64 reflections start at sample 1,423 and end at sample 4,095. It accepts no external files. It adds no lookahead to the dry signal.

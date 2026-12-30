@@ -2,17 +2,17 @@
 
 [Home](../README.md) · [中文快速上手](desktop-quickstart.txt) · [Signal path](architecture.md#native-windows-mixer) · [Tests](verification.md#desktop-checks)
 
-Studio uses an independent stereo mixer and the Windows Audio Session API (WASAPI). The [v0.9.0-dev desktop preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev) runs on Windows 11 x64 with the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). The earlier [v0.1.0 preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0) contains the browser tools only.
+Studio uses an independent stereo mixer and the Windows Audio Session API (WASAPI). The [v0.10.0-dev desktop preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.10.0-dev) runs on Windows 11 x64 with the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). The earlier [v0.1.0 preview](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.1.0) contains the browser tools only.
 
 ## Download and verify
 
-Download the **[unsigned Windows ZIP](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/FaderWeave-0.9.0-dev-x64-ca444483.zip)** and [SHA256SUMS.txt](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/SHA256SUMS.txt) from the same release. In PowerShell, open the download folder and run
+Download the **[unsigned Windows ZIP](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.10.0-dev/FaderWeave-0.10.0-dev-preview-x64-622012bd.zip)** and [SHA256SUMS.txt](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.10.0-dev/SHA256SUMS.txt) from the same release. In PowerShell, open the download folder and run
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\FaderWeave-0.9.0-dev-x64-ca444483.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\FaderWeave-0.10.0-dev-preview-x64-622012bd.zip
 ```
 
-Compare the full digest with the line for the x64 ZIP. If it differs, stop. The checksum verifies file integrity. The executable has no publisher signature. The [matching source](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/FaderWeave-0.9.0-dev-source-ca444483.zip) is also included as `Source.zip` inside the package.
+Compare the full digest with the line for the x64 ZIP. If it differs, stop. The checksum verifies file integrity. The executable has no publisher signature. The [matching source](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.10.0-dev/FaderWeave-0.10.0-dev-source-622012bd.zip) is also included as `Source.zip` inside the package.
 
 Extract the whole folder and run `FaderWeave.exe` as a standard user. Studio opens with audio stopped. Try **Silent test** first. To use hardware, stop the test, open **Devices**, choose an input and playback device manually, enable the desired send, then review and confirm **Start mix**.
 
@@ -35,7 +35,7 @@ CMake downloads the [pinned WebView2 SDK](../third_party/upstreams.json) from Nu
 
 ## Build identity
 
-In a source build, open **? → Help & version**. The first line gives the version from [package.json](../package.json). The next line shows the channel and a selectable commit. Report both when comparing builds.
+Open **? → Help & version**. The first line gives the version from [package.json](../package.json). The next line shows the channel and a selectable commit. Report both when comparing builds.
 
 | Channel | How to select it on Windows |
 | --- | --- |
@@ -59,7 +59,7 @@ In a new mix, choose **Silent test**. The native engine creates four synthetic i
 | Double-click a fader | Set it to 0 dB. The bottom position cuts the signal. |
 | **Ctrl+Z**, **Ctrl+Shift+Z** | Undo or redo mix changes in the current configuration. |
 | **Ctrl+S** | Save a scene, including while mixing. |
-| **Signal path** | [Trace a pair, follow one Windows app, hold to talk or mute, recall selected levels and align outputs](routing-controls.md). Available in source builds after 0.9. |
+| **Signal path** | [Trace a pair, follow one Windows app, hold to talk or mute, recall selected levels and align outputs](routing-controls.md). Available in the 0.10 preview. |
 | **F8** | Stop the audio engine while the app has focus. In 0.10, **×** hides Studio and keeps mixing and recording. To quit, choose **Exit FaderWeave** in the tray. |
 
 ## Effects and recording
@@ -139,7 +139,7 @@ To toggle a Studio input while another app has focus, create a button with the s
 1. Enable **Global** for the button in **Macros** or check it in the **Import XML** preview. Supported combinations are **Ctrl** with **F2**, **F3** or **F6–F11**, and **Ctrl+Shift** with a digit or letter except **S**, **Y** and **Z**. If the button says **Set key**, edit its shortcut first.
 2. Save the scene with **Ctrl+S** outside a silent test. Existing buttons stay window-only until you opt in. Loading a scene restores your choices and keeps audio stopped.
 3. Start mixing or run **Silent test**. Studio asks Windows to register each enabled shortcut once all its targets have assignments. Test signals count as assignments during a silent test. **Active** means Windows accepted the shortcut. **In use** means registration failed. Studio leaves the other app’s registration alone. Free the shortcut and choose **Retry** in **Macros**, or edit the button and enable **Global** on the new key.
-4. Source builds keep an icon in the Windows tray. **−** minimizes to the taskbar. **×** hides Studio while mixing and recording continue. Left-click to restore. Right-click to stop recording, stop mixing or exit. If the shell cannot create an icon, closing asks before exiting. Stopping releases global shortcuts. Bare **F8** stops audio in a focused Studio window. The 0.9 download still exits on close.
+4. Studio 0.10 keeps an icon in the Windows tray. **−** minimizes to the taskbar. **×** hides Studio while mixing and recording continue. Left-click to restore. Right-click to stop recording, stop mixing or exit. If the shell cannot create an icon, closing asks before exiting. Stopping releases global shortcuts. Bare **F8** stops audio in a focused Studio window. The 0.9 download still exits on close.
 
 The Windows tray keeps the teal and purple FaderWeave mark. If exactly one eligible global button toggles a single input’s mute, the menu can toggle that input. Muting adds a red **×** at the lower right. Unmuting removes it. If the target is ambiguous or a change awaits confirmation, check the tooltip and **Macros**. Other gates can block the path, and other apps can still capture the microphone.
 
@@ -149,7 +149,7 @@ Studio uses Windows shortcut registration without a keyboard hook. Minimizing hi
 
 ## Change one assignment
 
-In source builds, click **Choose device** or the current device on a strip or graph node. Filter capture devices, applications and loopbacks or search by name. Windows can show the multimedia default, shared sample rate and channel count. A default marker never selects an endpoint. Occupied endpoints are disabled, including the opposite end of a loopback. Choose **Devices** while stopped to resize or rename channels.
+In the 0.10 preview, click **Choose device** or the current device on a strip or graph node. Filter capture devices, applications and loopbacks or search by name. Windows can show the multimedia default, shared sample rate and channel count. A default marker never selects an endpoint. Occupied endpoints are disabled, including the opposite end of a loopback. Choose **Devices** while stopped to resize or rename channels.
 
 Use ↓ from Search, Space to select and Enter to review. Esc cancels. Browsing, rescanning and selecting leave all streams alone. Recording and finalization allow browsing only. Review the old and new choices, current routes, mute, gain and shortcuts. A concurrent mix edit requires another review.
 

@@ -4,13 +4,13 @@
 
 <p align="center">
   <a href="https://github.com/CZL-Homelab/FaderWeave/actions/workflows/checks.yml"><img src="https://github.com/CZL-Homelab/FaderWeave/actions/workflows/checks.yml/badge.svg?branch=main" alt="FaderWeave checks"></a>
-  <a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev"><img src="https://img.shields.io/badge/preview-v0.9.0--dev-a99afa?style=flat" alt="Preview v0.9.0-dev"></a>
+  <a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.10.0-dev"><img src="https://img.shields.io/badge/preview-v0.10.0--dev-a99afa?style=flat" alt="Preview v0.10.0-dev"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A522.14-65dfbb?style=flat" alt="Node.js 22.14+"></a>
   <a href="THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-AGPLv3_%2B_GPLv3-7896b9?style=flat" alt="AGPL-3.0-only and GPL-3.0-only components"></a>
 </p>
 
 <p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>　 · 　<a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev">Downloads</a> · <a href="docs/architecture.md">Architecture</a> · <a href="https://github.com/CZL-Homelab/FaderWeave/discussions">Discussions</a>
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>　 · 　<a href="https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.10.0-dev">Downloads</a> · <a href="docs/architecture.md">Architecture</a> · <a href="https://github.com/CZL-Homelab/FaderWeave/discussions">Discussions</a>
 </p>
 
 **FaderWeave** is a Windows mixer with two synchronized views. Mix a microphone and a player on separate strips, send one to headphones and both to a chat mix, then trace each path in the routing graph.
@@ -21,13 +21,13 @@
 
 ## Quick start
 
-### Windows desktop preview · v0.9.0-dev
+### Windows desktop preview · v0.10.0-dev
 
-**[Download Studio for Windows 11 x64](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/FaderWeave-0.9.0-dev-x64-ca444483.zip)** · [SHA-256 checksums](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/SHA256SUMS.txt) · [Matching source](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.9.0-dev/FaderWeave-0.9.0-dev-source-ca444483.zip)
+**[Download Studio for Windows 11 x64](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.10.0-dev/FaderWeave-0.10.0-dev-preview-x64-622012bd.zip)** · [SHA-256 checksums](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.10.0-dev/SHA256SUMS.txt) · [Matching source](https://github.com/CZL-Homelab/FaderWeave/releases/download/v0.10.0-dev/FaderWeave-0.10.0-dev-source-622012bd.zip)
 
 This preview is **unsigned**. [Verify the ZIP](docs/desktop.md#download-and-verify), extract the entire folder and open `FaderWeave.exe`. Studio uses WebView2 and mixes up to **8 inputs × 8 outputs** at 48 kHz without Node or Hydra. You can also [build from source](docs/desktop.md#build-and-launch).
 
-**Building from source?** Open **? → Help & version** to check the version, build channel and source revision. The [current development version](package.json) is separate from the download above. [How to read the build details](docs/desktop.md#build-identity).
+**Check your build** · Open **? → Help & version**. The Windows download above shows **Preview** and a source revision beginning with `622012bd`. [How to read the build details](docs/desktop.md#build-identity).
 
 Studio starts stopped. Try **Silent test** first. For real audio, choose **Devices**, manually assign an input and a playback device, enable **A1**, then review and confirm **Start mix**. Press <kbd>F8</kbd> in the app to stop. App capture keeps the original playback. A chat app needs an existing virtual cable or another suitable recording endpoint. [Setup, signal paths and troubleshooting](docs/desktop.md).
 
@@ -37,13 +37,13 @@ Studio starts stopped. Try **Silent test** first. For real audio, choose **Devic
 
 #### Insert effects on a cable
 
-Choose **Interview → FX canvas**, select a send and apply **Parallel · Warmth**. Select a cable before adding an effect or drag between ports. Use the inspector to reorder nodes, edit parameters or bypass one effect. Compare **A Dry / B Wet**. Stopping Interview restores your draft. To keep changes, edit outside rehearsal and save a scene. The 0.9 preview includes 24 processors, 11 templates, a six-band EQ and XY controls. The 0.10 development build adds two-tap echo and short convolution for a total of 26 processors. [Canvas guide and limits](docs/node-studio.md)
+Choose **Interview → FX canvas**, select a send and apply **Parallel · Warmth**. Select a cable before adding an effect or drag between ports. Use the inspector to reorder nodes, edit parameters or bypass one effect. Compare **A Dry / B Wet**. Stopping Interview restores your draft. To keep changes, edit outside rehearsal and save a scene. The 0.10 preview offers 26 processors and 11 templates. Try two-tap echo or short convolution on a send or bus. [Canvas guide and limits](docs/node-studio.md)
 
 ![Parallel room reverb on one send with the XY inspector](docs/images/effects-en.png)
 
 To record one bus, select **A2 → Recorder**. Confirm a new file locally. [Recording controls and limits](docs/node-studio.md)
 
-**From source** · In Interview, check [programme loudness and true peak](docs/programme-meter.md), compare [matched synthetic clips](docs/audition.md) and preview [one listener](docs/listener-submix.md) at a time. [Music ducking](docs/music-ducking.md) uses that listener’s voice sends on the B copy only. Choose broadband attenuation or [500 Hz dynamic EQ](docs/dynamic-eq.md). This silent comparison leaves live audio and recording untouched. [Sound and routing roadmap](docs/sound-and-routing.md)
+**Compare mixes** · In Interview, check [programme loudness and true peak](docs/programme-meter.md), compare [matched synthetic clips](docs/audition.md) and preview [one listener](docs/listener-submix.md) at a time. [Music ducking](docs/music-ducking.md) uses that listener’s voice sends on the B copy only. Choose broadband attenuation or [500 Hz dynamic EQ](docs/dynamic-eq.md). This silent comparison leaves live audio and recording untouched. [Sound and routing roadmap](docs/sound-and-routing.md)
 
 [Routing and live controls](docs/routing-controls.md) · Trace a silent path, follow a restarting app, hold to talk, recall selected levels and align outputs.
 
@@ -55,7 +55,7 @@ With audio stopped, choose **Interview** to rehearse a host mic, phone, tablet, 
 
 Zoom with the wheel, drag the canvas to pan and click a cable to adjust its send. **Trace selection** filters the drawing without changing the mix.
 
-**Available from source** · During a mix or rehearsal, choose **Add to panel** on a selected channel or open **Control pad → Panel → Meeting → Edit**. Pair mic mute and 1 dB gain controls with stereo levels, clip risk, paths, sends, effects, recording time, shortcut status or engine load. Choose **Done** to save. Use **Locate** on a parameter card to return to its processor in the FX canvas. On Windows you can [pin the panel, shrink it or bring it back from the tray](docs/quick-panel.md). Choose **Open pad 2** in the expanded Windows pad for a second layout with its own lock.
+**Quick panels** · During a mix or rehearsal, choose **Add to panel** on a selected channel or open **Control pad → Panel → Meeting → Edit**. Pair mic mute and 1 dB gain controls with stereo levels, clip risk, paths, sends, effects, recording time, shortcut status or engine load. Choose **Done** to save. Use **Locate** on a parameter card to return to its processor in the FX canvas. On Windows you can [pin the panel, shrink it or bring it back from the tray](docs/quick-panel.md). Choose **Open pad 2** in the expanded Windows pad for a second layout with its own lock.
 
 Open **Appearance** beside the language button to [preview four themes, customize an accent or choose light and dark system palettes](docs/themes.md). Confirm a theme with Enter or cancel with Esc. The pad follows Studio by default. Use its palette to choose a separate theme or **Follow Studio** again. The phone keeps its own built-in theme choice at the bottom of the page.
 
@@ -85,7 +85,7 @@ The importer targets Potato’s 8 × 8 layout. [Check the supported settings and
 
 Shortcuts work inside Studio by default. For a button you want to use from another app, enable **Global** in the import preview or **Macros**, then save the scene. During mixing or a silent test, check for **Active**. If another app owns the shortcut, release it there and choose **Retry**, or pick a different key.
 
-**Windows source build** · **−** minimizes to the taskbar. **×** hides Studio in the tray. Mixing and any active recording continue. Left-click the icon to restore Studio. Right-click to stop or exit. Bare <kbd>F8</kbd> stops audio with Studio focused. The older 0.9 download minimizes to the tray and exits on close. [Shortcuts and tray controls](docs/desktop.md#global-shortcuts-and-the-system-tray)
+**Windows 0.10** · **−** minimizes to the taskbar. **×** hides Studio in the tray. Mixing and any active recording continue. Left-click the icon to restore Studio. Right-click to stop or exit. Bare <kbd>F8</kbd> stops audio with Studio focused. The [older 0.9 download](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.9.0-dev) minimizes to the tray and exits on close. [Shortcuts and tray controls](docs/desktop.md#global-shortcuts-and-the-system-tray)
 
 Select a [device on a strip or graph node](docs/desktop.md#change-one-assignment) to browse, filter and review candidates while mixing. On Windows, **Review live swap** keeps the channel’s routing, effects and shortcuts. Ordinary reassignment stops the mix and clears affected routes. In **Signal path**, compare capture, pre-gate and processed peaks. Check Windows mute separately for the selected input and output.
 

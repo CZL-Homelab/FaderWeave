@@ -2,7 +2,9 @@
 
 User-visible changes are grouped by version. Preview builds can change before the first stable release.
 
-## 0.10.0-dev · Unreleased
+## [0.10.0-dev](https://github.com/CZL-Homelab/FaderWeave/releases/tag/v0.10.0-dev) · Windows desktop preview
+
+- The unsigned x64 ZIP and matching source use [622012bd](https://github.com/CZL-Homelab/FaderWeave/commit/622012bdfa2bfc31e78a6a9f74cdced1ed5e7db4). [Verify the download](docs/desktop.md#download-and-verify) and start with Silent test.
 
 - Open **Help & version** in Studio to identify the build channel, version and [source revision](docs/desktop.md#build-identity). In Windows 0.10, **×** hides Studio while mixing and recording continue. Press **F8** in the app to stop, or exit from the tray.
 - [Follow an application](docs/routing-controls.md#003--follow-app) for one run, trace a send, hold to talk, recall selected levels and align outputs. A recycled process ID needs review even after a capture read error.
