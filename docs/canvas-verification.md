@@ -12,6 +12,8 @@ Use Node 24 and `npm ci --ignore-scripts`. The browser fixtures run a stopped en
 
 | Check | Command |
 | --- | --- |
+| V · [Viewport, occupied scrollbars and 4 display scales](../tests/desktop/camera_checks.mjs) | `node tests/desktop/browser.mjs --camera-only` |
+| R · [Node and selection sizing](../tests/desktop/sizing_checks.mjs) | `node tests/desktop/browser.mjs --sizing-only` |
 | C · [Groups, templates and appearance](../tests/desktop/canvas_tools_checks.mjs) | `node tests/desktop/browser.mjs --canvas-tools-only` |
 | G · [Pointer and keyboard](../tests/desktop/gesture_checks.mjs) | `node tests/desktop/browser.mjs --gestures-only` |
 | P · [Patch and group](../tests/desktop/patch_checks.mjs) | `node tests/desktop/browser.mjs --patch-only` |
@@ -21,6 +23,9 @@ Use Node 24 and `npm ci --ignore-scripts`. The browser fixtures run a stopped en
 
 | Area · 操作 | Expected result · 验收要点 | Check |
 | --- | --- | --- |
+| Camera · 视口 | A wheel cycle around a fixed pointer preserves world coordinates and all routes. Fit near a scrollbar threshold, toggle the inspector and wait for a stable map and dimensions. | V |
+| Resize · 尺寸 | Resize XY and notes with their content. Check the wire anchors, opposite corner, eight selection handles, fixed gaps, collapsed and pinned items, template sizes and cancel. Fit after a resize without reflowing channels. Double-click a corner to restore the original dimensions. | R, M |
+| Arrange · 排列 | Verify six alignments, two distribution axes and both size matches. Disable invalid actions. Undo without restoring an earlier mix. | R, M |
 | Navigation · 导航 | Wheel and drag keep the pointed region in view. Middle or Space drag from a title leaves the card in place. | G, S |
 | Focus · 对焦 | Period frames selected effects. The full graph fits when the selection is empty. | G, P |
 | Selection · 点选 | Toggling membership and opening a context menu on a member preserve the intended set. | G, P |
@@ -51,6 +56,20 @@ The upstream [group algorithm](https://github.com/Comfy-Org/ComfyUI_frontend/blo
 
 Studio uses its own audio port checks, guarded mute and recording locks. Header switches can restore mixed processor states. Group templates are local detached copies. These audio adaptations and the DOM renderer remain distinct from the full ComfyUI runtime.
 
+## Source comparison · 源码逐项对照
+
+| Reference at f139c90 | Studio result or next check · 当前差异与下一步 |
+| --- | --- |
+| [DragAndScale](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/DragAndScale.ts#L150-L205) and [wheel input](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts#L3896-L3943) | Ported the camera and wheel recognition. The graph stays in logical pixels with native scroll. 视口变换独立于节点位置。画布仍有边界。 |
+| [Corner resize](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/packages/graph-model/src/arrange/cornerResize.ts) and [snap solver](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/packages/graph-model/src/arrange/snapSolver.ts) | Direct ports for effects, notes and frames. 四角固定对角。尺寸下限按内容计算。硬件输入输出卡仍按通道布局定宽。 |
+| [Selection resize](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/browser_tests/tests/selection/selectionResize.spec.ts) and [alignment](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/renderer/core/canvas/smartGuides/useAlignSelection.ts) | Ported the two layout algorithms and exposed all ten actions. 多选缩放保留间距。支持卡片移动、缩放、排列撤销。分布后继续拖动保持等间距仍待接入。 |
+| [Edge pan](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/renderer/core/canvas/useAutoPan.ts) | Card and FX cable drags reuse the speed curve. 到边界自动滚动。移出边缘、取消或失去焦点时停止。设备接线使用宿主的停靠逻辑。 |
+| [Group and link selection](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts) | Header Delete dissolves the frame. P1 · 框选目前以效果卡和便签为主。下一步按上游处理框选多线、转接点、通道和组的混选，先验证删除范围和撤销。 |
+| [Link drag](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts) | P1 · Test dropping on a compatible body and moving an occupied input. 目前接线需要指定端口，移动已接输入需 Shift。保留音频环路和跨发送校验。 |
+| [Selection toolbox](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/components/graph/SelectionToolbox.vue) | P2 · Add direct title and color actions. 当前从右键调整配色。还需核对普通卡片改名、组编辑与样式历史、跨发送复制和粘贴。 |
+
+In a stopped synthetic graph, the previous fit calculation for a 1,764-pixel board in a 966 × 440 viewport rounded up to 967 pixels. Classic scrollbars then changed the measured space. At `157c5f2`, 43 transitions occurred over 44 animation frames. After separating the camera from layout, only the initial resize changed the sample. Check V with three threshold widths (966, 967, 973), 32 anchored wheel steps, two chains, moved channels, a frame and a note. At each of 100%, 125%, 150% and 200% browser display scale, discard five frames after each change and compare the following 48. Verify the scroll ranges, card or frame position, scale and minimap visibility together. Check the logical layout and SVG paths before and after the wheel cycle, details panel and fit.
+
 ## Performance check · 性能复测
 
 On 2026-12-30, compare `fe8a616` with the new renderer on the same Windows host in headless Chrome at 1440 × 900, reduced motion, stopped synthetic 8 × 8 mix, all sends enabled. Test in baseline, candidate, candidate, baseline order. For the large board, use 16 stream racks of four processors and 12 notes each. Start one real pointer drag, deliver 20 move events on the captured target, force layout after each move and exclude the first three from timing. Observe attribute and subtree changes on both wire layers and the minimap. Verify nonzero movement, scroll the viewport, hide the document for 270 ms after settling, and restore visibility.
@@ -61,6 +80,8 @@ On 2026-12-30, compare `fe8a616` with the new renderer on the same Windows host 
 | Move one effect among 256 cards | 4.8–5.1 → 0.3–0.4 ms | 50,494 → 442 |
 
 Both runs resumed and had zero observed mutations during the hidden sample. The large-board median through the next animation frame ranged from 8.3–8.9 ms before and 6.2–8.2 ms after. These short measurements cover synthetic rendering on one machine. They do not measure hardware audio latency or long-term GPU load.
+
+Repeat the same sequence against `157c5f2` for the resizing and camera work. The synchronous median for the bare input was 0.4–0.6 ms across both builds and 0.3 ms for the dense board. The mutation counts remained 1,553 and 442, with zero hidden mutations and successful recovery. Dense-board time through the next frame was 5.9–9.1 ms on the baseline and 6.9–7.6 ms on the candidate. The ranges overlap. The test covers movement, not simultaneous resizing of 256 widgets or a hardware audio workload.
 
 ## Further validation · 仍需验证
 

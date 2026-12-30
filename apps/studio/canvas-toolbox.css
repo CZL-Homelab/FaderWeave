@@ -1,0 +1,183 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* The caller positions and hides the root. Only the trigger and the open
+   popover take pointer input; the popover has no full-screen backdrop. */
+.fx-toolbox {
+  position: absolute;
+  pointer-events: auto;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  box-sizing: border-box;
+  color: var(--ink, #e6e6e6);
+  font: 12px/1.3 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  text-align: left;
+  user-select: none;
+}
+.fx-toolbox *,
+.fx-toolbox *::before,
+.fx-toolbox *::after { box-sizing: border-box; }
+
+.fx-toolbox button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sub, var(--muted, #a0a6b0));
+  font: inherit;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.fx-toolbox .fx-toolbox-menu {
+  width: auto;
+  min-width: 34px;
+  height: 32px;
+  padding: 0 7px;
+  border-color: var(--line, var(--border, #3a3f47));
+  border-radius: 9px;
+  background: var(--raised, var(--surface, #1f232a));
+  color: var(--sub, var(--muted, #a0a6b0));
+  box-shadow: 0 3px 12px var(--shadow, rgba(0, 0, 0, .35));
+}
+.fx-toolbox .fx-toolbox-menu:hover {
+  border-color: var(--sub, var(--muted, #a0a6b0));
+  background: var(--hover, color-mix(in srgb, var(--ink, #e6e6e6) 8%, transparent));
+  color: var(--ink, #e6e6e6);
+}
+.fx-toolbox .fx-toolbox-menu[aria-expanded="true"] {
+  border-color: var(--a-line, color-mix(in srgb, var(--a, #5aa7ff) 42%, var(--line, #3a3f47)));
+  background: var(--selected, var(--hover, #2e363e));
+  color: var(--a, var(--accent, #5aa7ff));
+}
+.fx-toolbox .fx-toolbox-menu:focus-visible {
+  outline: 2px solid var(--a, var(--accent, #5aa7ff));
+  outline-offset: 2px;
+}
+
+.fx-toolbox .fx-toolbox-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: calc(50% + var(--fx-toolbox-shift, 0px));
+  z-index: 1;
+  display: block;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--line, var(--border, #3a3f47));
+  border-radius: 11px;
+  background: var(--raised, var(--surface, #1f232a));
+  color: var(--ink, #e6e6e6);
+  box-shadow: 0 12px 34px var(--shadow, rgba(0, 0, 0, .35));
+  transform: translateX(-50%);
+  pointer-events: auto;
+  text-align: left;
+  user-select: none;
+}
+.fx-toolbox .fx-toolbox-panel::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  border-top: 1px solid var(--line, var(--border, #3a3f47));
+  border-left: 1px solid var(--line, var(--border, #3a3f47));
+  border-radius: 1px 0 0 0;
+  background: var(--raised, var(--surface, #1f232a));
+  transform: translateX(-50%) rotate(45deg);
+  pointer-events: none;
+}
+.fx-toolbox .fx-toolbox-panel-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  max-height: calc(100dvh - 36px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.fx-toolbox .fx-toolbox-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.fx-toolbox .fx-toolbox-option {
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  color: var(--sub, var(--muted, #a0a6b0));
+}
+.fx-toolbox .fx-toolbox-option:enabled:hover {
+  background: var(--hover, color-mix(in srgb, var(--ink, #e6e6e6) 8%, transparent));
+  color: var(--ink, #e6e6e6);
+}
+.fx-toolbox .fx-toolbox-option:enabled:active {
+  background: var(--selected, var(--hover, #2e363e));
+  color: var(--ink, #e6e6e6);
+}
+.fx-toolbox .fx-toolbox-option:disabled {
+  color: var(--muted, var(--sub, #a0a6b0));
+  opacity: .36;
+  cursor: default;
+}
+.fx-toolbox .fx-toolbox-option:focus-visible {
+  outline: 2px solid var(--a, var(--accent, #5aa7ff));
+  outline-offset: -2px;
+}
+.fx-toolbox svg {
+  display: block;
+  flex: none;
+  pointer-events: none;
+}
+.fx-toolbox .fx-toolbox-menu svg:last-child { opacity: .72; }
+
+.fx-toolbox { transform:translateX(-50%); }
+.fx-toolbox .fx-toolbox-panel.above { top:auto; bottom:calc(100% + 6px); }
+.fx-toolbox .fx-toolbox-panel.above::before { top:auto; bottom:-5px; transform:translateX(-50%) rotate(225deg); }
+.fx-toolbox[hidden],
+.fx-toolbox [hidden] { display: none !important; }
+
+@media (forced-colors: active) {
+  .fx-toolbox .fx-toolbox-menu,
+  .fx-toolbox .fx-toolbox-panel,
+  .fx-toolbox .fx-toolbox-panel::before {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
+  .fx-toolbox .fx-toolbox-menu:hover,
+  .fx-toolbox .fx-toolbox-option:enabled:hover {
+    background: Highlight;
+    color: HighlightText;
+  }
+  .fx-toolbox .fx-toolbox-menu[aria-expanded="true"] {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .fx-toolbox .fx-toolbox-option:disabled { color: GrayText; }
+  .fx-toolbox .fx-toolbox-menu:focus-visible,
+  .fx-toolbox .fx-toolbox-option:focus-visible { outline-color: Highlight; }
+}

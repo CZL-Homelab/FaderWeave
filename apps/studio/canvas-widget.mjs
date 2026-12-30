@@ -78,7 +78,11 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
   card.dataset.group=spec.group;
   card.dataset.pinned=String(!!pinned);
   card.dataset.collapsed=String(!!collapsed);
-  card.style.height=widgetHeight(node,collapsed)+'px';
+  const baseHeight=widgetHeight(node,collapsed);
+  card.style.height=baseHeight+'px';
+  // External layout may set inline width/height; expose the baseline so CSS
+  // can clamp resizing and grow only the flexible content.
+  card.style.setProperty('--fx-base-height',baseHeight+'px');
   card.setAttribute('aria-label',name+' · '+scope);
   card.tabIndex=0;
   const by=selector=>card.querySelector(selector);

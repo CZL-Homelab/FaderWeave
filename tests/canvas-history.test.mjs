@@ -31,6 +31,32 @@ function session() {
   };
 }
 
+test('card geometry and graph undo share order but never rewind later mixer controls',()=>{
+  const history=canvasHistory();
+  const model={mix:studioMix(4,2,true)},past=[],future=[];
+  const restored=[], layout={restore:rows=>restored.push(rows)};
+  const entry=mixSnapshot(model.mix);
+  history.markLayout(entry,layout,['initial'],['resized']);
+  past.push(entry);
+  const graph=mixSnapshot(model.mix);
+  assignRacks(model.mix,{[send]:makePreset('voice')});
+  assert.ok(history.mark(graph,model.mix));
+  past.push(graph);
+  past.push(mixSnapshot(model.mix));
+  model.mix.inputs[1].mute=true;
+  assert.equal(history.travelLayout(past,future,true),false);
+  assert.equal(history.travel(model,past,future,()=>true),'moved');
+  const current=model.mix;
+  assert.equal(history.travelLayout(past,future,false),false);
+  assert.equal(history.travelLayout(past,future,true),true);
+  assert.equal(history.travelLayout(future,past,true),true);
+  assert.deepEqual(restored,[['initial'],['resized']]);
+  assert.equal(model.mix,current);
+  assert.equal(model.mix.inputs[1].mute,true);
+  assert.equal(history.travel(model,future,past,()=>true),'moved');
+  assert.equal(model.mix.inputs[1].mute,true);
+});
+
 test('empty and exhausted canvas history leaves the microphone and controls alone',()=>{
   const s=session();
   s.edit(m=>{m.inputs[0].mute=true;});

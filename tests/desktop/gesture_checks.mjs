@@ -108,8 +108,9 @@ export async function gestureChecks(page) {
   await action('fit');
   // Drag out from an occupied output. Cancel must not split the old wire.
   const blank=await view.evaluate(el=>{
-    const r=el.getBoundingClientRect();
-    return {x:r.left+r.width*.35,y:r.top+r.height*.69};
+    // Use the graph's empty lane even when the fitted board is letterboxed.
+    const r=el.querySelector('.board').getBoundingClientRect();
+    return {x:r.left+r.width*.38,y:r.top+r.height*.69};
   });
   const origin=port('n1','out');
   await drag(await center(origin),blank);

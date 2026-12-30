@@ -2,6 +2,7 @@
 import { catalog } from '../../packages/routes/workflow.mjs';
 import { captureTemplate, validateTemplate } from './canvas-templates.mjs';
 import { templateLibrary } from './template-library.mjs';
+import { validSizePair } from './canvas-sizing.mjs';
 import { cleanStyle } from './canvas-style.mjs';
 
 const min=(list,k)=>Math.min(...list.map(p=>p[k]));
@@ -17,10 +18,16 @@ export function validateGroup(data) {
     Array.isArray(data.parts) && data.parts.length>0 && data.parts.length<=16);
   const {name}=data;
   const parts=data.parts.map(part=>{
-    guard(fields(part,['graph','x','y','styles']) && coordinate(part.x) && coordinate(part.y));
+    guard(fields(part,['graph','x','y','styles','sizes']) && coordinate(part.x) && coordinate(part.y));
     const {graph}=validateTemplate({version:1,name,graph:part.graph});
     guard(Array.isArray(part.styles) && part.styles.length===graph.nodes.length);
-    return {graph,x:part.x,y:part.y,styles:part.styles.map(cleanStyle)};
+    const value={graph,x:part.x,y:part.y,styles:part.styles.map(cleanStyle)};
+    if (Object.hasOwn(part,'sizes')) {
+      guard(Array.isArray(part.sizes) && part.sizes.length===graph.nodes.length &&
+        part.sizes.every(s=>s===null || validSizePair(s)));
+      value.sizes=part.sizes.map(s=>s && s.slice());
+    }
+    return value;
   });
   return {version:1,name,parts,style:cleanStyle(data.style)};
 }
@@ -30,15 +37,16 @@ export function captureGroup(racks,frames,keys,name,style) {
   const x=min(points,'x'),y=min(points,'y');
   keys.forEach((key,i)=>{
     const [scope,id]=key.split('/');
-    if (!byScope.has(scope)) byScope.set(scope,{ids:[],coords:[],styles:[]});
+    if (!byScope.has(scope)) byScope.set(scope,{ids:[],coords:[],styles:[],sizes:[]});
     const part=byScope.get(scope);
     part.ids.push(id);
     part.coords.push(points[i]);
+    part.sizes.push(frames.sizeOf?.(key) ?? null);
     part.styles.push(cleanStyle(frames.styleOf(key)));
   });
-  const parts=[...byScope].map(([scope,{ids,coords,styles}])=>({
+  const parts=[...byScope].map(([scope,{ids,coords,styles,sizes}])=>({
     graph:captureTemplate(racks.get(scope),ids,coords,name).graph,
-    x:min(coords,'x')-x,y:min(coords,'y')-y,styles
+    x:min(coords,'x')-x,y:min(coords,'y')-y,styles,...sizes.some(Boolean)?{sizes}:{}
   }));
   return validateGroup({version:1,name,parts,style});
 }
@@ -47,8 +55,8 @@ export function templateDialog({dialog,zh,frames,racks,scopes,active,point,inser
   const tr=(cn,en)=>zh?cn:en;
   const body=dialog.show(selection?tr('保存分组模板','Save group template'):tr('分组模板','Group templates'));
   const get=s=>body.querySelector(s);
-  const privacy=tr('仅保存在本机，包含参数、便签、样式和内部连线。不会保存设备或外部连接。',
-    'Saved locally with settings, notes, styles and internal wires. Devices and external connections are excluded.');
+  const privacy=tr('仅保存在本机，包含参数、便签、尺寸、样式和内部连线。不会保存设备或外部连接。',
+    'Saved locally with settings, notes, sizes, styles and internal wires. Devices and external connections are excluded.');
   const unavailable=tr('无法读取本机模板，请检查本地存储。原数据已保留。','Cannot read local templates. Check storage. Existing data was preserved.');
   let library,entries;
   try {

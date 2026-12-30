@@ -11,6 +11,8 @@
 @import url('./canvas-map.css');
 @import url('./canvas-widget.css');
 @import url('./canvas-frames.css');
+@import url('./canvas-toolbox.css');
+@import url('./canvas-sizing.css');
 @import url('./canvas-cables.css');
 @import url('../console/graph-workspace.css');
 @import url('./canvas-navigation.css');

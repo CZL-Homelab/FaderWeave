@@ -3,7 +3,7 @@ import { bypassBlocked, catalog } from '../../packages/routes/workflow.mjs';
 import { canvasWires } from './canvas-wires.mjs';
 import { canvasWidget, widgetHeight } from './canvas-widget.mjs';
 
-const pitch=256;
+import { defaultWidth, sizeHandles } from './canvas-sizing.mjs';
 const move=(el,x,y)=>{
   const left=Math.round(x)+'px', top=Math.round(y)+'px';
   if (el.style.left!==left) el.style.left=left;
@@ -14,35 +14,41 @@ export { wirePath as spline } from './canvas-knots.mjs';
 
 // Draw every processor once, with the compiler's actual fan-out and mix
 // inputs. The layout has no influence on the graph or on the device matrix.
-function rows(graph,scope,visual) {
+function rows(graph,scope,visual,layout) {
   const nodes=graph.nodes.filter(n=>Object.hasOwn(catalog,n.kind));
   const depth=new Map([['src',-1]]);
   const column=id=>{
     if (!depth.has(id)) depth.set(id,Math.max(-1,...graph.links.filter(l=>l.to===id).map(l=>column(l.from)))+1);
     return depth.get(id);
   };
-  const sizes=[], offsets=new Map();
+  const sizes=[], widths=[], offsets=new Map();
   for (const n of nodes) {
     const i=column(n.id);
     offsets.set(n.id,sizes[i] || 0);
-    sizes[i]=(sizes[i] || 0)+widgetHeight(n,visual.get(scope+'/'+n.id).collapse)+32;
+    const key=scope+'/'+n.id;
+    const collapsed=visual.get(key).collapse;
+    const size=collapsed?null:layout.laneSizes.get(key);
+    widths[i]=Math.max(widths[i] || 0,(size?.[0] || defaultWidth)+44);
+    sizes[i]=(sizes[i] || 0)+Math.max(size?.[1] || 0,widgetHeight(n,collapsed))+32;
   }
   const h=Math.max(108,...sizes);
-  return {nodes,h,cols:sizes.length,position:n=>point(column(n.id)*pitch,(h-sizes[column(n.id)])/2+offsets.get(n.id))};
+  const left=[0];
+  for (const w of widths) left.push(left.at(-1)+w);
+  return {nodes,h,span:left.at(-1),position:n=>point(left[column(n.id)],(h-sizes[column(n.id)])/2+offsets.get(n.id))};
 }
 
-export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,session,canPanel,visual}) {
+export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,session,canPanel,visual,layout}) {
   const layer=document.createElementNS('http://www.w3.org/2000/svg','svg');
   layer.classList.add('fx-links');
   board.querySelector('.nodes').before(layer);
   const cards=new Map(), sums=new Map(), tracks=new Map(), links=[];
-  let cols=0,busCols=0,top=62;
+  let sendWidth=0,busWidth=0,top=62;
   for (const [scope,graph] of racks) {
     const send=edge(scope);
-    const data=rows(graph,scope,visual);
-    if (!data.cols) continue;
-    if (send) cols=Math.max(cols,data.cols);
-    else busCols=Math.max(busCols,data.cols);
+    const data=rows(graph,scope,visual,layout);
+    if (!data.span) continue;
+    if (send) sendWidth=Math.max(sendWidth,data.span);
+    else busWidth=Math.max(busWidth,data.span);
     tracks.set(scope,{...data,top,send});
     top+=data.h+42;
     if (!send) {
@@ -62,6 +68,7 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
         change:(index,value)=>command('change',[key],{index,value}),
         action:(op,value)=>command(op==='bypass'?'toggle-bypass':op,[key],{value})});
       el.title=title(scope);
+      if (!style.pin && !style.collapse) sizeHandles(el,'node',zh);
       el.classList.toggle('fx-lines-off',!!style.lines);
       el.dataset.scope=scope;
       el.dataset.fxKey=key;
@@ -84,7 +91,7 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
     }
   }
   const has=tracks.size>0;
-  const minWidth=has?740+pitch*(cols+busCols)+(busCols?130:0):0;
+  const minWidth=has?740+sendWidth+busWidth+(busWidth?130:0):0;
   const alignments=new Map();
   // Align channel endpoints to their first insert lane. Additional endpoints
   // occupy clear rows below it so a dry wire need not cross unrelated cards.
@@ -124,7 +131,7 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
     }
     if (id==='out') return send?target(send.destinationNode):source(scope,false);
     const card=cards.get(scope+'/'+id);
-    return point(card.offsetLeft+(out?212:0),card.offsetTop+(out && card.dataset.kind==='mix'?57:46)+port*22);
+    return point(card.offsetLeft+(out?card.offsetWidth:0),card.offsetTop+(out && card.dataset.kind==='mix'?57:46)+port*22);
   }
   const wires=canvasWires({board,layer,anchor,visual,links});
   const terminals=new Map();
@@ -153,7 +160,7 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
     for (const [scope,row] of tracks) {
       const {send}=row;
       const visible=!send || !send.enabled || drawn.has(scope);
-      const left=(w-minWidth)/2+370+(send?0:cols*pitch+130);
+      const left=(w-minWidth)/2+370+(send?0:sendWidth+130);
       const y=(h-minHeight)/2+row.top;
       if (!send) move(sums.get(scope),left-130,y+row.h/2-32);
       else changes.set(scope,{replace:true});

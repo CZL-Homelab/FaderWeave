@@ -117,7 +117,7 @@ export function mountGraph(context, choose) {
     }
   }
   const related = relatedNodeIds(session, context.selected);
-  let width, logicalW, logicalH, scale;
+  let width, logicalW, logicalH, laneW, laneH, scale;
   let locations = {};
   let lastSize = '', drag, pan, suppressClick = false;
   const visiblePaths = new Map();
@@ -159,6 +159,19 @@ export function mountGraph(context, choose) {
   }
   let cable, zoomAt, zoomDrag;
   const tools = state && context.graphTools?.({viewport,state,choose,session,selectPair,
+    // Expand the logical workspace without moving an endpoint or resetting
+    // zoom while a Studio card is being resized at the edge of the board.
+    grow(w,h) {
+      logicalW=Math.max(w,logicalW);
+      logicalH=Math.max(h,logicalH);
+      root.style.width=logicalW+'px';
+      root.style.height=logicalH+'px';
+      tools.camera.grow(logicalW,logicalH);
+    },
+    scaled(value) {
+      context.zoom=scale=value;
+      document.getElementById('zoom').textContent=Math.round(value*100)+'%';
+    },
     channelHandles:()=>[...elements.keys()].map(id=>{
       const {x,y}=locations[id];
       const original=context.positions.get(id);
@@ -166,7 +179,7 @@ export function mountGraph(context, choose) {
         const nx=clamp(x+dx,0,logicalW-width), ny=clamp(y+dy,0,logicalH-height);
         if (locations[id].x===nx && locations[id].y===ny) return;
         place(id,nx,ny);
-        if (dx || dy) context.positions.set(id,{x:nx/(logicalW-width),y:ny/(logicalH-height)});
+        if (dx || dy) context.positions.set(id,{x:nx,y:ny,absolute:true});
         else if (original) context.positions.set(id,original);
         else context.positions.delete(id);
         redrawChannel(id);
@@ -274,7 +287,7 @@ export function mountGraph(context, choose) {
         Number(context.selected === path.sourceNode || context.selected === path.destinationNode);
       paths.sort((a,b)=>rank(a)-rank(b));
     }
-    const inserts = tools?.place(paths,locations,width,height,logicalW,logicalH);
+    const inserts = tools?.place(paths,locations,width,height,laneW,laneH);
     const labels = [];
     wires.innerHTML = paths.map(path => {
       const rack = inserts?.get(path.id);
@@ -332,32 +345,47 @@ export function mountGraph(context, choose) {
   }
 
   function resize() {
-    const { clientWidth: w, clientHeight: h } = viewport;
+    // A classic scrollbar changes clientWidth. Measuring the outside box
+    // breaks the observer feedback loop when the scaled board just fits.
+    const w=tools?viewport.offsetWidth:viewport.clientWidth;
+    const h=tools?viewport.offsetHeight:viewport.clientHeight;
     if (!w || !h || lastSize === w + ':' + h) return;
     lastSize = w + ':' + h;
     const contentH = Math.max(0, ...Object.values(layout).map(p => p.y + height));
-    logicalH = Math.max(h, tools?.minHeight || 0, contentH + (state ? 36 : padding * 2));
+    // Size the logical workspace once. Neither a zoom nor the inspector
+    // opening may change an endpoint relative to cards, bends and frames.
+    logicalH = Math.max(state?.world?.h ?? h, tools?.minHeight || 0, contentH + (state ? 36 : padding * 2));
     const normal = clamp(h/logicalH,0.76,1);
-    logicalW = state ? Math.max(510,tools?.minWidth || 0,Math.floor(w/normal)) : Math.max(462, w);
+    logicalW = state ? Math.max(510,tools?.minWidth || 0,state.world?.w ?? Math.floor(w/normal)) : Math.max(462, w);
+    if (tools) state.world={w:logicalW,h:logicalH};
     const compact = logicalW < 630;
     root.classList.toggle('compact', compact);
     width = compact ? Math.round(logicalW * 0.365) : clamp(Math.round(logicalW * 0.285), 216, 290);
+    // Extending the scrollable area must not recenter automatic lanes.
+    laneW=logicalW;
+    laneH=logicalH;
+    if (tools && state.extent) {
+      logicalW=Math.max(logicalW,state.extent.w);
+      logicalH=Math.max(logicalH,state.extent.h);
+    }
     const fitted = Math.min(1, w / logicalW, h / logicalH);
     // Very large sessions remain scrollable at a readable scale.
     scale = context.zoom === 'fit' ? fitted : context.zoom || Math.min(w / logicalW, state ? normal : Math.max(0.72, fitted));
-    if (tools?.minWidth && scale<1) logicalH=Math.max(logicalH,Math.floor(h/scale));
-    bounds.style.width = Math.ceil(logicalW * scale) + 'px';
-    bounds.style.height = Math.ceil(logicalH * scale) + 'px';
     root.style.width = logicalW + 'px';
     root.style.height = logicalH + 'px';
-    root.style.transform = `scale(${scale})`;
+    if (tools) tools.camera.present(logicalW,logicalH,scale,context.zoom==='fit');
+    else {
+      bounds.style.width = Math.ceil(logicalW * scale) + 'px';
+      bounds.style.height = Math.ceil(logicalH * scale) + 'px';
+      root.style.transform = `scale(${scale})`;
+    }
     document.getElementById('zoom').textContent = Math.round(scale * 100) + '%';
-    const inset = compact ? 16 : tools?.minWidth ? 28 : Math.round(clamp(logicalW * 0.07, padding, 88));
+    const inset = compact ? 16 : tools?.minWidth ? 28 : Math.round(clamp(laneW * 0.07, padding, 88));
     for (const item of session.nodes) {
       const point = context.positions.get(item.id);
-      const x = point ? point.x * (logicalW - width) : item.kind === 'input' ? inset : logicalW - width - inset;
-      const y = point ? point.y * (logicalH - height) :
-        tools?.align?.(item.id,logicalH,height) ?? layout[item.id].y + (logicalH - contentH) / 2;
+      const x = point ? point.absolute ? point.x : point.x * (logicalW - width) : item.kind === 'input' ? inset : laneW - width - inset;
+      const y = point ? point.absolute ? point.y : point.y * (logicalH - height) :
+        tools?.align?.(item.id,laneH,height) ?? layout[item.id].y + (laneH - contentH) / 2;
       elements.get(item.id).style.width = width + 'px';
       place(item.id, x, y);
     }
@@ -376,7 +404,7 @@ export function mountGraph(context, choose) {
     const y = clamp(point.y, 12, logicalH - height - 12);
     if (x!==point.x || y!==point.y) tools?.clearGuides?.();
     place(drag.id, x, y);
-    context.positions.set(drag.id, { x: x / (logicalW - width), y: y / (logicalH - height) });
+    context.positions.set(drag.id, tools ? {x,y,absolute:true} : { x: x / (logicalW - width), y: y / (logicalH - height) });
     if (tools) redrawChannel(drag.id);
     else drawConnections(false);
   }
@@ -447,6 +475,11 @@ export function mountGraph(context, choose) {
       bus.onchange = () => selectPair(source.value,bus.value,bus.value,true);
       surface.querySelector('#graph-link').onclick = () => context.patch(source.value,bus.value);
     }
+    surface.querySelector('[data-action=arrange]')?.addEventListener('click',()=>{
+      delete state.world;
+      delete state.extent;
+      delete state.camera;
+    });
     const filter = surface.querySelector('#graph-isolate');
     filter.onclick = () => {
       state.isolate = !state.isolate;
@@ -454,35 +487,13 @@ export function mountGraph(context, choose) {
       drawConnections(true);
     };
 
-    // Anchor zoom at the pointer or at the viewport centre for toolbar clicks.
     zoomAt = (factor,point) => {
-      if (drag || cable || pan) return;
-      const rect = viewport.getBoundingClientRect();
-      const x = point?.clientX ?? rect.left + viewport.clientWidth/2;
-      const y = point?.clientY ?? rect.top + viewport.clientHeight/2;
-      const box = root.getBoundingClientRect();
-      const u = (x-box.left)/box.width, v = (y-box.top)/box.height;
-      context.zoom = clamp(factor,0.25,2);
-      lastSize = '';
-      resize();
-      const next = root.getBoundingClientRect();
-      viewport.scrollBy(next.left + next.width*u - x, next.top + next.height*v - y);
+      if (!drag && !cable && !pan) tools.camera.zoom(factor,point);
     };
     viewport.addEventListener('wheel',event=>{
       if (event.defaultPrevented) return;
-      if (tools?.busy()) { event.preventDefault(); return; }
-      if (tools?.navigation?.mode==='standard' && !event.ctrlKey && !event.metaKey) {
-        if (event.target.closest('textarea,select,[contenteditable]')) return;
-        event.preventDefault();
-        const unit=event.deltaMode===2?viewport.clientHeight:event.deltaMode===1?16:1;
-        const sideways=event.shiftKey && !event.deltaX;
-        viewport.scrollBy((sideways?event.deltaY:event.deltaX)*unit,sideways?0:event.deltaY*unit);
-        return;
-      }
-      if (!event.deltaY || event.shiftKey) return;
-      event.preventDefault();
-      const dy = event.deltaY * (event.deltaMode ? 16 : 1);
-      zoomAt(scale * Math.exp(-clamp(dy,-240,240) * 0.0015),event);
+      if (tools.busy() && !tools.sizing()) { event.preventDefault(); return; }
+      tools.camera.scroll(event);
     },{passive:false});
     surface.querySelector('#zoom').onclick = () => zoomAt(1);
     surface.querySelector('.graph-tools').onclick = event => {
@@ -524,7 +535,7 @@ export function mountGraph(context, choose) {
     viewport.addEventListener('pointermove',event=>{
       if (zoomDrag?.id!==event.pointerId) return;
       const {point,initial}=zoomDrag;
-      zoomAt(initial*Math.exp((point.clientY-event.clientY)*0.008),point);
+      zoomAt(initial+(point.clientY-event.clientY)/100,point);
     },opt);
     for (const type of ['pointerup','pointercancel','lostpointercapture']) viewport.addEventListener(type,e=>{
       if (zoomDrag?.id===e.pointerId) endZoom(type!=='pointerup');

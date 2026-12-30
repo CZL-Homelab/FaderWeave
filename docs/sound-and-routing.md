@@ -6,6 +6,8 @@
 
 **One audio canvas is the development priority.** Use the mixer for live controls and the graph to assemble and inspect audio paths. Every sound proposal below belongs on that canvas. See [milestones](architecture.md#next-milestones).
 
+Keep viewport stability, node and selection resizing, alignment and distribution in regression tests. Verify multi-wire and reroute selection and reconnection next, followed by frame, style and cross-route history. See the [interaction comparison](canvas-verification.md).
+
 | Priority | Scope | Acceptance |
 | --- | --- | --- |
 | P0 · 0.11 development | [ComfyUI-style interactions](node-studio.md) with inline processors, ports, parameters, frame controls, compact strips and two-way navigation. | Follow a mic to a call, add a parallel branch, toggle a group twice, restore mixed states and undo without undoing a later mic mute. |

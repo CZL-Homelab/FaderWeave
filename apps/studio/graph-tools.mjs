@@ -3,11 +3,12 @@ import { tag } from '../console/ui.mjs';
 import { presets, processorId } from '../../packages/routes/workflow.mjs';
 import { patchMenu } from './patch-menu.mjs';
 import { canvasModel } from './canvas-model.mjs';
-import { canvasFrames } from './canvas-frames.mjs';
+import { canvasFrames, canvasLayout } from './canvas-frames.mjs';
 import { canvasBoard } from './canvas-board.mjs';
 import { canvasCables } from './canvas-cables.mjs';
 import { appearance, boardPoint } from './canvas-wires.mjs';
 import { canvasMap } from './canvas-map.mjs';
+import { canvasCamera } from './canvas-camera.mjs';
 import { canvasNavigation } from './canvas-navigation.mjs';
 import { templateDialog } from './template-dialog.mjs';
 import { canvasDialog } from './canvas-style.mjs';
@@ -24,7 +25,13 @@ export function graphTools(options) {
   const {model,action,drawer,render}=options;
   const edits=canvasModel(options);
   const navigation=navigationSettings();
-  let lastClick, mounted, arcClick;
+  let lastClick, mounted, arcClick, copied;
+  model.layoutBusy=()=>mounted?.busy();
+  model.refreshLayout=(layout,rows)=>{
+    if (mounted?.layout!==layout) return;
+    mounted.frames.refresh();
+    mounted.frames.select(rows.map(([id])=>id));
+  };
   function open(id) {
     const {mix,selected}=model;
     const own=mix.edges.filter(e=>e.sourceNode===selected);
@@ -41,7 +48,7 @@ export function graphTools(options) {
     if (!model.strips.showGraph(target.scope)) return 'stale';
     return mounted?.reveal(target.scope+'/'+target.node,target.index)?'located':'stale';
   }
-  function mount({viewport,state,choose,session,busy,zoom,channelHandles}) {
+  function mount({viewport,state,choose,session,busy,zoom,grow,scaled,channelHandles}) {
     const {mix,lang,t}=model;
     const zh=lang==='zh', tr=(cn,en)=>zh?cn:en;
     const board=viewport.querySelector('.board');
@@ -109,8 +116,10 @@ export function graphTools(options) {
         keys=[scope];
         args={...args,point:args.point || boardPoint(board,cursor || center())};
       }
+      const capture=op==='copy' || op==='duplicate'?frames.copyLayout(keys):null;
       const result=edits.change(op,keys,args);
       if (!result) return error();
+      if (op==='copy') copied=capture;
       if (result===true) return;
       if (op==='delete') mounted?.frames.forget(keys);
       if (!mounted) return;
@@ -119,14 +128,19 @@ export function graphTools(options) {
       const current=mounted?.frames;
       if (!current) return;
       if (result.length && op!=='preset') current.forget(result);
-      if (result.length && args.point) current.placeAt(result,args.point);
+      if (result.length && args.point) {
+        const transfer=op==='duplicate'?capture:op==='paste' || op==='paste-inputs'?copied:null;
+        if (transfer) current.setSizes(result,transfer.sizes);
+        current.placeAt(result,args.point,transfer?.offsets);
+      }
       current.select(select);
       if (result.length && !args.point) current.fit(result);
       mounted.viewport.focus({preventScroll:true});
     }
     const racks=new Map(Object.entries(mix.racks || {}).filter(([id])=>bus(id)||shown(edge(id))));
     const visual=appearance(state,racks);
-    const view=canvasBoard({board,racks,edge,zh,command,title,state,inspect,session,visual,canPanel:!!model.inUse});
+    const layout=state.canvasLayout??=canvasLayout(mix.probe?'':[mix.layout || 'local',mix.inputs.length,mix.buses.length].join('.'));
+    const view=canvasBoard({board,racks,layout,edge,zh,command,title,state,inspect,session,visual,canPanel:!!model.inUse});
     const map=canvasMap({board,viewport,zh,zoom,prefs:state.map ??= {}});
     const updateMap=()=>{
       if (!updateFrame && viewport.isConnected && !document.hidden)
@@ -141,6 +155,7 @@ export function graphTools(options) {
       const current=mounted.frames;
       const offsets=data.parts.flatMap(p=>p.graph.nodes.map(n=>({x:n.x+p.x,y:n.y+p.y})));
       current.forget(result);
+      current.setSizes(result,data.parts.flatMap(p=>p.sizes || p.styles.map(()=>null)));
       current.placeAt(result,point,offsets);
       current.setStyles(result,data.parts.flatMap(p=>p.styles));
       current.select(result);
@@ -175,10 +190,15 @@ export function graphTools(options) {
     }});
     const frames=canvasFrames({
       navigation,dialog,channelHandles,reroutes:view.wires.reroutes,onTemplate:(selection,label,style)=>templates({selection,label,style}),
-      board,viewport,zh,key:mix.probe?'':[mix.layout || 'local',mix.inputs.length,mix.buses.length].join('.'),
+      board,viewport,zh,layout,grow,recordLayout:model.recordLayout,
       editable:canEdit,action:command,menu:(e,rows)=>menu.open(e,tr('分组','Group'),rows),
       focus:key=>{ state.fx=key; },zoom,selectionChanged:updateMap,change:ids=>{view.redraw(ids);updateMap();}
     });
+    const camera=canvasCamera({board,viewport,state,navigation,changed:scale=>{
+      scaled(scale);
+      frames.reproject();
+      updateMap();
+    }});
     // Choosing a send or bus on the background only decides where a draft
     // lives. Edits to a live path require a wire or an explicit channel action.
     function addMenu(e,scope,rows,args,only=false) {
@@ -327,6 +347,7 @@ export function graphTools(options) {
         fx && ['collapse',(visual.all(ids,'collapse')?tr('展开 · Alt+C','Expand · Alt+C'):tr('折叠 · Alt+C','Collapse · Alt+C'))+count,run('collapse'),'layers'],
         effect && ['lines',(visual.all(ids,'lines')?tr('显示连线 · L','Show links · L'):tr('隐藏连线 · L','Hide links · L'))+count,run('lines'),'cable'],
         (fx || item) && ['style',tr('节点外观…','Node style…')+(fx?count:''),()=>frames.editStyle(fx?ids:['@'+item.id]),'settings'],
+        fx && ['size-reset',tr('还原节点大小','Reset node size')+count,()=>frames.arrange('reset',ids),'fit'],
         fx && ['template',tr('所选存为模板…','Save selection as template…')+count,()=>templates({selection:ids}),'save'],
         (!id || item || cable || arc) && ['templates',tr('分组模板…','Group templates…'),()=>templates({at:e,scope}),'layers'],
         fx && ['copy',tr('复制 · Ctrl+C','Copy · Ctrl+C')+count,run('copy'),'layers'],
@@ -446,8 +467,8 @@ export function graphTools(options) {
       }
     });
     viewport.parentElement.querySelector('[data-action=arrange]')?.addEventListener('click',()=>frames.reset());
-    mounted={viewport,frames,reveal,busy:()=>busy()||cables.busy()||frames.busy()||view.wires.busy(),scope:()=>scopeFor(),open:library};
-    return {activate,inputDrop,busy:mounted.busy,navigation,channelSnap:frames.channelSnap,clearGuides:frames.clearGuides,align:view.align,minWidth:view.minWidth,minHeight:view.minHeight,
+    mounted={viewport,frames,layout,reveal,busy:()=>busy()||cables.busy()||frames.busy()||view.wires.busy(),scope:()=>scopeFor(),open:library};
+    return {activate,inputDrop,camera,sizing:frames.sizing,busy:mounted.busy,navigation,channelSnap:frames.channelSnap,clearGuides:frames.clearGuides,align:view.align,minWidth:view.minWidth,minHeight:view.minHeight,
       channelMoved(id) {
         view.channelMoved(id);
         updateMap();
@@ -462,6 +483,7 @@ export function graphTools(options) {
         if (mounted?.viewport===viewport) mounted=null;
         menu.close();
         nav.dispose();
+        camera.dispose();
         dialog.close();
         view.wires.dispose();
         cables.dispose();

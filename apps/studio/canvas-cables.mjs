@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { edgePan } from './canvas-camera.mjs';
 import { spline } from './canvas-board.mjs';
 
 // A cable end can only move inside the same send or bus. Cross-route edits
@@ -7,6 +8,7 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
   const abort=new AbortController();
   const on=(el,type,fn,capture=false)=>el.addEventListener(type,fn,{signal:abort.signal,capture});
   let drag, armed, armedHandle, marks=[];
+  const pan=edgePan(board.closest('.viewport'),e=>{ if (drag) drawGhost(drag,e); });
 
   const read=el=>{
     const port=el?.closest?.('.fx-port');
@@ -94,6 +96,7 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
     } catch { /* Synthetic or already released pointers. */ }
   }
   function finishDrag() {
+    pan.stop();
     const current=drag;
     if (!current) return;
     drag=null;
@@ -103,6 +106,7 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
     return current;
   }
   function cancel() {
+    pan.stop();
     if (drag) {
       drag.ghost?.remove();
       release(drag.handle,drag.pointer);
@@ -219,6 +223,8 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
       paint();
     }
     drawGhost(drag,e);
+    if (endAt(e)) pan.stop();
+    else pan.update(e);
   }
   function end(e) {
     if (!drag || e.pointerId!==drag.pointer) return;
