@@ -75,9 +75,14 @@ export function wireGeometryBudget() {
   return {
     // Record one bus sum's applied position. Returns true when it moved,
     // which changes every cable anchored at that sum. Unusable positions
-    // fail open: they always report moved.
+    // fail open: they always report moved and forget the stored position,
+    // so a later valid position remeasures even when it repeats the one
+    // from before the invalid pass.
     sumMoved(scope, x, y) {
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return true;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        sums.delete(scope);
+        return true;
+      }
       const signature = x + ',' + y;
       if (sums.get(scope) === signature) return false;
       sums.set(scope, signature);

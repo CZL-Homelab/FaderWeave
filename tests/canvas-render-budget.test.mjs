@@ -118,6 +118,15 @@ test('budget: invalid bus-sum positions fail open too', () => {
   assert.equal(sums.sumMoved('bus', 10, 20), false);
 });
 
+test('budget: a valid sum matching the pre-invalid position still remeasures', () => {
+  const budget = wireGeometryBudget();
+  const locations = { i: { x: 1, y: 0, w: 2, h: 2 } };
+  const results = [10, 10, NaN, NaN, 10, 10].map(
+    x => budget.redrawNeeded({ locations, sumChanged: budget.sumMoved('bus', x, 20) }));
+  assert.deepEqual(results, [true, false, true, true, true, false],
+    'the invalid passes applied unknown sums; returning to the old position must remeasure');
+});
+
 test('budget: adversarial key delimiters cannot collide signatures', () => {
   const budget = wireGeometryBudget();
   const box = { x: 1, y: 2, w: 3, h: 4 };
