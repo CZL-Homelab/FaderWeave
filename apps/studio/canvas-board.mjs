@@ -4,7 +4,11 @@ import { canvasWires } from './canvas-wires.mjs';
 import { canvasWidget, widgetHeight } from './canvas-widget.mjs';
 
 const pitch=256;
-const move=(el,x,y)=>{ el.style.left=Math.round(x)+'px'; el.style.top=Math.round(y)+'px'; };
+const move=(el,x,y)=>{
+  const left=Math.round(x)+'px', top=Math.round(y)+'px';
+  if (el.style.left!==left) el.style.left=left;
+  if (el.style.top!==top) el.style.top=top;
+};
 const point=(x,y)=>({x,y});
 export { wirePath as spline } from './canvas-knots.mjs';
 
@@ -123,8 +127,22 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
     return point(card.offsetLeft+(out?212:0),card.offsetTop+(out && card.dataset.kind==='mix'?57:46)+port*22);
   }
   const wires=canvasWires({board,layer,anchor,visual,links});
-  function redraw() {
-    if (view) wires.redraw();
+  const terminals=new Map();
+  const index=(id,key)=>{
+    if (!terminals.has(id)) terminals.set(id,[]);
+    terminals.get(id).push(key);
+  };
+  for (const [scope,{send}] of tracks) {
+    if (send) {
+      index(send.sourceNode,scope+'/src');
+      if (!sums.has(send.destinationNode)) index(send.destinationNode,scope+'/out');
+    } else index(scope,scope+'/out');
+  }
+  function channelMoved(id) {
+    if (view && terminals.has(id)) wires.redraw(terminals.get(id));
+  }
+  function redraw(changed) {
+    if (view) wires.redraw(changed);
   }
   function place(paths,locations,width,height,w,h) {
     if (!has) return;
@@ -141,7 +159,7 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
       else changes.set(scope,{replace:true});
       for (const n of row.nodes) {
         const el=cards.get(scope+'/'+n.id);
-        el.hidden=!visible;
+        if (el.hidden!==!visible) el.hidden=!visible;
         if (reset) {
           const p=row.position(n);
           move(el,left+p.x,y+p.y);
@@ -163,6 +181,6 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
     redraw();
     return changes;
   }
-  return {cards,layer,tracks,wires,align,minWidth,minHeight,place,redraw,anchor,
+  return {cards,layer,tracks,wires,align,minWidth,minHeight,place,redraw,anchor,channelMoved,
     reset(){ view=null; }};
 }

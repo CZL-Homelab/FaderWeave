@@ -2,12 +2,14 @@
 
 [简体中文](sound-and-routing.zh-CN.md) · [Current canvas](node-studio.md) · [Multi-device roadmap](multi-device.md)
 
+**ComfyUI sets the canvas interaction baseline.** Reproduce each upstream gesture against a pinned revision first. Reuse compatible upstream source with notices and matching tests. Add audio features after matching the original operation. Record remaining differences and evidence in the [checklist](canvas-verification.md). Preserve hard mute, feedback prevention and explicit device and recording consent.
+
 **One audio canvas is the development priority.** Use the mixer for live controls and the graph to assemble and inspect audio paths. Every sound proposal below belongs on that canvas. See [milestones](architecture.md#next-milestones).
 
 | Priority | Scope | Acceptance |
 | --- | --- | --- |
 | P0 · 0.11 development | [ComfyUI-style interactions](node-studio.md) with inline processors, ports, parameters, frame controls, compact strips and two-way navigation. | Follow a mic to a call, add a parallel branch, toggle a group twice, restore mixed states and undo without undoing a later mic mute. |
-| P1 · Gesture verification | The [canvas checklist](canvas-verification.md) covers click and drag patching, batch previews, marquee, collapse, pinning, copying, reroutes and the minimap. Next come navigation presets, smart guides and framed templates. | Compare with the [official shortcuts](https://docs.comfy.org/interface/shortcuts). Record task outcomes with new and experienced users. Check mixed DPI, narrow screens, foreground, recovery and frame cost. |
+| P1 · Gesture verification | The [canvas checklist](canvas-verification.md) covers click and drag patching, batch previews, marquee, collapse, pinning, copying, reroutes and the minimap. Verify navigation modes, smart guides, geometric groups, reusable templates, appearance and incremental drawing against the pinned baseline. | Compare with the [official shortcuts](https://docs.comfy.org/interface/shortcuts). Record task outcomes with new and experienced users. Check mixed DPI, narrow screens, foreground, recovery and frame cost. |
 | P2 · Capacity | Extend sources, monitor mixes, effect reuse and synchronized recording. Separate stable channel identities and sparse routing from the fixed matrix. | Today the limit is eight inputs and eight outputs. Measure synthetic 16, 32, 64 and 128 channel scenarios. Bound resource use and preserve mute, stop and rollback under load. |
 | Stable release | Hardware checks throughout development | Verify actual delivery, unplug, sleep and resume, scaling, endurance and rollback before assigning a release date. |
 

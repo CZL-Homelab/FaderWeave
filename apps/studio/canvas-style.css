@@ -1,0 +1,89 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+.canvas-dialog { width:min(450px,94vw); padding:20px; max-height:88vh; overflow:auto; }
+.canvas-dialog > header,.canvas-dialog footer,.canvas-dialog .canvas-list,.canvas-hex {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+}
+.canvas-dialog > header { position:static; background:none; border:0; padding:0 0 16px; }
+.canvas-dialog h2 { margin:0; }
+.canvas-dialog footer { justify-content:flex-end; margin-top:16px; }
+.canvas-dialog :is(button,input,select) {
+  font:inherit; font-size:13px; border:1px solid var(--border); background:var(--well);
+  color:var(--ink); border-radius:7px; min-height:34px; padding:6px 10px; min-width:0;
+}
+.canvas-dialog :is(button,input,select):focus-visible { outline:2px solid var(--a); outline-offset:2px; }
+.canvas-dialog :is(button,select) { cursor:pointer; }
+.canvas-dialog button { white-space:nowrap; }
+.canvas-dialog button:enabled:hover { border-color:var(--a); }
+.canvas-dialog button:disabled { opacity:.5; cursor:default; }
+.canvas-dialog .canvas-primary,.canvas-dialog button[aria-pressed=true] { color:var(--a); background:var(--a-bg); border-color:var(--a); }
+.canvas-dialog label { font-size:13px; color:var(--sub); }
+.canvas-dialog form label,.canvas-parts label { display:grid; gap:8px; margin-block:12px; overflow-wrap:anywhere; }
+.canvas-dialog .canvas-list select { flex:1; }
+.canvas-dialog output,.canvas-dialog [aria-invalid=true] { color:var(--danger); }
+.canvas-dialog output:empty { display:none; }
+.canvas-dialog p { margin-top:14px; font-size:13px; }
+.canvas-shapes,.canvas-palette { display:flex; flex-wrap:wrap; gap:8px; margin-block:16px; }
+.canvas-shapes button { flex:1; }
+.canvas-shapes [data-shape=box] { border-radius:0; }
+.canvas-shapes [data-shape=card] { border-radius:12px 0; }
+.canvas-dialog .canvas-palette button { width:27px; min-height:27px; border-radius:50%; border:2px solid var(--surface); }
+.canvas-palette [aria-pressed=true] { box-shadow:0 0 0 2px var(--ink); }
+.canvas-hex [type=color],.theme-bypass [type=color] { width:46px; padding:2px; cursor:pointer; }
+.canvas-hex [type=text] { width:94px; font-family:var(--mono); }
+.canvas-specimen { padding:12px; border-radius:10px; color:var(--ink); font-size:13px; }
+.canvas-specimen i { display:block; background:var(--well); margin-top:9px; border-radius:8px; height:8px; }
+.canvas-specimen i:last-child { width:72%; }
+.canvas-specimen,.board .fx-frame[data-tinted] {
+  border:1px solid color-mix(in srgb,var(--canvas-tint,var(--blue)) 75%,var(--line));
+  background:color-mix(in srgb,var(--canvas-tint,var(--blue)) 12%,transparent);
+}
+.board .fx-frame[data-tinted] .fx-frame-head,
+.board .node[data-tinted]:not(.patch-remove,.patch-hover) {
+  background:color-mix(in srgb,var(--canvas-tint) 22%,var(--surface));
+}
+.board .fx-frame[data-tinted].fx-frame-active { outline:2px solid var(--a); outline-offset:1px; }
+.board .node[data-tinted]:not(.patch-remove,.patch-hover):not(:has([aria-pressed=true])) { border-color:var(--canvas-tint); }
+.board .fx-card[data-tinted] { --fx-color:var(--canvas-tint); }
+.board .fx-card[data-tinted] .fx-title { background:color-mix(in srgb,var(--canvas-tint) 36%,var(--raised)); }
+.board .fx-card[data-tinted] .fx-title svg { color:color-mix(in srgb,var(--canvas-tint) 60%,var(--ink)); }
+.board [data-shape=box],.canvas-specimen[data-shape=box] { --tl:0px; --tr:0px; }
+.board [data-shape=card],.canvas-specimen[data-shape=card] { --tl:16px; --tr:0px; }
+.board [data-shape=round],.canvas-specimen[data-shape=round] { --tl:12px; --tr:12px; }
+.graph-workspace .board :is(.fx-card,.node,.fx-frame)[data-shape],.canvas-specimen[data-shape] { border-radius:var(--tl) var(--tr); }
+.board [data-shape] :is(.fx-title,.fx-frame-head) { border-radius:var(--tl) var(--tr) 0 0; }
+.board [data-shape].fx-frame-lower .fx-frame-head { border-radius:0 0 var(--tl) var(--tr); }
+.theme-bypass { border-top:1px solid var(--border); margin-top:10px; padding-block:10px; }
+.theme-bypass summary { cursor:pointer; color:var(--ink); font-weight:600; font-size:14px; }
+.theme-bypass .theme-row { margin-top:12px; }
+.theme-bypass label { display:flex; gap:6px; align-items:center; font-size:13px; }
+.theme-bypass [type=range] { width:95px; }
+.theme-bypass output { font:12px var(--mono); min-width:3ch; }
+.bypass-example { position:relative; border-radius:8px; font-weight:600; padding:6px 12px; }
+/* The dashed boundary and label remain legible without relying on hue.
+   No hit targets or port coordinates are changed by the overlay. */
+.bypass-example::after,.board .fx-card:is([data-bypass=true],[data-chain-bypass=true])::after {
+  content:""; position:absolute; inset:-1px; pointer-events:none; border-radius:inherit; z-index:1;
+  border:2px dashed color-mix(in srgb,var(--bypass) 78%,var(--ink));
+  background:color-mix(in srgb,var(--bypass) var(--bypass-opacity),transparent);
+}
+.board .fx-card:is([data-bypass=true],[data-chain-bypass=true]) {
+  box-shadow:0 0 0 1px var(--bypass),0 0 12px color-mix(in srgb,var(--bypass) 24%,transparent);
+}
+.board .fx-card:is([data-bypass=true],[data-chain-bypass=true]) .fx-title { position:relative; z-index:2; }
+.board .fx-card:is([data-bypass=true],[data-chain-bypass=true]) :is(.fx-state,.fx-port) { z-index:2; }
+.board .fx-card:is([data-bypass=true],[data-chain-bypass=true]) .fx-title {
+  background:color-mix(in srgb,var(--bypass) 43%,var(--raised));
+}
+.board .fx-card:is([data-bypass=true],[data-chain-bypass=true]) .fx-state {
+  position:relative; font-weight:700; background:var(--well);
+}
+.board .fx-card:is([data-bypass=true],[data-chain-bypass=true]):not([data-muted=true],[data-blocked=true]) .fx-state { color:var(--ink); }
+.board .fx-card:is([data-bypass=true],[data-chain-bypass=true]):is(:hover,:focus-within)::after {
+  background:color-mix(in srgb,var(--bypass) 12%,transparent);
+}
+.board .fx-card[data-collapsed=true]:is([data-bypass=true],[data-chain-bypass=true]) .fx-title { border-radius:inherit; }
+.board .fx-card[data-collapsed=true]:is([data-bypass=true],[data-chain-bypass=true])::after { z-index:3; background:none; }
+.board .fx-frame[data-bypassed=true] [data-frame-action=toggle-bypass] { background:color-mix(in srgb,var(--bypass) 35%,var(--well)); color:var(--ink); }
+@media (forced-colors:active) {
+  .board .fx-card:is([data-bypass=true],[data-chain-bypass=true])::after,.bypass-example::after { border:2px dashed CanvasText; }
+}

@@ -3,6 +3,7 @@ import {
   assignRacks, canvasId, editGraph, emptyGraph, processorId, withRecorder, withoutRecorder, makePreset
 } from '../../packages/routes/workflow.mjs';
 import { editCanvas } from './canvas-edit.mjs';
+import { instantiateTemplate } from './canvas-templates.mjs';
 import { sameRack } from './canvas-history.mjs';
 
 const byScope=keys=>{
@@ -37,6 +38,10 @@ export function canvasModel({model,apply,recorder,openCard}) {
     const {mix}=model, racks={...mix.racks}, batches=byScope(keys);
     const added=[];
     if (!batches.size) return false;
+    const template=command==='template';
+    if (template && (!Array.isArray(args.parts) || args.parts.length!==keys.length ||
+        batches.size!==keys.length || keys.some(key=>key.includes('/') ||
+          ![...mix.edges,...mix.buses].some(item=>item.id===key)))) return false;
     const nodes=keys.map(key=>{
       const [scope,id]=key.split('/');
       return racks[scope]?.nodes.find(n=>n.id===id);
@@ -81,6 +86,8 @@ export function canvasModel({model,apply,recorder,openCard}) {
         else if (command==='preset') {
           next=makePreset(args.id);
           if (graph.nodes.some(n=>n.id==='rec')) next=withRecorder(next);
+        } else if (template) {
+          next=instantiateTemplate(graph,args.parts[keys.indexOf(scope)]);
         } else if (command==='duplicate') {
           next=editCanvas(graph,'paste',[],{source:graph,ids});
         } else if (command==='paste' || command==='paste-inputs') {

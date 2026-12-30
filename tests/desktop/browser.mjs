@@ -6,6 +6,7 @@ import { chromium } from 'playwright-core';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { canvasToolsChecks } from './canvas_tools_checks.mjs';
 import { gestureChecks } from './gesture_checks.mjs';
 import { patchChecks } from './patch_checks.mjs';
 import { programmeChecks } from './programme_checks.mjs';
@@ -1387,6 +1388,7 @@ async function deviceChecks(page) {
 
 async function run() {
   if (process.argv.includes('--version-only')) return buildIdentity();
+  if (process.argv.includes('--canvas-tools-only')) return canvasToolsChecks(await create());
   if (process.argv.includes('--gestures-only')) return gestureChecks(await create());
   if (process.argv.includes('--patch-only')) return patchChecks(await create());
   if (process.argv.includes('--strips-only')) return stripChecks(await create(),dev);
@@ -1404,6 +1406,7 @@ async function run() {
   if (!process.argv.includes('--record-only')) {
     await patchChecks(await create());
     await gestureChecks(await create());
+    await canvasToolsChecks(await create());
   }
   await recording();
   if (process.argv.includes('--effects-only') || process.argv.includes('--record-only')) return;

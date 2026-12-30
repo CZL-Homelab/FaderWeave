@@ -1,5 +1,17 @@
 {
-  "reviewed": "2026-12-28",
+  "reviewed": "2026-12-30",
+  "liteGraphGroups": {
+    "url": "https://github.com/Comfy-Org/ComfyUI_frontend",
+    "revision": "f139c90ddbb00255dc312dc386aeea0af560311e",
+    "sourceBlobs": {
+      "src/lib/litegraph/src/measure.ts": "789d511a62f4688ec156d353ac5db1ed20d3ae52",
+      "src/lib/litegraph/src/LGraphGroup.ts": "04350fc4066904f73ceb1cadf64fb81e78167319"
+    },
+    "licenseBlob": "1b52aa11c186c25f8d66f1de74c0d378851bfcff",
+    "copyright": "Copyright (C) 2013 by Javi Agenjo",
+    "license": "MIT",
+    "integration": "Rectangle tests and group membership adapted for visible canvas elements on 2026-12-30"
+  },
   "liteGraph": {
     "url": "https://github.com/Comfy-Org/ComfyUI_frontend",
     "revision": "d78282455512ed8331c5101c9c2a5bda05366f83",

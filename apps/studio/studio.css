@@ -13,6 +13,8 @@
 @import url('./canvas-frames.css');
 @import url('./canvas-cables.css');
 @import url('../console/graph-workspace.css');
+@import url('./canvas-navigation.css');
+@import url('./canvas-style.css');
 [data-role=phone] { --accent:var(--blue); }
 [data-role=tablet] { --accent:var(--b); }
 #tools [data-action=deck] { color:var(--a); }

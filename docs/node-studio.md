@@ -15,10 +15,14 @@
 | Organize | Alt-click an effect cable to add a draggable reroute. Alt-right-click it to remove. Right-click a wire to find either end. L toggles link visibility, P pins positions, Alt+C or double-clicking a title collapses cards while preserving ports and power. These view options last for the current workspace. |
 | Adjust | Drag values, hold Shift for fine control or step with arrows. Click a number or press Enter to type. Enter commits and Esc restores. Drag the Voice color XY pad to adjust balance and brightness. Double-click a channel for settings. |
 | Select and clone | Ctrl-click or Shift-click toggles membership. Ctrl+A selects effect cards. Start a Ctrl-drag rectangle, then hold Shift to add or Alt to subtract. Esc restores the initial selection. Drag titles to move, Shift to snap to grid and Alt to clone. |
-| Frame | Ctrl+G creates a named frame. Double-click its name, drag the header or resize at the bottom right. Each card belongs to one frame. Overlap and resize leave membership unchanged. Ctrl+Shift+G ungroups the selected frame and keeps the cards. |
+| Frame | Ctrl+G frames the selection. Right-click the background to add an empty group. Drag the header, resize the bottom right corner, double-click the title to rename or use Ctrl+Shift+G to ungroup. Hold Ctrl while moving to move only the frame. |
+| Membership | A node joins when its center enters the frame and leaves when its center exits. Reroutes travel by their point and other frames by full enclosure. Pinned cards stay put. Overlapping frames can share cards. Group switches act on visible processors only. |
+| Templates | Right-click a frame title or a selection to save. Open Templates, choose a separate send or bus per section and place the draft. Only internal links, settings, relative layout, styles and notes are copied. Wire the new cards yourself. Up to 24 templates and 512 KiB stay in this browser profile. |
+| Style | Right-click a channel, effect, note or frame to pick a color and a round, square or diagonal corner style. A translucent purple tint and dashed border mark bypass. Change tint and opacity in Appearance. These are local preferences. |
 | Bypass or mute | Ctrl+B bypasses and Ctrl+M silences the selection. Repeat when all are set to clear them together. Ctrl+Z restores mixed states. Frame buttons can restore prior states on a second press. Use the menu for explicit states. Only visible processors participate. Other branches may still carry sound. Use channel mute for microphone privacy. |
 | Reuse and undo | Ctrl+C within one path, Ctrl+V for independent copies with internal links. Ctrl+Shift+V previews unchanged original inputs and leaves downstream connections out. Deletion bridges only unambiguous linear runs. With canvas focus Ctrl+Z undoes graph edits, Ctrl+Y or Ctrl+Shift+Z redoes them. F8 still stops the mix. |
-| Navigate | Drag the background, middle-drag or Space-drag to pan. Wheel, Alt with equals or minus, and Ctrl+Shift vertical drag zoom. Period or F frames the selection, 0 resets scale. On an overflowing canvas, click, drag or scroll the minimap. Alt+Shift+M toggles it. Jump between mixer and graph in either direction. |
+| Settings | Drag mode pans on a background drag and zooms with the wheel. Standard mode selects on drag and pans with the wheel. Ctrl+wheel zooms. Guides snap aligned edges or centers within six screen pixels. Toggle guides in Settings or hold Shift to use the card grid. |
+| Navigate | In Drag mode drag the background, middle-drag or Space-drag to pan. Wheel, Alt with equals or minus, and Ctrl+Shift vertical drag zoom. Period or F frames the selection, 0 resets scale. On an overflowing canvas, click, drag or scroll the minimap. Alt+Shift+M toggles it. Jump between mixer and graph in either direction. |
 
 See the [gesture checklist](canvas-verification.md). Groups, pins and reroutes affect layout only. Channel mute and recording remain separate controls.
 
@@ -100,7 +104,7 @@ Keep the existing mixer, matrix and canvas on one model. Make each strip and bus
 
 ## What to reuse from ComfyUI
 
-These are fixed source revisions reviewed for design. The [topological sort and arrangement routines](../third_party/litegraph/order.js) adapt the MIT-licensed LiteGraph subtree in the ComfyUI frontend. See [notices](../THIRD_PARTY_NOTICES.md#litegraph-in-comfyui).
+These are fixed source revisions reviewed for design. The [group geometry](../third_party/litegraph/groups.js) and [topological sort and arrangement routines](../third_party/litegraph/order.js) adapt the MIT-licensed LiteGraph subtree in the ComfyUI frontend. See [notices](../THIRD_PARTY_NOTICES.md#litegraph-in-comfyui).
 
 | Source | Candidate for FaderWeave |
 | --- | --- |

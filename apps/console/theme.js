@@ -7,6 +7,7 @@
   const phone = surface === 'phone';
   const pad = surface === 'pad';
   const studioKey = 'fw.theme';
+  const bypassKey='fw.studio.bypass.v1';
   const key = phone ? 'fw.phone.theme' : pad ? 'fw.pad.theme' : studioKey;
   const fallback = phone ? 'system' : pad ? 'inherit' : 'graphite';
   const palettes = ['graphite', 'daylight', 'amber', 'contrast'];
@@ -73,6 +74,22 @@
     return defaultChoice;
   }
   const root = document.documentElement;
+  const isStudio=root.dataset.mode==='studio' && !phone && !pad;
+  const initialBypass={color:'#b68aff',opacity:28};
+  let bypass=initialBypass;
+  function showBypass(value) {
+    root.style.setProperty('--bypass',value.color);
+    root.style.setProperty('--bypass-opacity',value.opacity+'%');
+  }
+  if (isStudio) {
+    try {
+      const stored=JSON.parse(localStorage.getItem(bypassKey));
+      if (typeof stored?.color==='string' && /^#[a-f0-9]{6}$/i.test(stored.color) &&
+          Number.isInteger(stored.opacity) && stored.opacity>=10 && stored.opacity<=60)
+        bypass={color:stored.color,opacity:stored.opacity};
+    } catch { /* Use the built-in canvas tint. */ }
+    showBypass(bypass);
+  }
   const light = matchMedia('(prefers-color-scheme: light)');
   let studio = pad && read(studioKey,'graphite');
   let saved = read(key,fallback), undo, picker;
@@ -317,6 +334,41 @@
     }
     const custom = phone ? null : customPanel();
     const system = phone ? null : systemPanel();
+    if (isStudio) {
+      const panel=document.createElement('details');
+      panel.className='theme-bypass';
+      panel.innerHTML=`<summary>${text('画布 · 旁路外观','Canvas · Bypass appearance')}</summary>
+        <div class="theme-row">
+          <label>${text('遮罩颜色','Tint')} <input id="bypass-color" type="color"></label>
+          <label>${text('不透明度','Opacity')} <input id="bypass-opacity" type="range" min="10" max="60"><output></output></label>
+          <span class="bypass-example">${text('已旁路','Bypassed')}</span>
+        </div>
+        <div class="theme-row">
+          <button type="button" data-bypass-reset>${text('恢复默认','Reset')}</button>
+          <button type="button" data-bypass-apply>${text('应用旁路外观','Apply bypass style')}</button>
+        </div>`;
+      dialog.querySelector('#theme-hint').after(panel);
+      const color=panel.querySelector('#bypass-color'), opacity=panel.querySelector('#bypass-opacity');
+      const draft=()=>({color:color.value,opacity:Number(opacity.value)});
+      function preview(value) {
+        color.value=value.color;
+        opacity.value=value.opacity;
+        panel.querySelector('output').textContent=opacity.value+'%';
+        showBypass(value);
+      }
+      panel.oninput=()=>preview(draft());
+      panel.querySelector('[data-bypass-reset]').onclick=()=>preview(initialBypass);
+      panel.querySelector('[data-bypass-apply]').onclick=()=>{
+        bypass=draft();
+        try { localStorage.setItem(bypassKey,JSON.stringify(bypass)); }
+        catch {
+          dialog.querySelector('[role=status]').textContent=text('仅当前窗口有效。','Applies to this window only.');
+          return;
+        }
+        close();
+      };
+      preview(bypass);
+    }
     function refresh() {
       custom?.caption();
       button('system').setAttribute('aria-pressed', String(!!systemPair(saved)));
@@ -331,6 +383,7 @@
     }
     function close() {
       const preview = picker.preview;
+      if (isStudio) showBypass(bypass);
       dialog.close();
       dialog.remove();
       picker = undefined;
