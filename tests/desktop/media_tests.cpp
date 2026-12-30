@@ -3,6 +3,7 @@
 // network, desktop window, user files or registration of system shortcuts.
 #include "audio/media_io.hpp"
 #include "studio_bridge.hpp"
+#include <cstddef>
 #include <iostream>
 #include <stdexcept>
 
@@ -12,17 +13,22 @@ void check(bool good,const char* why) { if (!good) throw std::runtime_error(why)
 struct AudioFile {
     std::wstring name;
     AudioFile(unsigned hz,unsigned channels,unsigned frames) {
+        // The fixture writes a PCM RIFF file with 32-bit length fields.
+        // Reject unrepresentable sizes before opening a file or allocating.
+        if ((channels!=1 && channels!=2) || !hz || hz>MAXDWORD/(2u*channels) ||
+            frames>(MAXDWORD-36u)/(2u*channels)) throw std::invalid_argument("PCM test dimensions");
+        const auto count=static_cast<std::size_t>(frames)*channels;
+        const auto bytes=static_cast<unsigned>(count*sizeof(short));
         name=L"media-test-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L".wav";
         const auto raw=CreateFileW(name.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         check(raw!=INVALID_HANDLE_VALUE,"create test file");
         const auto word=[&](unsigned short n) { return WriteFile(raw,&n,2,nullptr,nullptr); };
         const auto dword=[&](unsigned n) { return WriteFile(raw,&n,4,nullptr,nullptr); };
-        const auto bytes=channels*2*frames;
         check(dword(0x46464952) && dword(36+bytes) && dword(0x45564157) && dword(0x20746d66) &&
             dword(16) && word(1) && word(static_cast<unsigned short>(channels)) && dword(hz) && dword(hz*channels*2) &&
             word(static_cast<unsigned short>(channels*2)) && word(16) && dword(0x61746164) && dword(bytes),"wave header");
-        std::vector<short> samples(frames*channels,6000);
-        if (channels==2) for (unsigned i=0;i<frames;++i) samples[i*2+1]=-3000;
+        std::vector<short> samples(count,6000);
+        if (channels==2) for (std::size_t i=1;i<count;i+=2) samples[i]=-3000;
         check(WriteFile(raw,samples.data(),bytes,nullptr,nullptr)!=0,"wave samples");
         CloseHandle(raw);
         std::wstring full(32768,L'\0');
@@ -260,6 +266,10 @@ int main() try {
     DownloadBudget known{128};
     check(known.accept(127) && !known.complete() && !known.accept(2) &&
         known.accept(1) && known.complete(),"declared body size");
+    bool rejected=false;
+    try { AudioFile oversized(48000,2,MAXDWORD); }
+    catch (const std::invalid_argument&) { rejected=true; }
+    check(rejected,"reject unrepresentable RIFF size before creating the file");
     approval();
     exercise(48000,2,48000,true);
     exercise(44100,1,8820,false);
