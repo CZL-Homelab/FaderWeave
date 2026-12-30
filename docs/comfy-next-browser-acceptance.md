@@ -26,10 +26,18 @@ established explicitly: every gate re-enters the graph view, adds the chain
 keeps its B input free for the reroute branch target) and pins it as the
 scene `Comfy acceptance`. Each gate then starts from a recall of that scene -
 the only sanctioned history reset: `changeContext` empties both stacks and
-remounts the canvas, while `loadScene` restores the exact racks, routes and
-card geometry. The baseline asserts the chain, the configured route, the
-card geometry and both empty stacks before a gate gesture runs. Scenes persist
-through `localStorage` only, so no baseline action reaches the host channel.
+remounts the canvas, while `loadScene` restores the exact racks and routes.
+Card geometry returns exact in relative form: `place()` centers the content
+on the live board width (`left=(w-minWidth)/2+370+...`) and the remount
+recomputes that width from the current viewport, so a recall may translate
+every card by one common offset - sizes and offsets between cards are the
+invariants, never individual drift. The baseline pins the inserted fixture
+geometry and chain in a per-page map at save time and asserts, after every
+recall, the chain, the configured route, the card kinds, the exact relative
+geometry under one common translation and both empty stacks, before a gate
+gesture runs; later gates never inspect state an earlier gate may have
+modified. Scenes persist through `localStorage` only, so no baseline action
+reaches the host channel.
 Each gate is also exported separately and usable in any order on a shared
 page. Gates never close the page; `comfyNextChecks` closes it and finally
 asserts that no `mix`, `start` or `record` action ever reached the host.
@@ -89,7 +97,20 @@ global undo button still tracked a graph-link mixer entry that canvas travel
 intentionally refuses to undo, and the fresh host has no rack for the assumed
 n1/n2 cards. The fixture now establishes the chain explicitly and resets
 through the pinned scene recall, with the baseline assertions above; the gate
-assertions themselves are unchanged. Remaining first-run confirmation points:
-Alt+F10 and Ctrl+wheel modifier delivery in headless Chrome, the equal-gap slot
-lane clearance on the fixture chain, and the two C-dependent sub-checks. No
-hardware, real-device or audio claim is made by this module.
+assertions themselves are unchanged.
+
+The second controlled headless run (2026-12-31,
+`.private/supervisor-browser/20261231-040527.log`) booted fully and reached
+the scene recall - empty undo and redo stacks, preserved route and chain -
+then failed the baseline's absolute geometry comparison: every card
+translated by the same +82 px in x, with y, widths and heights identical.
+That uniform offset is what `place()` produces when the remount recomputes
+the board width, so the absolute origin is view-dependent. The baseline now
+stores the save-time fixture geometry and chain per page, recalls before any
+inspection and compares exact relative geometry under one common translation;
+the gate assertions themselves are unchanged. No gate body has run in a
+controlled session yet, so all remaining confirmation points stand: Alt+F10
+and Ctrl+wheel modifier delivery in headless Chrome, the equal-gap slot lane
+clearance on the fixture chain, the reroute and edge-pan gestures, and the
+two C-dependent sub-checks. No hardware, real-device or audio claim is made
+by this module.

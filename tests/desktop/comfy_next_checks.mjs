@@ -30,11 +30,24 @@ const cardSel = id => '.fx-card[data-fx-key$="/' + id + '"]';
 // canvas history cannot undo a microphone mute or the graph-link patch. The
 // fixture therefore establishes the chain explicitly and pins it through the
 // scene UI. Recall is the only sanctioned reset - changeContext empties both
-// stacks and remounts the canvas, while loadScene restores the exact racks,
-// routes and card geometry. Scenes stay inside localStorage, so no baseline
-// action reaches the host channel.
+// stacks and remounts the canvas, while loadScene restores the exact racks
+// and routes. The board centers its content on the live viewport width
+// (place(): left=(w-minWidth)/2+370+...) and the remount recomputes that
+// width, so a recall can translate every card by the same amount; card sizes
+// and offsets between cards are the geometry invariants, not the absolute
+// origin. The baseline therefore pins the inserted fixture geometry and chain
+// at save time, recalls before any inspection and compares them relatively.
+// Scenes stay inside localStorage, so no baseline action reaches the host
+// channel.
 const SCENE_TITLE = 'Comfy acceptance';
-const savedPages = new WeakSet();
+// page -> { geometry, chain } captured when the fixture scene is pinned.
+const savedPages = new WeakMap();
+
+// Normalize every card against the first: exact relative x/y and sizes.
+// Equal normalized geometry is one common translation shared by all cards;
+// any individual drift fails the comparison.
+const relative = geometry =>
+  geometry.map(r => ({ dx: r.x - geometry[0].x, dy: r.y - geometry[0].y, w: r.w, h: r.h }));
 
 async function baseline(page) {
   const get = s => page.locator(s), key = k => page.keyboard.press(k);
@@ -42,33 +55,38 @@ async function baseline(page) {
   if (await get('#graph-link').getAttribute('aria-pressed') === 'false') await get('#graph-link').click();
   await key('Escape');
   await get('.viewport').focus();
-  if (!await get(cardSel('n1')).count()) {
-    for (const kind of ['gain', 'gain', 'mix']) {
-      await get('.graph-route [data-action=workflow]').click();
-      await get('.patch-menu [data-patch="' + kind + '"]').click();
-    }
-  }
-  await get('[data-action="fit"]').first().click();
-  // Diagnostic baseline: the chain the gates gesture on exists exactly once,
-  // wired as the workflow menu inserted it. The mix card keeps its B input
-  // free for the reroute branch target.
-  for (const id of ['n1', 'n2', 'n3']) assert.equal(await get(cardSel(id)).count(), 1);
-  assert.equal(await get(cardSel('n3')).getAttribute('data-kind'), 'mix');
-  assert.equal(await get('#graph-link').getAttribute('aria-pressed'), 'true');
+  const geometry = async () => Promise.all(['n1', 'n2', 'n3'].map(id => cardRect(page, cardSel(id))));
   const chain = async () => (await edges(page)).map(e => e[1] + '>' + e[2] + ':' + e[3]).sort();
   const expected = ['n1>n2:0', 'n2>n3:0', 'n3>out:0', 'src>n1:0'];
-  assert.deepEqual(await chain(), expected, 'the fixture chain is wired as inserted');
-  const geometry = async () => Promise.all(['n1', 'n2', 'n3'].map(id => cardRect(page, cardSel(id))));
-  const before = await geometry();
-  if (!savedPages.has(page)) {
+  let saved = savedPages.get(page);
+  if (!saved) {
+    // First gate on this page: build the chain exactly as the workflow menu
+    // inserts it, pin it as the scene and remember its geometry and chain.
+    if (!await get(cardSel('n1')).count()) {
+      for (const kind of ['gain', 'gain', 'mix']) {
+        await get('.graph-route [data-action=workflow]').click();
+        await get('.patch-menu [data-patch="' + kind + '"]').click();
+      }
+    }
+    await get('[data-action="fit"]').first().click();
+    // Diagnostic baseline: the chain the gates gesture on exists exactly once,
+    // wired as the workflow menu inserted it. The mix card keeps its B input
+    // free for the reroute branch target.
+    for (const id of ['n1', 'n2', 'n3']) assert.equal(await get(cardSel(id)).count(), 1);
+    assert.equal(await get(cardSel('n3')).getAttribute('data-kind'), 'mix');
+    assert.equal(await get('#graph-link').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await chain(), expected, 'the fixture chain is wired as inserted');
+    saved = { geometry: await geometry(), chain: await chain() };
     await get('[data-action="save"]').first().click();
     await page.locator('#scene-title').fill(SCENE_TITLE);
     await get('[data-action="save-scene"]').click();
     if (await get('#studio-panel[open]').count()) await get('[data-action="save-scene"]').click();
     await page.waitForSelector('#studio-panel:not([open])', { state: 'attached', timeout: 5000 });
-    savedPages.add(page);
+    savedPages.set(page, saved);
   }
-  // Recall the pinned scene: clean histories, preserved routes and geometry.
+  // Recall the pinned scene before any inspection: clean histories, preserved
+  // routes and the fixture geometry under one common translation. Later gates
+  // enter on state an earlier gate may have modified, so they never inspect it.
   await get('[data-action="scenes"]').first().click();
   await get('[data-action="load-scene"]').first().click();
   if (await get('#studio-panel[open]').count()) await get('[data-action="load-scene"]').first().click();
@@ -77,8 +95,11 @@ async function baseline(page) {
   assert.ok(await get('[data-action="redo"]').isDisabled(), 'recall must leave the redo stack empty');
   assert.equal(await get('#graph-link').getAttribute('aria-pressed'), 'true',
     'recall preserves the configured route');
-  assert.deepEqual(await chain(), expected, 'recall preserves the fixture chain');
-  assert.deepEqual(await geometry(), before, 'recall preserves the exact card geometry');
+  assert.equal(await get(cardSel('n3')).getAttribute('data-kind'), 'mix',
+    'recall preserves the fixture chain kinds');
+  assert.deepEqual(await chain(), saved.chain, 'recall preserves the fixture chain');
+  assert.deepEqual(relative(await geometry()), relative(saved.geometry),
+    'recall preserves the exact relative card geometry under one common translation');
   await get('.viewport').focus();
   return { get, key };
 }
