@@ -16,7 +16,7 @@
 
 [0.10 预览版效果图](node-studio.zh-CN.md#实时回声与短卷积)在发送和总线上增加了双抽头回声和短卷积。采访 B 预览可以为不同听众分别计算湿声返回，预览设置不会写回现场效果图。
 
-[Potato 手册](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=97)用来辨认调音意图。[现有 XML 导入](desktop.md#compatibility)可以保留支持的路由，近似转换噪声门，仅从压缩器读取开关。后续预览按字段列出**已保留、近似、待选择、未支持**，显示会影响哪些输出。无法判断的专有音色、降噪或混响参数保留提示，允许在副本里试用织声台方案。原文件、已有场景和快捷键目标保持不变。导入后停机，用户核对设备再启动。
+[Potato 手册](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=97)用来辨认调音意图。0.10 之后的源码版可将[部分 XML 设置](node-studio.zh-CN.md#从-xml-还原效果节点)转换成可编辑的效果节点。后续预览继续按字段列出**已保留、近似、待选择、未支持**，并支持在副本里对比试听。原文件、已有场景和快捷键目标保持不变。导入后停机，用户核对设备再启动。
 
 ## 一　先让试听可信
 

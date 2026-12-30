@@ -3,7 +3,7 @@ import { catalog } from '../../packages/routes/workflow.mjs';
 import { esc } from '../console/ui.mjs';
 
 export const isBand = n=>['eq','lowshelf','highshelf'].includes(n?.kind);
-const hasPad = node=>isBand(node) || (catalog[node.kind].group==='space' && node.values.length>=2);
+const hasPad = node=>isBand(node) || node.kind==='voiceColor' || (catalog[node.kind].group==='space' && node.values.length>=2);
 const fraction = (v,p)=>(v-p.min)/(p.max-p.min);
 const hzX = hz=>Math.log10(hz/20)/3;
 const hzAt = x=>20*1000**x;

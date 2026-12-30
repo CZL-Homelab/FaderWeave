@@ -20,6 +20,8 @@ int main() {
         LR"([[-1,0,[["mix",0,1,0,0]]]])", LR"([[0,0,[["unknown",0,0]]]])",
         LR"([[0,0,[["compressor",0,0,-20,3,1,100,0,19]]]])",
         LR"([[0,0,[["compressor",0,0,-20,3,1,100,0,18,0]]]])",
+        LR"([[0,0,[["voiceColor",0,0,0.51,1]]]])",
+        LR"([[0,0,[["voiceColor",0,0,0,"0.1"]]]])",
         LR"([[0,0,[["delay",0,0,25,90,20]]]])",
         LR"([[0,0,[["dualEcho",0,0,120,210,46,15,20]]]])",
         LR"([[-1,0,[["dualEcho",0,0,120,210,30,15]]]])",
@@ -37,7 +39,8 @@ int main() {
     bridge.request(start + LR"([[0,0,[["swap",0,0],["invert",0,0],["mix",1,2,0,-3],["compressor",3,0,-20,3,1,100,0,6]]],
         [-1,0,[["highpass",0,0,80],["delay",1,0,25,40,20],["dualEcho",2,0,120,210,30,15,20],["shortIR",3,0,18]]]]}})");
     if (!bridge.active() || failures != rejected) return 2;
-    bridge.request(LR"({"action":"mix","run":1,"revision":1,"plan":{"sends":[[1,1]],"processing":[[false,false,false]],"racks":[[-1,0,[["silence",0,0]]]]}})");
+    bridge.request(LR"({"action":"mix","run":1,"revision":1,"plan":{"sends":[[1,1]],"processing":[[false,false,false]],
+        "racks":[[0,0,[["voiceColor",0,0,-0.15,0.25],["denoise",1,0,-45,9],["gate",2,0,-42,9,50,170,-44]]],[-1,0,[["silence",0,0]]]]}})");
     if (!bridge.active() || failures != rejected) return 3;
     // A failed update stops the session. Never replace the failed rack with a dry route.
     bridge.request(LR"({"action":"mix","run":1,"revision":2,"plan":{"sends":[[1,1]],"processing":[[false,false,false]],"racks":[[0,0,[["gain",1,0,0]]]]}})");

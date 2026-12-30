@@ -119,13 +119,20 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   const editor = workflowHost({model,apply,render,recorder,openCard});
   model.graphTools=graphTools({model,editor,action,drawer});
   const remote = mountRemote({model,panel,apply,show,post,state,render,editing});
-  const importer = mountImport({model,panel,show,scan,accept(next,preset) {
+  const importer = mountImport({model,panel,show,scan,accept(next,preset,effectsOnly) {
+    if (effectsOnly) {
+      close();
+      apply(()=>{ model.mix=next; });
+      return;
+    }
     if (!preset) {
       close();
       apply(()=>{ model.mix.macros = next.macros; });
       return;
     }
-    const selected = next.inputs.find(input=>input.gate)?.id ?? 'in1';
+    const selected = next.inputs.find(input=>input.gate ||
+      next.edges.some(edge=>edge.sourceNode===input.id &&
+        next.racks?.[edge.id]?.nodes.some(n=>n.kind==='gate' && !n.bypass)))?.id ?? 'in1';
     state.title = next.layout;
     state.error = '';
     changeContext(next,selected);

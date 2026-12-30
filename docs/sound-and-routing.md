@@ -16,7 +16,7 @@ The [0.9 canvas](node-studio.md) has 24 processors, 11 templates, stereo graphs 
 
 The [0.10 canvas](node-studio.md#live-echo-and-short-convolution) adds two-tap echo and short convolution on a send or bus. The separate B preview can build listener-specific wet returns. It never writes back to the live graph.
 
-Use the [Potato manual](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=97) to understand the mixer's controls. [XML import today](desktop.md#compatibility) preserves supported routes, approximates gate settings and reads only the compressor switch. A future preview should mark each field **preserved, approximate, needs a choice or unsupported** and show affected destinations. Offer a copy for auditioning alternatives to unmapped tone, denoising and reverb settings. Leave the XML, existing scenes and shortcut targets intact. Keep the engine stopped for device review.
+Use the [Potato manual](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=97) to understand the mixer's controls. Source builds after 0.10 can convert [selected XML settings](desktop.md#compatibility) into editable effects. A future preview should classify every field as **preserved, approximate, needs a choice or unsupported**. Offer a copy for listening comparisons. Leave the XML, existing scenes and shortcut targets intact. Keep the engine stopped for device review.
 
 ## 1. Make comparisons trustworthy
 

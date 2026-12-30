@@ -119,6 +119,10 @@ bool Draft::append(std::wstring_view name, double a, double b, std::span<const d
         n.kind = Kind::pan;
         n.basic.x = static_cast<float>(1 - std::max(0., p[0]) / 100);
         n.basic.y = static_cast<float>(1 + std::min(0., p[0]) / 100);
+    } else if (name == L"voiceColor" && p.size() == 2 && in(0, -0.5, 0.5) && in(1, 0, 1)) {
+        // Store only the deltas. A neutral control passes the original sample exactly.
+        n.kind = Kind::voiceColor;
+        n.basic = {level(-12 * p[0]) - 1, level(12 * p[0] + 6 * p[1]) - 1};
     } else if (name == L"width" && one(0, 200)) {
         n.kind = Kind::width;
         n.basic.x = percent(p[0]);
@@ -407,6 +411,16 @@ void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
             case Kind::silence: s = {}; break;
             case Kind::gain: s = scale(s, n.basic.x); break;
             case Kind::pan: s = {s.l * n.basic.x, s.r * n.basic.y}; break;
+            case Kind::voiceColor: {
+                // Independent low and high shelves from two one-pole splits at
+                // 200 and 3200 Hz. The coefficients are 1-exp(-2*pi*f/48000).
+                auto& low = state.filters[0];
+                auto& body = state.filters[1];
+                low = blend(low, s, 0.0258402f);
+                body = blend(body, s, 0.3422162f);
+                s = sum(s, sum(scale(low, n.basic.x), scale(diff(s, body), n.basic.y)));
+                break;
+            }
             case Kind::width: {
                 const float mid = (s.l + s.r) * 0.5f, side = (s.l - s.r) * 0.5f * n.basic.x;
                 s = {mid + side, mid - side};

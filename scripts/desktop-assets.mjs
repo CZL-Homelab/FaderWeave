@@ -44,7 +44,7 @@ const files = [
   'apps/studio/deck.html', 'apps/studio/deck.css', 'apps/studio/deck.mjs',
   'apps/studio/panel-layout.mjs', 'apps/studio/panel-owner.mjs', 'apps/studio/panel-view.mjs',
   'apps/studio/panel-fields.mjs',
-  'apps/studio/voicemeeter.mjs', 'apps/studio/import.css',
+  'apps/studio/voicemeeter.mjs', 'apps/studio/voicemeeter-fx.mjs', 'apps/studio/import.css',
   'packages/routes/preset-xml.mjs',
   'apps/studio/observer.mjs', 'packages/routes/mix.mjs', 'packages/routes/demo.mjs',
   'packages/routes/studio.mjs', 'adapters/hydra/client.mjs', 'adapters/hydra/protocol.mjs',

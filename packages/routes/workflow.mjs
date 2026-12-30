@@ -14,6 +14,8 @@ const echoFeedback=(zh,en,initial)=>param(zh,en,0,45,initial,1,'%');
 const wet=initial=>pct('湿声','Wet',initial);
 const rate=(max,initial)=>param('速率','Rate',0.1,max,initial,0.1,'Hz');
 export const catalog={
+  voiceColor:node('tone','人声音色 XY','Voice color XY','水平改变低高频平衡，向上提升明亮度。此近似处理不产生回声。','Move across to balance low and high tones. Move up for brightness. This approximation adds no echo.',
+    param('厚重 ↔ 清亮','Warm ↔ bright',-0.5,0.5,0,0.001),param('明亮度','Brightness',0,1,0,0.001)),
   gain:node('level','增益','Gain','按分贝调整，最低档完全静音。','Trim the signal. The lowest setting mutes it.',trim()),
   pan:node('space','声像','Pan','负值偏左，正值偏右。','Shift the balance to the left or right.',param('左右平衡','Balance',-100,100,0,1,'%')),
   width:node('space','立体声宽度','Stereo width','从单声道到双倍侧声，100% 为原声。','Scale the side signal. 100% preserves the field.',param('宽度','Width',0,200,100,1,'%')),

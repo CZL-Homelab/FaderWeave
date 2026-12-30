@@ -648,6 +648,63 @@ async function imports() {
   await page.close();
 
   const plain = await create();
+  // A reviewed effects-only update must not bind devices or apply a second
+  // button file. Use synthetic labels and deliberately different levels.
+  const update = await create();
+  const attach = (kind,body)=>update.locator('#vm-'+kind).setInputFiles({
+    name:kind+'.xml',mimeType:'application/xml',buffer:Buffer.from(body)
+  });
+  const richer = xml.replace('audibility_g="2"','audibility_g="2" ColorPanelx="0.2" ColorPanely="0.7" denoiser_g="3"')
+    .replace('dblevel="-3" mute="0"','dblevel="-1" mute="1"');
+  await click(update,'import-vm');
+  await attach('mix',richer);
+  await update.locator('#vm-effects-only').check();
+  assert.ok(await action(update,'apply-import').isDisabled());
+  await click(update,'cancel-panel');
+  await click(update,'import-vm');
+  await attach('mix',xml);
+  await update.waitForSelector('.vm-fx');
+  await attach('buttons',buttons);
+  await update.waitForSelector('.vm-binding');
+  await click(update,'apply-import');
+  await click(update,'import-vm');
+  await attach('mix',richer);
+  await update.waitForSelector('.vm-fx');
+  await attach('buttons',buttons.replace('key="59"','key="58"').replace('Talk','Another'));
+  await update.waitForSelector('.vm-binding');
+  await update.locator('#vm-effects-only').check();
+  assert.equal(await update.locator('.vm-binding').count(),0);
+  assert.equal(await action(update,'vm-match').count(),0);
+  await update.locator('.vm-fx summary').click();
+  assert.match(await update.locator('.vm-fx-scope').innerText(),/IN 01 → A1/);
+  assert.match(await update.locator('.vm-fx').innerText(),/0.2 \/ 0.7/);
+  await screenshot(update,'vm-effects');
+  await click(update,'apply-import');
+  assert.ok(await update.locator('#form-error').isVisible());
+  await click(update,'apply-import');
+  assert.equal(await count(update,'start'),0);
+  assert.equal(await count(update,'devices'),0);
+  assert.equal(await strip(update,'in1').locator('.mute').getAttribute('aria-pressed'),'false');
+  await click(update,'workflow');
+  await update.locator('#wf-scope').selectOption('in1:A1');
+  await update.locator('[data-kind="voiceColor"] .wf-pick').click();
+  const xy=update.locator('[data-wf-pad="xy"]');
+  await xy.focus();
+  await xy.press('ArrowLeft');
+  assert.equal(Number(await update.locator('[data-wf-number="0"]').inputValue()),0.199);
+  await screenshot(update,'vm-xy');
+  await update.locator('[data-wf="close"]').click();
+  await click(update,'probe');
+  const fxStart=await update.evaluate(()=>window.traffic.find(msg=>msg.action==='start'));
+  assert.equal(fxStart.plan.processing[0][1],false);
+  assert.equal(fxStart.plan.sends[0][0],10**(-5/20));
+  assert.deepEqual(fxStart.plan.racks[0][2][0],['voiceColor',0,0,0.199,0.7]);
+  assert.doesNotMatch(JSON.stringify(fxStart),/Color XY|Denoiser|Another/);
+  await update.keyboard.press('Control+F7');
+  await update.waitForFunction(()=>window.traffic.at(-1).plan?.sends[0][0]===0);
+  await update.keyboard.press('F8');
+  await action(update,'probe').waitFor();
+  await update.close();
   await click(plain,'import-vm');
   await plain.locator('#vm-buttons').setInputFiles({name:'buttons.xml',mimeType:'application/xml',buffer:Buffer.from(buttons)});
   await plain.waitForSelector('.vm-binding');

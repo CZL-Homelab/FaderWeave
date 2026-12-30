@@ -23,7 +23,14 @@ Start from one of eleven effect templates. In the six-band EQ, select a band and
 - Filters and dynamics include high-pass, low-pass, parametric EQ, low and high shelves, gate, compressor, peak limiter, de-esser and three-band noise reduction.
 - Time and modulation include delay, reverb, chorus, flanger, phaser and tremolo. Up to eight nodes can use delay buffers across the mix. Muting and patching clear affected sample history and can cut a shared reverb tail short.
 
-The processors are independent implementations. Review settings on import. Proprietary effect settings have no automatic conversion.
+## XML effects
+
+In source builds after 0.10, [Import XML](desktop.md#compatibility) creates an editable graph for each enabled send with supported settings. A muted route still gets its graph. An input with no enabled sends appears in the review only. New sends created later start without those inserts. Copy the chain to a new send deliberately. Local notes preserve source numbers and never enter the DSP plan.
+
+- **Voice color XY** uses the [physical color axes](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserManual.pdf#page=67). X tilts the lows and highs by up to 6 dB. Y adds up to 6 dB of brightness. The independent processor has two fixed splits at 200 and 3,200 Hz and adds no echo. Drag the crosshair or use the arrow keys.
+- **Noise reduction** maps the 0–10 amount to a 0–36 dB attenuation range at a starting threshold of −45 dB. Studio estimates noise in memory. Its algorithm and learning behavior differ from Potato. Compression uses the exported threshold, ratio, attack, release and gain when available. Auto makeup and the gate sidechain frequency remain for review. A detailed gate moves to the send when the timings fit. Its detector then sees the fader levels. Basic exports and wide gate timings keep the strip processor.
+- **EQ and space** use the active bank and stereo controls. Three-band EQ uses shelves at 120 Hz and 8 kHz with a bell at 1 kHz. A positive wet return mixes into the existing route after the fader and mute. Send and return amounts each scale from 0 to 10. Studio estimates room size from decay and uses its own damping. The first enabled delay tap supplies the time. Additional taps, pre-fader behavior, proprietary room responses and C5 require review.
+- **Limits** apply to all imported chains together. If the graphs exceed a per-graph or mix budget, no partial set is installed. The preview explains when only basic channel controls can be imported. The effects-only option is unavailable for that file.
 
 ## 0.9 · Record a bus
 
