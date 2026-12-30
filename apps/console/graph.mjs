@@ -173,17 +173,19 @@ export function mountGraph(context, choose) {
       document.getElementById('zoom').textContent=Math.round(value*100)+'%';
     },
     channelHandles:()=>[...elements.keys()].map(id=>{
-      const {x,y}=locations[id];
+      const {x,y,w,h}=locations[id];
       const original=context.positions.get(id);
-      return {boundingRect:[x,y,width,height],move(dx,dy) {
-        const nx=clamp(x+dx,0,logicalW-width), ny=clamp(y+dy,0,logicalH-height);
-        if (locations[id].x===nx && locations[id].y===ny) return;
-        place(id,nx,ny);
-        if (dx || dy) context.positions.set(id,{x:nx,y:ny,absolute:true});
+      function update(nx,ny,nw=w,nh=h) {
+        const at=locations[id];
+        if (nx===at.x && ny===at.y && nw===at.w && nh===at.h) return;
+        place(id,nx,ny,nw,nh);
+        if (nx!==x || ny!==y) context.positions.set(id,{x:nx,y:ny,absolute:true});
         else if (original) context.positions.set(id,original);
         else context.positions.delete(id);
         redrawChannel(id);
-      }};
+      }
+      return {id:'@'+id,el:elements.get(id),boundingRect:[x,y,w,h],width,height,update,
+        move(dx,dy) { update(clamp(x+dx,0,logicalW-w),clamp(y+dy,0,logicalH-h)); }};
     }),
     zoom:(factor,point)=>zoomAt?.(scale*factor,point),busy:()=>!!(drag || cable || pan || zoomDrag)});
   function endPatch() {
@@ -228,10 +230,10 @@ export function mountGraph(context, choose) {
     }
     const box = root.getBoundingClientRect();
     const from = locations[cable.id];
-    const x = from.x + width, y = from.y + height / 2;
+    const x = from.x + from.w, y = from.y + from.h / 2;
     const to = sink && locations[sink.dataset.node];
     const endX = to ? to.x : (event.clientX-box.left)/scale;
-    const endY = to ? to.y+height/2 : (event.clientY-box.top)/scale;
+    const endY = to ? to.y+to.h/2 : (event.clientY-box.top)/scale;
     const d = Math.max(50, Math.abs(endX-x)/2);
     cable.path.setAttribute('d', `M${x} ${y} C${x+d} ${y} ${endX-d} ${endY} ${endX} ${endY}`);
     cable.path.classList.toggle('removing', Boolean(sink?.classList.contains('patch-remove')));
@@ -246,8 +248,8 @@ export function mountGraph(context, choose) {
   const direct=new Map();
   function geometry(path,rack) {
     const from=locations[path.sourceNode], to=locations[path.destinationNode];
-    const x1=from.x+width, y1=from.y+height/2;
-    const x2=rack?.target.x ?? to.x, y2=rack?.target.y ?? to.y+height/2;
+    const x1=from.x+from.w, y1=from.y+from.h/2;
+    const x2=rack?.target.x ?? to.x, y2=rack?.target.y ?? to.y+to.h/2;
     const dx=Math.max(55,Math.abs(x2-x1)*0.52);
     return {x1,y1,x2,y2,line:`M ${x1},${y1} C ${x1+dx},${y1} ${x2-dx},${y2} ${x2},${y2}`};
   }
@@ -338,8 +340,11 @@ export function mountGraph(context, choose) {
     }
   }
 
-  function place(id, x, y) {
-    const point = { x: Math.round(x), y: Math.round(y) };
+  function place(id, x, y, w=locations[id]?.w ?? width, h=locations[id]?.h ?? height) {
+    const point = { x: Math.round(x), y: Math.round(y), w, h };
+    const el=elements.get(id);
+    if (locations[id]?.w!==w) el.style.width=w+'px';
+    if (tools && locations[id]?.h!==h) el.style.height=h+'px';
     locations[id] = point;
     elements.get(id).style.transform = `translate(${point.x}px,${point.y}px)`;
   }
@@ -386,8 +391,8 @@ export function mountGraph(context, choose) {
       const x = point ? point.absolute ? point.x : point.x * (logicalW - width) : item.kind === 'input' ? inset : laneW - width - inset;
       const y = point ? point.absolute ? point.y : point.y * (logicalH - height) :
         tools?.align?.(item.id,laneH,height) ?? layout[item.id].y + (laneH - contentH) / 2;
-      elements.get(item.id).style.width = width + 'px';
-      place(item.id, x, y);
+      const size=tools?.channelSize(item.id,width,height);
+      place(item.id,x,y,size?.[0] ?? width,size?.[1] ?? height);
     }
     drawConnections(true);
   }
@@ -396,12 +401,15 @@ export function mountGraph(context, choose) {
     if (!drag || event.pointerId !== drag.pointer) return;
     const dx = (event.clientX - drag.clientX) / scale;
     const dy = (event.clientY - drag.clientY) / scale;
-    if (!drag.moved && Math.hypot(dx,dy) < 5) return;
-    drag.moved = true;
-    const proposed={x:drag.x+dx,y:drag.y+dy,w:width,h:height};
+    if (!drag.moved) {
+      if (Math.hypot(dx,dy) < 5) return;
+      drag.commit=tools?.beginChannelMove?.(drag.id);
+      drag.moved=true;
+    }
+    const proposed={x:drag.x+dx,y:drag.y+dy,w:drag.w,h:drag.h};
     const point=drag.snap?.(proposed,scale,event.shiftKey) ?? proposed;
-    const x = clamp(point.x, 12, logicalW - width - 12);
-    const y = clamp(point.y, 12, logicalH - height - 12);
+    const x = clamp(point.x, 12, logicalW - drag.w - 12);
+    const y = clamp(point.y, 12, logicalH - drag.h - 12);
     if (x!==point.x || y!==point.y) tools?.clearGuides?.();
     place(drag.id, x, y);
     context.positions.set(drag.id, tools ? {x,y,absolute:true} : { x: x / (logicalW - width), y: y / (logicalH - height) });
@@ -448,11 +456,15 @@ export function mountGraph(context, choose) {
     if (drag?.pointer !== event.pointerId) return;
     suppressClick = drag.moved;
     tools?.clearGuides?.();
+    const commit=drag.commit;
     drag = null;
-    if (suppressClick) drawConnections(true);
+    if (suppressClick) {
+      drawConnections(true);
+      commit?.();
+    }
   };
   nodes.onclick = event => {
-    if (event.target.closest('.assign')) return;
+    if (event.target.closest('.assign,.node-handle,.canvas-rename')) return;
     const node = event.target.closest('[data-node]');
     if (node && (!suppressClick || event.detail === 0) && !tools?.activate(event,node.dataset.node)) choose(node.dataset.node);
     suppressClick = false;

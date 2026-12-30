@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { findFreeSlot } from '../../third_party/litegraph/slots.js';
 import { edgePan } from './canvas-camera.mjs';
 import { spline } from './canvas-board.mjs';
 
@@ -65,6 +66,56 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
   const outgoing=origin=>linksOf(origin.scope).filter(l=>l.from===origin.id && l.to!=='rec');
   const acceptsFan=(origin,target)=>target?.out && target.scope===origin.scope && target.id!==origin.id &&
     outgoing(origin).every(l=>!hasPath(origin.scope,l.to,target.id));
+  // A moving input keeps its old port available so dropping it back cancels.
+  const isOccupied=(d,endpoint)=>{
+    const link=incoming(endpoint.scope,endpoint.id,endpoint.port);
+    if (!link) return false;
+    return !(d?.mode==='move' && endpoint.id===d.oldTo && endpoint.port===d.oldPort &&
+      link.from===d.oldFrom);
+  };
+  const outputOf=card=>{
+    const el=card.querySelector('.fx-port[data-port="out"]');
+    const endpoint=read(el);
+    return endpoint?.out ? {endpoint,el} : null;
+  };
+  const bodyOf=card=>{
+    if (!card) return;
+    const scope=card.dataset.scope;
+    const key=card.dataset.fxKey || '';
+    const id=key.startsWith(scope+'/') ? key.slice(scope.length+1) : key.split('/')[1];
+    if (!scope || !id) return;
+    return {kind:'body',scope,id,card};
+  };
+  // Preview and release share this resolver. An explicit port always wins;
+  // a compatible node body connects to a free input first.
+  function resolveTarget(d,target) {
+    if (!d || !target || target.scope!==d.scope) return null;
+    if (d.mode==='fan') {
+      const out=target.kind==='body' ? outputOf(target.card) : target.out ? {endpoint:target,el:null} : null;
+      if (!out || !acceptsFan(d.origin,out.endpoint)) return null;
+      return {plan:'fan',endpoint:out.endpoint,el:out.el};
+    }
+    if (target.kind==='body') {
+      const {card}=target;
+      if (!card || card.dataset.kind==='note') return null;
+      if (!d.origin.out && d.mode!=='move') {
+        const out=outputOf(card);
+        const plan=out && normalLink(d.origin,out.endpoint);
+        return plan ? {plan,endpoint:out.endpoint,el:out.el} : null;
+      }
+      const inputs=[];
+      for (const el of card.querySelectorAll('.fx-port')) {
+        const endpoint=read(el);
+        if (endpoint && !endpoint.out) inputs.push({type:'audio',endpoint,el});
+      }
+      const slot=findFreeSlot(inputs,item=>isOccupied(d,item.endpoint),{returnObj:true});
+      if (slot===-1) return null;
+      const plan=d.mode==='move' ? moveLink(d,slot.endpoint) : normalLink(d.origin,slot.endpoint);
+      return plan ? {plan,endpoint:slot.endpoint,el:slot.el} : null;
+    }
+    const plan=d.mode==='move' ? moveLink(d,target) : normalLink(d.origin,target);
+    return plan ? {plan,endpoint:target,el:null} : null;
+  }
   function clearMarks() {
     for (const el of marks) el.classList.remove('fx-legal','fx-target','fx-armed');
     marks=[];
@@ -81,13 +132,19 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
     if (!active && !armed) return;
     const handle=active ? active.handle : armedHandle;
     if (handle?.isConnected) mark(handle,['fx-armed']);
-    const origin=active ? (active.mode==='move' ? active.grabbed : active.origin) : armed;
+    const ctx=active || {scope:armed.scope,origin:armed,out:armed.out,id:armed.id,port:armed.port,mode:'normal'};
     for (const port of board.querySelectorAll('.fx-port')) {
       const endpoint=read(port);
       if (!endpoint) continue;
-      const ok=active?.mode==='fan'?acceptsFan(origin,endpoint):
-        active?.mode==='move' ? !!moveLink(active,endpoint) : !!normalLink(origin,endpoint);
-      if (ok) mark(port,['fx-legal','fx-target']);
+      if (resolveTarget(ctx,endpoint)) mark(port,['fx-legal','fx-target']);
+    }
+    if (!active) return;
+    for (const card of board.querySelectorAll('.fx-card')) {
+      if (card.dataset.scope!==ctx.scope) continue;
+      const resolved=resolveTarget(ctx,bodyOf(card));
+      if (!resolved) continue;
+      mark(card,['fx-target']);
+      if (resolved.el?.isConnected) mark(resolved.el,['fx-legal','fx-target']);
     }
   }
   function release(handle,pointer) {
@@ -137,11 +194,14 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
       d.ghost.setAttribute('d',d.origin.out?spline(a,b):spline(b,a));
     }
   }
-  function endAt(e) {
+  function targetAt(e,d=drag) {
+    if (!d) return;
     const el=document.elementFromPoint(e.clientX,e.clientY);
     const port=el?.closest?.('.fx-port');
     if (port) return read(port);
-    const {scope,out,mode}=drag;
+    const body=bodyOf(el?.closest?.('.fx-card'));
+    if (body) return body;
+    const {scope,out,mode}=d;
     const route=edge(scope);
     const id=el?.closest?.('[data-node]')?.dataset.node;
     if ((mode==='move' || out) && id===(route?.destinationNode || scope))
@@ -197,8 +257,10 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
       armedHandle=null;
     }
     const link=!origin.out ? incoming(origin.scope,origin.id,origin.port) : undefined;
-    const mode=pending || arc || !e.shiftKey?'normal':link?'move':
-      origin.out && outgoing(origin).length?'fan':'normal';
+    // Plain dragging an occupied input reroutes that cable; Shift keeps its
+    // previous move/fan shortcuts.
+    const mode=pending || arc ? 'normal' : link ? 'move' :
+      e.shiftKey && origin.out && outgoing(origin).length ? 'fan' : 'normal';
     try { handle.setPointerCapture?.(e.pointerId); } catch { /* Synthetic pointers. */ }
     drag={scope:origin.scope,origin,out:origin.out,id:origin.id,port:origin.port,
       mode,oldFrom:mode==='move' ? link.from : undefined,
@@ -223,7 +285,7 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
       paint();
     }
     drawGhost(drag,e);
-    if (endAt(e)) pan.stop();
+    if (targetAt(e)) pan.stop();
     else pan.update(e);
   }
   function end(e) {
@@ -242,7 +304,7 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
     if (!moved) {
       const origin=d.origin, handle=d.handle;
       finishDrag();
-      if (d.mode==='normal' && !handle.classList.contains('fx-arc')) {
+      if (d.mode!=='fan' && !handle.classList.contains('fx-arc')) {
         armed=origin;
         armedHandle=handle;
         paint();
@@ -253,27 +315,28 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
       d.pending=null;
       d.mode='normal';
     }
-    const target=endAt(e);
+    const target=targetAt(e,d);
+    const resolved=target ? resolveTarget(d,target) : null;
     const origin=d.origin, mode=d.mode, scope=d.scope;
     const oldFrom=d.oldFrom, oldTo=d.oldTo, oldPort=d.oldPort;
     finishDrag();
     if (!editable()) return;
     if (mode==='fan') {
-      if (acceptsFan(origin,target)) previewFan(e,origin,target.id,outgoing(origin));
+      if (resolved) previewFan(e,origin,resolved.endpoint.id,outgoing(origin));
       else if (target) error();
       return;
     }
     if (mode==='move') {
       if (!target) return;
-      const plan=moveLink({scope,oldFrom,oldTo,oldPort},target);
-      if (!plan) return error();
+      if (!resolved) return error();
+      const plan=resolved.plan;
       if (plan.from===oldFrom && plan.to===oldTo && plan.port===oldPort) return;
       command('move-link',[scope],{oldFrom,oldTo,oldPort,...plan});
       return;
     }
     if (target) {
-      const plan=normalLink(origin,target);
-      if (!plan) return error();
+      if (!resolved) return error();
+      const plan=resolved.plan;
       command('link',[scope],{from:plan.from,to:plan.to,port:plan.port});
       return;
     }

@@ -31,12 +31,12 @@ export function appearance(state,racks) {
   function wire(scope,link) {
     return token(scope,link.from)+'>'+token(scope,link.to)+':'+link.port;
   }
-  return {get,toggle,all,wire,bends};
+  return {get,toggle,all,wire,bends,flags};
 }
 
 // Bend handles are local layout only. Use the same paths for hit testing
 // and the minimap, and never send a layout change to the audio engine.
-export function canvasWires({board,layer,anchor,visual,links}) {
+export function canvasWires({board,layer,anchor,visual,links,beginBend}) {
   const {bends}=visual;
   const byArc=new Map(), byNode=new Map(), states=new WeakMap();
   const points=row=>bends.get(row.key) || [];
@@ -134,15 +134,18 @@ export function canvasWires({board,layer,anchor,visual,links}) {
     if (!row) return;
     const knots=points(row);
     const [a,b]=[anchor(row.scope,row.link.from,true),anchor(row.scope,row.link.to,false,row.link.port)];
+    const commit=beginBend();
     const next=index===undefined?insertKnot(a,b,knots,boardPoint(board,e)):knots.filter((_,i)=>i!==index);
     set(row,next);
+    commit();
   }
   function finish(cancel) {
     if (!move) return;
-    const {handle,pointer,row,before}=move;
+    const {handle,pointer,row,before,commit}=move;
     move=null;
     if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
     if (cancel) set(row,before);
+    else commit();
   }
   let move, changed;
   layer.addEventListener('pointerdown',e=>{
@@ -151,7 +154,7 @@ export function canvasWires({board,layer,anchor,visual,links}) {
     e.stopPropagation();
     e.preventDefault();
     const row=byArc.get(handle.closest('.fx-arc'));
-    move={row,handle,before:points(row),index:Number(handle.dataset.index),pointer:e.pointerId};
+    move={row,handle,commit:beginBend(),before:points(row),index:Number(handle.dataset.index),pointer:e.pointerId};
     handle.setPointerCapture(e.pointerId);
     board.closest('.viewport').focus({preventScroll:true});
   });
@@ -186,7 +189,7 @@ export function canvasWires({board,layer,anchor,visual,links}) {
     const result=[];
     for (const row of links) {
       if (row.group.style.display==='none' || row.group.classList.contains('fx-lines-hidden')) continue;
-      points(row).forEach(({x,y},i)=>result.push({pos:[x,y],move(dx,dy) {
+      points(row).forEach(({x,y},i)=>result.push({key:row.key,index:i,el:state(row).handles[i],pos:[x,y],move(dx,dy) {
         const next=points(row).slice();
         next[i]={x:Math.max(0,Math.min(board.offsetWidth,x+dx)),y:Math.max(0,Math.min(board.offsetHeight,y+dy))};
         set(row,next);

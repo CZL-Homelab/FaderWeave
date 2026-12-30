@@ -102,8 +102,14 @@ export function canvasToolbox({zh,run,viewport}) {
     const v=viewport.getBoundingClientRect(), s=viewport.parentElement.getBoundingClientRect();
     const left=v.left+4, right=v.left+viewport.clientWidth-4;
     const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-    const center=clamp(r.x+r.w/2,left+26,right-26);
-    const y=clamp(r.y-54,v.top+4,v.top+viewport.clientHeight-38);
+    let x=r.x+r.w/2,top=r.y-54;
+    if (r.h && top<v.top+4) {
+      if (r.x-68>=left) x=r.x-42;
+      else if (r.x+r.w+68<=right) x=r.x+r.w+42;
+      else if (r.y+r.h+56<=v.top+viewport.clientHeight) top=r.y+r.h+18;
+    }
+    const center=clamp(x,left+26,right-26);
+    const y=clamp(top,v.top+4,v.top+viewport.clientHeight-38);
     el.style.left=center-s.left+'px';
     el.style.top=y-s.top+'px';
     if (!session) return;
