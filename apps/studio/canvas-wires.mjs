@@ -38,45 +38,102 @@ export function appearance(state,racks) {
 // and the minimap, and never send a layout change to the audio engine.
 export function canvasWires({board,layer,anchor,visual,links}) {
   const {bends}=visual;
-  const byArc=new Map(links.map(row=>[row.group,row]));
+  const byArc=new Map(), byNode=new Map(), states=new WeakMap();
   const points=row=>bends.get(row.key) || [];
-  const ends=({scope,link})=>[anchor(scope,link.from,true),anchor(scope,link.to,false,link.port)];
-  for (const row of links) row.key=visual.wire(row.scope,row.link);
-  let move, changed;
-  function paint(row) {
-    const {group,link,scope}=row;
-    const [a,b]=ends(row);
+  const index=(key,row)=>{
+    let rows=byNode.get(key);
+    if (!rows) byNode.set(key,rows=new Set());
+    rows.add(row);
+  };
+  for (const row of links) {
+    row.key=visual.wire(row.scope,row.link);
+    byArc.set(row.group,row);
+    index(row.scope+'/'+row.link.from,row);
+    index(row.scope+'/'+row.link.to,row);
+  }
+  function state(row) {
+    let s=states.get(row);
+    if (!s) {
+      s={d:null,hide:false,paths:[...row.group.querySelectorAll('path')],handles:[],dots:[]};
+      states.set(row,s);
+    }
+    return s;
+  }
+  // Cache each endpoint for the duration of a paint pass so fan-out and shared
+  // cards are measured once, even when only a few nodes moved.
+  const end=(row,cache,out)=>{
+    const {scope,link}=row;
+    const id=out?link.from:link.to, port=out?0:link.port;
+    const key=scope+'/'+id+'|'+(out?'o':'i')+'|'+port;
+    if (cache.has(key)) return cache.get(key);
+    const at=anchor(scope,id,out,port);
+    cache.set(key,at);
+    return at;
+  };
+  function measure(row,cache) {
+    const {link,scope}=row;
+    const a=end(row,cache,true), b=end(row,cache,false);
     const knots=points(row);
-    const d=wirePath(a,b,knots);
-    for (const line of group.querySelectorAll('path')) line.setAttribute('d',d);
-    const hide=[link.from,link.to].some(id=>visual.get(scope+'/'+id).lines);
-    group.classList.toggle('fx-lines-hidden',hide);
-    const handles=[...group.querySelectorAll('.fx-knot')];
-    while (handles.length>knots.length) handles.pop().remove();
+    return {
+      row,
+      d:wirePath(a,b,knots),
+      knots,
+      hide:[link.from,link.to].some(id=>visual.get(scope+'/'+id).lines)
+    };
+  }
+  function apply({row,d,knots,hide}) {
+    const {group}=row;
+    const s=state(row);
+    if (s.d!==d) {
+      for (const line of s.paths) line.setAttribute('d',d);
+      s.d=d;
+    }
+    if (s.hide!==hide) {
+      group.classList.toggle('fx-lines-hidden',hide);
+      s.hide=hide;
+    }
+    const {handles,dots}=s;
+    while (handles.length>knots.length) {
+      dots.pop();
+      handles.pop().remove();
+    }
     knots.forEach(({x,y},index)=>{
-      const el=handles[index] || document.createElementNS(layer.namespaceURI,'circle');
-      if (!handles[index]) {
+      let el=handles[index], dot=dots[index];
+      if (!el) {
+        el=document.createElementNS(layer.namespaceURI,'circle');
         el.classList.add('fx-knot');
         el.dataset.index=String(index);
         el.setAttribute('r',6);
         group.append(el);
+        handles[index]=el;
+        dot=dots[index]={x:NaN,y:NaN};
       }
-      el.setAttribute('cx',x);
-      el.setAttribute('cy',y);
+      if (dot.x!==x || dot.y!==y) {
+        el.setAttribute('cx',x);
+        el.setAttribute('cy',y);
+        dot.x=x;
+        dot.y=y;
+      }
     });
+  }
+  function refresh(rows) {
+    if (!rows.length) return;
+    const cache=new Map();
+    const plans=rows.map(row=>measure(row,cache));
+    for (const plan of plans) apply(plan);
   }
   function set(row,next) {
     if (next.length) bends.set(row.key,next);
     else bends.delete(row.key);
     if (bends.size>512) bends.delete(bends.keys().next().value);
-    paint(row);
+    refresh([row]);
     changed?.();
   }
   function bend(arc,e,index) {
     const row=byArc.get(arc);
     if (!row) return;
     const knots=points(row);
-    const [a,b]=ends(row);
+    const [a,b]=[anchor(row.scope,row.link.from,true),anchor(row.scope,row.link.to,false,row.link.port)];
     const next=index===undefined?insertKnot(a,b,knots,boardPoint(board,e)):knots.filter((_,i)=>i!==index);
     set(row,next);
   }
@@ -87,6 +144,7 @@ export function canvasWires({board,layer,anchor,visual,links}) {
     if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
     if (cancel) set(row,before);
   }
+  let move, changed;
   layer.addEventListener('pointerdown',e=>{
     const handle=e.target.closest('.fx-knot');
     if (!handle || e.button!==0 || move) return;
@@ -114,6 +172,28 @@ export function canvasWires({board,layer,anchor,visual,links}) {
   });
   const cancel=()=>finish(true);
   window.addEventListener('blur',cancel);
-  return {bend,redraw:()=>links.forEach(paint),subscribe:fn=>{changed=fn;},
+  function redraw(changed) {
+    if (changed==null) return refresh(links);
+    const rows=new Set();
+    const ids=typeof changed==='string'?[changed]:changed;
+    for (const id of ids) {
+      const hit=byNode.get(id);
+      if (hit) for (const row of hit) rows.add(row);
+    }
+    refresh([...rows]);
+  }
+  function reroutes() {
+    const result=[];
+    for (const row of links) {
+      if (row.group.style.display==='none' || row.group.classList.contains('fx-lines-hidden')) continue;
+      points(row).forEach(({x,y},i)=>result.push({pos:[x,y],move(dx,dy) {
+        const next=points(row).slice();
+        next[i]={x:Math.max(0,Math.min(board.offsetWidth,x+dx)),y:Math.max(0,Math.min(board.offsetHeight,y+dy))};
+        set(row,next);
+      }}));
+    }
+    return result;
+  }
+  return {bend,redraw,reroutes,subscribe:fn=>{changed=fn;},
     busy:()=>!!move,cancel,dispose(){window.removeEventListener('blur',cancel);changed=null;cancel();}};
 }

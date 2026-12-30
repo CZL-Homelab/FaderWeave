@@ -1,0 +1,171 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+.canvas-nav {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.canvas-nav-button {
+  height: 30px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--sub, var(--muted, #a0a6b0));
+  font: 600 12px/1 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  appearance: none;
+}
+.canvas-nav-button:hover {
+  background: var(--hover, color-mix(in srgb, var(--ink, #e6e6e6) 7%, transparent));
+  color: var(--ink, #e6e6e6);
+}
+.canvas-nav-button:focus-visible,
+.canvas-nav-panel :is(input, button, label):focus-visible {
+  outline: 2px solid var(--a, var(--accent, #5aa7ff));
+  outline-offset: 2px;
+}
+.canvas-nav-settings[aria-expanded="true"] {
+  color: var(--a, var(--accent, #5aa7ff));
+  background: var(--a-bg, color-mix(in srgb, var(--a, var(--accent, #5aa7ff)) 14%, transparent));
+  border-color: var(--a-line, color-mix(in srgb, var(--a, var(--accent, #5aa7ff)) 40%, transparent));
+}
+
+.canvas-nav-panel {
+  position: absolute;
+  z-index: 12;
+  top: calc(100% + 6px);
+  right: 0;
+  box-sizing: border-box;
+  width: min(252px, calc(100vw - 24px));
+  max-height: min(360px, calc(100dvh - 24px));
+  overflow: auto;
+  border: 1px solid var(--line, var(--border, #3a3f47));
+  border-radius: 10px;
+  background: var(--surface, var(--raised, #1f232a));
+  color: var(--ink, #e6e6e6);
+  box-shadow: 0 8px 24px var(--shadow, rgba(0, 0, 0, .35));
+  font: 12px/1.35 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  text-align: left;
+  user-select: none;
+}
+.canvas-nav-panel[hidden] { display: none !important; }
+.canvas-nav-panel *,
+.canvas-nav-panel *::before,
+.canvas-nav-panel *::after { box-sizing: border-box; }
+
+.canvas-nav-heading {
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line, var(--border, #3a3f47)) 70%, transparent);
+  font-weight: 650;
+  color: var(--ink, #e6e6e6);
+}
+.canvas-nav-body {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+}
+.canvas-nav-group {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+.canvas-nav-label {
+  padding: 0 2px 1px;
+  color: var(--sub, var(--muted, #a0a6b0));
+  font-size: 11px;
+  font-weight: 600;
+}
+.canvas-nav-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.canvas-nav-option:hover {
+  background: var(--hover, color-mix(in srgb, var(--ink, #e6e6e6) 7%, transparent));
+}
+.canvas-nav-option:has(input:checked) {
+  border-color: var(--a-line, color-mix(in srgb, var(--a, var(--accent, #5aa7ff)) 42%, transparent));
+  background: var(--a-bg, color-mix(in srgb, var(--a, var(--accent, #5aa7ff)) 11%, transparent));
+}
+.canvas-nav-option input {
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: var(--a, var(--accent, #5aa7ff));
+}
+.canvas-nav-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.canvas-nav-copy strong {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink, #e6e6e6);
+}
+.canvas-nav-copy small {
+  color: var(--sub, var(--muted, #a0a6b0));
+  font-size: 11px;
+  line-height: 1.35;
+}
+.canvas-nav-note {
+  margin: 1px 2px 0;
+  color: var(--sub, var(--muted, #a0a6b0));
+  font-size: 11px;
+  line-height: 1.35;
+}
+.canvas-nav-guides {
+  margin-top: 1px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--line, var(--border, #3a3f47)) 70%, transparent);
+  border-radius: 0 0 7px 7px;
+}
+.canvas-nav-guides:has(input:checked) {
+  border-top-color: color-mix(in srgb, var(--a-line, var(--line, #3a3f47)) 75%, transparent);
+}
+
+@media (max-width: 719px) {
+  .canvas-nav-button { padding-inline: 6px; font-size: 11px; height: 28px; }
+  .canvas-nav-panel { width: min(236px, calc(100vw - 16px)); }
+}
+
+@media (forced-colors: active) {
+  .canvas-nav-panel {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+  .canvas-nav-button:hover,
+  .canvas-nav-option:hover {
+    background: Highlight;
+    color: HighlightText;
+  }
+  .canvas-nav-settings[aria-expanded="true"],
+  .canvas-nav-option:has(input:checked) {
+    border-color: Highlight;
+    background: transparent;
+    color: CanvasText;
+  }
+  .canvas-nav-button:focus-visible,
+  .canvas-nav-panel :is(input, button, label):focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-nav *,
+  .canvas-nav *::before,
+  .canvas-nav *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

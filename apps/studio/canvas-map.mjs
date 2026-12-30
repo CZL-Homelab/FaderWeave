@@ -7,6 +7,10 @@ const GROUP_SELECTOR = '.fx-frame';
 const WIRE_SELECTOR = '.wire';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const EDGE = 0.0005;
+const WATCH_OPTIONS = { subtree:true, childList:true, attributeFilter:[
+  'style','class','hidden','d','aria-pressed','data-selected','data-muted','data-bypass',
+  'data-bypassed','data-chain-bypass','data-mixed','data-blocked'
+] };
 let sequence = 0;
 
 function itemState(el) {
@@ -22,9 +26,13 @@ function itemState(el) {
   return { selected, muted, bypassed, offline, blocked };
 }
 
+const pct = value => `${(value * 100).toFixed(3)}%`;
+
 // A compact native-DOM overview for the graph surface. It owns only its
 // presentation, its scroll subscription and pointer capture; graph state and
-// commands stay with the caller.
+// commands stay with the caller. Board mutations are cached incrementally so
+// large annotated graphs avoid rescanning and rebuilding every node on each
+// update; scrolling only repaints the viewport box.
 export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
   const inert = () => ({ update() {}, dispose() {} });
   const host = viewport?.parentElement;
@@ -32,10 +40,11 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
 
   const doc = board.ownerDocument || document;
   const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+  const Observer = win?.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
   const tr = (cn, en) => zh ? cn : en;
   const id = `canvas-map-${++sequence}`;
   const cleanups = [];
-  const pool = new Map();
+  const itemPool = new Map();
   const groupPool = new Map();
   const wirePool = new Map();
 
@@ -107,11 +116,29 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
 
   let collapsed = !!prefs.collapsed;
   let userHidden = !!prefs.hidden;
-  let showWires = prefs.wires!==false;
+  let showWires = prefs.wires !== false;
   let active = false;
   let disposed = false;
   let scrollBound = false;
   let dragPointer = null;
+
+  // Incremental cache bookkeeping. Structural changes request a category
+  // scan; attribute/state changes only refresh the affected element. Any
+  // inactive period invalidates the cache so the next visible update is
+  // complete, while hidden or collapsed maps do no work at all.
+  const scan = { items: true, groups: true, wires: true };
+  let geometryAll = true;
+  let wiresAll = true;
+  const dirtyItems = new Set();
+  const dirtyGroups = new Set();
+  const dirtyWires = new Set();
+  let observer = null;
+  let observing = false;
+  let lastLayout = null;
+  let lastMapSize = '';
+  let lastViewBox = '';
+  let lastViewSig = '';
+  let lastRouteInset = null;
 
   function listen(target, type, fn, options) {
     if (!target) return;
@@ -148,70 +175,314 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
         inset = Math.max(0, surface.bottom - box.top);
       }
     }
-    root.style.setProperty('--canvas-map-bottom', `${Math.ceil(inset) + 12}px`);
+    const bottom = Math.ceil(inset) + 12;
+    if (lastRouteInset === bottom) return;
+    lastRouteInset = bottom;
+    root.style.setProperty('--canvas-map-bottom', `${bottom}px`);
   }
 
-  function collect(br) {
-    const entries = [];
-    for (const el of board.querySelectorAll(ITEM_SELECTOR)) {
-      if (el.isConnected === false || !board.contains(el)) continue;
-      const r = el.getBoundingClientRect();
-      if (!(r.width > 0) || !(r.height > 0)) continue;
-      const x = clamp((r.left - br.left) / br.width, 0, 1);
-      const y = clamp((r.top - br.top) / br.height, 0, 1);
-      const right = clamp((r.right - br.left) / br.width, 0, 1);
-      const bottom = clamp((r.bottom - br.top) / br.height, 0, 1);
-      const w = right - x, h = bottom - y;
-      if (!(w > 0) || !(h > 0)) continue;
-      entries.push({ el, fx: el.matches('.fx-card'), x, y, w, h, ...itemState(el) });
+  // Never track meter bars, moving pulses or alignment guides. The host
+  // coalesces update calls. This observer only records which geometry changed.
+  function processMutations(records) {
+    for (const {target:el,type} of records) {
+      if (type==='childList') {
+        if (el===board) scan.items=true;
+        else if (el.matches('.wires,.fx-links')) scan.wires=true;
+        else if (el.matches('.fx-frame-layer')) scan.groups=true;
+        else if (el.matches('.nodes')) scan.items=true;
+      } else if (itemPool.has(el)) dirtyItems.add(el);
+      else if (groupPool.has(el)) dirtyGroups.add(el);
+      else if (wirePool.has(el)) dirtyWires.add(el);
+      else if (el.matches('.line') && wirePool.has(el.parentElement)) dirtyWires.add(el.parentElement);
     }
-
-    const groups = [];
-    for (const el of board.querySelectorAll(GROUP_SELECTOR)) {
-      if (el.isConnected === false || !board.contains(el)) continue;
-      const r = el.getBoundingClientRect();
-      if (!(r.width > 0) || !(r.height > 0)) continue;
-      const x = clamp((r.left - br.left) / br.width, 0, 1);
-      const y = clamp((r.top - br.top) / br.height, 0, 1);
-      const right = clamp((r.right - br.left) / br.width, 0, 1);
-      const bottom = clamp((r.bottom - br.top) / br.height, 0, 1);
-      const w = right - x, h = bottom - y;
-      if (!(w > 0) || !(h > 0)) continue;
-      groups.push({
-        el, x, y, w, h,
-        selected: el.matches('.fx-frame-active,.fx-selected,.selected') || el.getAttribute('data-selected') === 'true'
-      });
-    }
-    for (const group of groups) {
-      const {muted,bypassed,mixed}=group.el.dataset;
-      group.muted=muted==='true';
-      group.bypassed=bypassed==='true';
-      group.mixed=mixed==='true';
-    }
-    return { entries, groups };
   }
 
-  function collectWires() {
-    const wires = [];
-    for (const el of board.querySelectorAll(WIRE_SELECTOR)) {
-      if (el.isConnected === false || !board.contains(el)) continue;
-      if (el.hidden || el.style?.display === 'none' || el.classList.contains('fx-lines-hidden') || el.closest('[hidden]')) continue;
-      const line = el.querySelector('.line') || el.querySelector('path:not(.hit):not(.under)');
-      const d = line?.getAttribute('d');
-      if (!d) continue;
-      const current = el.classList.contains('current');
-      wires.push({
-        el, d,
-        current,
-        selected: current || el.classList.contains('focused') ||
-          el.classList.contains('selected') || el.classList.contains('fx-selected'),
-        gated: el.classList.contains('gated'),
-        bus: el.classList.contains('fx-bus'),
-        offline: el.classList.contains('fx-unpatched') || el.classList.contains('offline'),
-        dim: el.classList.contains('dim')
+  function bindObserver() {
+    if (observing || disposed || !Observer) return;
+    if (!observer) {
+      observer = new Observer(records => {
+        if (!disposed && observing) processMutations(records);
       });
     }
-    return wires;
+    observer.observe(board, WATCH_OPTIONS);
+    observing = true;
+  }
+
+  function stopObserver() {
+    if (!observing) return;
+    observing = false;
+    try { observer?.disconnect(); } catch { /* Already disconnected. */ }
+  }
+
+  function drainMutations() {
+    if (!observing || !observer || typeof observer.takeRecords !== 'function') return;
+    const records = observer.takeRecords();
+    if (records.length) processMutations(records);
+  }
+
+  function invalidate() {
+    scan.items = true;
+    scan.groups = true;
+    scan.wires = true;
+    geometryAll = true;
+    wiresAll = true;
+    dirtyItems.clear();
+    dirtyGroups.clear();
+    dirtyWires.clear();
+  }
+
+  function newRecord(el) {
+    return { el, node: null, valid: false, measured: false, sig: null };
+  }
+
+  function dropRecord(pool, el) {
+    const record = pool.get(el);
+    if (!record) return;
+    if (record.node) record.node.remove();
+    pool.delete(el);
+  }
+
+  function measureItem(el, br) {
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 0) || !(r.height > 0)) return null;
+    const x = clamp((r.left - br.left) / br.width, 0, 1);
+    const y = clamp((r.top - br.top) / br.height, 0, 1);
+    const right = clamp((r.right - br.left) / br.width, 0, 1);
+    const bottom = clamp((r.bottom - br.top) / br.height, 0, 1);
+    const w = right - x, h = bottom - y;
+    if (!(w > 0) || !(h > 0)) return null;
+    return { fx: el.matches('.fx-card'), x, y, w, h, ...itemState(el) };
+  }
+
+  function measureGroup(el, br) {
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 0) || !(r.height > 0)) return null;
+    const x = clamp((r.left - br.left) / br.width, 0, 1);
+    const y = clamp((r.top - br.top) / br.height, 0, 1);
+    const right = clamp((r.right - br.left) / br.width, 0, 1);
+    const bottom = clamp((r.bottom - br.top) / br.height, 0, 1);
+    const w = right - x, h = bottom - y;
+    if (!(w > 0) || !(h > 0)) return null;
+    const selected = el.matches('.fx-frame-active,.fx-selected,.selected') || el.getAttribute('data-selected') === 'true';
+    const { muted, bypassed, mixed } = el.dataset;
+    return {
+      x, y, w, h, selected, frameId:el.dataset.frameId || '',
+      muted: muted === 'true',
+      bypassed: bypassed === 'true',
+      mixed: mixed === 'true'
+    };
+  }
+
+  function measureWire(el) {
+    if (el.hidden || el.style?.display === 'none' || el.classList.contains('fx-lines-hidden') || el.closest('[hidden]')) {
+      return null;
+    }
+    const line = el.querySelector('.line') || el.querySelector('path:not(.hit):not(.under)');
+    const d = line?.getAttribute('d');
+    if (!d) return null;
+    const current = el.classList.contains('current');
+    return {
+      d,
+      current,
+      selected: current || el.classList.contains('focused') ||
+        el.classList.contains('selected') || el.classList.contains('fx-selected'),
+      gated: el.classList.contains('gated'),
+      bus: el.classList.contains('fx-bus'),
+      offline: el.classList.contains('fx-unpatched') || el.classList.contains('offline'),
+      dim: el.classList.contains('dim')
+    };
+  }
+
+  function refresh(category,selector,pool,dirty,measure,br,all) {
+    if (scan[category] || !observing) {
+      const seen = new Set(board.querySelectorAll(selector));
+      for (const el of pool.keys()) if (!seen.has(el)) dropRecord(pool,el);
+      for (const el of seen) if (!pool.has(el)) pool.set(el,newRecord(el));
+      scan[category] = false;
+      all = true;
+    }
+    const changes = [];
+    for (const el of all ? pool.keys() : dirty) {
+      const record = pool.get(el);
+      if (!record) continue;
+      const data = measure(el,br);
+      record.valid = !!data;
+      if (data) Object.assign(record,data);
+      changes.push(record);
+    }
+    dirty.clear();
+    return changes;
+  }
+
+  function paintItems(changes) {
+    let frag = null;
+    for (const record of changes) {
+      if (!record.valid) {
+        if (record.node?.parentNode) record.node.remove();
+        continue;
+      }
+      if (!record.node) {
+        record.node = doc.createElement('span');
+        record.node.setAttribute('aria-hidden', 'true');
+        record.sig = null;
+      }
+      const kind = record.fx ? 'fx-card' : 'node';
+      const cls = ['canvas-map-item', `canvas-map-item--${kind}`];
+      if (record.selected) cls.push('canvas-map-item--selected');
+      if (record.muted) cls.push('canvas-map-item--muted');
+      if (record.bypassed) cls.push('canvas-map-item--bypassed');
+      if (record.offline) cls.push('canvas-map-item--offline');
+      if (record.blocked) cls.push('canvas-map-item--blocked');
+      const className = cls.join(' ');
+      const sig = [
+        className,
+        kind,
+        record.selected ? 1 : 0,
+        record.muted ? 1 : 0,
+        record.bypassed ? 1 : 0,
+        pct(record.x), pct(record.y), pct(record.w), pct(record.h)
+      ].join('|');
+      if (record.sig !== sig) {
+        record.sig = sig;
+        record.node.className = className;
+        record.node.dataset.kind = kind;
+        record.node.dataset.selected = String(record.selected);
+        record.node.dataset.muted = String(record.muted);
+        record.node.dataset.bypassed = String(record.bypassed);
+        record.node.style.left = pct(record.x);
+        record.node.style.top = pct(record.y);
+        record.node.style.width = pct(record.w);
+        record.node.style.height = pct(record.h);
+      }
+      if (record.node.parentNode !== items) {
+        if (!frag) frag = doc.createDocumentFragment();
+        frag.append(record.node);
+      }
+    }
+    if (frag) items.append(frag);
+  }
+
+  function paintGroups(changes) {
+    let frag = null;
+    for (const record of changes) {
+      if (!record.valid) {
+        if (record.node?.parentNode) record.node.remove();
+        continue;
+      }
+      if (!record.node) {
+        record.node = doc.createElement('span');
+        record.node.setAttribute('aria-hidden', 'true');
+        record.sig = null;
+      }
+      const cls = ['canvas-map-group'];
+      if (record.selected) cls.push('canvas-map-group--selected');
+      if (record.muted) cls.push('canvas-map-group--muted');
+      if (record.bypassed) cls.push('canvas-map-group--bypassed');
+      if (record.mixed) cls.push('canvas-map-group--mixed');
+      const className = cls.join(' ');
+      const sig = [
+        className,
+        record.selected ? 1 : 0,
+        record.muted ? 1 : 0,
+        record.bypassed ? 1 : 0,
+        record.mixed ? 1 : 0,
+        record.frameId,
+        pct(record.x), pct(record.y), pct(record.w), pct(record.h)
+      ].join('|');
+      if (record.sig !== sig) {
+        record.sig = sig;
+        record.node.className = className;
+        if (record.frameId) record.node.dataset.frameId = record.frameId;
+        else delete record.node.dataset.frameId;
+        record.node.dataset.selected = String(record.selected);
+        record.node.dataset.muted = String(record.muted);
+        record.node.dataset.bypassed = String(record.bypassed);
+        record.node.dataset.mixed = String(record.mixed);
+        record.node.style.left = pct(record.x);
+        record.node.style.top = pct(record.y);
+        record.node.style.width = pct(record.w);
+        record.node.style.height = pct(record.h);
+      }
+      if (record.node.parentNode !== groupLayer) {
+        if (!frag) frag = doc.createDocumentFragment();
+        frag.append(record.node);
+      }
+    }
+    if (frag) groupLayer.append(frag);
+  }
+
+  function paintWires(changes) {
+    let frag = null;
+    for (const record of changes) {
+      if (!record.valid) {
+        if (record.node?.parentNode) record.node.remove();
+        continue;
+      }
+      if (!record.node) {
+        record.node = doc.createElementNS(SVG_NS, 'path');
+        record.node.setAttribute('aria-hidden', 'true');
+        record.node.setAttribute('vector-effect', 'non-scaling-stroke');
+        record.sig = null;
+      }
+      const cls = ['canvas-map-wire'];
+      if (record.bus) cls.push('canvas-map-wire--bus');
+      if (record.gated) cls.push('canvas-map-wire--gated');
+      if (record.offline) cls.push('canvas-map-wire--offline');
+      if (record.dim) cls.push('canvas-map-wire--dim');
+      if (record.current) cls.push('canvas-map-wire--current');
+      if (record.selected) cls.push('canvas-map-wire--selected');
+      const className = cls.join(' ');
+      const sig = [
+        className,
+        record.current ? 1 : 0,
+        record.selected ? 1 : 0,
+        record.gated ? 1 : 0,
+        record.d
+      ].join('|');
+      if (record.sig !== sig) {
+        record.sig = sig;
+        record.node.setAttribute('class', className);
+        record.node.setAttribute('d', record.d);
+        record.node.setAttribute('data-current', String(record.current));
+        record.node.setAttribute('data-selected', String(record.selected));
+        record.node.setAttribute('data-gated', String(record.gated));
+      }
+      if (record.node.parentNode !== wireLayer) {
+        if (!frag) frag = doc.createDocumentFragment();
+        frag.append(record.node);
+      }
+    }
+    if (frag) wireLayer.append(frag);
+  }
+
+  function clearWires() {
+    for (const record of wirePool.values()) record.node?.remove();
+    wirePool.clear();
+  }
+
+  function sizeMap(br) {
+    const maxW = 200, maxH = 140;
+    const ratio = br.width / br.height;
+    let w = maxW, h = w / ratio;
+    if (h > maxH) {
+      h = maxH;
+      w = h * ratio;
+    }
+    if (w < 88) {
+      w = 88;
+      h = Math.min(maxH, w / ratio);
+    }
+    if (h < 56) {
+      h = 56;
+      w = Math.min(maxW, h * ratio);
+    }
+    const width = `${Math.max(1, w).toFixed(1)}px`;
+    const height = `${Math.max(1, h).toFixed(1)}px`;
+    const sig = `${width}|${height}`;
+    if (sig === lastMapSize) return;
+    lastMapSize = sig;
+    root.style.setProperty('--canvas-map-width', width);
+    root.style.setProperty('--canvas-map-height', height);
   }
 
   function visibleRect(br, vr, vw, vh) {
@@ -231,152 +502,19 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
 
   function paintViewport(vis) {
     if (!vis) {
-      windowEl.hidden = true;
+      if (windowEl.hidden !== true) windowEl.hidden = true;
+      lastViewSig = '';
       return;
     }
-    windowEl.hidden = false;
-    windowEl.style.left = `${(vis.x * 100).toFixed(3)}%`;
-    windowEl.style.top = `${(vis.y * 100).toFixed(3)}%`;
-    windowEl.style.width = `${(vis.w * 100).toFixed(3)}%`;
-    windowEl.style.height = `${(vis.h * 100).toFixed(3)}%`;
-  }
-
-  function paintGroups(groups) {
-    const frag = doc.createDocumentFragment();
-    const keep = new Set();
-    for (const group of groups) {
-      keep.add(group.el);
-      let node = groupPool.get(group.el);
-      if (!node) {
-        node = doc.createElement('span');
-        node.setAttribute('aria-hidden', 'true');
-        groupPool.set(group.el, node);
-      }
-      const cls = ['canvas-map-group'];
-      if (group.selected) cls.push('canvas-map-group--selected');
-      if (group.muted) cls.push('canvas-map-group--muted');
-      if (group.bypassed) cls.push('canvas-map-group--bypassed');
-      if (group.mixed) cls.push('canvas-map-group--mixed');
-      node.className = cls.join(' ');
-      const frameId = group.el.dataset?.frameId;
-      if (frameId) node.dataset.frameId = frameId;
-      else delete node.dataset.frameId;
-      node.dataset.selected = String(group.selected);
-      node.dataset.muted = String(group.muted);
-      node.dataset.bypassed = String(group.bypassed);
-      node.dataset.mixed = String(group.mixed);
-      node.style.left = `${(group.x * 100).toFixed(3)}%`;
-      node.style.top = `${(group.y * 100).toFixed(3)}%`;
-      node.style.width = `${(group.w * 100).toFixed(3)}%`;
-      node.style.height = `${(group.h * 100).toFixed(3)}%`;
-      frag.append(node);
-    }
-    for (const [el, node] of groupPool) {
-      if (!keep.has(el)) {
-        node.remove();
-        groupPool.delete(el);
-      }
-    }
-    groupLayer.replaceChildren(frag);
-  }
-
-  function paintItems(entries) {
-    const frag = doc.createDocumentFragment();
-    const keep = new Set();
-    for (const item of entries) {
-      keep.add(item.el);
-      let node = pool.get(item.el);
-      if (!node) {
-        node = doc.createElement('span');
-        node.setAttribute('aria-hidden', 'true');
-        pool.set(item.el, node);
-      }
-      const kind = item.fx ? 'fx-card' : 'node';
-      const cls = ['canvas-map-item', `canvas-map-item--${kind}`];
-      if (item.selected) cls.push('canvas-map-item--selected');
-      if (item.muted) cls.push('canvas-map-item--muted');
-      if (item.bypassed) cls.push('canvas-map-item--bypassed');
-      if (item.offline) cls.push('canvas-map-item--offline');
-      if (item.blocked) cls.push('canvas-map-item--blocked');
-      node.className = cls.join(' ');
-      node.dataset.kind = kind;
-      node.dataset.selected = String(item.selected);
-      node.dataset.muted = String(item.muted);
-      node.dataset.bypassed = String(item.bypassed);
-      node.style.left = `${(item.x * 100).toFixed(3)}%`;
-      node.style.top = `${(item.y * 100).toFixed(3)}%`;
-      node.style.width = `${(item.w * 100).toFixed(3)}%`;
-      node.style.height = `${(item.h * 100).toFixed(3)}%`;
-      frag.append(node);
-    }
-    for (const [el, node] of pool) {
-      if (!keep.has(el)) {
-        node.remove();
-        pool.delete(el);
-      }
-    }
-    items.replaceChildren(frag);
-  }
-
-  function paintWires(wires) {
-    const frag = doc.createDocumentFragment();
-    const keep = new Set();
-    for (const wire of wires) {
-      keep.add(wire.el);
-      let node = wirePool.get(wire.el);
-      if (!node) {
-        node = doc.createElementNS(SVG_NS, 'path');
-        node.setAttribute('aria-hidden', 'true');
-        node.setAttribute('vector-effect', 'non-scaling-stroke');
-        wirePool.set(wire.el, node);
-      }
-      const cls = ['canvas-map-wire'];
-      if (wire.bus) cls.push('canvas-map-wire--bus');
-      if (wire.gated) cls.push('canvas-map-wire--gated');
-      if (wire.offline) cls.push('canvas-map-wire--offline');
-      if (wire.dim) cls.push('canvas-map-wire--dim');
-      if (wire.current) cls.push('canvas-map-wire--current');
-      if (wire.selected) cls.push('canvas-map-wire--selected');
-      node.setAttribute('class', cls.join(' '));
-      node.setAttribute('d', wire.d);
-      node.setAttribute('data-current', String(wire.current));
-      node.setAttribute('data-selected', String(wire.selected));
-      node.setAttribute('data-gated', String(wire.gated));
-      frag.append(node);
-    }
-    for (const [el, node] of wirePool) {
-      if (!keep.has(el)) {
-        node.remove();
-        wirePool.delete(el);
-      }
-    }
-    wireLayer.replaceChildren(frag);
-  }
-
-  function clearWires() {
-    for (const node of wirePool.values()) node.remove();
-    wirePool.clear();
-    wireLayer.replaceChildren();
-  }
-
-  function sizeMap(br) {
-    const maxW = 200, maxH = 140;
-    const ratio = br.width / br.height;
-    let w = maxW, h = w / ratio;
-    if (h > maxH) {
-      h = maxH;
-      w = h * ratio;
-    }
-    if (w < 88) {
-      w = 88;
-      h = Math.min(maxH, w / ratio);
-    }
-    if (h < 56) {
-      h = 56;
-      w = Math.min(maxW, h * ratio);
-    }
-    root.style.setProperty('--canvas-map-width', `${Math.max(1, w).toFixed(1)}px`);
-    root.style.setProperty('--canvas-map-height', `${Math.max(1, h).toFixed(1)}px`);
+    const left = pct(vis.x), top = pct(vis.y), width = pct(vis.w), height = pct(vis.h);
+    const sig = `${left}|${top}|${width}|${height}`;
+    if (windowEl.hidden) windowEl.hidden = false;
+    if (sig === lastViewSig) return;
+    lastViewSig = sig;
+    windowEl.style.left = left;
+    windowEl.style.top = top;
+    windowEl.style.width = width;
+    windowEl.style.height = height;
   }
 
   function syncViewport(br, vw, vh) {
@@ -424,6 +562,8 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
     active = false;
     finishDrag();
     unbindScroll();
+    stopObserver();
+    invalidate();
   }
 
   function scrollBy(dx, dy) {
@@ -472,6 +612,8 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
     if (!showWires) {
       wireLayer.setAttribute('hidden', '');
       clearWires();
+      scan.wires = true;
+      dirtyWires.clear();
     }
     update();
   });
@@ -545,7 +687,7 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
 
   listen(doc, 'keydown', event => {
     if (disposed || event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.metaKey ||
-        !event.altKey || !event.shiftKey || event.code!=='KeyM' || doc.querySelector('dialog[open],.patch-menu') ||
+        !event.altKey || !event.shiftKey || event.code !== 'KeyM' || doc.querySelector('dialog[open],.patch-menu') ||
         event.target.closest('input,textarea,select,[contenteditable]')) return;
     event.preventDefault();
     prefs.hidden = userHidden = !userHidden;
@@ -555,14 +697,14 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
     } else update();
   });
 
+  listen(doc,'visibilitychange',()=>doc.hidden ? deactivate() : update());
   function update() {
-    if (disposed) return;
+    if (disposed || doc.hidden) return;
     if (userHidden || board.isConnected === false || viewport.isConnected === false || host.isConnected === false) {
       deactivate();
       root.hidden = true;
       return;
     }
-    positionAboveRoute();
     const hostWidth = Math.max(host.clientWidth || 0, host.offsetWidth || 0, host.getBoundingClientRect().width || 0);
     const br = board.getBoundingClientRect();
     const vr = viewport.getBoundingClientRect();
@@ -585,25 +727,46 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
 
     root.hidden = false;
     body.hidden = collapsed;
+    positionAboveRoute();
     sizeMap(br);
     if (collapsed) {
-      deactivate();
+      if (active || scrollBound || observing) deactivate();
       return;
     }
 
-    const { entries, groups } = collect(br);
-    paintGroups(groups);
+    bindObserver();
+    drainMutations();
+
+    const logicalW = board.offsetWidth || br.width;
+    const logicalH = board.offsetHeight || br.height;
+    if (!lastLayout) {
+      geometryAll = true;
+    } else if (Math.abs(br.width - lastLayout.w) > 0.01 || Math.abs(br.height - lastLayout.h) > 0.01) {
+      geometryAll = true;
+    }
+    lastLayout = { w: br.width, h: br.height, lw: logicalW, lh: logicalH };
+
+    const groups = refresh('groups',GROUP_SELECTOR,groupPool,dirtyGroups,measureGroup,br,geometryAll);
+    const cards = refresh('items',ITEM_SELECTOR,itemPool,dirtyItems,measureItem,br,geometryAll);
+    let wires;
     if (showWires) {
       wireLayer.removeAttribute('hidden');
-      const logicalW = board.offsetWidth || br.width;
-      const logicalH = board.offsetHeight || br.height;
-      wireLayer.setAttribute('viewBox', `0 0 ${logicalW} ${logicalH}`);
-      paintWires(collectWires());
+      const viewBox = `0 0 ${logicalW} ${logicalH}`;
+      if (viewBox !== lastViewBox) {
+        lastViewBox = viewBox;
+        wireLayer.setAttribute('viewBox', viewBox);
+      }
+      wires = refresh('wires',WIRE_SELECTOR,wirePool,dirtyWires,measureWire,br,wiresAll);
     } else {
       wireLayer.setAttribute('hidden', '');
-      clearWires();
+      scan.wires = true;
+      dirtyWires.clear();
     }
-    paintItems(entries);
+    geometryAll = false;
+    wiresAll = false;
+    paintGroups(groups);
+    paintItems(cards);
+    if (showWires) paintWires(wires);
     paintViewport(vis);
     active = true;
     bindScroll();
@@ -615,9 +778,9 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
     deactivate();
     for (const off of cleanups) off();
     cleanups.length = 0;
-    for (const node of pool.values()) node.remove();
-    pool.clear();
-    for (const node of groupPool.values()) node.remove();
+    for (const record of itemPool.values()) record.node?.remove();
+    itemPool.clear();
+    for (const record of groupPool.values()) record.node?.remove();
     groupPool.clear();
     clearWires();
     root.remove();

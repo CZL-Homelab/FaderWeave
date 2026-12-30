@@ -159,6 +159,19 @@ export function mountGraph(context, choose) {
   }
   let cable, zoomAt, zoomDrag;
   const tools = state && context.graphTools?.({viewport,state,choose,session,selectPair,
+    channelHandles:()=>[...elements.keys()].map(id=>{
+      const {x,y}=locations[id];
+      const original=context.positions.get(id);
+      return {boundingRect:[x,y,width,height],move(dx,dy) {
+        const nx=clamp(x+dx,0,logicalW-width), ny=clamp(y+dy,0,logicalH-height);
+        if (locations[id].x===nx && locations[id].y===ny) return;
+        place(id,nx,ny);
+        if (dx || dy) context.positions.set(id,{x:nx/(logicalW-width),y:ny/(logicalH-height)});
+        else if (original) context.positions.set(id,original);
+        else context.positions.delete(id);
+        redrawChannel(id);
+      }};
+    }),
     zoom:(factor,point)=>zoomAt?.(scale*factor,point),busy:()=>!!(drag || cable || pan || zoomDrag)});
   function endPatch() {
     if (!cable) return;
@@ -215,6 +228,28 @@ export function mountGraph(context, choose) {
     for (const animation of lights.getAnimations({subtree:true})) animation.cancel();
     lights.replaceChildren();
   }
+  // A drag changes endpoint geometry only. Keep SVG hit targets, accessible
+  // names and unrelated paths alive until the full post-drag reconciliation.
+  const direct=new Map();
+  function geometry(path,rack) {
+    const from=locations[path.sourceNode], to=locations[path.destinationNode];
+    const x1=from.x+width, y1=from.y+height/2;
+    const x2=rack?.target.x ?? to.x, y2=rack?.target.y ?? to.y+height/2;
+    const dx=Math.max(55,Math.abs(x2-x1)*0.52);
+    return {x1,y1,x2,y2,line:`M ${x1},${y1} C ${x1+dx},${y1} ${x2-dx},${y2} ${x2},${y2}`};
+  }
+  function redrawChannel(id) {
+    if (lights.childElementCount) clearLights();
+    tools.channelMoved(id);
+    for (const {group,path,rack} of direct.get(id) || []) {
+      const {line,x1,y1,x2,y2}=geometry(path,rack);
+      for (const child of group.children) {
+        if (child.matches('.arrow')) child.setAttribute('d',`M${x2-19},${y2-4} l8,4 -8,4`);
+        else if (child.matches('path')) child.setAttribute('d',line);
+        else if (child.matches('.edge-label')) child.setAttribute('transform',`translate(${(x1+x2)/2} ${(y1+y2)/2})`);
+      }
+    }
+  }
   function drawConnections(animate) {
     visiblePaths.clear();
     // A level-only update keeps this canvas mounted. Always read the latest
@@ -242,13 +277,9 @@ export function mountGraph(context, choose) {
     const inserts = tools?.place(paths,locations,width,height,logicalW,logicalH);
     const labels = [];
     wires.innerHTML = paths.map(path => {
-      const from = locations[path.sourceNode], to = locations[path.destinationNode];
       const rack = inserts?.get(path.id);
       if (rack?.replace) return '';
-      const x1 = from.x + width, y1 = from.y + height / 2;
-      const x2 = rack?.target.x ?? to.x, y2 = rack?.target.y ?? to.y + height / 2;
-      const dx = Math.max(55, Math.abs(x2 - x1) * 0.52);
-      const line = `M ${x1},${y1} C ${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+      const {x1,y1,x2,y2,line}=geometry(path,rack);
       const selected = context.selected === path.sourceNode || context.selected === path.destinationNode;
       const current = state && path.id === state.edge;
       const fade = (related.size && !related.has(path.sourceNode)) || (state && !selected && paths.length > 8);
@@ -269,6 +300,19 @@ export function mountGraph(context, choose) {
           <text text-anchor="middle" y="4" data-edge-gain="${path.id}">${db(path.gain)} dB</text></g>` : ''}
         <path d="${line}" data-source="${path.sourceNode}" class="hit"/></g>`;
     }).join('');
+    if (tools) {
+      direct.clear();
+      const edges=new Map(paths.map(p=>[p.id,p]));
+      for (const group of wires.children) {
+        const path=edges.get(group.dataset.path);
+        if (!path) continue;
+        const rack=inserts?.get(path.id);
+        for (const id of rack?[path.sourceNode]:[path.sourceNode,path.destinationNode]) {
+          if (!direct.has(id)) direct.set(id,[]);
+          direct.get(id).push({group,path,rack});
+        }
+      }
+    }
     clearLights();
     if (!animate || reduced.matches || !context.motion || document.hidden) return;
     for (const [id, { line, path }] of visiblePaths) {
@@ -326,11 +370,15 @@ export function mountGraph(context, choose) {
     const dy = (event.clientY - drag.clientY) / scale;
     if (!drag.moved && Math.hypot(dx,dy) < 5) return;
     drag.moved = true;
-    const x = clamp(drag.x + dx, 12, logicalW - width - 12);
-    const y = clamp(drag.y + dy, 12, logicalH - height - 12);
+    const proposed={x:drag.x+dx,y:drag.y+dy,w:width,h:height};
+    const point=drag.snap?.(proposed,scale,event.shiftKey) ?? proposed;
+    const x = clamp(point.x, 12, logicalW - width - 12);
+    const y = clamp(point.y, 12, logicalH - height - 12);
+    if (x!==point.x || y!==point.y) tools?.clearGuides?.();
     place(drag.id, x, y);
     context.positions.set(drag.id, { x: x / (logicalW - width), y: y / (logicalH - height) });
-    drawConnections(false);
+    if (tools) redrawChannel(drag.id);
+    else drawConnections(false);
   }
 
   nodes.onpointerdown = event => {
@@ -349,7 +397,7 @@ export function mountGraph(context, choose) {
       patchTo(event);
       return;
     }
-    drag = { id, ...locations[id], clientX: event.clientX, clientY: event.clientY, pointer: event.pointerId };
+    drag = { id, snap:tools?.channelSnap?.(id), previous:context.positions.get(id), ...locations[id], clientX: event.clientX, clientY: event.clientY, pointer: event.pointerId };
   };
   nodes.onpointermove = event => {
     if (cable?.pointer === event.pointerId) {
@@ -371,6 +419,7 @@ export function mountGraph(context, choose) {
     if (cable?.pointer === event.pointerId) endPatch();
     if (drag?.pointer !== event.pointerId) return;
     suppressClick = drag.moved;
+    tools?.clearGuides?.();
     drag = null;
     if (suppressClick) drawConnections(true);
   };
@@ -420,8 +469,17 @@ export function mountGraph(context, choose) {
       viewport.scrollBy(next.left + next.width*u - x, next.top + next.height*v - y);
     };
     viewport.addEventListener('wheel',event=>{
-      if (event.defaultPrevented || !event.deltaY || event.shiftKey) return;
-      if (tools?.busy()) {event.preventDefault(); return;}
+      if (event.defaultPrevented) return;
+      if (tools?.busy()) { event.preventDefault(); return; }
+      if (tools?.navigation?.mode==='standard' && !event.ctrlKey && !event.metaKey) {
+        if (event.target.closest('textarea,select,[contenteditable]')) return;
+        event.preventDefault();
+        const unit=event.deltaMode===2?viewport.clientHeight:event.deltaMode===1?16:1;
+        const sideways=event.shiftKey && !event.deltaX;
+        viewport.scrollBy((sideways?event.deltaY:event.deltaX)*unit,sideways?0:event.deltaY*unit);
+        return;
+      }
+      if (!event.deltaY || event.shiftKey) return;
       event.preventDefault();
       const dy = event.deltaY * (event.deltaMode ? 16 : 1);
       zoomAt(scale * Math.exp(-clamp(dy,-240,240) * 0.0015),event);
@@ -471,7 +529,7 @@ export function mountGraph(context, choose) {
     for (const type of ['pointerup','pointercancel','lostpointercapture']) viewport.addEventListener(type,e=>{
       if (zoomDrag?.id===e.pointerId) endZoom(type!=='pointerup');
     },opt);
-    window.addEventListener('blur',()=>endZoom(true),opt);
+    window.addEventListener('blur',()=>endZoom(true),{signal:navigation.signal});
     document.addEventListener('keydown',e=>{
       if (e.key==='Escape' && zoomDrag) {
         e.preventDefault();
@@ -487,7 +545,23 @@ export function mountGraph(context, choose) {
     },opt);
     const releaseSpace=()=>{ space=false;root.classList.remove('fx-space'); };
     document.addEventListener('keyup',e=>{ if (e.code==='Space') releaseSpace(); },opt);
-    window.addEventListener('blur',releaseSpace,opt);
+    const cancelDrag=()=>{
+      if (!drag) return;
+      const {id,x,y,previous,pointer,moved}=drag;
+      drag=null;
+      tools.clearGuides?.();
+      const el=elements.get(id);
+      if (el.hasPointerCapture(pointer)) el.releasePointerCapture(pointer);
+      if (!moved) return;
+      suppressClick=true;
+      if (previous) context.positions.set(id,previous);
+      else context.positions.delete(id);
+      place(id,x,y);
+      drawConnections(true);
+    };
+    window.addEventListener('blur',()=>{releaseSpace();cancelDrag();},{signal:navigation.signal});
+    nodes.addEventListener('pointercancel',e=>{if (drag?.pointer===e.pointerId) cancelDrag();},opt);
+    document.addEventListener('keydown',e=>{if (e.key==='Escape') cancelDrag();},opt);
     viewport.addEventListener('pointerdown',event=>{
       if (tools.busy()) return;
       if (!space && (event.ctrlKey || event.metaKey) && event.shiftKey && event.button===0 &&

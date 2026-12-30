@@ -8,10 +8,22 @@ import { canvasBoard } from './canvas-board.mjs';
 import { canvasCables } from './canvas-cables.mjs';
 import { appearance, boardPoint } from './canvas-wires.mjs';
 import { canvasMap } from './canvas-map.mjs';
+import { canvasNavigation } from './canvas-navigation.mjs';
+import { templateDialog } from './template-dialog.mjs';
+import { canvasDialog } from './canvas-style.mjs';
+
+const preferenceKey='fw.studio.navigation.v1';
+function navigationSettings() {
+  try {
+    const value=JSON.parse(localStorage.getItem(preferenceKey));
+    return {mode:value?.mode==='standard'?'standard':'drag',guides:value?.guides!==false};
+  } catch { return {mode:'drag',guides:true}; }
+}
 
 export function graphTools(options) {
   const {model,action,drawer,render}=options;
   const edits=canvasModel(options);
+  const navigation=navigationSettings();
   let lastClick, mounted, arcClick;
   function open(id) {
     const {mix,selected}=model;
@@ -29,11 +41,12 @@ export function graphTools(options) {
     if (!model.strips.showGraph(target.scope)) return 'stale';
     return mounted?.reveal(target.scope+'/'+target.node,target.index)?'located':'stale';
   }
-  function mount({viewport,state,choose,session,busy,zoom}) {
+  function mount({viewport,state,choose,session,busy,zoom,channelHandles}) {
     const {mix,lang,t}=model;
     const zh=lang==='zh', tr=(cn,en)=>zh?cn:en;
     const board=viewport.querySelector('.board');
     const menu=patchMenu(viewport,zh);
+    const dialog=canvasDialog(viewport,zh);
     const node=id=>session.nodes.find(n=>n.id===id);
     const edge=id=>mix.edges.find(e=>e.id===id);
     const shown=e=>e && node(e.sourceNode) && node(e.destinationNode);
@@ -105,6 +118,7 @@ export function graphTools(options) {
       const select=result.length?result:keys.filter(id=>id.includes('/'));
       const current=mounted?.frames;
       if (!current) return;
+      if (result.length && op!=='preset') current.forget(result);
       if (result.length && args.point) current.placeAt(result,args.point);
       current.select(select);
       if (result.length && !args.point) current.fit(result);
@@ -119,10 +133,51 @@ export function graphTools(options) {
         updateFrame=requestAnimationFrame(()=>{updateFrame=null;map.update();});
     };
     view.wires.subscribe(updateMap);
+    function insert(data,keys,point) {
+      if (!canEdit() || !frames.canGroup() || keys.some(id=>!bus(id) && !shown(edge(id)))) return false;
+      const parts=data.parts.map(({graph})=>({version:1,name:data.name,graph}));
+      const result=edits.change('template',keys,{parts});
+      if (!result?.length || !mounted) return false;
+      const current=mounted.frames;
+      const offsets=data.parts.flatMap(p=>p.graph.nodes.map(n=>({x:n.x+p.x,y:n.y+p.y})));
+      current.forget(result);
+      current.placeAt(result,point,offsets);
+      current.setStyles(result,data.parts.flatMap(p=>p.styles));
+      current.select(result);
+      current.group(data.name,data.style);
+      current.fit(result);
+      return true;
+    }
+    function templates({selection,label,style,at,scope}={}) {
+      if (!canEdit() || mounted?.busy()) return;
+      menu.close();
+      const active=scope || frames.selected()[0]?.split('/')[0] || scopeFor();
+      const visible=e=>shown(e) && (!e.enabled || !state.isolate || !model.selected ||
+        model.selected===e.sourceNode || model.selected===e.destinationNode);
+      const scopes=new Map([...mix.edges.filter(visible),...mix.buses.filter(b=>node(b.id))]
+        .map(({id})=>[id,title(id)]));
+      templateDialog({dialog,zh,frames,racks,scopes,active,point:boardPoint(board,at || center()),
+        insert,selection,label,style});
+    }
+    function updateHint() {
+      const hint=navigation.mode==='standard'?
+        tr('左拖框选 · 滚轮平移 · Ctrl+滚轮缩放','Drag to select · Wheel pans · Ctrl+wheel zooms'):
+        tr('右键添加节点 · 双击设置 · 滚轮缩放','Right-click to add · Double-click to edit · Wheel to zoom');
+      viewport.title=hint;
+      viewport.dataset.navigation=navigation.mode;
+      viewport.parentElement.querySelector('.graph-hint').textContent=hint;
+    }
+    updateHint();
+    const nav=canvasNavigation({viewport,zh,preferences:navigation,onTemplates:()=>templates(),onChange:()=>{
+      updateHint();
+      try { localStorage.setItem(preferenceKey,JSON.stringify(navigation)); }
+      catch { error(tr('设置只在当前窗口有效。','Settings apply only to this window.')); }
+    }});
     const frames=canvasFrames({
+      navigation,dialog,channelHandles,reroutes:view.wires.reroutes,onTemplate:(selection,label,style)=>templates({selection,label,style}),
       board,viewport,zh,key:mix.probe?'':[mix.layout || 'local',mix.inputs.length,mix.buses.length].join('.'),
       editable:canEdit,action:command,menu:(e,rows)=>menu.open(e,tr('分组','Group'),rows),
-      focus:key=>{ state.fx=key; },zoom,selectionChanged:updateMap,change:()=>{view.redraw();updateMap();}
+      focus:key=>{ state.fx=key; },zoom,selectionChanged:updateMap,change:ids=>{view.redraw(ids);updateMap();}
     });
     // Choosing a send or bus on the background only decides where a draft
     // lives. Edits to a live path require a wire or an explicit channel action.
@@ -271,6 +326,9 @@ export function graphTools(options) {
         fx && ['pin',(visual.all(ids,'pin')?tr('取消固定 · P','Unpin · P'):tr('固定位置 · P','Pin · P'))+count,run('pin'),'pin'],
         fx && ['collapse',(visual.all(ids,'collapse')?tr('展开 · Alt+C','Expand · Alt+C'):tr('折叠 · Alt+C','Collapse · Alt+C'))+count,run('collapse'),'layers'],
         effect && ['lines',(visual.all(ids,'lines')?tr('显示连线 · L','Show links · L'):tr('隐藏连线 · L','Hide links · L'))+count,run('lines'),'cable'],
+        (fx || item) && ['style',tr('节点外观…','Node style…')+(fx?count:''),()=>frames.editStyle(fx?ids:['@'+item.id]),'settings'],
+        fx && ['template',tr('所选存为模板…','Save selection as template…')+count,()=>templates({selection:ids}),'save'],
+        (!id || item || cable || arc) && ['templates',tr('分组模板…','Group templates…'),()=>templates({at:e,scope}),'layers'],
         fx && ['copy',tr('复制 · Ctrl+C','Copy · Ctrl+C')+count,run('copy'),'layers'],
         scope && edits.canPaste() && ['paste',tr('粘贴 · Ctrl+V','Paste · Ctrl+V'),()=>command('paste',[scope],{point:boardPoint(board,e)}),'plus'],
         scope && edits.upstream(scope).length>0 && ['preview-inputs',tr('预览带输入粘贴','Preview paste with inputs'),()=>previewPaste(e,scope),'layers'],
@@ -281,6 +339,7 @@ export function graphTools(options) {
         effect && model.inUse && fx.values.length>0 && ['panel',tr('添加到副屏','Add to panel'),()=>command('panel',[key]),'deck'],
         item && ['hide',tr('隐藏此通道','Hide channel'),()=>model.strips.hide(item.id),'layers'],
         !id && !model.inUse && ['devices',tr('输入与输出设置','Inputs and outputs'),()=>action('devices'),'cable'],
+        !id && ['new-frame',tr('添加分组','Add group'),()=>frames.addFrame(boardPoint(board,e)),'layers'],
         !id && ['layout',tr('布局与可见通道','Layout and visibility'),()=>model.strips.open(),'layers'],
         !id && ['arrange',t('arrange'),()=>document.querySelector('.graph-tools [data-action=arrange]').click(),'arrange'],
         !id && ['fit',t('fit'),()=>document.querySelector('.graph-tools [data-action=fit]').click(),'fit'],
@@ -388,7 +447,11 @@ export function graphTools(options) {
     });
     viewport.parentElement.querySelector('[data-action=arrange]')?.addEventListener('click',()=>frames.reset());
     mounted={viewport,frames,reveal,busy:()=>busy()||cables.busy()||frames.busy()||view.wires.busy(),scope:()=>scopeFor(),open:library};
-    return {activate,inputDrop,busy:mounted.busy,align:view.align,minWidth:view.minWidth,minHeight:view.minHeight,
+    return {activate,inputDrop,busy:mounted.busy,navigation,channelSnap:frames.channelSnap,clearGuides:frames.clearGuides,align:view.align,minWidth:view.minWidth,minHeight:view.minHeight,
+      channelMoved(id) {
+        view.channelMoved(id);
+        updateMap();
+      },
       place(...args) {
         const result=view.place(...args);
         frames.refresh();
@@ -398,6 +461,8 @@ export function graphTools(options) {
       dispose() {
         if (mounted?.viewport===viewport) mounted=null;
         menu.close();
+        nav.dispose();
+        dialog.close();
         view.wires.dispose();
         cables.dispose();
         frames.dispose();

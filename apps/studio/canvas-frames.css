@@ -112,6 +112,21 @@
   border-bottom-right-radius:9px;
 }
 .fx-frame-resize:hover::after { border-color:var(--a) }
+.fx-guides {
+  position:absolute;
+  inset:0;
+  z-index:8;
+  pointer-events:none;
+}
+.fx-guides[hidden] { display:none }
+.fx-guide {
+  position:absolute;
+  display:block;
+  background:var(--a);
+  pointer-events:none;
+}
+.fx-guide[data-axis="x"] { width:var(--guide-width,1px) }
+.fx-guide[data-axis="y"] { height:var(--guide-width,1px) }
 .fx-marquee {
   position:absolute;
   z-index:9;
@@ -130,4 +145,5 @@
 @media (forced-colors:active) {
   .board .fx-card.fx-selected { outline-color:Highlight }
   .fx-frame, .fx-marquee { border-color:Highlight; background:transparent }
+  .fx-guide { background:Highlight }
 }
