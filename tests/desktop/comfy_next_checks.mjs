@@ -23,29 +23,64 @@ import assert from 'node:assert/strict';
 
 const cardSel = id => '.fx-card[data-fx-key$="/' + id + '"]';
 
-// Shared helpers. Each gate re-enters the graph view, drains layout history
-// and finishes with Escape, so the exports stay usable in any order.
-async function enterGraph(page) {
+// Shared baseline. Each gate re-establishes the fixture and finishes with
+// Escape, so the exports stay usable in any order and on a shared page.
+// The synthetic host boots without a rack, and canvas keyboard travel
+// intentionally never undoes unrelated mixer entries: an empty or exhausted
+// canvas history cannot undo a microphone mute or the graph-link patch. The
+// fixture therefore establishes the chain explicitly and pins it through the
+// scene UI. Recall is the only sanctioned reset - changeContext empties both
+// stacks and remounts the canvas, while loadScene restores the exact racks,
+// routes and card geometry. Scenes stay inside localStorage, so no baseline
+// action reaches the host channel.
+const SCENE_TITLE = 'Comfy acceptance';
+const savedPages = new WeakSet();
+
+async function baseline(page) {
   const get = s => page.locator(s), key = k => page.keyboard.press(k);
   await get('[data-action="graph"]').first().click();
   if (await get('#graph-link').getAttribute('aria-pressed') === 'false') await get('#graph-link').click();
   await key('Escape');
   await get('.viewport').focus();
+  if (!await get(cardSel('n1')).count()) {
+    for (const kind of ['gain', 'gain', 'mix']) {
+      await get('.graph-route [data-action=workflow]').click();
+      await get('.patch-menu [data-patch="' + kind + '"]').click();
+    }
+  }
+  await get('[data-action="fit"]').first().click();
+  // Diagnostic baseline: the chain the gates gesture on exists exactly once,
+  // wired as the workflow menu inserted it. The mix card keeps its B input
+  // free for the reroute branch target.
+  for (const id of ['n1', 'n2', 'n3']) assert.equal(await get(cardSel(id)).count(), 1);
+  assert.equal(await get(cardSel('n3')).getAttribute('data-kind'), 'mix');
+  assert.equal(await get('#graph-link').getAttribute('aria-pressed'), 'true');
+  const chain = async () => (await edges(page)).map(e => e[1] + '>' + e[2] + ':' + e[3]).sort();
+  const expected = ['n1>n2:0', 'n2>n3:0', 'n3>out:0', 'src>n1:0'];
+  assert.deepEqual(await chain(), expected, 'the fixture chain is wired as inserted');
+  const geometry = async () => Promise.all(['n1', 'n2', 'n3'].map(id => cardRect(page, cardSel(id))));
+  const before = await geometry();
+  if (!savedPages.has(page)) {
+    await get('[data-action="save"]').first().click();
+    await page.locator('#scene-title').fill(SCENE_TITLE);
+    await get('[data-action="save-scene"]').click();
+    if (await get('#studio-panel[open]').count()) await get('[data-action="save-scene"]').click();
+    await page.waitForSelector('#studio-panel:not([open])', { state: 'attached', timeout: 5000 });
+    savedPages.add(page);
+  }
+  // Recall the pinned scene: clean histories, preserved routes and geometry.
+  await get('[data-action="scenes"]').first().click();
+  await get('[data-action="load-scene"]').first().click();
+  if (await get('#studio-panel[open]').count()) await get('[data-action="load-scene"]').first().click();
+  await page.waitForSelector('#studio-panel:not([open])', { state: 'attached', timeout: 5000 });
+  assert.ok(await get('[data-action="undo"]').isDisabled(), 'recall must leave the undo stack empty');
+  assert.ok(await get('[data-action="redo"]').isDisabled(), 'recall must leave the redo stack empty');
+  assert.equal(await get('#graph-link').getAttribute('aria-pressed'), 'true',
+    'recall preserves the configured route');
+  assert.deepEqual(await chain(), expected, 'recall preserves the fixture chain');
+  assert.deepEqual(await geometry(), before, 'recall preserves the exact card geometry');
+  await get('.viewport').focus();
   return { get, key };
-}
-
-async function drainHistory(page, get, key) {
-  for (let i = 0; i < 24 && !await get('[data-action="undo"]').isDisabled(); i++) await key('Control+z');
-  assert.ok(await get('[data-action="undo"]').isDisabled(), 'layout history did not drain');
-}
-
-async function ensureCard(page, get, id = 'n3', kind = 'gain') {
-  const sel = cardSel(id);
-  if (await get(sel).count()) return sel;
-  await get('.graph-route [data-action=workflow]').click();
-  await get('.patch-menu [data-patch="' + kind + '"]').click();
-  assert.equal(await get(sel).count(), 1);
-  return sel;
 }
 
 const cardRect = (page, sel) => page.locator(sel).evaluate(el =>
@@ -110,8 +145,7 @@ async function emptyPoint(page) {
 // The toolbox is context aware: it follows the live selection, retires during a
 // running drag and keeps focus on the canvas for Alt+F10 and roving arrows.
 export async function mixedSelectionChecks(page) {
-  const { get, key } = await enterGraph(page);
-  await drainHistory(page, get, key);
+  const { get, key } = await baseline(page);
   const toolbox = get('.fx-toolbox'), row = get('.fx-toolbox-row'), count = get('.fx-toolbox-count');
   const panel = get('.fx-toolbox-panel');
   const tool = k => row.locator('[data-selection-action="' + k + '"]');
@@ -211,8 +245,8 @@ export async function mixedSelectionChecks(page) {
 // distance and the release must land exactly on the slot. Shift releases the
 // measurement and holds the 16px grid instead.
 export async function equalGapChecks(page) {
-  const { get, key } = await enterGraph(page);
-  const n3sel = await ensureCard(page, get);
+  const { get, key } = await baseline(page);
+  const n3sel = cardSel('n3');
   await get('[data-action="fit"]').first().click();
   const board = await boardBox(page);
   const n1sel = cardSel('n1'), n2sel = cardSel('n2');
@@ -296,9 +330,8 @@ export async function equalGapChecks(page) {
 
 // Gate 3 · No-op drags write no history; a committed move is one reversible entry.
 export async function historyChecks(page) {
-  const { get, key } = await enterGraph(page);
-  const sel = await ensureCard(page, get);
-  await drainHistory(page, get, key);
+  const { get, key } = await baseline(page);
+  const sel = cardSel('n3');
   const undo = get('[data-action="undo"]'), redo = get('[data-action="redo"]');
   const rect = () => cardRect(page, sel);
   const start = await center(page.locator(sel + ' .fx-title strong').first());
@@ -343,9 +376,8 @@ export async function historyChecks(page) {
 // from the wire source and the shared edge pan. The branch and pan sub-checks
 // are C-dependent (65363ab); everything before them runs on the E-only base.
 export async function rerouteChecks(page) {
-  const { get, key } = await enterGraph(page);
-  const n3sel = await ensureCard(page, get);
-  await drainHistory(page, get, key);
+  const { get, key } = await baseline(page);
+  const n3sel = cardSel('n3');
   await get('[data-action="fit"]').first().click();
   const undo = get('[data-action="undo"]');
   const arc = get('.fx-arc[data-from=n1][data-to=n2]').first();
@@ -471,7 +503,7 @@ export async function rerouteChecks(page) {
 // in standard navigation, the tool buttons must step by ten percent and fit
 // must keep the board inside the client area across real viewport resizes.
 export async function zoomGeometryChecks(page) {
-  const { get, key } = await enterGraph(page);
+  const { get, key } = await baseline(page);
   await get('[data-action="fit"]').first().click();
   await get('[data-canvas-settings]').click();
   await get('[data-canvas-mode="standard"] input').check();
@@ -538,8 +570,10 @@ export async function zoomGeometryChecks(page) {
   await key('Escape');
 }
 
-// The staged runner entry. Gates share one synthetic page and run in order;
-// none of them may touch the host action channel.
+// The staged runner entry. Gates share one synthetic page; each baseline
+// recalls the pinned scene, so every gate starts from clean histories and the
+// exact fixture. None of them may touch the host action channel: saving and
+// recalling scenes stays inside localStorage.
 export async function comfyNextChecks(page) {
   await mixedSelectionChecks(page);
   await equalGapChecks(page);

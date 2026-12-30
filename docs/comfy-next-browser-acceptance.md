@@ -19,11 +19,20 @@ loudly at the first C-specific assertion instead of skipping. See the
 
 `comfyNextChecks(page)` receives one page built by the runner's `create()`
 (1440 × 900, `reducedMotion: reduce`, `zh-CN`, synthetic bridge, network
-aborted). Each gate is also exported separately and re-enters the graph view,
-enables links and drains layout history on entry, so the exports stay usable
-in any order and on a shared page. Gates never close the page;
-`comfyNextChecks` closes it and finally asserts that no `mix`, `start` or
-`record` action ever reached the host.
+aborted). The synthetic host boots without a rack, and canvas keyboard travel
+intentionally never undoes unrelated mixer entries, so the fixture is
+established explicitly: every gate re-enters the graph view, adds the chain
+`gain n1`, `gain n2` and `mix n3` (auto-wired `src>n1>n2>n3>out`; the mix card
+keeps its B input free for the reroute branch target) and pins it as the
+scene `Comfy acceptance`. Each gate then starts from a recall of that scene -
+the only sanctioned history reset: `changeContext` empties both stacks and
+remounts the canvas, while `loadScene` restores the exact racks, routes and
+card geometry. The baseline asserts the chain, the configured route, the
+card geometry and both empty stacks before a gate gesture runs. Scenes persist
+through `localStorage` only, so no baseline action reaches the host channel.
+Each gate is also exported separately and usable in any order on a shared
+page. Gates never close the page; `comfyNextChecks` closes it and finally
+asserts that no `mix`, `start` or `record` action ever reached the host.
 
 | Export · 导出 | Actual gestures · 真实手势 | Key assertions · 关键断言 | Base · 基线 |
 | --- | --- | --- | --- |
@@ -72,9 +81,15 @@ opens no real device or session. Keep the run off active user sessions.
 ## Not yet verified at authoring time · 编写时尚未验证
 
 Playwright was intentionally absent from this worktree, so the module was only
-checked statically (syntax, import without Playwright, repository checks) and
-was not executed in a browser. First-run confirmation points: Alt+F10 and
-Ctrl+wheel modifier delivery in headless Chrome, the equal-gap slot lane
-clearance on the default scene, and the two C-dependent sub-checks failing
-loudly until `65363ab` is integrated. No hardware, real-device or audio claim
-is made by this module.
+checked statically (syntax, import without Playwright, repository checks) at
+authoring time. The first controlled headless run (2026-12-31, system Chrome,
+software rasterization) booted after the desktop bundle manifest fix and then
+failed inside the fixture: the shared drain pressed unguarded Ctrl+Z while the
+global undo button still tracked a graph-link mixer entry that canvas travel
+intentionally refuses to undo, and the fresh host has no rack for the assumed
+n1/n2 cards. The fixture now establishes the chain explicitly and resets
+through the pinned scene recall, with the baseline assertions above; the gate
+assertions themselves are unchanged. Remaining first-run confirmation points:
+Alt+F10 and Ctrl+wheel modifier delivery in headless Chrome, the equal-gap slot
+lane clearance on the fixture chain, and the two C-dependent sub-checks. No
+hardware, real-device or audio claim is made by this module.
