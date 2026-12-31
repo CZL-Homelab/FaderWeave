@@ -15,6 +15,7 @@ import { frameMembersChecks } from './frame_members_checks.mjs';
 import { canvasBudgetChecks } from './canvas_budget_checks.mjs';
 import { comfyNextChecks } from './comfy_next_checks.mjs';
 import { gestureChecks } from './gesture_checks.mjs';
+import { pointerLossChecks } from './pointer_loss_checks.mjs';
 import { sendChecks } from './send_checks.mjs';
 import { patchChecks } from './patch_checks.mjs';
 import { programmeChecks } from './programme_checks.mjs';
@@ -1491,6 +1492,7 @@ async function run() {
   }
   if (process.argv.includes('--comfy-next-only')) return comfyNextChecks(create);
   if (process.argv.includes('--gestures-only')) return gestureChecks(await create());
+  if (process.argv.includes('--pointer-loss-only')) return pointerLossChecks(create);
   if (process.argv.includes('--patch-only')) return patchChecks(await create());
   if (process.argv.includes('--strips-only')) return stripChecks(await create(),dev);
   if (process.argv.includes('--view-mode-only')) return viewModeChecks(await create());
@@ -1526,6 +1528,8 @@ async function run() {
     console.log('START gesture checks');
     await gestureChecks(await create());
     console.log('PASS gesture checks');
+    await pointerLossChecks(create);
+    console.log('PASS interrupted pointer gestures');
     await viewModeChecks(await create());
     console.log('PASS Select / Hand tools');
     console.log('START canvas tools checks');
