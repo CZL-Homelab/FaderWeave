@@ -51,9 +51,11 @@ Use Node 24 and `npm ci --ignore-scripts`. The browser fixtures run a stopped en
 | Clipboard · 粘贴 | Paste cards from two sends into one bus. Check names, size, internal cables, unchanged original paths and undo/redo. Copies get fresh identities. Optional upstream paste previews the unchanged source and never reconnects external outputs. | G, I, M |
 | History · 历史 | Delete does not bridge a fork or mixer. Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y stay within graph edits, preserving later channel mutes. | G, M, P |
 | Parameters · 参数 | Click to type, drag to adjust. Enter commits once, Esc restores. F8 remains a host action. | G, W, S |
-| Minimap · 小地图 | Show frames, links and viewport, navigate, hide links or hide the entire map. Hidden views have no polling loop. | G, P |
+| Minimap · 小地图 | Press inside or outside the viewport box, drag to the opposite edge, then scroll. The indicated world point stays at the centre, even beyond native scroll limits. Wheel steps multiply scale by 1.1 or 0.9. Check blur, secondary pointers and recovery after hiding the map. | [Pointer tests](../tests/canvas-map-pointer.test.mjs), V, G, P |
 
 ## Reproduction and differences · 对照基线
+
+小地图内按下即居中，按住拖动时跟随指针。滚轮向上放大 10%，向下缩小 10%，超出缩放范围时保留当前视角。用方向键移动视角，按住 Shift 加大步幅。检查四个角，尤其是原生滚动条已到尽头时，视图仍应居中且不改变节点坐标。失焦、指针取消、隐藏后都应结束拖动。
 
 The upstream [group algorithm](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphGroup.ts#L422-L470) checks node centers, reroute points and complete frame enclosure. The test starts with two outer cards selected, leaves the center card unselected, then moves the group. Moving the middle card outside must exclude it from movement and bypass. Dragging it back must restore both. Check the same trace with two interior cards. A visual frame never creates a second editing level.
 

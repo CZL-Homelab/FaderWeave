@@ -180,7 +180,9 @@ export function graphTools(options) {
       const end=beginVisual(layout,[visual.bends]);
       return ()=>end(model.recordLayout);
     }});
-    const map=canvasMap({board,viewport,zh,zoom,prefs:state.map ??= {}});
+    const map=canvasMap({board,viewport,zh,prefs:state.map ??= {},navigate:(u,v,dy)=>{
+      if (!mounted?.busy()) camera.navigateMap(u,v,dy);
+    }});
     const updateMap=()=>{
       if (!updateFrame && viewport.isConnected && !document.hidden)
         updateFrame=requestAnimationFrame(()=>{updateFrame=null;map.update();});

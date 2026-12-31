@@ -10,12 +10,14 @@
       "packages/graph-model/src/arrange/cornerResize.ts": "8fd45d1a9aa2b0bac7d13608cc3a47b091bdeece",
       "packages/graph-model/src/arrange/selectionResize.ts": "b153436ca19475d96970bc9a5ce6be1aa14fb3d2",
       "src/renderer/core/canvas/useAutoPan.ts": "92678a7dbbc5a9ebcef260629831f34e162a505c",
+      "src/renderer/extensions/minimap/composables/useMinimapInteraction.ts": "a641581d4e436990ec021c99132b8b00b646d581",
+      "src/renderer/extensions/minimap/composables/useMinimapViewport.ts": "2c3abc7672b0f466d4781ac701bda12ddae6f73a",
       "packages/graph-model/src/arrange/snapSolver.ts": "9dadd5d579a0aff6500147f818665a8c598f5fbe"
     },
     "licenseBlob": "f288702d2fa16d3cdf0035b15a9fcbc552cd88e7",
     "copyright": "ComfyUI_frontend contributors",
     "license": "GPL-3.0-only",
-    "integration": "Converted complete layout modules and extracted edge pan speed with Node 24 on 2026-12-30. Converted complete selection and layout math modules on 2026-12-31."
+    "integration": "Converted complete layout modules and extracted edge pan speed with Node 24 on 2026-12-30. Converted complete selection and layout math modules and extracted minimap centering and wheel scaling on 2026-12-31."
   },
   "liteGraphNavigation": {
     "url": "https://github.com/Comfy-Org/ComfyUI_frontend",
