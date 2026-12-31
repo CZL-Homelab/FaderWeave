@@ -163,5 +163,24 @@ export async function frameMembersChecks(page) {
   assert.equal(await frame(1).count(),0);
   assert.equal(await get('.fx-card').count(),4);
   assert.equal(await page.evaluate(()=>window.traffic.filter(e=>['start','mix','record'].includes(e.action)).length),0);
+  // The frame belongs to this local layout, independently of the saved mix.
+  await press('Control+z');
+  await checkPin(true);
+  await action('save');
+  await get('#scene-title').fill('Local frame recall');
+  await action('save-scene');
+  if (await get('#studio-panel[open]').count()) await action('save-scene');
+  assert.doesNotMatch(await page.evaluate(()=>localStorage.getItem('fw.studio.scenes.v1')),/Pinned group with a long name|"pinned"/);
+  await page.reload();
+  await get('[data-action="probe"]').first().waitFor();
+  await action('scenes');
+  await action('load-scene');
+  if (await get('#studio-panel[open]').count()) await action('load-scene');
+  await action('graph');
+  assert.equal(await name(1).textContent(),'Pinned group with a long name');
+  assert.equal(await pin.getAttribute('aria-pressed'),'true');
+  assert.equal(await frame(1).locator('.group-handle').count(),0);
+  assert.equal(await frame(2).getAttribute('data-pinned'),'false');
+  assert.equal(await page.evaluate(()=>window.traffic.filter(e=>['start','mix','record'].includes(e.action)).length),0);
   await page.close();
 }
