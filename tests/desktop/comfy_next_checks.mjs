@@ -1,21 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// FaderWeave I · ComfyUI parity browser acceptance gates for the single canvas.
-//
-// Test-only module. Gates run against the synthetic host tests/desktop/browser.mjs
-// builds (stopped engine, synthetic devices, every non-origin request aborted)
-// and assert live DOM geometry, selection, focus and layout history. There are
-// no screenshot-only gates and no hardware or real-device claims. Gesture
-// provenance: the pinned ComfyUI frontend f139c90 plus the Studio behaviour
-// integrated at b0079e1 (selection toolbox, equal-gap guides, Shift grid and
-// no-op layout history). The reroute branch and reroute edge-pan sub-checks
-// additionally require the immutable reroute commits 65363ab/1595f2e; on an
-// E-only base they fail loudly at the first C-specific assertion instead of
-// skipping, so a missing integration can never pass as coverage.
-//
-// Runner integration hook (added by the integrator; see
-// docs/comfy-next-browser-acceptance.md):
-//   import { comfyNextChecks } from './comfy_next_checks.mjs';
-//   if (process.argv.includes('--comfy-next-only')) return comfyNextChecks(create);
+// Compare single-canvas gestures with ComfyUI frontend f139c90 on the
+// stopped synthetic Studio host. Run with --comfy-next-only or test:studio.
 //
 // Every gate is exported separately so staged runs can drive it directly.
 // Manual card positions stay local and survive scene recalls, so one page can
@@ -459,8 +444,7 @@ export async function historyChecks(page) {
 }
 
 // Gate 4 · Reroute points: insert, plain geometry drag, cancel, Shift branch
-// from the wire source and the shared edge pan. The branch and pan sub-checks
-// are C-dependent (65363ab); everything before them runs on the E-only base.
+// from the wire source and the shared edge pan.
 export async function rerouteChecks(page) {
   const { get, key } = await baseline(page);
   const n3sel = cardSel('n3');
@@ -521,8 +505,7 @@ export async function rerouteChecks(page) {
   assert.equal(await knot().count(), 0, 'the cancelled drag added no history entry');
   await travel(page, get, 'Control+y');
   assert.deepEqual(await knotPos(), insert);
-  // C-dependent (65363ab): Shift turns the reroute grab into a branch drag
-  // from the wire source. On an E-only base this fails here, loudly.
+  // Shift turns the reroute grab into a branch from the wire source.
   const edges0 = await edges(page);
   const t3 = await center(page.locator(n3sel + ' .fx-title strong').first());
   c = await knotClient();
@@ -558,7 +541,7 @@ export async function rerouteChecks(page) {
   assert.equal(await get('.patch-menu').count(), 0);
   assert.deepEqual(await edges(page), edges0);
   assert.deepEqual(await knotPos(), insert);
-  // C-dependent (65363ab): a reroute drag reuses the shared edge pan curve and
+  // A reroute drag reuses the shared edge pan curve and
   // stops with the gesture. Requires a scrollable viewport, so zoom in first.
   let scrollable = false;
   for (let i = 0; i < 16 && !scrollable; i++) {
@@ -588,7 +571,7 @@ export async function rerouteChecks(page) {
   await key('Escape');
 }
 
-// The sockets are real SVG hit targets even between two default-width
+// Gate 5 · The sockets are real SVG hit targets even between two default-width
 // cards. Check the preview, committed geometry and actual history together.
 export async function rerouteSocketChecks(page) {
   const { get, key } = await baseline(page);
@@ -608,16 +591,20 @@ export async function rerouteSocketChecks(page) {
   const knot=original.locator('.fx-knot');
   const position=el=>el.evaluate(n=>[+n.getAttribute('cx'),+n.getAttribute('cy')]);
   const bend=await position(knot);
-  const geometry=async arc=>{
-    assert.deepEqual(await position(arc.locator('.fx-knot')),bend);
-    const paths=await arc.locator('path').evaluateAll(paths=>paths.map(el=>el.getAttribute('d')));
+  assert.equal(await get('.fx-reroute.fx-shared').count(),0,'a lone reroute point is not shared');
+  const geometry=async (arc,at=bend)=>{
+    assert.deepEqual(await position(arc.locator('.fx-knot')),at);
+    const paths=await arc.locator('path').evaluateAll(rows=>rows.map(el=>el.getAttribute('d')));
     assert.equal(new Set(paths).size,1,'hit area and visible path agree');
-    assert.ok(paths[0].includes(' '+bend.join(',')+' C'),'cable goes through the bend');
+    assert.ok(paths[0].includes(' '+at.join(',')+' C'),'cable goes through the bend');
   };
-  const drag=async (side,to,cancel)=>{
-    const socket=original.locator('[data-socket='+side+']');
+  const drag=async (side,to,cancel,expected=before)=>{
     const c=await center(knot);
     await page.mouse.move(c.x,c.y);
+    // Coincident handles share a center. Follow the user's hover on the
+    // topmost SVG group whichever of the two paths was painted last.
+    const socket=get('.fx-reroute:hover [data-socket='+side+']');
+    assert.equal(await socket.count(),1,'one reachable socket on the hovered point');
     assert.ok(await socket.evaluate(el=>Number(getComputedStyle(el).opacity)>0),'socket revealed on hover');
     const start=await center(socket);
     assert.equal(side==='input',start.x<c.x);
@@ -628,7 +615,7 @@ export async function rerouteSocketChecks(page) {
     const ghost=await get('.fx-ghost').getAttribute('d');
     assert.ok(side==='input'?ghost.endsWith(' '+bend.join(',')):ghost.startsWith('M'+bend.join(',')+' '),
       'preview anchors at the selected bend');
-    assert.deepEqual(await edges(page),before,'no speculative graph edits');
+    assert.deepEqual(await edges(page),expected,'no speculative graph edits');
     if (cancel==='escape') await key('Escape');
     if (cancel==='blur') await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
     await page.mouse.up();
@@ -657,30 +644,86 @@ export async function rerouteSocketChecks(page) {
   await geometry(changed);
   await undo();
   await drag('output',mixB);
-  await geometry(original);
-  await geometry(branch);
-  assert.equal(await get('.fx-stacked').count(),2,'coincident points are marked');
-  const over=await center(knot);
+  const scope=await original.getAttribute('data-scope');
+  const shared=[...before,[scope,'n2','n3','1']].sort();
+  const both=async (a,b,at=bend)=>{
+    assert.equal(await get('.fx-reroute').count(),2);
+    for (const arc of [a,b]) {
+      assert.equal(await arc.locator('.fx-reroute.fx-shared .fx-knot').count(),1);
+      await geometry(arc,at);
+    }
+  };
+  assert.deepEqual(await edges(page),shared);
+  await both(original,branch);
+  const top=await center(knot);
+  const hits=await get('.fx-shared .fx-knot').evaluateAll((handles,{x,y})=>
+    handles.filter(el=>document.elementFromPoint(x,y)===el).length,top);
+  assert.equal(hits,1,'only one handle receives the pointer');
   await page.keyboard.down('Control');
-  await page.mouse.click(over.x,over.y);
+  await page.mouse.click(top.x,top.y);
   await page.keyboard.up('Control');
-  assert.equal(await branch.locator('.fx-knot.canvas-selected').count(),1);
+  assert.equal(await get('.fx-shared .fx-knot.canvas-selected').count(),2);
   await key('Escape');
-  await page.mouse.move(over.x,over.y);
+
+  // Check both SVG paths and hit areas during motion and after release.
+  const move=async dy=>{
+    const x=Math.round(top.x),y=Math.round(top.y+dy);
+    await page.mouse.move(x,y,{steps:4});
+    const destination=(await worldAt(page,x,y)).map(Math.round);
+    assert.notDeepEqual(destination,bend);
+    assert.equal(await get('.fx-wiring').count(),0);
+    await both(original,branch,destination);
+    return destination;
+  };
+  await page.mouse.move(top.x,top.y);
   await page.mouse.down();
-  await page.mouse.move(over.x,over.y+50,{steps:5});
+  await move(25);
+  const moved=await move(50);
   await page.mouse.up();
-  assert.equal(await get('.fx-stacked').count(),0);
-  assert.notDeepEqual(await position(branch.locator('.fx-knot')),bend);
-  await geometry(original);
+  await both(original,branch,moved);
   await undo();
-  await geometry(branch);
+  await both(original,branch);
+  await redo();
+  await both(original,branch,moved);
+  await undo();
+  await both(original,branch);
+
+  // Keep a redo entry available. A speculative commit on cancel would erase it.
+  const confirm=get('.patch-menu [data-patch=confirm-reroute]');
+  const preview=async ()=>{
+    await drag('input',out,undefined,shared);
+    await confirm.waitFor({timeout:5000});
+    assert.deepEqual(await edges(page),shared);
+    await both(original,branch);
+  };
+  assert.ok(await get('[data-action=redo]').isEnabled());
+  await preview();
+  await key('Escape');
+  assert.equal(await get('.patch-menu').count(),0);
+  assert.deepEqual(await edges(page),shared);
+  await both(original,branch);
+  assert.ok(await get('[data-action=redo]').isEnabled(),'cancel left the redo stack intact');
+  await preview();
+  await confirm.click();
+  assert.equal(await get('.patch-menu').count(),0);
+  const resourced=shared.map(([rack,from,to,input])=>
+    [rack,rack===scope && from==='n2' && to==='n3'?'n1':from,to,input]).sort();
+  const changedB=get('.fx-arc[data-from=n1][data-to=n3][data-port="1"]');
+  assert.deepEqual(await edges(page),resourced,'confirm changes A and B together');
+  await both(changed,changedB);
+  await undo();
+  assert.deepEqual(await edges(page),shared,'one undo restores both ports');
+  await both(original,branch);
+  await redo();
+  assert.deepEqual(await edges(page),resourced);
+  await both(changed,changedB);
+  await undo();
+  assert.deepEqual(await edges(page),shared);
   await undo();
   assert.deepEqual(await edges(page),before);
+  assert.equal(await get('.fx-reroute.fx-shared').count(),0,'undoing the branch ends sharing');
   await geometry(original);
-  await redo();
-  await geometry(branch);
-  await undo();
+  // The empty drop still offers the wire source through the search menu.
   await drag('output',await emptyPoint(page));
   await get('.patch-menu [data-patch=gain]').click();
   await geometry(get('.fx-arc[data-from=n2][data-to=n4]'));
@@ -691,7 +734,7 @@ export async function rerouteSocketChecks(page) {
   assert.ok(await get('[data-action=undo]').isDisabled());
 }
 
-// Gate 5 · Real browser zoom and viewport geometry on the synthetic host.
+// Gate 6 · Real browser zoom and viewport geometry on the synthetic host.
 // Ctrl+wheel must zoom anchored under the pointer, a plain wheel must only pan
 // in standard navigation, the tool buttons must step by ten percent and fit
 // must keep the board inside the client area across real viewport resizes.
