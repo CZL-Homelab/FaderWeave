@@ -29,7 +29,7 @@
 // assertions are exact; guide snapping itself is covered by the Node canvas
 // gesture tests and the browser gesture checks, not by this benchmark.
 import assert from 'node:assert/strict';
-import { catalog } from '../packages/routes/workflow.mjs';
+import { catalog } from '../../packages/routes/workflow.mjs';
 import { budgetScene, validateBudgetScene } from '../canvas-budget-browser-scene.mjs';
 
 const SIZES = [4, 8, 16];
@@ -540,7 +540,7 @@ function targetOf(scene) {
 // functions only receive the payload, so every structural assumption they
 // rely on is proven here. Returns the drag target, the channel-move trigger
 // and the exact source-anchored rows a channel move must affect.
-function fixtureFacts(scene) {
+export function fixtureFacts(scene) {
   assert.ok(Array.isArray(scene.session) && scene.session.length > 0,
     'the session adapter wraps a non-empty session array');
   const ids = new Set();

@@ -15,6 +15,7 @@ import { loadScene, readScenes, saveScene, studioMix } from '../packages/routes/
 import {
   DELAY_FAMILY, NOTES_PER_RACK, budgetScene, kindsFor, validateBudgetScene
 } from './canvas-budget-browser-scene.mjs';
+import { fixtureFacts } from './desktop/canvas_budget_checks.mjs';
 
 function delayRack(count) {
   let graph = emptyGraph();
@@ -86,6 +87,20 @@ test('budget: loadScene rejects over-cap racks and readScenes drops them', () =>
     '17 racks must fail scene load');
   assert.deepEqual(readScenes(JSON.stringify([{ ...saved, racks }])), [],
     'readScenes must drop an unloadable scene');
+});
+
+test('budget: the driver fixture facts hold for every size before serialization', () => {
+  // Imports the browser driver itself, so its dependency path and the pure
+  // Node fixture validation run before any Chrome session.
+  for (const size of [4, 8, 16]) {
+    const facts = fixtureFacts(budgetScene(size));
+    assert.equal(facts.target.node, 'n2', 'the drag target is the middle real DSP');
+    assert.equal(facts.channel, 'in1', 'the channel trigger is the first send source');
+    assert.deepEqual(facts.expectedRows, [
+      { scope: 'in1:A1', from: 'src', to: 'n1', port: '0' },
+      { scope: 'in1:A2', from: 'src', to: 'n1', port: '0' }
+    ], 'the channel move affects exactly its two source-anchored rows');
+  }
 });
 
 test('budget: the serialized fixture stays inside the storage bound', () => {
