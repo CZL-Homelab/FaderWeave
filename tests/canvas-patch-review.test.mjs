@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { patchMenu } from '../apps/studio/patch-menu.mjs';
+import { createDom, fire } from './canvas-dom-shim.mjs';
+
+// The caller passes two localized lines: target ports first, affected outputs
+// second. The second line doubles as a markup and entity injection probe.
+const REVIEW=[
+  '目标端口：A1 → n3 · n4（共 3 条链路）',
+  '受影响输出：A2 &amp; Main <img src=x onerror="boom()"> <script>alert(1)</script>'
+];
+const TITLE='确认批量改线 · Confirm batch rewiring';
+const rows=log=>[
+  ['confirm','确认 · Confirm',()=>log.push('confirm'),'cable'],
+  ['cancel','取消 · Cancel',()=>log.push('cancel'),'close']
+];
+
+function scene(t,count=1) {
+  const dom=createDom();
+  Object.assign(globalThis,{innerWidth:1280,innerHeight:800});
+  t.after(()=>{
+    dom.uninstall();
+    delete globalThis.innerWidth;
+    delete globalThis.innerHeight;
+  });
+  const canvases=[];
+  for (let i=0;i<count;i++) {
+    const canvas=dom.doc.createElement('div');
+    canvas.className='canvas';
+    dom.body.append(canvas);
+    canvases.push(canvas);
+  }
+  return {dom,canvases,menus:canvases.map(canvas=>patchMenu(canvas,false))};
+}
+const openMenu=(s,index,log,options={},insert=null)=>{
+  const event=fire(s.canvases[index],'contextmenu',{clientX:40,clientY:50});
+  s.menus[index].open(event,TITLE,rows(log),insert,false,options);
+};
+const boxOf=s=>s.dom.body.querySelector('.patch-menu');
+
+test('the review list is optional and plain menus keep their shape',t=>{
+  const s=scene(t), log=[];
+  openMenu(s,0,log);
+  const menu=boxOf(s);
+  assert.ok(menu,'the menu opened');
+  assert.deepEqual([...menu.querySelectorAll('button')].map(b=>b.dataset.patch),['confirm','cancel']);
+  assert.ok(!menu.querySelector('[data-patch-review]'),'no list without options');
+  for (const b of menu.querySelectorAll('button')) assert.equal(b.getAttribute('aria-describedby'),null);
+  s.menus[0].close();
+  assert.ok(!boxOf(s),'close removes the menu');
+
+  openMenu(s,0,log,{review:[]});
+  assert.ok(!boxOf(s).querySelector('[data-patch-review]'),'an empty list renders nothing');
+  openMenu(s,0,log,{review:['目标端口：A1',42,null,'受影响输出：A2']});
+  const list=boxOf(s).querySelector('[data-patch-review]');
+  assert.deepEqual(list.children.map(child=>child.textContent),['目标端口：A1','受影响输出：A2'],
+    'only real strings render, verbatim');
+  fire(boxOf(s),'keydown',{key:'F8'});
+  assert.ok(!boxOf(s),'F8 closes the menu as before');
+});
+
+test('review lines are written verbatim between the title and the buttons',t=>{
+  const s=scene(t);
+  openMenu(s,0,[],{review:REVIEW});
+  const menu=boxOf(s);
+  const list=menu.querySelector('[data-patch-review]');
+  assert.ok(list);
+  const kids=menu.children;
+  assert.equal(kids[0].tagName.toLowerCase(),'strong','the title stays first');
+  assert.ok(kids[1]===list,'the list sits between title and buttons');
+  assert.equal(kids[2].dataset.patch,'confirm');
+  assert.equal(kids[3].dataset.patch,'cancel');
+  assert.equal(list.children.length,2);
+  // textContent keeps the raw text: no HTML parsing, no entity decoding.
+  assert.equal(list.children[0].textContent,REVIEW[0]);
+  assert.equal(list.children[1].textContent,REVIEW[1]);
+  assert.equal(list.querySelectorAll('img,script,iframe').length,0,'injected markup stays text');
+  for (const line of list.children) {
+    assert.equal(line.tagName.toLowerCase(),'p');
+    assert.equal(line.childNodes.length,1);
+    assert.equal(line.childNodes[0].nodeType,3);
+  }
+});
+
+test('the first confirmation button describes the list with a page-unique id',t=>{
+  const s=scene(t,2), log=[];
+  openMenu(s,0,log,{review:REVIEW});
+  openMenu(s,1,log,{review:REVIEW});
+  const menus=[...s.dom.body.querySelectorAll('.patch-menu')];
+  assert.equal(menus.length,2,'two canvases keep two menus');
+  const [firstMenu,secondMenu]=menus;
+  const ids=[];
+  for (const menu of menus) {
+    const list=menu.querySelector('[data-patch-review]');
+    assert.ok(list);
+    ids.push(list.id);
+    assert.match(list.id,/^patch-review-\d+$/);
+    assert.equal(menu.querySelector('[data-patch=confirm]').getAttribute('aria-describedby'),list.id);
+    assert.equal(menu.querySelector('[data-patch=cancel]').getAttribute('aria-describedby'),null);
+  }
+  assert.notEqual(ids[0],ids[1],'ids stay unique while two menus stay open');
+  // Replacing a menu never reuses the old list id.
+  const prior=firstMenu.querySelector('[data-patch-review]').id;
+  openMenu(s,0,log,{review:REVIEW});
+  assert.equal(firstMenu.isConnected,false,'the replaced menu leaves the page');
+  const remaining=[...s.dom.body.querySelectorAll('.patch-menu')];
+  assert.equal(remaining.length,2);
+  const freshBox=remaining.find(m=>m!==secondMenu);
+  assert.ok(freshBox);
+  const fresh=freshBox.querySelector('[data-patch-review]');
+  assert.notEqual(fresh.id,prior);
+  assert.equal(freshBox.querySelector('[data-patch=confirm]').getAttribute('aria-describedby'),fresh.id);
+});
+
+test('layer switches keep the list on the home layer and Esc cleans up',t=>{
+  const s=scene(t), log=[];
+  openMenu(s,0,log,{review:REVIEW},()=>{});
+  const menu=boxOf(s);
+  const firstList=menu.querySelector('[data-patch-review]');
+  assert.ok(firstList);
+  // The add button opens the search layer, which never shows the review list.
+  fire(menu.querySelector('[data-patch=add]'),'click');
+  assert.ok(!menu.querySelector('[data-patch-review]'),'the search layer stays unchanged');
+  assert.ok(menu.querySelector('input'),'search input present');
+  // Esc steps back to the home layer and rebuilds the same list id.
+  fire(menu,'keydown',{key:'Escape'});
+  const back=menu.querySelector('[data-patch-review]');
+  assert.ok(back,'the list returns on the home layer');
+  assert.equal(back.id,firstList.id,'the id is stable across layer switches');
+  assert.equal(back.children.length,2);
+  assert.equal(menu.querySelector('[data-patch=confirm]').getAttribute('aria-describedby'),back.id);
+  // A second Esc exits, removes the menu and restores focus to the canvas.
+  fire(menu,'keydown',{key:'Escape'});
+  assert.ok(!boxOf(s),'the menu leaves the page');
+  assert.equal(back.isConnected,false);
+  assert.ok(s.dom.doc.activeElement===s.canvases[0],'focus returns to the canvas');
+  assert.deepEqual(log,[]);
+});
+
+test('arrow navigation skips the review and Cancel only runs the cancel action',t=>{
+  const s=scene(t), log=[];
+  openMenu(s,0,log,{review:REVIEW});
+  const menu=boxOf(s);
+  const confirm=menu.querySelector('[data-patch=confirm]');
+  const cancel=menu.querySelector('[data-patch=cancel]');
+  assert.ok(confirm && cancel && s.dom.doc.activeElement===confirm);
+  fire(confirm,'keydown',{key:'ArrowDown'});
+  assert.ok(s.dom.doc.activeElement===cancel);
+  fire(cancel,'click');
+  assert.deepEqual(log,['cancel']);
+  assert.ok(!boxOf(s) && s.dom.doc.activeElement===s.canvases[0]);
+});
+
+test('confirming runs the action once and leaves nothing behind',t=>{
+  const s=scene(t), log=[];
+  openMenu(s,0,log,{review:REVIEW});
+  fire(boxOf(s).querySelector('[data-patch=confirm]'),'click');
+  assert.deepEqual(log,['confirm']);
+  assert.ok(!boxOf(s),'the menu closes before the action runs');
+  assert.ok(s.dom.doc.activeElement===s.canvases[0]);
+  s.menus[0].close();
+  assert.ok(!boxOf(s),'a second close is harmless');
+});

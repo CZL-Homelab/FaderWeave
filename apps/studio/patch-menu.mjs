@@ -40,6 +40,15 @@ const GROUPS={
   dynamics:['动态','Dynamics'], mix:['混音','Mix'], utility:['实用','Utility']
 };
 
+// Review lists need a page-unique id so aria-describedby never points at a
+// duplicate or stale element, even while two canvases keep menus open.
+let reviewSeq=0;
+function reviewListId() {
+  let id;
+  do { id='patch-review-'+(++reviewSeq); } while (document.getElementById(id));
+  return id;
+}
+
 // Owned by the mounted canvas (a dialog in the FX editor). Every action closes
 // the menu first: a command may replace that canvas and all its listeners.
 export function patchMenu(canvas,zh) {
@@ -50,6 +59,10 @@ export function patchMenu(canvas,zh) {
     event.preventDefault();
     event.stopPropagation();
     close();
+    // Batch rewiring confirmations pass their already-localized review lines
+    // here. Keep only real strings; every line renders verbatim, never HTML.
+    const review=Array.isArray(options.review)?options.review.filter(line=>typeof line==='string' && line!==''):[];
+    const reviewId=review.length?reviewListId():null;
     const parent=canvas.closest('dialog') || document.body;
     const box=document.createElement('div');
     box.className='patch-menu';
@@ -96,8 +109,29 @@ export function patchMenu(canvas,zh) {
     function home() {
       layer='home';
       box.replaceChildren(head);
-      if (insert) button('add',options.addLabel || tr('添加节点','Add node'),library,'plus');
-      for (const row of commands) if (row) button(...row);
+      // The review list sits between the title and the buttons on the home
+      // layer only; the search layer keeps its own shape.
+      let reviewList=null;
+      if (reviewId) {
+        reviewList=document.createElement('div');
+        reviewList.dataset.patchReview='';
+        reviewList.id=reviewId;
+        for (const line of review) {
+          const row=document.createElement('p');
+          row.textContent=line;
+          reviewList.append(row);
+        }
+        box.append(reviewList);
+      }
+      let first=null,addButton=null;
+      if (insert) addButton=button('add',options.addLabel || tr('添加节点','Add node'),library,'plus');
+      for (const row of commands) if (row) {
+        const action=button(...row);
+        first ??= action;
+      }
+      // The first command row is the confirmation action; describe it with the
+      // review list so assistive tech reads the scope before confirming.
+      if (reviewList) (first||addButton)?.setAttribute('aria-describedby',reviewList.id);
       position();
       box.querySelector('button')?.focus({preventScroll:true});
     }
