@@ -70,7 +70,7 @@ export function appearance(state,racks) {
 
 // Bend handles are local layout only. Use the same paths for hit testing
 // and the minimap, and never send a layout change to the audio engine.
-export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
+export function canvasWires({board,layer,anchor,visual,links,beginBend,selectKnot,zh}) {
   const {bends}=visual;
   const byArc=new Map(), byNode=new Map(), byKey=new Map(), states=new WeakMap();
   // Stacking is a visual cue only. Even two cables from the same output
@@ -402,18 +402,23 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
     const {handle,pointer,before,commit,dirty}=move;
     move=null;
     if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
-    if (!dirty) return;
-    if (cancel) flush(before);
-    else commit();
+    if (cancel) {
+      if (dirty) flush(before);
+      return;
+    }
+    // Clicks and completed drags select once. Only a displacement enters history.
+    if (dirty) commit();
+    if (handle.isConnected) selectKnot?.(handle);
   }
   let move, changed, disposed=false;
   // Reroute drags reuse the shared edge speed curve, like cable drags and
   // card moves. One pending frame only while the held pointer stays near an
   // edge; finish, cancel and dispose all stop it.
-  const pan=edgePan(board.closest('.viewport'),drag);
+  const viewport=board.closest('.viewport');
+  const pan=edgePan(viewport,drag);
   layer.addEventListener('pointerdown',e=>{
     const handle=e.target.closest('.fx-knot');
-    if (disposed || !handle || move || board.classList.contains('fx-wiring') ||
+    if (disposed || !handle || move || e.ctrlKey || e.metaKey || board.classList.contains('fx-wiring') ||
         knotGesture({button:e.button,shiftKey:e.shiftKey,knot:true})!=='move') return;
     e.stopPropagation();
     e.preventDefault();
@@ -425,7 +430,7 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
     move={hits:through(row,index),handle,pointer:e.pointerId,clientX:e.clientX,clientY:e.clientY,
       origin,dx:origin.x-at.x,dy:origin.y-at.y};
     handle.setPointerCapture(e.pointerId);
-    board.closest('.viewport').focus({preventScroll:true});
+    viewport.focus({preventScroll:true});
   });
   function drag(e,trackEdge=false) {
     const d=move;
@@ -462,6 +467,16 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
   });
   const cancel=()=>finish(true);
   window.addEventListener('blur',cancel);
+  // Until release the old selection is still active. Handle these keys
+  // before frame shortcuts can delete it or consume Escape instead of cancelling.
+  function duringMove(e) {
+    if (!move || e.target!==viewport || e.defaultPrevented || e.isComposing || e.keyCode===229) return;
+    if (e.key==='Escape') cancel();
+    else if (e.key!=='Delete' && e.key!=='Backspace') return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+  viewport.addEventListener('keydown',duringMove,{capture:true});
   function redraw(changed) {
     if (changed==null) { rebuild(); return refresh(links); }
     const rows=new Set();
@@ -508,5 +523,11 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
   };
   reroutes.flush=flush;
   return {bend,redraw,reroutes,grab,grabSegment,current,inherit,inheritFan,subscribe:fn=>{changed=fn;},
-    busy:()=>!!move,cancel,dispose(){disposed=true;window.removeEventListener('blur',cancel);changed=null;cancel();}};
+    busy:()=>!!move,cancel,dispose(){
+      disposed=true;
+      window.removeEventListener('blur',cancel);
+      viewport.removeEventListener('keydown',duringMove,{capture:true});
+      changed=null;
+      cancel();
+    }};
 }

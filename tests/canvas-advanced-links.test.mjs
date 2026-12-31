@@ -327,6 +327,42 @@ test('clicking two ports highlights legal targets and connects without a drag pr
   assert.equal(s.cables.busy(), false);
 });
 
+// LGraphCanvas.gesture.test.ts, slot click. A modified tap must not leave a
+// half-finished click-to-connect operation behind, even after key release.
+test('modified port taps never arm the next click', () => {
+  const s = scene();
+  for (const [id, key] of [['n2:out', 'ctrlKey'], ['n2:out', 'metaKey'], ['n3:a', 'shiftKey']]) {
+    const port = s.ports.get(id);
+    fire(port, 'pointerdown', { [key]: true });
+    fire(port, 'pointerup', { clientX: 3 });
+    assert.equal(s.cables.busy(), false, key);
+    assert.equal(port.hasPointerCapture(7), false);
+    assert.equal(s.board.classList.contains('fx-wiring'), false);
+    assert.equal(s.board.querySelectorAll('.fx-armed').length, 0);
+    assert.equal(s.board.querySelectorAll('.fx-legal').length, 0);
+  }
+  assert.equal(s.commands.length + s.errors.length + s.fans.length, 0);
+});
+
+test('a modified second port tap cancels a pending connection without changing the graph', () => {
+  const s = scene(), output = s.ports.get('n2:out'), input = s.ports.get('n4:b');
+  for (const key of ['shiftKey', 'ctrlKey', 'metaKey']) {
+    fire(output, 'pointerdown');
+    fire(output, 'pointerup');
+    assert.equal(s.cables.busy(), true);
+    fire(input, 'pointerdown', { [key]: true });
+    fire(input, 'pointerup', { [key]: true });
+    assert.equal(s.commands.length, 0, key);
+    assert.equal(s.cables.busy(), false);
+    assert.equal(s.errors.length, 0);
+  }
+  fire(output, 'pointerdown');
+  fire(output, 'pointerup');
+  fire(input, 'pointerdown');
+  fire(input, 'pointerup');
+  assert.deepEqual(s.commands.map(c => c.op), ['link']);
+});
+
 test('a far release without a pointermove can move a wired input or preview a fan', () => {
   const s = scene(), input = s.ports.get('n3:a'), output = s.ports.get('n2:out');
   doc.pointTarget = s.ports.get('n4:b');
