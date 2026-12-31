@@ -248,6 +248,55 @@ function withFixture(run, options) {
   finally { fx.frames.dispose(); fx.dom.uninstall(); }
 }
 
+// Mirror ComfyUI selectionResize.spec.ts. Zoom about the held pointer,
+// then measure the projected outline in client pixels before the next move.
+test('the east selection grip follows zoom mid-drag and commits once', () => withFixture(fx => {
+  const ids = ['ptr/n1', 'ptr/n2'];
+  fx.frames.select(ids);
+  const right = () => {
+    const { left, width } = fx.outline().style;
+    return fx.board._rect.left + (parseFloat(left) + parseFloat(width)) * fx.board._rect.width / BOARD_W;
+  };
+  const start = right();
+  fx.down(fx.handle('E'), start, 160);
+  fx.move(fx.viewport, start + 40, 160);
+  assert.equal(right(), start + 40);
+  fx.board._rect = { left: -(start + 40), top: -160, width: BOARD_W * 2, height: BOARD_H * 2 };
+  fx.frames.reproject();
+  assert.equal(right(), start + 40);
+  fx.move(fx.viewport, start + 100, 160);
+  assert.equal(right(), start + 100);
+  fx.up(fx.viewport, start + 100, 160);
+  assert.equal(right(), start + 100);
+  assert.equal(fx.history.length, 1);
+  const [layout, before, after] = fx.history[0];
+  const resized = ids.map(id => [layout.points.get(id), fx.frames.sizeOf(id)]);
+  assert.ok(resized.every(([, size]) => size[0] > CARD_W));
+  layout.restore(before);
+  assert.deepEqual(ids.map(id => layout.points.get(id)), ids.map(id => BASE_POSITIONS[id]));
+  assert.ok(ids.every(id => !fx.frames.sizeOf(id)));
+  layout.restore(after);
+  assert.deepEqual(ids.map(id => [layout.points.get(id), fx.frames.sizeOf(id)]), resized);
+}));
+
+test('zooming out keeps an off-centre corner grip and Escape restores the layout', () => withFixture(fx => {
+  const ids = ['ptr/n1', 'ptr/n2'];
+  fx.frames.select(ids);
+  const { style } = fx.outline();
+  const startX = parseFloat(style.left) + 2, startY = parseFloat(style.top) - 2;
+  fx.down(fx.handle('NW'), startX, startY);
+  const x = startX - 24, y = startY - 24;
+  fx.move(fx.viewport, x, y);
+  fx.board._rect = { left: x / 2, top: y / 2, width: BOARD_W / 2, height: BOARD_H / 2 };
+  fx.frames.reproject();
+  assert.equal(fx.board._rect.left + parseFloat(style.left) / 2, x - 2);
+  assert.equal(fx.board._rect.top + parseFloat(style.top) / 2, y + 2);
+  fire(fx.viewport, 'keydown', { key: 'Escape' });
+  assertClean(fx, 'zoomed resize');
+  assert.deepEqual(fx.selected(), ids);
+  assert.deepEqual(ids.map(id => fx.el(id).style.width), [CARD_W + 'px', CARD_W + 'px']);
+}));
+
 test('the FX body shows a grabbing cursor only beyond click drift and until release', () => withFixture(fx => {
   const card = fx.el('ptr/n2');
   fx.down(card, 526, 144);
