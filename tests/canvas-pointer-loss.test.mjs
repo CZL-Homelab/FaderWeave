@@ -86,7 +86,7 @@ function nodeFixture({ guides = true, mode = 'standard' } = {}) {
     viewport, board, zh: false, layout,
     recordLayout: (...args) => history.push(args),
     grow: () => {}, change: () => {}, menu: () => {}, focus: () => {},
-    editable: () => true,
+    editable: () => viewport.dataset.tool !== 'hand' && !viewport.classList.contains('panning'),
     action: (op, keys, args) => actions.push([op, keys, args]),
     selectionChanged: () => {}, zoom: () => {},
     navigation: { mode, guides },
@@ -545,6 +545,96 @@ function foreignPointerNodeChecks() {
     assert.deepEqual(fx.positions()['ptr/n3'], BASE_POSITIONS['ptr/n3'], 'foreign: untouched cards stay home');
   });
 }
+
+test('Drag navigation leaves blank pans to the host and clears only on click release', () => withFixture(fx => {
+  const initial = ['ptr/n2', 'ptr/n3'], view = fx.viewport;
+  fx.frames.select(initial);
+  // The host captures in bubble and remains busy through pointerup.
+  view.addEventListener('pointerdown', e => {
+    assert.equal(e.defaultPrevented, false);
+    assert.equal(fx.frames.busy(), false);
+    assert.equal(view.hasPointerCapture(e.pointerId), false);
+    view.setPointerCapture(e.pointerId);
+    view.classList.add('panning');
+  });
+  let moves = 0;
+  view.onpointermove = () => { moves++; };
+  view.onlostpointercapture = () => view.classList.remove('panning');
+  const release = (x, y) => {
+    fx.up(view, x, y);
+    assert.equal(view.hasPointerCapture(1), true, 'only the host owns capture');
+    view.releasePointerCapture(1);
+    fx.loseCaptureAtViewport();
+    assert.equal(view.classList.contains('panning'), false);
+  };
+
+  fx.down(fx.board, 50, 50);
+  assert.deepEqual(fx.selected(), initial, 'no selection flash on press');
+  // Cross the threshold and return before a single animation frame.
+  fire(view, 'pointermove', { clientX: 54, clientY: 50 });
+  fire(view, 'keydown', { key: 'a', ctrlKey: true });
+  assert.deepEqual(fx.selected(), initial, 'a pan cannot change the selection via a shortcut');
+  fire(view, 'pointermove', { clientX: 50, clientY: 50 });
+  assert.equal(moves, 2);
+  assert.equal(fx.marquee().hidden, true);
+  release(50, 50);
+  assert.deepEqual(fx.selected(), initial, 'returning to the press cannot turn a pan into a click');
+  fx.down(fx.board, 50, 50);
+  release(53, 53);
+  assert.deepEqual(fx.selected(), initial, 'release alone can exceed the Euclidean threshold');
+  fx.down(fx.board, 1, 50);
+  release(-1, 50);
+  assert.deepEqual(fx.selected(), initial, 'capture can deliver an outside release within the click drift');
+  fx.down(fx.board, 50, 50);
+  fx.move(view, 53, 52);
+  assert.deepEqual(fx.selected(), initial);
+  release(53, 52);
+  assert.deepEqual(fx.selected(), []);
+  assert.equal(fx.history.length, 0);
+  assert.equal(fx.actions.length, 0);
+}, { mode: 'drag' }));
+
+test('interrupted and foreign blank gestures cannot clear the Drag selection', () => withFixture(fx => {
+  const initial = ['ptr/n2', 'ptr/n3'], view = fx.viewport;
+  fx.frames.select(initial);
+  for (const type of ['pointercancel', 'lostpointercapture', 'blur', 'Escape']) {
+    fx.down(fx.board, 50, 50);
+    if (type === 'blur') fx.blurWindow();
+    else if (type === 'Escape') fire(view, 'keydown', { key: type });
+    else fire(view, type);
+    fx.up(view, 50, 50);
+    assert.deepEqual(fx.selected(), initial, type + ' retires the pending click');
+  }
+  fx.down(fx.board, 50, 50);
+  fx.down(fx.board, 50, 50, { pointerId: 2 });
+  fx.up(view, 50, 50, 2);
+  assert.deepEqual(fx.selected(), initial);
+  fx.move(view, 80, 50, 2);
+  fire(view, 'pointercancel', { pointerId: 2 });
+  fx.loseCaptureAtViewport(2);
+  fx.up(view, 50, 50);
+  assert.deepEqual(fx.selected(), [], 'the original pointer can still click');
+}, { mode: 'drag' }));
+
+test('Hand, Space and modified releases preserve a blank Drag selection', () => withFixture(fx => {
+  const initial = ['ptr/n2', 'ptr/n3'], view = fx.viewport;
+  fx.frames.select(initial);
+  view.dataset.tool = 'hand';
+  fx.down(view, 50, 50);
+  fx.up(view, 50, 50);
+  assert.deepEqual(fx.selected(), initial);
+  view.dataset.tool = 'select';
+  fx.board.classList.add('fx-space');
+  fx.down(fx.board, 50, 50);
+  fx.board.classList.remove('fx-space');
+  fx.up(view, 50, 50);
+  assert.deepEqual(fx.selected(), initial);
+  for (const key of ['ctrlKey', 'metaKey', 'shiftKey']) {
+    fx.down(fx.board, 50, 50);
+    fire(view, 'pointerup', { clientX: 50, clientY: 50, buttons: 0, [key]: true });
+    assert.deepEqual(fx.selected(), initial, key);
+  }
+}, { mode: 'drag' }));
 
 for (const mode of ['drag', 'standard']) {
   test('modified empty clicks preserve selection until a real marquee in ' + mode + ' mode', () => withFixture(fx => {
