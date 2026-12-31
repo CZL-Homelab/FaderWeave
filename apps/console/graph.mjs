@@ -592,7 +592,7 @@ export function mountGraph(context, choose) {
       if (button.getAttribute('aria-disabled') !== 'true') zoomAt(scale + (button === zoomIn ? 0.1 : -0.1));
     };
     viewport.onpointerdown = event => {
-      if (drag || cable || pan) return;
+      if (drag || cable || pan || zoomDrag) return;
       if (event.button !== 1 && (event.button !== 0 || event.target.closest('.node,.wire,.fx-card,.fx-frame,.fx-sum'))) return;
       if (event.button===1 && event.target.closest('input,textarea')) return;
       event.preventDefault();
@@ -626,8 +626,16 @@ export function mountGraph(context, choose) {
       if (viewport.hasPointerCapture(id)) viewport.releasePointerCapture(id);
       if (cancel) zoomAt(initial,point);
     };
+    // Finish a missed release before Studio's viewport listeners check busy().
+    // Keep the last drag position, just as on pointerup, and ignore other fingers.
+    surface.addEventListener('pointerdown',event=>{
+      if (zoomDrag?.id===event.pointerId) endZoom(false);
+    },opt);
+    navigation.signal.addEventListener('abort',()=>endZoom(false),{once:true});
     viewport.addEventListener('pointermove',event=>{
       if (zoomDrag?.id!==event.pointerId) return;
+      if (event.buttons===0) return endZoom(false);
+      if (!event.shiftKey || !(event.ctrlKey || event.metaKey)) return;
       const {point,initial}=zoomDrag;
       zoomAt(initial+(point.clientY-event.clientY)/100,point);
     },opt);
