@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as knotsModule from '../apps/studio/canvas-knots.mjs';
-import { MAX_POINTS, insertKnot, wirePath } from '../apps/studio/canvas-knots.mjs';
+import { MAX_POINTS, insertKnot, wirePath, wireSegment } from '../apps/studio/canvas-knots.mjs';
 
 // ---- Independent oracle ----------------------------------------------------
 // Dense sampler of the exact cubics wirePath emits. Written separately from
@@ -66,9 +66,9 @@ const mulberry32 = seed => () => {
 // position k, i.e. right after segment k of a→knots→b started.
 const chosenIndex = (out, point) => out.findIndex(p => p === point);
 
-// ---- Public surface and rendering are untouched ----------------------------
-test('the module keeps its public surface', () => {
-  assert.deepEqual(Object.keys(knotsModule).sort(), ['MAX_POINTS', 'insertKnot', 'wirePath']);
+// ---- Shared hit testing and rendering --------------------------------------
+test('insertion and branch selection share the bounded wire geometry API', () => {
+  assert.deepEqual(Object.keys(knotsModule).sort(), ['MAX_POINTS', 'insertKnot', 'wirePath', 'wireSegment']);
   assert.equal(MAX_POINTS, 8);
 });
 
@@ -89,6 +89,7 @@ test('wirePath rendering keeps the board-spline golden strings', () => {
 test('fold-back cable: a click on the outgoing lobe inserts between the knots', () => {
   const a = { x: 0, y: 0 }, k1 = { x: 300, y: 50 }, k2 = { x: 100, y: 300 }, b = { x: 420, y: 320 };
   const point = { x: 305, y: 50 };
+  assert.equal(wireSegment(a, b, [k1, k2], point), 1);
   const out = insertKnot(a, b, [k1, k2], point);
   assert.deepEqual(out, [k1, point, k2]);
   assert.equal(chosenIndex(out, point), 1);
@@ -165,6 +166,7 @@ test('the point cap and invalid input keep the existing contract', () => {
   const a = { x: 0, y: 0 }, b = { x: 400, y: 0 };
   const full = Array.from({ length: MAX_POINTS - 2 }, (_, i) => ({ x: 100 * (i + 1), y: 0 }));
   const capped = insertKnot(a, b, full, { x: 350, y: 9 });
+  assert.equal(wireSegment(a, b, full, { x: 350, y: 9 }), 3, 'a full cable can still branch');
   assert.deepEqual(capped, full);
   assert.notEqual(capped, full);
   // Over-long input is truncated to the cap first, then reported full.

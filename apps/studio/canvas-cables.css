@@ -10,6 +10,7 @@
 .fx-ghost { pointer-events:none; }
 .fx-knot { fill:var(--surface); stroke:var(--a); stroke-width:3; cursor:grab; pointer-events:all; touch-action:none }
 .fx-stacked .fx-knot { stroke-dasharray:5 2.54; stroke-width:4 }
+.fx-shared .fx-knot { stroke-dasharray:none; stroke-width:4; fill:var(--mint) }
 .fx-knot:hover,.fx-knot:active { stroke:var(--ink); fill:var(--a) }
 /* The transparent stroke expands each five-pixel socket into a contiguous
    hit area from the center handle, without polling the pointer. */
@@ -29,6 +30,7 @@
 .fx-card.fx-lines-off .fx-title { border-bottom:1px dashed var(--sub) }
 .fx-marquee[data-mode="copy"] { border-style:dashed; border-color:var(--mint) }
 @media (forced-colors:active) {
+  .fx-shared .fx-knot { fill:Highlight; stroke:CanvasText }
   .board.fx-wiring .fx-port.fx-legal { outline:3px solid Highlight; }
   .fx-port.fx-armed { outline:3px solid CanvasText; }
   .fx-reroute .fx-socket { forced-color-adjust:none; fill:CanvasText }

@@ -78,6 +78,109 @@ export async function frameMembersChecks(page) {
   await press('Control+z');
   assert.deepEqual(await positions(),initial);
   assert.equal(await hit(),'1');
-  assert.equal(await page.evaluate(()=>window.traffic.filter(e=>['start','mix'].includes(e.action)).length),0);
+
+  // Header selection projects its contents for audio commands only. Check
+  // that a card pin and a later mixer mute survive frame history independently.
+  const pin=frame(1).locator('[data-frame-pin]');
+  const tool=get('[data-selection-action=pin]');
+  const checkPin=async on=>{
+    assert.equal(await pin.getAttribute('aria-pressed'),String(on));
+    assert.equal(await frame(1).getAttribute('data-pinned'),String(on));
+    assert.equal(await frame(1).locator('.group-handle').count(),on?0:4);
+    assert.equal(await card(1).getAttribute('data-pinned'),'false');
+    assert.equal(await card(2).getAttribute('data-pinned'),'true');
+    assert.equal(await frame(2).getAttribute('data-pinned'),'false');
+  };
+  await title(2).click();
+  await press('p');
+  await checkPin(false);
+  await pin.click();
+  await checkPin(true);
+  await drag(name(1));
+  assert.deepEqual(await positions(),initial);
+  await action('mixer');
+  await get('.strip[data-id=in1] .mute').click();
+  await action('graph');
+  await get('.viewport').focus();
+  for (const [key,on] of [['Control+z',false],['Control+y',true]]) {
+    await press(key);
+    await checkPin(on);
+    assert.equal(await get('[data-node=in1] .node-flag').textContent(),'M');
+  }
+  await name(1).click({button:'right'});
+  assert.equal(await get('.patch-menu [data-patch=wrap]').count(),0);
+  await get('.patch-menu [data-patch=pin]').click();
+  await checkPin(false);
+  await press('p');
+  await checkPin(true);
+  await press('Alt+F10');
+  assert.equal(await tool.getAttribute('aria-pressed'),'true');
+  await press('End');
+  await press('ArrowLeft');
+  assert.ok(await tool.evaluate(el=>document.activeElement===el));
+  await press('Space');
+  await checkPin(false);
+
+  await title(4).click();
+  await name(1).click({modifiers:['Shift']});
+  await press('p');
+  await checkPin(true);
+  assert.equal(await card(4).getAttribute('data-pinned'),'true');
+  await press('Control+z');
+  await checkPin(false);
+  assert.equal(await card(4).getAttribute('data-pinned'),'false');
+
+  // Shrink through the real corner grip. At the minimum width the text can
+  // ellipsize, but all controls must still receive pointer and keyboard input.
+  await press('Escape');
+  const grip=await frame(1).locator('.fx-frame-resize').boundingBox();
+  const start=await frame(1).boundingBox();
+  const y=grip.y+grip.height*.75;
+  await page.mouse.move(grip.x+grip.width*.75,y);
+  await page.mouse.down();
+  await page.mouse.move(start.x+24,y,{steps:6});
+  await page.mouse.up();
+  assert.equal(await frame(1).evaluate(el=>el.offsetWidth),172);
+  await name(1).click();
+  await press('F2');
+  await frame(1).locator('.fx-frame-rename').fill('Pinned group with a long name');
+  await press('Enter');
+  assert.ok(await name(1).evaluate(el=>el.clientWidth>24 && el.scrollWidth>el.clientWidth));
+  assert.deepEqual(await frame(1).locator('.fx-frame-head button').evaluateAll(buttons=>buttons.map(b=>{
+    const r=b.getBoundingClientRect();
+    return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) && b.dataset.frameAction;
+  })),['pin','toggle-bypass','toggle-mute','menu']);
+  await pin.focus();
+  await press('Space');
+  await checkPin(true);
+  assert.ok(await pin.evaluate(el=>document.activeElement===el));
+  await frame(1).locator('[data-frame-action=toggle-mute]').click();
+  assert.equal(await card(1).getAttribute('data-muted'),'true');
+  assert.equal(await card(2).getAttribute('data-muted'),'false');
+  await checkPin(true);
+  await name(1).click();
+  await press('Delete');
+  assert.equal(await frame(1).count(),0);
+  assert.equal(await get('.fx-card').count(),4);
+  assert.equal(await page.evaluate(()=>window.traffic.filter(e=>['start','mix','record'].includes(e.action)).length),0);
+  // The frame belongs to this local layout, independently of the saved mix.
+  await press('Control+z');
+  await checkPin(true);
+  await action('save');
+  await get('#scene-title').fill('Local frame recall');
+  await action('save-scene');
+  if (await get('#studio-panel[open]').count()) await action('save-scene');
+  assert.doesNotMatch(await page.evaluate(()=>localStorage.getItem('fw.studio.scenes.v1')),/Pinned group with a long name|"pinned"/);
+  await page.reload();
+  await get('[data-action="probe"]').first().waitFor();
+  await action('scenes');
+  await action('load-scene');
+  if (await get('#studio-panel[open]').count()) await action('load-scene');
+  await action('graph');
+  assert.equal(await name(1).textContent(),'Pinned group with a long name');
+  assert.equal(await pin.getAttribute('aria-pressed'),'true');
+  assert.equal(await frame(1).locator('.group-handle').count(),0);
+  assert.equal(await frame(2).getAttribute('data-pinned'),'false');
+  assert.equal(await page.evaluate(()=>window.traffic.filter(e=>['start','mix','record'].includes(e.action)).length),0);
   await page.close();
 }

@@ -52,6 +52,7 @@ export function canvasLayout(key) {
       if (!Array.isArray(row?.ids) || !Number.isSafeInteger(row.id) || row.id<1 || row.id>128 || groups.has(row.id)) continue;
       const ids=[...new Set(row.ids.slice(0,512).filter(validId))];
       const g={id:row.id,ids,name:title(row.name),style:cleanStyle(row.style),w:validSize(row.w)?row.w:0,h:validSize(row.h)?row.h:0};
+      if (row.pinned===true) g.pinned=true;
       if (validSize(row.x) && validSize(row.y) && g.w && g.h)
         Object.assign(g,{x:row.x,y:row.y,lower:row.lower===true});
       if (ids.length || g.x!==undefined) groups.set(g.id,g);
@@ -92,7 +93,7 @@ function place(el,{x,y,w,h}) {
   if (h!==undefined) el.style.height=h+'px';
 }
 
-export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,menu,focus,editable,action,selectionChanged,fitBounds,navigation,onTemplate,dialog,channelHandles,channelPositions,visual,reroutes}) {
+export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelection,grow,change,menu,focus,editable,action,selectionChanged,fitBounds,navigation,onTemplate,dialog,channelHandles,channelPositions,visual,reroutes}) {
   const tr=(cn,en)=>zh?cn:en;
   const nav=navigation || {mode:'drag',guides:true};
   const {points,groups,styles,sizes,labels,save}=layout;
@@ -128,7 +129,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     style:g=>editStyle([...selection],g),
     group:()=>group(),ungroup:g=>selectedFrame===g?remove(g):removeMixed([]),clear,
     copy:()=>batch('copy',selected()),
-    pin:()=>batch('pin',selected()),
+    pin:togglePins,
     collapse:()=>batch('collapse',selected()),
     delete:()=>extras.size?removeMixed([]):batch('delete',selected())
   }});
@@ -150,6 +151,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   // not independent selections when Shift adds another item.
   const snapshot=()=>selectedFrame?[selectedFrame]:[...selection,...extras];
   const label=g=>g.name || tr('分组 ','Group ')+g.id;
+  const pinLabel=g=>g.pinned?tr('取消固定此分组','Unpin this group'):tr('固定此分组','Pin this group');
   const refocus=()=>viewport.focus({preventScroll:true});
 
   function applyLabel(id,el) {
@@ -265,6 +267,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     refocus();
   }
   function sizeStart(e,handle,g,id) {
+    if (g?.pinned) return consume(e);
     const entries=selectedCards(id?[id]:[...selection]);
     if (!g && !arrangeSelection(entries).resizable) return;
     const ids=entries.map(([k])=>k);
@@ -320,10 +323,14 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       box.classList.toggle('canvas-selected',explicit);
     }
   }
+  // The toolbar and marquee count one item. Keep its per-cable SVG
+  // handles highlighted together, whichever one received the press.
+  const handles=el=>el?.matches?.('.fx-knot') && reroutes.handles?.(el) || [el];
+  const canonical=el=>handles(el)[0] ?? el;
   function choose(ids,notify=true,frame) {
     selectedFrame=frame;
     selection=new Set(visible(ids));
-    const next=new Set(ids.filter(v=>typeof v!=='string' && (boxes.has(v) || v?.isConnected)));
+    const next=new Set(ids.filter(v=>typeof v!=='string' && (boxes.has(v) || v?.isConnected)).map(canonical));
     // Mark only wires whose reroutes changed. Avoid a descendant query
     // in style matching for every wire on every pointer move.
     const changed=new Set();
@@ -333,8 +340,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       el.classList.toggle('fx-selected',on);
       if (el.matches('.fx-knot')) changed.add(el.closest('.wire'));
     };
-    for (const el of extras) if (!next.has(el)) mark(el,false);
-    for (const el of next) if (!extras.has(el)) mark(el,true);
+    for (const el of extras) if (!next.has(el)) for (const hit of handles(el)) mark(hit,false);
+    for (const el of next) if (!extras.has(el)) for (const hit of handles(el)) mark(hit,true);
     for (const wire of changed) wire?.classList.toggle('knot-selected',!!wire.querySelector('.fx-knot.canvas-selected'));
     extras=next;
     highlight();
@@ -466,15 +473,17 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       }
     }
     function move(dx,dy,only=false) {
+      const updates=new Map();
       for (const item of objects) {
         const x=only && !primary.has(item)?0:dx,y=only && !primary.has(item)?0:dy;
         if (item.group) {
           item.group.x=clamp(item.boundingRect[0]+x,0,width-item.boundingRect[2]);
           item.group.y=clamp(item.boundingRect[1]+y,0,height-item.boundingRect[3]);
-        } else item.move(x,y);
+        } else item.move(x,y,updates);
       }
+      reroutes.flush?.(updates);
     }
-    const selectionIds=selectedFrame?[selectedFrame.id]:[...selection,...children.filter(item=>primary.has(item)).map(item=>item.group.id)];
+    const selectionIds=selectedFrame?[selectedFrame.id]:[...selection,...children.filter(item=>extras.has(item.group)).map(item=>item.group.id)];
     return {move,moved:objects,primary,ids,direct,selectionIds};
   }
   function positionFrames() {
@@ -495,14 +504,15 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
         links.push({scope,from,to,port:Number(port)});
       }
     }
-    for (const k of reroutes()) if (extras.has(k.el)) knots.push({key:k.key,index:k.index});
+    for (const k of reroutes()) if (extras.has(k.el)) knots.push(...(k.members ?? [{key:k.key,index:k.index}]));
     // Native devices and send switches have explicit controls. Marquee
     // deletion can remove inserts, their wires, bends and visual frames.
     if (links.length || ids.length) return action('delete',ids,{links,frames,knots});
     const end=startVisual([groups,visual.bends]);
+    // Retire selection on every arc before removing or reusing its handles.
+    clear();
     removeExtras({frames,knots});
     end(recordLayout);
-    clear();
   }
   function removeExtras({frames=[],knots=[]}) {
     if (!frames.length && !knots.length) return;
@@ -608,6 +618,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
         g.name=title(input.value);
         end(recordLayout);
         el.textContent=el.title=label(g);
+        el.parentElement.setAttribute('aria-label',el.title);
         save();
       }
       input.remove();
@@ -627,18 +638,67 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   function batch(cmd,ids) {
     if (!lifetime.signal.aborted && (cmd==='copy' || editable()) && (ids.length || cmd==='paste')) action(cmd,ids);
   }
+  function showPin(g,box,head,pin) {
+    const hadGrips=box.dataset.pinned==='false';
+    box.dataset.pinned=String(!!g.pinned);
+    head.title=g.pinned?tr('分组已固定 · 双击改名 · 右键更多','Group pinned · Double-click to rename · Right-click for more'):
+      tr('拖动整组 · 双击改名 · 右键更多','Drag group · Double-click to rename · Right-click for more');
+    if (pin) {
+      pin.title=pinLabel(g)+' · P';
+      pin.setAttribute('aria-label',pinLabel(g));
+      pin.setAttribute('aria-pressed',box.dataset.pinned);
+    }
+    if (g.pinned && hadGrips) for (const grip of box.querySelectorAll('.group-handle')) grip.remove();
+    if (!g.pinned && !hadGrips) sizeHandles(box,'group',zh);
+  }
+  // Comfy.Canvas.ToggleSelected.Pin flips each explicit item. A header's
+  // projected processors are only a target for group audio controls.
+  function togglePins(frame,keepFocus=false) {
+    if (drag || lifetime.signal.aborted || !editable() || board.matches('.patching,.fx-wiring')) return;
+    const targets=frame?[frame]:[...extras].filter(item=>boxes.has(item));
+    if (!targets.length) return batch('pin',selected());
+    if (frame && !boxes.has(frame)) return;
+    const ids=frame?[]:selected();
+    const keys=targets.map(g=>g.id);
+    if (!frame) keys.push(...selection);
+    const end=startVisual(ids.length?[groups,points,visual.flags]:[groups],keys);
+    for (const g of targets) {
+      if (g.pinned) delete g.pinned;
+      else Object.assign(g,bounds(g),{pinned:true});
+    }
+    for (const id of ids) visual.toggle([id],'pin');
+    if (ids.length) remember(ids);
+    else save();
+    end(recordLayout);
+    if (ids.length) return renderSelection(keys);
+    // Pinning a frame alone changes no geometry. Keep the header and
+    // keyboard focus alive without rebuilding membership or sibling frames.
+    for (const g of targets) {
+      const box=boxes.get(g);
+      showPin(g,box,box.querySelector('.fx-frame-head'),box.querySelector('[data-frame-pin]'));
+    }
+    if (frame) choose(visible(frame.ids),true,frame);
+    else syncSelection();
+    if (!keepFocus) refocus();
+  }
   function commands(e,g) {
     e.preventDefault();
     e.stopPropagation();
     const ids=visible(g.ids);
     choose(ids,true,g);
     const rows=[
+      editable() && ['pin',pinLabel(g)+' · P',()=>togglePins(g),'pin'],
       ['rename',tr('重命名分组','Rename group'),()=>rename(g),'settings'],
       ['fit',tr('定位分组','Center group'),()=>fit(ids),'fit']
     ];
     rows.push(['style',tr('分组外观…','Group style…'),()=>editStyle(ids,g),'settings']);
-    if (ids.length) rows.push(['wrap',tr('贴合组内节点','Fit group to nodes'),
-      ()=>{ const end=startVisual([groups]);g.w=g.h=0; wrap(g);drawFrames();save();end(recordLayout);selectionChanged?.(); },'fit']);
+    if (ids.length && !g.pinned) rows.push(['wrap',tr('贴合组内节点','Fit group to nodes'),
+      ()=>{
+        if (g.pinned) return;
+        const end=startVisual([groups]);
+        g.w=g.h=0;
+        wrap(g);drawFrames();save();end(recordLayout);selectionChanged?.();
+      },'fit']);
     if (ids.length && onTemplate) rows.push(['template',tr('保存可见成员为模板…','Save visible nodes as template…'),
       ()=>onTemplate(ids,label(g),g.style),'save']);
     const fx=effectIds(ids);
@@ -680,10 +740,10 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       head.role='group';
       head.dataset.mixed=String(mixed);
       head.dataset.effects=String(fx.length);
-      head.title=tr('拖动整组 · 双击改名 · 右键更多','Drag group · Double-click to rename · Right-click for more');
       const name=document.createElement('span'), count=document.createElement('small');
       name.className='fx-frame-name';
       name.textContent=name.title=label(g);
+      head.setAttribute('aria-label',name.title);
       count.textContent=String(fx.length)+(hidden?' +'+hidden+tr('隐',' hidden'):'');
       count.title=tr('可见效果 ','Visible effects ')+fx.length+(hidden?tr(' · 隐藏成员 ',' · hidden members ')+hidden:'');
       head.append(name,count);
@@ -693,17 +753,21 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
         badge.textContent=tr('混合','Mixed');
         badge.title=tr('可见效果状态不一致','Visible effects have mixed states');
         head.append(badge);
-      }
+        head.setAttribute('aria-description',count.title+' · '+badge.title);
+      } else head.setAttribute('aria-description',count.title);
       function tool(cmd,glyph,hint) {
         const button=document.createElement('button');
         button.type='button';
         button.dataset.frameAction=cmd;
-        button.title=hint;
-        button.setAttribute('aria-label',hint);
+        if (hint) {
+          button.title=hint;
+          button.setAttribute('aria-label',hint);
+        }
         button.innerHTML=icon(glyph,15);
         button.onclick=e=>{
           e.stopPropagation();
           if (cmd==='menu') return commands(e,g);
+          if (cmd==='pin') return togglePins(g,e.detail===0);
           choose(ids);
           refocus();
           batch(cmd,ids);
@@ -711,7 +775,15 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
         head.append(button);
         return button;
       }
-      if (editable() && fx.length) {
+      // Hand mode uses an inert board. A refresh while panning must not
+      // discard the controls needed when Select takes over again.
+      const canEdit=editable() || viewport.dataset.tool==='hand';
+      const pin=canEdit && tool('pin','pin');
+      if (pin) {
+        pin.dataset.framePin='';
+        pin.setAttribute('aria-keyshortcuts','P');
+      }
+      if (canEdit && fx.length) {
         const bypass=tool('toggle-bypass','pulse',tr('旁路或还原先前状态','Bypass or restore previous states'));
         bypass.dataset.mixed=String(mixedBypass);
         bypass.setAttribute('aria-pressed',String(!!fx.length && bypassed===fx.length));
@@ -721,7 +793,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       }
       tool('menu','settings',tr('分组菜单','Group menu'));
       box.append(head);
-      sizeHandles(box,'group',zh);
+      showPin(g,box,head,pin);
       boxes.set(g,box);
       layer.append(box);
     }
@@ -822,7 +894,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     const knot=target.closest('.fx-knot'),wire=target.closest('.wire');
     if ((knot || wire) && ctrl) {
       consume(e);
-      choose(toggleItem(previous,knot || wire,e),false);
+      choose(toggleItem(previous,canonical(knot || wire),e),false);
       suppressed=true;
       refocus();
       return;
@@ -834,7 +906,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     let kind='move', handle;
     if (g) {
       handle=target.closest('.fx-frame-head');
-      if (!handle || g.pinned) return;
+      if (!handle) return;
       if (add && !ctrl) {
         consume(e);
         choose(toggleItem(previous,g,e),false);
@@ -842,6 +914,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
         return;
       }
       if (!extras.has(g)) choose(visible(g.ids),true,g);
+      if (g.pinned) { consume(e); refocus(); return; }
     } else if (cards.has(id)) {
       if (selectedFrame) choose([id]);
       if (add && (selection.has(id) || channel)) {
@@ -940,7 +1013,6 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       guides=null;
     }
     showGuides(guides);
-    d.carry?.move(x,y,explicitOnly);
     for (const [id,left,upper] of d.positions) {
       const c=cards.get(id);
       const move=!explicitOnly || d.carry.direct.has(id);
@@ -948,6 +1020,9 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       c.y=move?clamp(upper+y,0,height-c.h):upper;
       write(c,true);
     }
+    // A cable can have both its anchor card and its reroutes in this drag.
+    // Read the final card position when painting the shared geometry.
+    d.carry?.move(x,y,explicitOnly);
     if (d.carry) positionFrames();
     if (!outline.hidden) positionSelection();
     change(d.affected);
@@ -975,8 +1050,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     if (d.kind==='size') return sizeFinish(d,cancel);
     if (cancel) {
       restoreSelection(d);
-      if (d.moved) d.carry?.move(0,0);
       if (d.kind==='move' || d.kind==='duplicate') restorePositions(d);
+      if (d.moved) d.carry?.move(0,0);
       positionFrames();
       if (d.kind==='move' && d.moved) change(d.affected);
     } else if (d.kind==='box') {
@@ -1007,6 +1082,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   function shortcut(e) {
     if (e.defaultPrevented || e.isComposing || e.keyCode===229 || board.classList.contains('patching')) return;
     const code=e.key.toLowerCase(), mod=e.ctrlKey || e.metaKey;
+    if (e.repeat && (code==='enter' || code===' ') && e.target.matches('[data-frame-pin]')) return consume(e);
     if (!drag && !mod && !e.altKey && code==='f2' && e.target.matches('.node-id')) {
       const node=e.target.closest('.node');
       if (node) { consume(e); renameCard('@'+node.dataset.node); return; }
@@ -1020,6 +1096,11 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     }
     if (viewport.dataset.tool==='hand') return;
     if (e.altKey || drag) return;
+    if (!mod && !e.shiftKey && code==='p' && (g || [...extras].some(item=>boxes.has(item)))) {
+      consume(e);
+      if (!e.repeat) togglePins(g);
+      return;
+    }
     if (g && ((!mod && !e.shiftKey && ['delete','backspace'].includes(code)) || (mod && e.shiftKey && code==='g'))) {
       consume(e);
       if (!e.repeat) remove(g);
@@ -1129,6 +1210,11 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     const elements=board.querySelectorAll(cardSelector);
     const resized=new Set();
     let right=width,bottom=height;
+    // Keep a pinned frame in place when Arrange or a remount shrinks the lanes.
+    for (const g of groups.values()) if (g.pinned && g.x!==undefined) {
+      right=Math.max(right,g.x+g.w);
+      bottom=Math.max(bottom,g.y+g.h);
+    }
     for (const el of elements) {
       const id=el.dataset.fxKey;
       const size=sizes.get(id),pos=points.get(id) ?? layout.origins?.get(id);
@@ -1238,7 +1324,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     finish(true);
     layout.laneSizes=new Map(sizes);
     for (const id of points.keys()) if (!pinned(id)) points.delete(id);
-    for (const g of groups.values()) if (visible(g.ids).length) { delete g.x; delete g.y; g.w=g.h=0; }
+    for (const g of groups.values()) if (!g.pinned && visible(g.ids).length) { delete g.x; delete g.y; g.w=g.h=0; }
     save();
     refresh();
   }

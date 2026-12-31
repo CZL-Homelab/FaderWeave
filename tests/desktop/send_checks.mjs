@@ -56,6 +56,25 @@ export async function sendChecks(page,dev) {
   assert.equal(await get('.fx-card').count(),2);
   assert.equal(await get('.fx-arc[data-scope="in1:A1"][data-to=out]').count(),1);
   await unchanged(prior);
+  // The second send taps n2. Cutting n1 → n2 would affect both buses,
+  // while cutting n2 → out leaves that tap alone.
+  const review=get('.patch-menu [data-patch-review]');
+  for (const [source,both] of [[first,true],[last,false]]) {
+    await out(source).click({modifiers:['Control','Alt']});
+    await review.waitFor();
+    const summary=await review.textContent();
+    assert.match(summary,/\bA1\b/);
+    assert.equal(/\bA2\b/.test(summary),both);
+    assert.equal(await get('[data-patch=confirm-fan]').getAttribute('aria-describedby'),await review.getAttribute('id'));
+    if (both) {
+      await page.keyboard.press('ArrowDown');
+      assert.equal(await page.evaluate(()=>document.activeElement.dataset.patch),'cancel');
+      await page.keyboard.press('Enter');
+    } else await page.keyboard.press('Escape');
+    assert.equal(await review.count(),0);
+    assert.equal(await branch.count(),1);
+    await unchanged(prior);
+  }
   const d=()=>branch.locator('.hit').getAttribute('d');
   const path=await d(), title=await last.locator('.fx-title strong').boundingBox();
   await page.mouse.move(title.x+6,title.y+6);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { canvasId, editGraph } from '../../packages/routes/workflow.mjs';
 import { findFreeSlot } from '../../third_party/litegraph/slots.js';
 import { edgePan } from './canvas-camera.mjs';
 import { spline } from './canvas-board.mjs';
@@ -6,7 +7,7 @@ import { knotGesture } from './canvas-wires.mjs';
 
 // As in LiteGraph connect(), a new link replaces the occupied input only.
 // An FX output may also fan out to a sibling destination on the same strip.
-export function canvasCables({board,view,racks,edge,sibling,editable,command,search,error,previewFan}) {
+export function canvasCables({board,view,racks,edge,sibling,editable,command,search,error,previewFan,previewReroute}) {
   const abort=new AbortController();
   const on=(el,type,fn,capture=false)=>el.addEventListener(type,fn,{signal:abort.signal,capture});
   let drag, armed, armedHandle, marks=[];
@@ -19,7 +20,7 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     if (!card) return;
     const scope=card.dataset.scope;
     const key=card.dataset.fxKey || '';
-    const id=key.startsWith(scope+'/') ? key.slice(scope.length+1) : key.split('/')[1];
+    const id=key.startsWith(scope+'/') && key.slice(scope.length+1);
     if (!scope || !id) return;
     return {scope,id,out:port.dataset.port==='out',port:port.dataset.port==='b'?1:0};
   };
@@ -83,7 +84,7 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     if (!card) return;
     const scope=card.dataset.scope;
     const key=card.dataset.fxKey || '';
-    const id=key.startsWith(scope+'/') ? key.slice(scope.length+1) : key.split('/')[1];
+    const id=key.startsWith(scope+'/') && key.slice(scope.length+1);
     if (!scope || !id) return;
     return {kind:'body',scope,id,card};
   };
@@ -91,10 +92,15 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
   // a compatible node body connects to a free input first.
   function resolveTarget(d,target) {
     if (!d || !target || target.scope!==d.scope) return null;
-    if (d.mode==='fan') {
+    if (d.shared || d.mode==='fan') {
       const out=target.kind==='body' ? outputOf(target.card) : target.out ? {endpoint:target,el:null} : null;
-      if (!out || !acceptsFan(d.origin,out.endpoint)) return null;
-      return {plan:'fan',endpoint:out.endpoint,el:out.el};
+      if (!out || out.endpoint.scope!==d.scope) return null;
+      if (!d.shared) return acceptsFan(d.origin,out.endpoint) ? {plan:'fan',...out} : null;
+      const replacement=out.endpoint.id;
+      if (replacement===d.oldFrom || replacement==='out' || replacement==='rec' ||
+          !d.shared.source.nodes.some(n=>n.id===replacement && n.kind!=='note') ||
+          d.shared.targets.some(link=>hasPath(d.scope,link.to,replacement))) return null;
+      return {plan:'reroute',...out};
     }
     if (target.kind==='body') {
       const {card}=target;
@@ -247,8 +253,9 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     const arc=(socket || e.shiftKey) && e.target.closest('.fx-arc');
     const handle=socket || arc || e.target.closest('.fx-port');
     if (!handle || e.button!==0) return;
-    const reroute=knot && arc && view.wires.grab(arc,knot);
-    if (knot && (!reroute || view.wires.busy())) return;
+    if (arc && view.wires.busy()) return;
+    const reroute=arc && (knot ? view.wires.grab(arc,knot) : view.wires.grabSegment(arc,e));
+    if (knot && !reroute) return;
     if (socket && (e.altKey || e.ctrlKey || e.metaKey)) return;
     const source=reroute && knotGesture({knot:true,part:reroute.part,shiftKey:e.shiftKey})==='source';
     const feed=arc && arc.dataset.from==='src' && racks.get(arc.dataset.scope)?.feed;
@@ -280,19 +287,33 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
 
     let pending;
     if (armed) {
-      pending=armed;
+      if (!reroute) pending=armed;
       armed=null;
       armedHandle=null;
     }
     const link=!origin.out ? incoming(origin.scope,origin.id,origin.port) : undefined;
     if (source && (!link || link.from!==arc.dataset.from || link.to==='rec')) return;
+    let shared;
+    if (source && reroute.members!==undefined) {
+      // LinkConnector._connectOutputToReroute uses the point's target inputs,
+      // not every link on its source. Keep geometry out of the signal edit.
+      const {members,key}=reroute, {scope}=origin;
+      if (!Array.isArray(members) || members.length>linksOf(scope).length ||
+          !members.some(m=>m?.key===key && m.to===link.to && m.port===link.port) ||
+          members.some(m=>m?.scope!==scope || m.from!==link.from)) return error();
+      if (members.length>1) {
+        const targets=members.map(({scope,from,to,port})=>({scope,from,to,port}));
+        shared={scope,...link,targets,source:editGraph(racks.get(scope))};
+        if (feed) shared.feedId=canvasId(racks.get(feed.scope)?.nodes.find(n=>n.id===feed.from));
+      }
+    }
     // Plain dragging an occupied input reroutes that cable; Shift keeps its
     // previous move/fan shortcuts.
     const mode=source ? 'source' : pending || arc ? 'normal' : link ? 'move' :
       e.shiftKey && origin.out && outgoing(origin).length ? 'fan' : 'normal';
     try { handle.setPointerCapture?.(e.pointerId); } catch { /* Synthetic pointers. */ }
     drag={scope:origin.scope,origin,out:origin.out,id:origin.id,port:origin.port,
-      mode,reroute,oldFrom:link?.from,oldTo:link?.to,oldPort:link?.port,
+      mode,reroute,shared,oldFrom:link?.from,oldTo:link?.to,oldPort:link?.port,
       pending,handle,pointer:e.pointerId,x:e.clientX,y:e.clientY,ghost:null,moved:false};
     if (!pending) {
       ensureGhost(drag);
@@ -347,6 +368,11 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     const oldFrom=d.oldFrom, oldTo=d.oldTo, oldPort=d.oldPort;
     finishDrag();
     if (!editable()) return;
+    if (d.shared) {
+      if (!target) return;
+      if (!resolved || !view.wires.current(d.reroute)) return error();
+      return previewReroute(e,{...d.shared,replacement:resolved.endpoint.id},d.reroute);
+    }
     if (target?.send) return command(origin.id==='src'?'direct':'feed',[target.send.id],{scope,from:origin.id},d.reroute);
     if (mode==='fan') {
       if (resolved) previewFan(e,origin,resolved.endpoint.id,outgoing(origin));
