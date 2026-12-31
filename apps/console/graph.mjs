@@ -469,7 +469,20 @@ export function mountGraph(context, choose) {
     }
     else move(event);
   };
+  // A normal release loses capture too. Commit only on the matching up,
+  // before the browser sends lostpointercapture. A transfer has no up here.
   nodes.onpointerup = event => {
+    if (drag?.pointer === event.pointerId) {
+      const {moved,commit}=drag;
+      drag=null;
+      suppressClick=!!moved;
+      tools?.clearGuides?.();
+      if (moved) {
+        drawConnections(true);
+        commit?.();
+      }
+      return;
+    }
     if (cable?.pointer !== event.pointerId) return;
     patchTo(event);
     const source = cable.id, sink = cable.target?.dataset.node;
@@ -480,18 +493,26 @@ export function mountGraph(context, choose) {
     }
     else if (moved) tools?.inputDrop?.(event,source);
   };
-  nodes.onlostpointercapture = event => {
-    if (cable?.pointer === event.pointerId) endPatch();
-    if (drag?.pointer !== event.pointerId) return;
-    suppressClick = drag.moved;
+  const cancelDrag=()=>{
+    if (!drag) return;
+    const {id,x,y,previous,pointer,moved}=drag;
+    drag=null;
     tools?.clearGuides?.();
-    const commit=drag.commit;
-    drag = null;
-    if (suppressClick) {
-      drawConnections(true);
-      commit?.();
-    }
+    const el=elements.get(id);
+    if (el.hasPointerCapture(pointer)) el.releasePointerCapture(pointer);
+    suppressClick=true;
+    if (!moved) return;
+    if (previous) context.positions.set(id,previous);
+    else context.positions.delete(id);
+    place(id,x,y);
+    drawConnections(true);
   };
+  const interruptNode = event => {
+    if (cable?.pointer === event.pointerId) endPatch();
+    if (drag?.pointer === event.pointerId) cancelDrag();
+  };
+  nodes.onpointercancel = interruptNode;
+  nodes.onlostpointercapture = interruptNode;
   nodes.onclick = event => {
     if (event.target.closest('.assign,.node-handle,.canvas-rename')) return;
     const node = event.target.closest('[data-node]');
@@ -557,7 +578,12 @@ export function mountGraph(context, choose) {
       viewport.classList.add('panning');
     };
     viewport.onpointermove = event => {
-      if (pan?.pointer === event.pointerId) viewport.scrollTo(pan.x-event.clientX,pan.y-event.clientY);
+      if (pan?.pointer !== event.pointerId) return;
+      if (pan.free) {
+        tools.camera.panBy(event.clientX-pan.x,event.clientY-pan.y);
+        pan.x=event.clientX;
+        pan.y=event.clientY;
+      } else viewport.scrollTo(pan.x-event.clientX,pan.y-event.clientY);
     };
     viewport.onlostpointercapture = event => {
       if (pan?.pointer !== event.pointerId) return;
@@ -601,22 +627,15 @@ export function mountGraph(context, choose) {
     },opt);
     const releaseSpace=()=>{ space=false;root.classList.remove('fx-space'); };
     document.addEventListener('keyup',e=>{ if (e.code==='Space') releaseSpace(); },opt);
-    const cancelDrag=()=>{
-      if (!drag) return;
-      const {id,x,y,previous,pointer,moved}=drag;
-      drag=null;
-      tools.clearGuides?.();
-      const el=elements.get(id);
-      if (el.hasPointerCapture(pointer)) el.releasePointerCapture(pointer);
-      if (!moved) return;
-      suppressClick=true;
-      if (previous) context.positions.set(id,previous);
-      else context.positions.delete(id);
-      place(id,x,y);
-      drawConnections(true);
-    };
-    window.addEventListener('blur',()=>{releaseSpace();cancelDrag();},{signal:navigation.signal});
-    nodes.addEventListener('pointercancel',e=>{if (drag?.pointer===e.pointerId) cancelDrag();},opt);
+    function endPan() {
+      if (!pan) return;
+      const {pointer}=pan;
+      pan=null;
+      viewport.classList.remove('panning');
+      if (viewport.hasPointerCapture(pointer)) viewport.releasePointerCapture(pointer);
+    }
+    window.addEventListener('blur',()=>{releaseSpace();cancelDrag();endPatch();endPan();},{signal:navigation.signal});
+    viewport.addEventListener('pointercancel',e=>{if (pan?.pointer===e.pointerId) endPan();},opt);
     document.addEventListener('keydown',e=>{if (e.key==='Escape') cancelDrag();},opt);
     viewport.addEventListener('pointerdown',event=>{
       if (tools.busy()) return;
@@ -628,11 +647,14 @@ export function mountGraph(context, choose) {
         viewport.setPointerCapture(event.pointerId);
         return;
       }
-      if (!(space && event.button===0 || event.button===1) || drag || cable || pan ||
+      const hand=viewport.dataset.tool==='hand';
+      if (!((space || hand) && event.button===0 || event.button===1) || drag || cable || pan ||
           event.target.closest('input,textarea,select,[contenteditable]')) return;
       event.stopImmediatePropagation();
       event.preventDefault();
-      pan={pointer:event.pointerId,x:event.clientX+viewport.scrollLeft,y:event.clientY+viewport.scrollTop};
+      if (hand) viewport.focus({preventScroll:true});
+      pan=hand?{pointer:event.pointerId,x:event.clientX,y:event.clientY,free:true}:
+        {pointer:event.pointerId,x:event.clientX+viewport.scrollLeft,y:event.clientY+viewport.scrollTop};
       viewport.setPointerCapture(event.pointerId);
       viewport.classList.add('panning');
     },opt);

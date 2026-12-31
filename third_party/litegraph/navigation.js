@@ -124,6 +124,9 @@ export class CanvasPointer {
         this._clearLinuxBuffer();
     }
 }
+// 2026-12-31: Extracted fitting and transitions from DragAndScale.ts and
+// createBounds from measure.ts at f139c90. Offset and scale live on this
+// object. Use CSS pixels for the DOM host, which drives the frame loop.
 export class DragAndScale {
     scale = 1;
     offset = [
@@ -186,6 +189,132 @@ export class DragAndScale {
     changeDeltaScale(value, zooming_center) {
         this.changeScale(this.scale * value, zooming_center);
     }
+    fitToBounds(bounds, { zoom = 0.75, viewport } = {}) {
+        this.stopAnimation();
+        const frame = this.framingViewport(viewport);
+        if (!frame) return;
+        copyState(framingTarget(bounds, frame, {
+            zoom,
+            scale: this.scale,
+            maxScale: this.max_scale
+        }), this);
+    }
+    animateToBounds(bounds, setDirty, { duration = 350, zoom = 0.75, viewport } = {}) {
+        if (!(duration > 0)) throw new RangeError('Duration must be greater than 0');
+        this.stopAnimation();
+        const frame = this.framingViewport(viewport);
+        if (!frame) return;
+        const anchor = [
+            frame[0] + frame[2] * 0.5,
+            frame[1] + frame[3] * 0.5
+        ];
+        this.transition = {
+            startTime: performance.now(),
+            duration,
+            anchor,
+            startScale: this.scale,
+            startCentre: [
+                anchor[0] / this.scale - this.offset[0],
+                anchor[1] / this.scale - this.offset[1]
+            ],
+            targetCentre: [
+                bounds[0] + bounds[2] * 0.5,
+                bounds[1] + bounds[3] * 0.5
+            ],
+            target: framingTarget(bounds, frame, {
+                zoom,
+                scale: this.scale,
+                maxScale: this.max_scale
+            }),
+            written: cloneState(this),
+            setDirty
+        };
+    }
+    advanceAnimation(now) {
+        const { transition } = this;
+        if (!transition) return;
+        if (!statesEqual(this, transition.written)) return this.stopAnimation();
+        const progress = Math.min((now - transition.startTime) / transition.duration, 1);
+        copyState(progress < 1 ? cameraAt(transition, easeInOutQuad(progress)) : transition.target, this);
+        copyState(this, transition.written);
+        if (progress >= 1) this.stopAnimation();
+        transition.setDirty();
+    }
+    stopAnimation() {
+        this.transition = undefined;
+    }
+    get animating() {
+        return !!this.transition;
+    }
+    framingViewport(viewport) {
+        if (!viewport) {
+            const { width, height } = this.element.getBoundingClientRect();
+            viewport = [0, 0, width, height];
+        }
+        return viewport[2] > 0 && viewport[3] > 0 ? viewport : undefined;
+    }
+}
+function framingTarget(bounds, [vx, vy, vw, vh], { zoom, scale: currentScale, maxScale }) {
+    const scale = zoom > 0 ? Math.min(zoom * vw / Math.max(bounds[2], 300), zoom * vh / Math.max(bounds[3], 300), maxScale) : currentScale;
+    return {
+        scale,
+        offset: [
+            (vx + vw * 0.5) / scale - bounds[0] - bounds[2] * 0.5,
+            (vy + vh * 0.5) / scale - bounds[1] - bounds[3] * 0.5
+        ]
+    };
+}
+function cameraAt({ anchor, startScale, startCentre: startCenter, targetCentre: targetCenter, target }, t) {
+    const scale = startScale * (target.scale / startScale) ** t;
+    return {
+        scale,
+        offset: [
+            anchor[0] / scale - (startCenter[0] + (targetCenter[0] - startCenter[0]) * t),
+            anchor[1] / scale - (startCenter[1] + (targetCenter[1] - startCenter[1]) * t)
+        ]
+    };
+}
+function easeInOutQuad(t) {
+    return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
+}
+function cloneState({ offset, scale }) {
+    return {
+        offset: [
+            offset[0],
+            offset[1]
+        ],
+        scale
+    };
+}
+function statesEqual(a, b) {
+    return a.scale === b.scale && a.offset[0] === b.offset[0] && a.offset[1] === b.offset[1];
+}
+function copyState(from, to) {
+    to.scale = from.scale;
+    to.offset[0] = from.offset[0];
+    to.offset[1] = from.offset[1];
+}
+export function createBounds(objects, padding = 10) {
+    const bounds = [
+        Infinity,
+        Infinity,
+        -Infinity,
+        -Infinity
+    ];
+    for (const obj of objects){
+        const rect = obj.boundingRect;
+        bounds[0] = Math.min(bounds[0], rect[0]);
+        bounds[1] = Math.min(bounds[1], rect[1]);
+        bounds[2] = Math.max(bounds[2], rect[0] + rect[2]);
+        bounds[3] = Math.max(bounds[3], rect[1] + rect[3]);
+    }
+    if (!bounds.every((x)=>isFinite(x))) return null;
+    return [
+        bounds[0] - padding,
+        bounds[1] - padding,
+        bounds[2] - bounds[0] + 2 * padding,
+        bounds[3] - bounds[1] + 2 * padding
+    ];
 }
 export class WheelNavigation {
     zoom_speed = 1.1;

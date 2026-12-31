@@ -9,7 +9,20 @@
 .fx-port.fx-armed { outline:3px solid var(--ink); outline-offset:2px; }
 .fx-ghost { pointer-events:none; }
 .fx-knot { fill:var(--surface); stroke:var(--a); stroke-width:3; cursor:grab; pointer-events:all; touch-action:none }
+.fx-stacked .fx-knot { stroke-dasharray:5 2.54; stroke-width:4 }
 .fx-knot:hover,.fx-knot:active { stroke:var(--ink); fill:var(--a) }
+/* The transparent stroke expands each five-pixel socket into a contiguous
+   hit area from the center handle, without polling the pointer. */
+.fx-socket {
+  stroke:transparent; stroke-width:8; fill:currentColor; opacity:0;
+  cursor:crosshair; pointer-events:all; touch-action:none;
+}
+.fx-reroute:hover .fx-socket { opacity:.7 }
+.fx-reroute .fx-socket:hover { opacity:1; fill:var(--ink) }
+.fx-tight [data-socket=input] { transform:translate(7px,-13px) }
+.fx-tight [data-socket=output] { transform:translate(-7px,-13px) }
+.board.fx-wiring .fx-socket, .board.patching .fx-socket { opacity:0; pointer-events:none }
+@media (hover:none) { .fx-socket { opacity:.7 } }
 .fx-links .fx-arc.fx-lines-hidden { display:none }
 .fx-links .fx-arc.fx-selected .line { stroke:var(--ink); stroke-width:4px }
 .fx-card.fx-lines-off .fx-port::before { border-style:dashed; background:var(--well) }
@@ -18,5 +31,7 @@
 @media (forced-colors:active) {
   .board.fx-wiring .fx-port.fx-legal { outline:3px solid Highlight; }
   .fx-port.fx-armed { outline:3px solid CanvasText; }
+  .fx-reroute .fx-socket { forced-color-adjust:none; fill:CanvasText }
+  .fx-reroute .fx-socket:hover { fill:Highlight }
 }
 .board.fx-wiring :is(.node.sink,.fx-sum).fx-target { outline:2px dashed var(--a); outline-offset:2px; }
