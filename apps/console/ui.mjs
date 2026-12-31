@@ -3,6 +3,8 @@ import { channels, faderPosition, hasSoloConflict, inputGate, trace } from '../.
 
 // Fixed paths, drawn on a 24 × 24 grid.
 const paths = {
+  cursor: 'M4 3l16 8-7 2 5 7-3 2-5-7-4 5z',
+  hand: 'M6 13V6a1.6 1.6 0 0 1 3.2 0v5m0-5V3.6a1.7 1.7 0 0 1 3.4 0V11m0-6a1.7 1.7 0 0 1 3.4 0v6m0-4a1.7 1.7 0 0 1 3.4 0v7a8 8 0 0 1-8 8c-3 0-4.5-1.6-6-4l-3-5a1.7 1.7 0 0 1 2.7-2L7 13.5',
   pin: 'M14 3l7 7-3 1-4 4-1 5-9-9 5-1 4-4zM9 15l-6 6',
   palette: 'M12 2a10 10 0 1 0 0 20c2 0 3-1.5 2-3.5S14 15 16 15h2c3 0 4-2 4-4C22 6 17.5 2 12 2zM6.5 12h.7m.8-4h.7M12 6.5h.7M16 9h.7',
   deck: 'M3 4h18v16H3zM7 8v4m0 3v1m5-8v1m0 3v4m5-8v5m0 3h.1M5 12h4m1-3h4m1 4h4',
