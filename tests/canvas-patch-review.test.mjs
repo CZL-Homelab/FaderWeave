@@ -166,6 +166,73 @@ function openLibrary(t) {
   return {doc,menu,input,log,press,selected};
 }
 
+// fire() omits pointerType, so dispatch the pointer event directly.
+const move=(target,clientY,init={})=>target.dispatchEvent({
+  type:'pointermove',pointerType:'mouse',buttons:0,clientX:50,clientY,...init
+});
+
+test('moving over a library option updates the search selection confirmed by Enter',t=>{
+  const {doc,menu,input,log,press,selected}=openLibrary(t);
+  const pan=menu.querySelector('[data-patch=pan]');
+  pan.scrollIntoView=()=>assert.fail('hover must not scroll the list');
+  press('ArrowDown');
+  move(pan.querySelector('svg'),100);
+  assert.ok(doc.activeElement===input);
+  assert.deepEqual(selected(),['pan']);
+  assert.equal(input.getAttribute('aria-activedescendant'),pan.id);
+  press('Enter');
+  assert.deepEqual(log,['pan']);
+  assert.equal(menu.isConnected,false);
+  const afterClose=selected();
+  move(menu.querySelector('[data-patch=width]'),140);
+  assert.deepEqual(selected(),afterClose);
+});
+
+test('arrows continue from hover among matches until typing clears the selection',t=>{
+  const {menu,input,press,selected}=openLibrary(t);
+  const pan=menu.querySelector('[data-patch=pan]');
+  input.value='stereo';
+  fire(input,'input');
+  move(pan,100);
+  press('ArrowDown');
+  assert.deepEqual(selected(),['width']);
+  fire(pan,'pointerover');
+  move(pan,100); // Scrolling can change the target under a stationary pointer.
+  move(pan,110,{pointerType:'touch'});
+  move(pan,120,{buttons:1});
+  move(menu.querySelector('[data-patch=gain]'),60);
+  assert.deepEqual(selected(),['width']);
+  move(pan,105);
+  assert.deepEqual(selected(),['pan']);
+  input.value='pan';
+  fire(input,'input');
+  move(pan,105);
+  assert.deepEqual(selected(),[]);
+  assert.equal(input.getAttribute('aria-activedescendant'),null);
+});
+
+test('focus follows the pointer only within the current library results',t=>{
+  const {doc,menu,press,selected}=openLibrary(t);
+  const pan=menu.querySelector('[data-patch=pan]');
+  press('Tab');
+  assert.equal(doc.activeElement.dataset.patch,'gain');
+  move(pan,100);
+  assert.ok(doc.activeElement===pan);
+  assert.deepEqual(selected(),['pan']);
+  press('ArrowDown');
+  assert.equal(doc.activeElement.dataset.patch,'width');
+  fire(doc.activeElement,'focusin'); // The shim only sets activeElement on focus().
+  assert.deepEqual(selected(),['width']);
+  press('Tab');
+  move(pan,110);
+  assert.equal(doc.activeElement.dataset.patch,'back');
+  press('Escape');
+  fire(menu.querySelector('[data-patch=add]'),'click');
+  move(pan,120);
+  assert.deepEqual(selected(),[]);
+  assert.ok(doc.activeElement===menu.querySelector('input'));
+});
+
 test('library arrows keep search focused and Enter inserts the selected result',t=>{
   const {doc,menu,input,log,press,selected}=openLibrary(t);
   press('ArrowDown');

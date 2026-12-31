@@ -133,6 +133,28 @@ async function pointerLossCaptureChecks(page) {
       el.setPointerCapture(1);
     });
   }, 'capture loss (real steal)');
+
+  // Release left while middle still holds capture. Subsequent motion and
+  // the final mouseup must not extend the move or create another edit.
+  const sel = cardSel('n2'), title = get(sel + ' .fx-title strong').first();
+  const before = await cardRect(page, sel);
+  const start = await center(title);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 44, start.y + 15, { steps: 5 });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  assert.equal(await title.evaluate(el => getComputedStyle(el).cursor), 'grabbing');
+  const held = await cardRect(page, sel);
+  assert.notDeepEqual(held, before);
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.up({ button: 'left' });
+  await page.mouse.move(start.x + 96, start.y + 32, { steps: 3 });
+  await page.mouse.up({ button: 'middle' });
+  assert.deepEqual(await cardRect(page, sel), held);
+  await assertNoCanvasResidue(page, 'primary release');
+  await travel(page, get, 'Control+z');
+  assert.deepEqual(await cardRect(page, sel), before);
+  assert.deepEqual((await edges(page)).map(e => e[1] + '>' + e[2] + ':' + e[3]).sort(), FIXTURE_CHAIN);
 }
 
 // Gate B2 · pointercancel mid-drag. A real cancel bubbles to the viewport

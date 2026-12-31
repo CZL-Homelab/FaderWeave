@@ -93,6 +93,21 @@ export async function gestureChecks(page) {
   assert.equal(await search.getAttribute('aria-activedescendant'),null);
   await key('Escape');
   assert.equal(await menu.count(),0);
+  // Change input devices without giving up the editable search field.
+  await view.focus();
+  await key('Tab');
+  await search.fill('stereo');
+  await key('ArrowDown');
+  const widthOption=menu.locator('[data-patch=width]');
+  await widthOption.hover();
+  assert.equal(await current.getAttribute('data-patch'),'width');
+  assert.equal(await search.getAttribute('aria-activedescendant'),await widthOption.getAttribute('id'));
+  assert.equal(await search.evaluate(el=>document.activeElement===el),true);
+  await key('Enter');
+  assert.equal(await item('n3').getAttribute('data-kind'),'width');
+  assert.deepEqual(await arcs(),original);
+  await key('Control+z');
+  assert.equal(await item('n3').count(),0);
   await action('fit');
   const scale=()=>get('#zoom').evaluate(el=>parseInt(el.textContent,10));
   const normal=await scale();

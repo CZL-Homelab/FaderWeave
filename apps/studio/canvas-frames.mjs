@@ -9,7 +9,7 @@ import { getAllNestedItems, orderGroups, recomputeInsideNodes } from '../../thir
 import { icon } from '../console/ui.mjs';
 import { gapElement, startGuideDrag } from './canvas-guides.mjs';
 import { arrangeSelection, defaultWidth, roundedBox, sizeHandles, startSizing, validSizePair, visualBox } from './canvas-sizing.mjs';
-import { edgePan, withinClickDrift } from './canvas-camera.mjs';
+import { edgePan, lostPrimaryButton, withinClickDrift } from './canvas-camera.mjs';
 import { canvasToolbox } from './canvas-toolbox.mjs';
 
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
@@ -286,9 +286,17 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
       if (group!==g) targets.push(visualBox(bounds(group),36));
     }
     handle.classList.add('active');
+    const dir=handle.dataset.resize;
     drag={kind:'size',g,end:g?startVisual([groups]):null,grip:handle,entries,ids,previous,previousFrame,rect:area,initial:point(e),before:geometry(entries),
       pointer:e.pointerId,handle:capture,clientX:e.clientX,clientY:e.clientY,
-      resize:startSizing({entries,area,group:g,dir:handle.dataset.resize,targets,scale:boardScale,show:showGuides})};
+      resize:startSizing({entries,area,group:g,dir,targets,scale:boardScale,show:showGuides})};
+    if (multi) {
+      // The outline has a fixed screen gap. Include the actual grab offset
+      // from each moving edge so a zoom keeps off-centre grabs in place too.
+      const {x,y,w,h}=area;
+      drag.grab={x:drag.initial.x-(dir.includes('W')?x:x+w),
+        y:drag.initial.y-(dir.includes('N')?y:y+h)};
+    }
     toolbox.update(null);
   }
   function sizeMove(d,dx,dy,grid) {
@@ -871,7 +879,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
   }
   function point(e) {
     const r=board.getBoundingClientRect();
-    return {x:(e.clientX-r.left)*width/r.width,y:(e.clientY-r.top)*height/r.height};
+    return {x:(e.clientX-r.left)*width/r.width,y:(e.clientY-r.top)*height/r.height,scale:boardScale(r)};
   }
   function start(e) {
     suppressed=false;
@@ -983,6 +991,11 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
       }
     }
     const p=point(e);
+    if (d.grab && p.scale!==d.initial.scale) {
+      const change=1-d.initial.scale/p.scale;
+      p.x+=d.grab.x*change;
+      p.y+=d.grab.y*change;
+    }
     const dx=Math.round(p.x-d.initial.x),dy=Math.round(p.y-d.initial.y);
     const explicitOnly=!!(d.carry && (e.ctrlKey || e.metaKey));
     const scene=d.guides?.(explicitOnly);
@@ -1170,21 +1183,32 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     if (command==='delete' && extras.size) return removeMixed(ids);
     batch(command,ids);
   }
+  function missingRelease(e) {
+    // Flush only an unpainted held move. Hover cannot start or extend a drag.
+    if (drag.last && pending!==undefined) move(drag.last);
+    // Duplicating processors requires an explicit drop.
+    if (drag.kind==='duplicate' && drag.moved) return finish(true);
+    const {ctrlKey,metaKey,shiftKey}=e;
+    finish(false,{button:0,ctrlKey,metaKey,shiftKey});
+  }
   on(viewport,'scroll',positionSelection);
   on(viewport,'keydown',shortcut);
   on(viewport,'pointerdown',start);
   on(viewport,'pointermove',e=>{
     if (e.pointerId===blankPress?.pointer) {
+      if (lostPrimaryButton(e)) return finish(true);
       blankPress.moved ||= !withinClickDrift(blankPress,e);
       return;
     }
     if (e.pointerId!==drag?.pointer) return;
     consume(e);
+    if (lostPrimaryButton(e)) return missingRelease(e);
     // A pointer can cross the threshold and return before the next paint.
     if (drag.clickSelection && !withinClickDrift(drag,e)) drag.clickSelection=null;
     cancelAnimationFrame(pending);
     drag.last=e;
     pending=requestAnimationFrame(()=>{
+      pending=undefined;
       move(e);
       if (drag?.moved && ['move','duplicate'].includes(drag.kind)) pan.update(e);
     });
@@ -1193,6 +1217,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     if (e.pointerId===blankPress?.pointer) return finish(false,e);
     if (e.pointerId!==drag?.pointer) return;
     consume(e);
+    if (e.button>0) return missingRelease(e);
     move(e);
     finish(false,e);
   });
