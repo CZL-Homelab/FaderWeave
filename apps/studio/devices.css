@@ -15,6 +15,16 @@
 }
 .device-context { padding:9px; background:var(--well); border-radius:9px; }
 #studio-panel #device-channel { width:35%; max-width:250px; color:var(--a); font-weight:600; background:var(--a-bg); border-color:var(--border); }
+.device-context label { font-size:12px; color:var(--sub); }
+.capture-reference { font-size:12px; color:var(--sub); }
+.capture-reference summary { cursor:pointer; color:var(--a); }
+.capture-reference p { margin:5px 0; line-height:1.4; }
+.capture-reference ul { margin:4px 0; padding:6px 8px; list-style:none; max-height:14dvh; overflow:auto;
+  background:var(--well); border-radius:6px; color:var(--ink); overflow-wrap:anywhere; line-height:1.65; }
+.device-label .endpoint-peer { color:var(--a); overflow-wrap:anywhere; }
+.details .endpoint-name { font-size:12px; text-align:start; color:var(--sub); line-height:1.4;
+  overflow-wrap:anywhere; padding:6px 0; }
+.details .endpoint-name bdi { color:var(--ink); }
 .device-now { flex:1; min-width:0; font-size:12px; overflow-wrap:anywhere; color:var(--sub); }
 .device-now b { color:var(--ink); }
 .device-now[data-missing=true],.device-now[data-missing=true] b { color:var(--warn); }

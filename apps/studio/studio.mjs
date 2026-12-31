@@ -162,6 +162,8 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     if (id === 'scene-title') action('save-scene');
   });
   panel.addEventListener('change', event => {
+    if (draft && event.target.matches('.io-row select'))
+      event.target.title=event.target.selectedOptions[0]?.textContent || '';
     if (event.target.dataset.size && draft && !draft.layout) {
       readDraft();
       const n = Number($('[data-size="inputs"]').value), m = Number($('[data-size="buses"]').value);
@@ -271,7 +273,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   function commitDevices(next,id) {
     if (model.inUse || model.live || recorder.busy()) return;
     // A device rebind is a hard boundary. Undo must never restore old endpoint IDs.
-    changeContext(next,id);
+    changeContext(next,id,false,true);
     model.dirty = baseline !== serialize(next);
     state.error = '';
     close();

@@ -117,8 +117,32 @@ export const panel = (title, t, body, actions = '') =>
   `<div class="modal-title"><h2 id="panel-title">${title}</h2>${btn('cancel-panel','close',t('close'))}</div>
     ${body}<p id="form-error" role="alert" hidden></p>${actions ? `<div class="form-actions">${actions}</div>` : ''}`;
 
+// These are display hints only. No slot, cable label or similarly named
+// capture endpoint is a playback key. Never infer an external mixer patch.
+export function endpointHints(catalog,t) {
+  if (platform.name!=='windows') return {reference:'',hint:()=>''};
+  const capture=catalog.filter(d=>d.key.startsWith('i:'));
+  const names=new Map();
+  const key=text=>text.normalize('NFKC').toLowerCase().trim();
+  for (const d of capture) {
+    const id=key(d.title);
+    names.set(id,names.has(id)?null:d.title);
+  }
+  const reference=capture.length?`<details class="capture-reference"><summary>${t('captureList')} · ${capture.length}</summary>
+    <p>${t('captureNote')}</p><ul>${capture.map(d=>`<li><bdi>${esc(d.title)}</bdi>${d.preferred?' · '+t('preferred'):''}</li>`).join('')}</ul></details>`:'';
+  function hint(d) {
+    if (!d?.key.startsWith('o:')) return '';
+    const title=key(d.title);
+    if (/^voicemeeter\s/.test(title)) return t('mixerPeer');
+    if (!/^cable(?:-[a-d])? input(?:\s*\(|$)/.test(title)) return '';
+    const peer=names.get(title.replace(' input',' output'));
+    return peer?t('cablePeer')+' · '+peer:'';
+  }
+  return {reference,hint};
+}
+
 const groups = { i:'inputDevice', a:'processDevice', l:'loopDevice', m:'mediaTitle', o:'outDevice' };
-function deviceOptions(item, catalog, t) {
+function deviceOptions(item, catalog, t, hint) {
   const options = [];
   const available = catalog.some(entry => entry.key === item.target);
   options.push(`<option value="">${t('unassigned')}</option>`);
@@ -127,24 +151,26 @@ function deviceOptions(item, catalog, t) {
     const entries = catalog.filter(entry => entry.key.startsWith(prefix + ':'));
     if (!entries.length) continue;
     options.push(`<optgroup label="${t(groups[prefix])}">${entries.map(entry =>
-      `<option value="${esc(entry.key)}" ${item.target === entry.key ? 'selected' : ''}>${prefix === 'l' ? '↺ ' : ''}${esc(entry.title)}</option>`
+      `<option value="${esc(entry.key)}" ${item.target === entry.key ? 'selected' : ''}>${prefix === 'l' ? '↺ ' : ''}${esc(entry.title)}${hint(entry)?' · '+esc(hint(entry)):''}</option>`
     ).join('')}</optgroup>`);
   }
   return options.join('');
 }
 
 export function devicePanel(draft, catalog, t) {
+  const {reference,hint}=endpointHints(catalog,t);
   const bank = (key, items, max) => `<div class="io-heading">
     <h3>${t(key)}</h3>
     <select data-size="${key}" aria-label="${t(key)}" ${draft.layout ? 'disabled' : ''}>${Array.from({length:max},(_,i) =>
       `<option ${i + 1 === items.length ? 'selected' : ''}>${i+1}</option>`).join('')}</select></div>
+    ${key==='buses'?reference:''}
     <div class="io-bank">${items.map(item => {
       const strip = tag(item);
       return `<div class="io-row" data-slot="${item.id}" data-role="${item.role}">
         <b class="tag">${strip}</b>
         <input type="text" maxlength="40" autocomplete="off" spellcheck="false" aria-label="${strip} · ${t('channel')}"
           value="${esc(item.alias)}" placeholder="${esc(t(item.titleKey))}">
-        <select aria-label="${strip} · ${t('endpoint')}">${deviceOptions(item, catalog, t)}</select>
+        <select title="${esc(catalog.find(d=>d.key===item.target)?.title || t('unassigned'))}" aria-label="${t('slotLabel')} ${strip} · ${t('endpoint')}">${deviceOptions(item,catalog,t,hint)}</select>
       </div>`;
     }).join('')}</div>`;
   return panel(t('configure'), t, `<p>${draft.layout ? t('vmFirst') : t('mapping')}</p>

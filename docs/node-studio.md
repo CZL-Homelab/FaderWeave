@@ -12,7 +12,7 @@
 | Insert | Double-click or right-click a wire to insert before its destination port. The add button below the graph inserts on the current send. Right-click a processor to insert before all its destinations or create a dry/wet split with A and B levels. Live paths change on commit. |
 | Patch | Drag between ports or click each end in one send or bus. Drop an output on empty space for a new branch. Existing destinations stay connected. Drop a free input on empty space to search for an insert on that port. Shift-drag a segment to branch. Cancel or blur to leave wiring intact. |
 | Move and unplug | Drop an output on a compatible card to use its first free input. Drag a wired input to a free input or compatible card to move the destination, or onto an output to change the source. Dropping it on empty space retains the original connection. Shift-drag an output onto another output to preview moving all destinations. Ctrl+Alt-click an input to unplug or an output to preview disconnection. Delete or Backspace on selected effect wires removes just those wires. Disconnect send turns off the entire send. |
-| Organize | Alt-click an effect cable to add a draggable reroute. Alt-right-click it to remove. Right-click a wire to find either end. L toggles link visibility, P pins positions, Alt+C or double-clicking a title collapses cards while preserving ports and power. These view options last for the current workspace. |
+| Organize | Alt-click an effect cable to add a draggable reroute. Alt-right-click it to remove. Shift+drag a reroute or cable to branch a new cable from the wire source; dragging a reroute near a viewport edge scrolls the view. Right-click a wire to find either end. L toggles link visibility, P pins positions, Alt+C or double-clicking a title collapses cards while preserving ports and power. These view options last for the current workspace. |
 | Adjust | Drag values, hold Shift for fine control or step with arrows. Click a number or press Enter to type. Enter commits and Esc restores. Drag the Voice color XY pad to adjust balance and brightness. Double-click a channel for settings. |
 | Select and clone | Ctrl-click or Shift-click toggles membership. Ctrl+A selects effect cards. Start a Ctrl-drag rectangle, then hold Shift to add or Alt to subtract. Esc restores the initial selection. Drag titles to move, Shift to snap to grid and Alt to clone. |
 | Mixed selection | The rectangle selects overlapping cards, fully enclosed frames and reroute points inside it. An otherwise empty selection picks intersecting wires without Shift or Alt. Ctrl-click wires and reroutes to toggle them individually. Drag a selected card to move each member once. Delete preserves hardware channels and send switches. |
@@ -32,7 +32,19 @@ Wheel zoom holds the point under the pointer. Changing scale or opening channel 
 
 See the [gesture checklist](canvas-verification.md). Groups, pins and reroutes affect layout only. Channel mute and recording remain separate controls.
 
-Send effects are independent. Bus effects follow summation and precede the final limiter. Each input port accepts one cable. Outputs may branch. Feedback is rejected. A disconnected input contributes silence. On newly edited paths, a blocked output remains silent even during a chain bypass. Older explicit dry comparisons keep their original behavior. Keep a copy of old scenes for downgrade.
+### Send one effect output to two destinations
+
+Drag an effect output on a send to another output card, or click the port and then that card. Both destinations follow the same upstream controls. Each retains its own send gain and output mute. This replaces the same input's dry route at the destination. Other inputs stay connected. Existing insert cards remain on the canvas with their terminal cable replaced. Right-click the branch to restore the direct input. Removing or rebinding its upstream processor closes a lost feed.
+
+Each device runs the processing on its own clock and consumes its own processor and delay budget. Devices can have different playback latencies. Scenes retain branches. Keep separate copies for versions predating linked sends.
+
+### Match Windows device names
+
+A1 and B2 identify mixer slots. Choose a Windows playback endpoint for output. Expand **Compare microphone names in other apps** to check the local capture names. For a virtual cable, compare both ends. For Voicemeeter, route its input to a bus inside that mixer and choose the corresponding capture endpoint in the call. Labels alone cannot assign devices or confirm delivery.
+
+Changing channel counts or inserting effects keeps existing positions and the current view. Use Arrange to recompute automatic positions.
+
+Bus effects follow summation and precede the final limiter. Each input port accepts one cable. Outputs may branch. Feedback is rejected. A disconnected input contributes silence. On newly edited paths, a blocked output remains silent even during a chain bypass. Older explicit dry comparisons keep their original behavior. Keep a copy of old scenes for downgrade.
 
 Each path supports 16 processors and 12 notes. A mix supports 16 processing paths and 64 processors. Frame layout and manual positions stay local. Save the scene to keep effects, notes and wiring. Interview and Silent test discard temporary sound settings on stop.
 
