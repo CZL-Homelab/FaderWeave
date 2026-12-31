@@ -9,6 +9,14 @@
   display:block; padding:7px 10px 10px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
   border-bottom:1px solid var(--border); margin-bottom:4px; color:var(--sub); font-size:12px;
 }
+.patch-menu [data-patch-review], #workflow .patch-menu [data-patch-review] {
+  margin:2px 0 6px; padding:7px 10px; max-width:100%; box-sizing:border-box;
+  border:1px solid var(--line); border-radius:8px; background:var(--well);
+  color:var(--ink); font-size:12px; line-height:1.5;
+}
+.patch-menu [data-patch-review] p, #workflow .patch-menu [data-patch-review] p {
+  margin:0; padding:0; color:inherit; white-space:normal; overflow-wrap:anywhere;
+}
 .patch-menu button:not([hidden]), #workflow .patch-menu button:not([hidden]) {
   display:flex; align-items:center; justify-content:flex-start; gap:10px; width:100%; min-height:35px;
   background:transparent; border:0; padding:7px 10px; border-radius:6px; text-align:left; color:var(--ink);

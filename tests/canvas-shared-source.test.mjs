@@ -30,7 +30,7 @@ const inputs=graph=>destinations().map(([,to,port])=>[
   graph.links.find(l=>l.to===to && l.port===port)?.from,to,port
 ]);
 
-function scene(t,lang='en',shared=true) {
+function scene(t,lang='en',shared=true,scope='bus.A1') {
   const dom=createDom(), {doc,body}=dom;
   Object.assign(globalThis,{innerWidth:1200,innerHeight:800});
   const history=canvasHistory(), state={}, log=[], locks={};
@@ -79,16 +79,24 @@ function scene(t,lang='en',shared=true) {
     board=doc.querySelector('.board');
     board.style.width='1800px';
     board.style.height='900px';
-    mounted=tools.mount({viewport,state,busy:()=>false,channelHandles:()=>[],
-      session:{nodes:model.mix.buses.map(b=>({...b,kind:'bus'}))}});
+    const route=model.mix.edges.find(e=>e.id===scope);
+    const nodes=model.mix.buses.map(b=>({...b,kind:'bus'}));
+    const locations=Object.fromEntries(nodes.map(({id},index)=>[id,{x:1420,y:200+index*200,w:100,h:70}]));
+    if (route) {
+      nodes.push({id:route.sourceNode,kind:'input'});
+      locations[route.sourceNode]={x:20,y:200,w:100,h:70};
+    }
+    mounted=tools.mount({viewport,state,busy:()=>false,channelHandles:()=>[],session:{nodes}});
     // The shim parses HTML attributes but does not reflect them into dataset.
     for (const el of board.querySelectorAll('.fx-port')) el.dataset.port=el.getAttribute('data-port');
-    mounted.place([],{[scope]:{x:1420,y:200,w:100,h:70}},1800,900,1800,900);
+    mounted.place([],locations,1800,900,1800,900);
   }
   render();
   const card=id=>board.querySelector('[data-fx-key="'+scope+'/'+id+'"]');
   const port=(id,dir='out')=>card(id).querySelector('[data-port="'+dir+'"]');
   const button=id=>doc.querySelector('[data-patch="'+id+'"]');
+  const review=()=>doc.querySelector('[data-patch-review]')?.textContent;
+  const feedback=()=>doc.querySelector('.fx-feedback')?.textContent;
   function drag(target=port('n2'),source=board.querySelector('.fx-arc[data-to=n3][data-port="1"] .fx-reroute[data-index="1"] [data-socket=input]'),shiftKey=false) {
     doc.elementFromPoint=()=>target;
     fire(source,'pointerdown',{clientX:380,clientY:120,shiftKey});
@@ -98,7 +106,7 @@ function scene(t,lang='en',shared=true) {
     assert.equal(mounted.busy(),false);
   }
   const travel=(from,to,allow=()=>true)=>history.travel(model,from,to,allow);
-  return {model,state,graph,members,locks,log,drag,port,card,button,render,
+  return {model,state,graph,members,locks,log,drag,port,card,button,review,feedback,render,
     undo:allow=>travel(model.past,model.future,allow),redo:()=>travel(model.future,model.past)};
 }
 
@@ -109,8 +117,9 @@ for (const lang of ['en','zh']) test('shared source preview lists each input and
   const confirm=s.button('confirm-reroute');
   assert.ok(confirm);
   assert.match(confirm.textContent,lang==='zh'?/确认换源.*3 条/:/Confirm source change.*3 links/);
-  assert.match(confirm.textContent,/n3 A, n3 B, n4 A/);
-  assert.doesNotMatch(confirm.textContent,/n5/);
+  assert.match(s.review(),lang==='zh'?/目标端口 · n3 A、n3 B、n4 A/:/Target ports · n3 A, n3 B, n4 A/);
+  assert.match(s.review(),lang==='zh'?/涉及的输出 · A1/:/Affected outputs · A1/);
+  assert.doesNotMatch(s.review(),/n5/);
   assert.equal(s.button('confirm-fan'),null);
   assert.deepEqual(s.log,[]);
   fire(s.button('cancel'),'click');
@@ -224,7 +233,8 @@ test('Shift on the original output still previews all four links as a fan',t=>{
   s.drag(s.port('n2'),s.port('n1'),true);
   assert.equal(s.button('confirm-reroute'),null);
   const fan=s.button('confirm-fan');
-  assert.match(fan.textContent,/4 links.*n5 A/);
+  assert.match(fan.textContent,/4 links/);
+  assert.match(s.review(),/n5 A/);
   fire(fan,'click');
   assert.equal(s.graph().links.filter(l=>l.from==='n2').length,4);
   assert.deepEqual(s.log,['commit','attach']);
@@ -285,6 +295,45 @@ test('a hidden send still owns its local and tapped bends after a visible edit',
   fire(s.port('n3','b'),'pointerdown',{altKey:true,clientX:400,clientY:180});
   assert.equal(visual.bends.size,4);
   for (const key of hidden) assert.deepEqual(visual.bends.get(key),[{x:170,y:60}]);
+});
+
+test('a newly tapped send invalidates the pending review without changing the edited rack',t=>{
+  const owner='in1:A1', other='in1:A2';
+  const s=scene(t,'en',true,owner), {mix}=s.model;
+  const before=structuredClone(s.state.bends);
+  s.drag();
+  const confirm=s.button('confirm-reroute');
+  assert.ok(confirm);
+  assert.match(s.review(),/Affected outputs · A1/);
+  assert.doesNotMatch(s.review(),/A2/);
+  assignRacks(mix,{...mix.racks,[other]:{...emptyGraph(),feed:{scope:owner,from:'n3'}}});
+  fire(confirm,'click');
+  assert.match(s.feedback(),/Affected outputs changed/);
+  assert.deepEqual(s.log,[]);
+  assert.deepEqual(inputs(s.graph()),destinations('n1'));
+  assert.deepEqual(s.state.bends,before);
+  assert.equal(mix.racks[other].feed.from,'n3');
+});
+
+test('confirming a shared source preserves the sibling tap and both send gains',t=>{
+  const owner='in1:A1', other='in1:A2';
+  const s=scene(t,'en',true,owner), {mix}=s.model;
+  mix.edges.find(edge=>edge.id===owner).gain=-3;
+  mix.edges.find(edge=>edge.id===other).gain=-12;
+  assignRacks(mix,{...mix.racks,[other]:{...emptyGraph(),feed:{scope:owner,from:'n3'}}});
+  const before=structuredClone(s.state.bends), sends=structuredClone(mix.edges);
+  s.render();
+  s.drag();
+  assert.match(s.review(),/Affected outputs · A1, A2/);
+  fire(s.button('confirm-reroute'),'click');
+  assert.deepEqual(inputs(s.graph()),destinations('n2'));
+  assert.deepEqual(s.log,['commit','attach']);
+  assert.equal(s.state.bends.size,3);
+  assert.deepEqual(mix.racks[other].feed,{scope:owner,from:'n3'});
+  assert.deepEqual(mix.edges,sends);
+  assert.equal(s.undo(),'moved');
+  assert.deepEqual(s.state.bends,before);
+  assert.deepEqual(s.model.mix.edges,sends);
 });
 
 test('a single member keeps the direct input-socket move on Mix B',t=>{

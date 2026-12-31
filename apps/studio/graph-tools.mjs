@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { tag } from '../console/ui.mjs';
-import { canvasId, editGraph, presets, processorId } from '../../packages/routes/workflow.mjs';
+import { affectedOutputs, canvasId, editGraph, presets, processorId } from '../../packages/routes/workflow.mjs';
 import { patchMenu } from './patch-menu.mjs';
 import { canvasModel } from './canvas-model.mjs';
 import { canvasFrames, canvasLayout } from './canvas-frames.mjs';
@@ -294,13 +294,26 @@ export function graphTools(options) {
       const operation=grab?'reroute':'fan';
       if (!edits.change('preview-'+operation,[scope],args)) return error();
       const text=replacement===null?tr('断开全部下游','Disconnect all outputs'):from+' → '+replacement;
-      const list=targets.map(l=>l.to+' '+(l.port?'B':'A')).join(', ');
-      const confirm=grab?tr('确认换源 · ','Confirm source change · '):tr('确认 ','Confirm ');
+      const outputs=()=>affectedOutputs(mix,scope,targets);
+      const affected=outputs(), labels=mix.buses.filter(bus=>affected.includes(bus.id)).map(tag);
+      const ports=targets.map(({to,port})=>to+' '+(port?'B':'A'));
+      const review=[
+        tr('目标端口 · ','Target ports · ')+ports.join(tr('、',', ')),
+        labels.length?tr('涉及的输出 · ','Affected outputs · ')+labels.join(tr('、',', ')):
+          tr('尚未连接到输出','No connected outputs')
+      ];
+      const confirm=grab?tr('确认换源 · ','Confirm source change · '):tr('确认修改 ','Confirm changes to ');
+      const commit=()=>{
+        // Another send can start or stop tapping this rack while its own
+        // wiring is unchanged. Never apply a different impact than reviewed.
+        if (outputs().join()!==affected.join()) return error(tr(
+          '受影响的输出已变化，请重新预览连线。','Affected outputs changed. Review the cables again.'));
+        command(operation,[scope],args,grab);
+      };
       menu.open(e,title(scope)+' · '+text,[
-        ['confirm-'+operation,confirm+targets.length+tr(' 条 · ',' links · ')+list,
-          ()=>command(operation,[scope],args,grab),'cable'],
+        ['confirm-'+operation,confirm+targets.length+tr(' 条连线',targets.length===1?' link':' links'),commit,'cable'],
         ['cancel',tr('取消','Cancel'),()=>{},'close']
-      ]);
+      ],undefined,false,{review});
     }
     const cables=canvasCables({board,view,racks,edge,sibling,editable:canEdit,command,error,
       previewFan:(e,{scope,id:from},replacement,targets)=>{

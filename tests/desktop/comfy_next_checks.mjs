@@ -693,6 +693,13 @@ export async function rerouteSocketChecks(page) {
   const preview=async ()=>{
     await drag('input',out,undefined,shared);
     await confirm.waitFor({timeout:5000});
+    const review=get('.patch-menu [data-patch-review]');
+    assert.equal(await confirm.getAttribute('aria-describedby'),await review.getAttribute('id'));
+    const lines=await review.locator('p').allTextContents();
+    assert.equal(lines.length,2);
+    assert.match(lines[0],/n3 A(?:、|, )n3 B/);
+    assert.match(lines[1],/\bA1\b/);
+    assert.ok(await review.evaluate(el=>el.scrollWidth<=el.clientWidth));
     assert.deepEqual(await edges(page),shared);
     await both(original,branch);
   };
