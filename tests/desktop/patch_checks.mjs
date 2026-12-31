@@ -29,6 +29,22 @@ export async function patchChecks(page) {
   await right('[data-kind=shortIR] .fx-title');
   await command('bypass');
   assert.equal(await original.getAttribute('data-bypass'),'true');
+  // The bypassed card stays selected, and that selection's toolbar is a real
+  // pointer target over the fixed blank corner. Clear the selection with a
+  // real Escape, prove the toolbar retired and the corner stays empty board,
+  // then double-click the same spot and keep every assertion below.
+  await view.focus();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.fx-card.fx-selected').count(),0);
+  assert.ok(await page.locator('.fx-toolbox').isHidden(),'the cleared selection hides the toolbar');
+  const corner=await view.evaluate((el,point)=>{
+    const r=el.getBoundingClientRect();
+    const hit=document.elementFromPoint(r.left+point.x,r.top+point.y);
+    const blocker=hit?.closest('.node,.fx-card,.wire,.fx-arc,.fx-knot,.fx-frame,.fx-sum,.fx-toolbox,.patch-menu,.canvas-map,button,input,textarea');
+    return hit?{tag:hit.tagName,cls:hit.getAttribute('class')||'',inside:el.contains(hit),
+      blocker:blocker?blocker.tagName+'.'+(blocker.getAttribute('class')||''):''}:null;
+  },{x:10,y:8});
+  assert.ok(corner&&corner.inside&&!corner.blocker,'blank corner (10,8) must be empty board: '+JSON.stringify(corner));
   await view.dblclick({position:{x:10,y:8}});
   await command('chorus');
   assert.equal(await cards.count(),3);
