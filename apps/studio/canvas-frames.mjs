@@ -3,12 +3,13 @@ import { cleanStyle, paintStyle, styleEditor } from './canvas-style.mjs';
 import { cleanLabel, editLabel } from './canvas-labels.mjs';
 import { beginVisual, restoreVisual } from './canvas-journal.mjs';
 import { marqueeHits, selectMarquee, toggleItem } from './canvas-marquee.mjs';
+import { resolveClickSelection } from '../../third_party/comfyui/selectionIntent.js';
 import { createBounds } from '../../third_party/litegraph/navigation.js';
 import { getAllNestedItems, orderGroups, recomputeInsideNodes } from '../../third_party/litegraph/groups.js';
 import { icon } from '../console/ui.mjs';
 import { gapElement, startGuideDrag } from './canvas-guides.mjs';
 import { arrangeSelection, defaultWidth, roundedBox, sizeHandles, startSizing, validSizePair, visualBox } from './canvas-sizing.mjs';
-import { edgePan } from './canvas-camera.mjs';
+import { edgePan, withinClickDrift } from './canvas-camera.mjs';
 import { canvasToolbox } from './canvas-toolbox.mjs';
 
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
@@ -137,7 +138,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
   marquee.className='fx-marquee';
   marquee.hidden=true;
   const pan=edgePan(viewport,e=>{ if (drag?.pointer===e.pointerId) move(e); });
-  let selectedFrame, selection=new Set(), width=0, height=0, drag, pending, suppressed=false;
+  let selectedFrame, selection=new Set(), width=0, height=0, drag, blankPress, pending, suppressed=false;
   const visible=ids=>ids.filter(id=>cards.has(id));
   const effectIds=ids=>visible(ids).filter(id=>!channelId(id) && cards.get(id).el.dataset.kind!=='note');
   const pinned=id=>cards.get(id)?.el.dataset.pinned==='true';
@@ -879,7 +880,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     if (editable && !editable() && !(viewport.dataset.tool==='hand' && e.target===viewport &&
         nav.mode==='drag' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey)) return;
     if (board.classList.contains('fx-space')) return;
-    if (drag || e.button!==0 || !width || !height || board.classList.contains('patching')) return;
+    if (drag || blankPress || e.button!==0 || !width || !height || board.classList.contains('patching')) return;
     const target=e.target;
     const channel=target.closest('.node[data-node]');
     if (target.closest(control) && !target.closest('.node-id') && !target.closest('.node-handle')) return;
@@ -907,13 +908,15 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     if (g) {
       handle=target.closest('.fx-frame-head');
       if (!handle) return;
-      if (add && !ctrl) {
+      // Ctrl can still drag just the frame. A pinned frame cannot start
+      // that drag, so its modified click can resolve immediately like Shift.
+      if (add && (!ctrl || (g.pinned && previous.length))) {
         consume(e);
         choose(toggleItem(previous,g,e),false);
         refocus();
         return;
       }
-      if (!extras.has(g)) choose(visible(g.ids),true,g);
+      if (!extras.has(g)) choose(visible(g.ids),!ctrl,g);
       if (g.pinned) { consume(e); refocus(); return; }
     } else if (cards.has(id)) {
       if (selectedFrame) choose([id]);
@@ -930,18 +933,18 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     } else {
       if (target.closest('.node,.wire,[data-node],.fx-card')) return;
       if (ctrl && e.shiftKey) return;
-      if (nav.mode==='standard' || (ctrl && e.altKey)) {
-        kind='box';
-        handle=viewport;
-        if (!e.shiftKey && !e.altKey) clear();
-      } else {
-        if (!add || e.altKey) { clear(); return; } // Let the host pan on an unmodified drag.
-        kind='box';
-        handle=viewport;
-        if (!e.shiftKey) clear();
+      if (nav.mode!=='standard' && !ctrl && (!e.shiftKey || e.altKey)) {
+        // Observe only. The host captures in bubble and stays busy until
+        // lostpointercapture, even for a click with no movement.
+        if (previous.length) blankPress={pointer:e.pointerId,clientX:e.clientX,clientY:e.clientY};
+        return;
       }
+      // Like _setupNodeSelectionDrag, keep the initial selection until a
+      // rectangle forms or the release modifiers resolve an empty click.
+      kind='box';
+      handle=viewport;
     }
-    const ids=kind==='duplicate'?selected():[...selection];
+    const ids=kind==='box' ? [] : kind==='duplicate' ? selected() : [...selection];
     const compound=kind==='move' && (g || extras.size);
     const carry=compound?contents(g):null;
     const movable=carry?.ids ?? ids.filter(k=>!pinned(k));
@@ -964,7 +967,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
   }
   function move(e) {
     const d=drag;
-    if (!d.moved && Math.hypot(e.clientX-d.clientX,e.clientY-d.clientY)<4) return;
+    if (!d.moved && withinClickDrift(d,e)) return;
     d.moved=true;
     const p=point(e);
     const dx=Math.round(p.x-d.initial.x),dy=Math.round(p.y-d.initial.y);
@@ -1036,7 +1039,17 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
       write(c,true);
     }
   }
-  function finish(cancel=false) {
+  function finish(cancel=false,release) {
+    if (blankPress) {
+      const down=blankPress;
+      blankPress=null;
+      if (cancel || down.moved || release.button!==0 || !withinClickDrift(down,release) ||
+          resolveClickSelection({hasItem:false,modifiers:release})!=='clear') return;
+      // Pointer capture also delivers releases just outside the viewport.
+      const r=viewport.getBoundingClientRect();
+      if (release.clientX>=r.left && release.clientX<r.right && release.clientY>=r.top && release.clientY<r.bottom) clear();
+      return;
+    }
     const d=drag;
     if (!d) return;
     drag=null;
@@ -1056,7 +1069,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
       if (d.kind==='move' && d.moved) change(d.affected);
     } else if (d.kind==='box') {
       if (d.boxRect) choose(selectMarquee(d.candidates,d.boxRect,d.previous,d.mods,board).ids);
-      else if (selected().length) focus(selected().at(-1));
+      else if (resolveClickSelection({hasItem:false,modifiers:release})==='clear') clear();
     } else if (d.kind==='duplicate') {
       restorePositions(d);
       positionFrames();
@@ -1076,6 +1089,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
       }
       save();
       d.end?.(recordLayout);
+    } else if (d.g && d.add && d.previous.length && (release.ctrlKey || release.metaKey)) {
+      choose(toggleItem(d.previous,d.g,release),false);
     } else if (d.id && !d.add && selection.size>1) select(d.id);
     syncSelection();
   }
@@ -1091,11 +1106,11 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     const g=frameOf(e.target) || selectedFrame;
     if (code==='escape' && (drag || selection.size || selectedFrame || extras.size)) {
       consume(e);
-      if (drag) finish(true); else clear();
+      if (drag || blankPress) finish(true); else clear();
       return;
     }
     if (viewport.dataset.tool==='hand') return;
-    if (e.altKey || drag) return;
+    if (e.altKey || drag || blankPress) return;
     if (!mod && !e.shiftKey && code==='p' && (g || [...extras].some(item=>boxes.has(item)))) {
       consume(e);
       if (!e.repeat) togglePins(g);
@@ -1143,6 +1158,10 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
   on(viewport,'keydown',shortcut);
   on(viewport,'pointerdown',start);
   on(viewport,'pointermove',e=>{
+    if (e.pointerId===blankPress?.pointer) {
+      blankPress.moved ||= !withinClickDrift(blankPress,e);
+      return;
+    }
     if (e.pointerId!==drag?.pointer) return;
     consume(e);
     cancelAnimationFrame(pending);
@@ -1153,13 +1172,14 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     });
   });
   on(viewport,'pointerup',e=>{
+    if (e.pointerId===blankPress?.pointer) return finish(false,e);
     if (e.pointerId!==drag?.pointer) return;
     consume(e);
     move(e);
-    finish();
+    finish(false,e);
   });
   for (const type of ['pointercancel','lostpointercapture']) on(viewport,type,e=>{
-    if (e.pointerId===drag?.pointer) finish(true);
+    if (e.pointerId===drag?.pointer || e.pointerId===blankPress?.pointer) finish(true);
     else if (type==='lostpointercapture' && extras.has(e.target)) positionSelection();
   });
   window.addEventListener('blur',()=>finish(true),{signal:lifetime.signal});

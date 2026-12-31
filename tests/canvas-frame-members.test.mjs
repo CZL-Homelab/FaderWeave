@@ -160,6 +160,45 @@ test('Shift extends a header selection and Ctrl or Meta keeps only explicitly se
   assert.equal(history.length,1);
 });
 
+test('a modified title click toggles only the frame, including when pinned',t=>{
+  const {frames,layout,head,send,d,viewport,history,commands}=mount(t);
+  frames.select(d.dataset.fxKey);
+  for (const pinned of [false,true]) {
+    layout.groups.get(1).pinned=pinned;
+    frames.refresh();
+    for (const mod of ['ctrlKey','metaKey','shiftKey']) {
+      for (const selected of [true,false]) {
+        send(head(1),'pointerdown',0,0,{[mod]:true});
+        send(head(1),'pointerup',1,1,{[mod]:true});
+        if (selected) {
+          send(viewport,'pointerdown',-500,-200,{[mod]:true});
+          send(viewport,'pointerup',-500,-200,{[mod]:true});
+        }
+        assert.equal(head(1).closest('.fx-frame').classList.contains('canvas-selected'),selected);
+        assert.deepEqual(frames.allSelected(),[d.dataset.fxKey],'explicit card selection stays intact');
+      }
+    }
+  }
+  assert.equal(history.length,0);
+  assert.deepEqual(commands,[]);
+});
+
+test('Ctrl title drag still moves the frame alone and cancellation restores the prior card',t=>{
+  const {frames,head,send,d,history,delta}=mount(t);
+  const ctrl={ctrlKey:true};
+  frames.select(d.dataset.fxKey);
+  send(head(1),'pointerdown',0,0,ctrl);
+  send(head(1),'pointermove',32,20,ctrl);
+  send(head(1),'pointercancel',32,20,ctrl);
+  assert.deepEqual(frames.allSelected(),[d.dataset.fxKey]);
+  assert.ok(delta().every(([x,y])=>!x && !y));
+  send(head(1),'pointerdown',0,0,ctrl);
+  send(head(1),'pointerup',32,20,ctrl);
+  assert.deepEqual(delta()[0],[32,20]);
+  assert.ok(delta().slice(1).every(([x,y])=>!x && !y));
+  assert.equal(history.length,1);
+});
+
 test('cancelling restores header identity and ungroup targets the exact frame with shared members',t=>{
   const {head,send,layout,frames,viewport,history,commands}=mount(t);
   layout.groups.get(2).w=410;

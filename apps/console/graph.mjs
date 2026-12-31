@@ -71,6 +71,7 @@ export function graphMarkup(context) {
   const state = workspace(context);
   const zh = context.lang === 'zh';
   const focus = zh ? '仅看所选' : 'Trace selection';
+  const reset = zh ? '重置缩放为 100%' : 'Reset zoom to 100%';
   const hint = zh ? '右键添加节点 · 双击设置 · 滚轮缩放' : 'Right-click to add · Double-click to edit · Wheel to zoom';
   return `<section id="surface" class="graph-surface${state ? ' graph-workspace' : ''}">
     <div class="graph-tools">
@@ -80,7 +81,7 @@ export function graphMarkup(context) {
       <div class="actions">${btn('motion','motion',t('motion'),'',`aria-pressed="${motion}"`)}
         ${btn('arrange','arrange',t('arrange'))}<i class="separator"></i>
         ${btn('out','minus',t('zoomOut'))}
-        ${state ? `<button id="zoom" title="${zh ? '实际大小' : 'Actual size'}">100%</button>` : '<output id="zoom">100%</output>'}
+        ${state ? `<button type="button" id="zoom" title="${reset}" aria-label="${reset}">100%</button>` : '<output id="zoom">100%</output>'}
         ${btn('in','plus',t('zoomIn'))}${btn('fit','fit',t('fit'))}</div>
     </div>
     <div class="viewport"${state ? ` tabindex="0" title="${hint}"` : ''}><div class="bounds"><div class="board">
@@ -103,6 +104,9 @@ export function mountGraph(context, choose) {
   const positions = context.positions;
   const viewport = document.querySelector('.viewport');
   const surface = viewport.closest('#surface');
+  const readout = surface.querySelector('#zoom');
+  const zoomIn = surface.querySelector('[data-action="in"]');
+  const zoomOut = surface.querySelector('[data-action="out"]');
   const root = viewport.querySelector('.board');
   const nodes = root.querySelector('.nodes');
   const bounds = viewport.querySelector('.bounds');
@@ -170,7 +174,7 @@ export function mountGraph(context, choose) {
     }
     context.patch(source,bus);
   }
-  let cable, zoomAt, zoomDrag;
+  let cable, zoomAt, zoomDrag, displayedScale;
   const tools = state && context.graphTools?.({viewport,state,choose,session,selectPair,
     // Expand the logical workspace without moving an endpoint or resetting
     // zoom while a Studio card is being resized at the edge of the board.
@@ -183,7 +187,7 @@ export function mountGraph(context, choose) {
     },
     scaled(value) {
       context.zoom=scale=value;
-      document.getElementById('zoom').textContent=Math.round(value*100)+'%';
+      showScale(value);
     },
     channelHandles:()=>[...elements.keys()].map(id=>{
       const {x,y,w,h}=locations[id];
@@ -201,6 +205,25 @@ export function mountGraph(context, choose) {
         move(dx,dy) { update(clamp(x+dx,0,logicalW-w),clamp(y+dy,0,logicalH-h)); }};
     }),
     zoom:(factor,point)=>zoomAt?.(scale*factor,point),busy:()=>!!(drag || cable || pan || zoomDrag)});
+  function showScale(value) {
+    if (value === displayedScale) return;
+    displayedScale = value;
+    const text = Math.round(value * 100) + '%';
+    if (readout.textContent !== text) {
+      readout.textContent = text;
+      if (state) {
+        const reset = readout.getAttribute('title');
+        readout.setAttribute('aria-label',text === '100%' ? reset : text + ' · ' + reset);
+      }
+    }
+    // Keep keyboard focus on the button at the limit. Use the actual scale,
+    // since the rounded percentage can be unchanged on either side.
+    if (!tools) return;
+    if (value >= tools.camera.maxScale) zoomIn.setAttribute('aria-disabled','true');
+    else zoomIn.removeAttribute('aria-disabled');
+    if (value <= tools.camera.minScale) zoomOut.setAttribute('aria-disabled','true');
+    else zoomOut.removeAttribute('aria-disabled');
+  }
   function endPatch() {
     if (!cable) return;
     if (cable.scroll) cancelAnimationFrame(cable.scroll);
@@ -405,7 +428,7 @@ export function mountGraph(context, choose) {
       bounds.style.height = Math.ceil(logicalH * scale) + 'px';
       root.style.transform = `scale(${scale})`;
     }
-    document.getElementById('zoom').textContent = Math.round(scale * 100) + '%';
+    showScale(scale);
     const inset = compact ? 16 : tools?.minWidth ? 28 : Math.round(clamp(laneW * 0.07, padding, 88));
     for (const item of session.nodes) {
       const point = context.positions.get(item.id);
@@ -561,15 +584,15 @@ export function mountGraph(context, choose) {
       if (tools.busy() && !tools.sizing()) { event.preventDefault(); return; }
       tools.camera.scroll(event);
     },{passive:false});
-    surface.querySelector('#zoom').onclick = () => zoomAt(1);
+    readout.onclick = () => zoomAt(1);
     surface.querySelector('.graph-tools').onclick = event => {
-      const action = event.target.closest('button')?.dataset.action;
-      if (action !== 'in' && action !== 'out') return;
+      const button = event.target.closest('button');
+      if (button !== zoomIn && button !== zoomOut) return;
       event.stopPropagation();
-      zoomAt(scale + (action === 'in' ? 0.1 : -0.1));
+      if (button.getAttribute('aria-disabled') !== 'true') zoomAt(scale + (button === zoomIn ? 0.1 : -0.1));
     };
     viewport.onpointerdown = event => {
-      if (drag || cable || pan) return;
+      if (drag || cable || pan || zoomDrag) return;
       if (event.button !== 1 && (event.button !== 0 || event.target.closest('.node,.wire,.fx-card,.fx-frame,.fx-sum'))) return;
       if (event.button===1 && event.target.closest('input,textarea')) return;
       event.preventDefault();
@@ -603,8 +626,16 @@ export function mountGraph(context, choose) {
       if (viewport.hasPointerCapture(id)) viewport.releasePointerCapture(id);
       if (cancel) zoomAt(initial,point);
     };
+    // Finish a missed release before Studio's viewport listeners check busy().
+    // Keep the last drag position, just as on pointerup, and ignore other fingers.
+    surface.addEventListener('pointerdown',event=>{
+      if (zoomDrag?.id===event.pointerId) endZoom(false);
+    },opt);
+    navigation.signal.addEventListener('abort',()=>endZoom(false),{once:true});
     viewport.addEventListener('pointermove',event=>{
       if (zoomDrag?.id!==event.pointerId) return;
+      if (event.buttons===0) return endZoom(false);
+      if (!event.shiftKey || !(event.ctrlKey || event.metaKey)) return;
       const {point,initial}=zoomDrag;
       zoomAt(initial+(point.clientY-event.clientY)/100,point);
     },opt);

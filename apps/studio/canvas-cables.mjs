@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { canvasId, editGraph } from '../../packages/routes/workflow.mjs';
 import { findFreeSlot } from '../../third_party/litegraph/slots.js';
-import { edgePan } from './canvas-camera.mjs';
+import { edgePan, withinClickDrift } from './canvas-camera.mjs';
 import { spline } from './canvas-board.mjs';
 import { knotGesture } from './canvas-wires.mjs';
 
@@ -185,15 +185,12 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     armedHandle=null;
     paint();
   }
-  function ensureGhost(d) {
-    if (d.ghost) return;
-    const ghost=document.createElementNS(view.layer.namespaceURI,'path');
-    ghost.classList.add('fx-ghost');
-    view.layer.append(ghost);
-    d.ghost=ghost;
-  }
   function drawGhost(d,e) {
-    if (!d.ghost) return;
+    if (!d.ghost) {
+      d.ghost=document.createElementNS(view.layer.namespaceURI,'path');
+      d.ghost.classList.add('fx-ghost');
+      view.layer.append(d.ghost);
+    }
     const box=board.getBoundingClientRect();
     if (!box.width || !box.height) return;
     const b={x:(e.clientX-box.left)*board.offsetWidth/box.width,
@@ -314,21 +311,19 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     try { handle.setPointerCapture?.(e.pointerId); } catch { /* Synthetic pointers. */ }
     drag={scope:origin.scope,origin,out:origin.out,id:origin.id,port:origin.port,
       mode,reroute,shared,oldFrom:link?.from,oldTo:link?.to,oldPort:link?.port,
-      pending,handle,pointer:e.pointerId,x:e.clientX,y:e.clientY,ghost:null,moved:false};
-    if (!pending) {
-      ensureGhost(drag);
-      drawGhost(drag,e);
-    }
+      pending,handle,pointer:e.pointerId,clientX:e.clientX,clientY:e.clientY,ghost:null,moved:false};
+    // Like LGraphCanvas, only Shift on a cable segment previews immediately.
+    // Ports and reroutes keep their highlights while waiting for a drag.
+    if (arc && !knot && !pending) drawGhost(drag,e);
     paint();
   }
   function move(e) {
     if (!drag || e.pointerId!==drag.pointer) return;
-    if (!drag.moved && Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<4) return;
+    if (!drag.moved && withinClickDrift(drag,e)) return;
     drag.moved=true;
     if (drag.pending) {
       drag.pending=null;
       drag.mode='normal';
-      ensureGhost(drag);
       paint();
     }
     drawGhost(drag,e);
@@ -340,7 +335,7 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     e.preventDefault();
     e.stopPropagation();
     const d=drag;
-    const moved=d.moved || Math.hypot(d.x-e.clientX,d.y-e.clientY)>=4;
+    const moved=d.moved || !withinClickDrift(d,e);
     if (d.pending && !moved) {
       const from=d.pending;
       const to=d.origin;

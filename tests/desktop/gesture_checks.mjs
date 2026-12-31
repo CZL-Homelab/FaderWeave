@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 
+// Model a candidate key reported as 229 after isComposing has cleared.
+// Leave native candidate selection and focus with the input.
+export async function checkImeKey(input,key) {
+  const kept=await input.evaluate((el,key)=>{
+    const event=new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true});
+    Object.defineProperty(event,'keyCode',{value:229});
+    return el.dispatchEvent(event) && el.isConnected && document.activeElement===el;
+  },key);
+  assert.ok(kept,'the input method keeps '+key+' and focus');
+}
+
 // Chromium, synthetic bridge, stopped engine. Test actual pointer capture,
 // keyboard focus and remounts in addition to the pure graph transactions.
 export async function gestureChecks(page) {
@@ -56,6 +67,8 @@ export async function gestureChecks(page) {
   assert.equal(await menu.count(),0);
   await view.dblclick({position:{x:8,y:7}});
   await menu.locator('input').fill('门限');
+  await checkImeKey(menu.locator('input'),'Enter');
+  assert.equal(await item('n3').count(),0);
   await key('Enter');
   assert.equal(await item('n3').getAttribute('data-kind'),'gate');
   assert.deepEqual(await arcs(),original);
@@ -241,6 +254,8 @@ export async function gestureChecks(page) {
   await field.click();
   const entry=first.locator('.fx-entry');
   await entry.fill('-7');
+  await checkImeKey(entry,'Escape');
+  assert.equal(await entry.inputValue(),'-7');
   await key('Escape');
   assert.equal(await field.getAttribute('aria-valuenow'),'0');
   await action('fit');

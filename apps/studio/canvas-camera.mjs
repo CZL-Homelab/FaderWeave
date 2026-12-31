@@ -132,7 +132,14 @@ export function canvasCamera({board,viewport,state,navigation,changed}) {
     if (navigation.mode==='standard' && !e.ctrlKey && !e.metaKey && e.target.closest('textarea,select,[contenteditable]')) return;
     apply(()=>wheel.processMouseWheel(e,navigation.mode==='standard'?'pan':'zoom'));
   }
-  return {present,grow,fit,panBy,zoom,navigateMap,scroll,dispose(){stop();wheel.dispose();}};
+  return {present,grow,fit,panBy,zoom,navigateMap,scroll,minScale:ds.min_scale,maxScale:ds.max_scale,
+    dispose(){stop();wheel.dispose();}};
+}
+
+// Studio measures click drift in CSS pixels, before zoom or edge panning.
+// Once a gesture has left this radius it stays a drag, even on its way back.
+export function withinClickDrift(down,event) {
+  return Math.hypot(event.clientX-down.clientX,event.clientY-down.clientY)<4;
 }
 
 // One outstanding frame only while a captured pointer is at a scrollable
