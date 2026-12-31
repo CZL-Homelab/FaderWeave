@@ -904,7 +904,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
       clear();
       return;
     }
-    let kind='move', handle;
+    let kind='move', handle, clickSelection;
     if (g) {
       handle=target.closest('.fx-frame-head');
       if (!handle) return;
@@ -921,11 +921,18 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     } else if (cards.has(id)) {
       if (selectedFrame) choose([id]);
       if (add && (selection.has(id) || channel)) {
-        consume(e);
-        choose(toggleItem(previous,id,e));
-        refocus();
-        suppressed=true;
-        return;
+        // Only a click applies the press-time toggle. A movable FX card keeps
+        // its selection for drag. LiteGraph reserves Ctrl/Cmd for a marquee
+        // in Drag navigation, so leave that gesture alone here.
+        clickSelection=toggleItem(previous,id,e);
+        if (channel || previousFrame || pinned(id) || cards.get(id).el.dataset.kind==='note' ||
+            e.altKey || (ctrl && nav.mode!=='standard')) {
+          consume(e);
+          choose(clickSelection);
+          refocus();
+          suppressed=true;
+          return;
+        }
       }
       if (!selection.has(id)) choose(add?toggleItem(previous,id,e):[id]);
       handle=target.closest('.fx-title') || cards.get(id).el;
@@ -956,7 +963,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     toolbox.update(null);
     // Use the same frozen union for edge clamping even with guides disabled.
     const guides=kind==='move' && (carry || nav.guides!==false) ? startGuideDrag(cards,boxes.keys(),bounds,movable,carry) : null;
-    drag={kind,g,handle,id,add,ids,previous,previousFrame,initial:point(e),pointer:e.pointerId,
+    drag={kind,g,handle,id,add,ids,previous,previousFrame,clickSelection,initial:point(e),pointer:e.pointerId,
       end:compound?startVisual([groups,points,channelPositions,visual.bends],carry.selectionIds):null,
       candidates:kind==='box'?marqueeHits(cards,boxes,bounds,reroutes):null,
       clientX:e.clientX,clientY:e.clientY,
@@ -1089,6 +1096,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
       }
       save();
       d.end?.(recordLayout);
+    } else if (d.clickSelection && release.button===0) {
+      return choose(d.clickSelection);
     } else if (d.g && d.add && d.previous.length && (release.ctrlKey || release.metaKey)) {
       choose(toggleItem(d.previous,d.g,release),false);
     } else if (d.id && !d.add && selection.size>1) select(d.id);
@@ -1164,6 +1173,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     }
     if (e.pointerId!==drag?.pointer) return;
     consume(e);
+    // A pointer can cross the threshold and return before the next paint.
+    if (drag.clickSelection && !withinClickDrift(drag,e)) drag.clickSelection=null;
     cancelAnimationFrame(pending);
     drag.last=e;
     pending=requestAnimationFrame(()=>{
