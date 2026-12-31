@@ -193,6 +193,18 @@ export async function mixedSelectionChecks(page) {
   assert.equal(await row.getAttribute('aria-keyshortcuts'), 'Alt+F10');
   await title(n2sel).click({ modifiers: ['Control'] });
   assert.equal(await count.textContent(), '2');
+  // Drag past the click threshold and return to the press before releasing.
+  // Studio's host owns capture, while the selection belongs to the frame tools.
+  const blank = await emptyPoint(page);
+  await page.mouse.move(blank.x, blank.y);
+  await page.mouse.down();
+  assert.equal(await get('.viewport.panning').count(), 1);
+  assert.equal(await get('.fx-card.fx-selected').count(), 2);
+  await page.mouse.move(blank.x + 16, blank.y + 8);
+  await page.mouse.move(blank.x, blank.y);
+  await page.mouse.up();
+  assert.equal(await get('.fx-card.fx-selected').count(), 2);
+  assert.ok(await get('[data-action="undo"]').isDisabled());
   // A wire joins the cards as a mixed selection. The delete button cannot name
   // a safe target for an ambiguous set, so it stays hidden; Ctrl+click toggles
   // the wire back out and only then does the card-only delete show.
@@ -468,6 +480,8 @@ export async function rerouteChecks(page) {
   let c = await knotClient();
   await page.mouse.move(c.x, c.y);
   await page.mouse.down();
+  await page.mouse.move(c.x + 2, c.y + 1);
+  assert.deepEqual(await knotPos(), insert, 'a tiny hand movement leaves the point in place');
   await page.mouse.move(c.x + 70, c.y + 50, { steps: 5 });
   assert.ok(!(await wiring()), 'a point drag is not a cable drag');
   const mid = await knotPos();
@@ -512,6 +526,7 @@ export async function rerouteChecks(page) {
   await page.keyboard.down('Shift');
   await page.mouse.move(c.x, c.y);
   await page.mouse.down();
+  assert.equal(await get('.fx-ghost').count(), 0, 'Shift at a reroute waits for a drag');
   await page.mouse.move(t3.x, t3.y, { steps: 6 });
   assert.ok(await wiring(), 'the branch arms the cable gesture');
   assert.ok(await get('.fx-ghost').count() >= 1, 'the branch previews a ghost cable');
@@ -611,6 +626,7 @@ export async function rerouteSocketChecks(page) {
     await page.mouse.move(start.x,start.y,{steps:3});
     assert.ok(await socket.evaluate(el=>el.matches(':hover')),'can reach '+side+' socket in the card gap');
     await page.mouse.down();
+    assert.equal(await get('.fx-ghost').count(),0,'socket press keeps the current cable only');
     await page.mouse.move(to.x,to.y,{steps:6});
     const ghost=await get('.fx-ghost').getAttribute('d');
     assert.ok(side==='input'?ghost.endsWith(' '+bend.join(',')):ghost.startsWith('M'+bend.join(',')+' '),

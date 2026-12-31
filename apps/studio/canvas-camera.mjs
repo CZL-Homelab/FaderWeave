@@ -136,6 +136,12 @@ export function canvasCamera({board,viewport,state,navigation,changed}) {
     dispose(){stop();wheel.dispose();}};
 }
 
+// Studio measures click drift in CSS pixels, before zoom or edge panning.
+// Once a gesture has left this radius it stays a drag, even on its way back.
+export function withinClickDrift(down,event) {
+  return Math.hypot(event.clientX-down.clientX,event.clientY-down.clientY)<4;
+}
+
 // One outstanding frame only while a captured pointer is at a scrollable
 // edge. Re-evaluate the held pointer in world coordinates after each step.
 export function edgePan(viewport,redraw) {
