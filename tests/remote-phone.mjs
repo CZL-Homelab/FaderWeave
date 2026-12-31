@@ -94,7 +94,9 @@ try {
   const action = (cmd,id='in1')=>$('[data-row="'+id+'"] [data-action="'+cmd+'"]');
   async function begin(review=false,changes={}) {
     await page.goto('about:blank');
-    await page.goto(origin+'/#'+'A'.repeat(32));
+    // Match the console's cold Chrome navigation budget on shared CI runners.
+    // URL cleanup, pairing and controls still use the four-second timeout.
+    await page.goto(origin+'/#'+'A'.repeat(32),{timeout:15000});
     await page.waitForURL(origin+'/');
     assert.ok(await $('#invite').isHidden());
     if (review) await capture('pair');
