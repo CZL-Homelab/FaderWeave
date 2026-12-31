@@ -514,24 +514,33 @@ test('a reroute drag reuses the shared edge pan and stops with the gesture', () 
   assert.equal(rafCbs.size, 0);
   fire(point, 'pointerup', { clientX: 600, clientY: 400 });
 
-  // Held near the right edge: the viewport scrolls and the point follows.
-  fire(point, 'pointerdown', { button: 0, clientX: 1180, clientY: 400 });
+  // Grab just below the center at (600,400), then drag to the right edge.
+  fire(point, 'pointerdown', { button: 0, clientX: 600, clientY: 404 });
   fire(point, 'pointermove', { clientX: 1180, clientY: 400 });
   assert.equal(rafCbs.size, 1, 'one pending pan frame while the edge is held');
   assert.equal(runFrame(), true);
   assert.ok(s.viewport.scrollLeft > 0, 'the viewport scrolls toward the edge');
   const followed = s.visual.bends.get(s.wires.reroutes()[0].key)[0];
   assert.ok(followed.x > 1180, 'the point keeps following the held pointer');
+  assert.equal(followed.x, Math.min(1200, Math.round(1180 + s.viewport.scrollLeft)));
+  assert.equal(followed.y, 396, 'panning preserves the grab offset');
   fire(point, 'pointerup', { clientX: 1180, clientY: 400 });
   assert.equal(rafCbs.size, 0, 'release stops the pan');
   assert.equal(s.wires.busy(), false);
 
-  // Blur cancels the whole gesture like any other lost pointer.
-  fire(point, 'pointerdown', { button: 0, clientX: 1180, clientY: 400 });
-  fire(point, 'pointermove', { clientX: 1180, clientY: 400 });
+  // A small drift at the edge stays idle. Blur cancels an actual drag.
+  const x = followed.x - s.viewport.scrollLeft;
+  fire(point, 'pointerdown', { button: 0, clientX: x, clientY: 400 });
+  fire(point, 'pointermove', { clientX: x + 3, clientY: 400 });
+  assert.equal(rafCbs.size, 0, 'no edge pan before a drag');
+  fire(point, 'pointermove', { clientX: x, clientY: 410 });
+  assert.equal(rafCbs.size, 1);
+  assert.equal(+point.getAttribute('cy'), 406);
   for (const fn of [...(win._listeners.get('blur') ?? [])]) fn({});
   assert.equal(s.wires.busy(), false);
   assert.equal(rafCbs.size, 0);
+  assert.equal(+point.getAttribute('cy'), 396);
+  assert.equal(s.records.length, 3, 'only the insertion and two completed drags');
 });
 
 test('a Shift press on a second reroute point is rejected while a point drag runs', () => {

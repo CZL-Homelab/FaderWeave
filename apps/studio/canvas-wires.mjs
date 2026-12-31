@@ -18,10 +18,16 @@ export function knotGesture(hit={}) {
   return shiftKey ? 'branch' : 'move';
 }
 
-export function boardPoint(board,event) {
-  const r=board.getBoundingClientRect();
-  const at=(n,base,width,size)=>Math.max(0,Math.min(size,Math.round((n-base)*size/(width || 1))));
-  return {x:at(event.clientX,r.left,r.width,board.offsetWidth),y:at(event.clientY,r.top,r.height,board.offsetHeight)};
+// Keep the grab offset in board space. Round and clamp only the final
+// center, since the pointer itself can be outside the board.
+function boardPointer(board,event) {
+  const r=board.getBoundingClientRect(),width=board.offsetWidth,height=board.offsetHeight;
+  return {x:(event.clientX-r.left)*width/(r.width || 1),y:(event.clientY-r.top)*height/(r.height || 1),width,height};
+}
+
+export function boardPoint(board,event,dx=0,dy=0) {
+  const {x,y,width,height}=boardPointer(board,event);
+  return {x:Math.max(0,Math.min(width,Math.round(x+dx))),y:Math.max(0,Math.min(height,Math.round(y+dy)))};
 }
 
 // The workspace dies with the scene. Avoid transferring a pin or a bend to
@@ -393,9 +399,10 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
   function finish(cancel) {
     if (!move) return;
     pan.stop();
-    const {handle,pointer,before,commit}=move;
+    const {handle,pointer,before,commit,dirty}=move;
     move=null;
     if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
+    if (!dirty) return;
     if (cancel) flush(before);
     else commit();
   }
@@ -403,35 +410,48 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
   // Reroute drags reuse the shared edge speed curve, like cable drags and
   // card moves. One pending frame only while the held pointer stays near an
   // edge; finish, cancel and dispose all stop it.
-  const pan=edgePan(board.closest('.viewport'),e=>{ if (move) drag(e,true); });
+  const pan=edgePan(board.closest('.viewport'),drag);
   layer.addEventListener('pointerdown',e=>{
     const handle=e.target.closest('.fx-knot');
-    if (!handle || move || board.classList.contains('fx-wiring') ||
+    if (disposed || !handle || move || board.classList.contains('fx-wiring') ||
         knotGesture({button:e.button,shiftKey:e.shiftKey,knot:true})!=='move') return;
     e.stopPropagation();
     e.preventDefault();
     const row=byArc.get(handle.closest('.fx-arc'));
     const index=Number(handle.dataset.index);
-    if (!row || !points(row)[index]) return;
-    const hits=through(row,index),before=new Map(hits.map(({row})=>[row,points(row)]));
-    move={hits,handle,commit:beginBend(),before,pointer:e.pointerId};
+    const origin=row && points(row)[index];
+    if (!origin) return;
+    const at=boardPointer(board,e);
+    move={hits:through(row,index),handle,pointer:e.pointerId,clientX:e.clientX,clientY:e.clientY,
+      origin,dx:origin.x-at.x,dy:origin.y-at.y};
     handle.setPointerCapture(e.pointerId);
     board.closest('.viewport').focus({preventScroll:true});
   });
-  function drag(e,fromPan=false) {
-    if (!move || e.pointerId!==move.pointer) return;
-    const p=boardPoint(board,e),updates=new Map();
-    for (const {row,index} of move.hits) {
+  function drag(e,trackEdge=false) {
+    const d=move;
+    if (!d || e.pointerId!==d.pointer) return;
+    // As in CanvasPointer, test drift in client pixels only until drag
+    // starts. A release may be the first event to cross the threshold.
+    if (!d.before) {
+      if (Math.hypot(e.clientX-d.clientX,e.clientY-d.clientY)<4) return;
+      d.before=new Map(d.hits.map(({row})=>[row,points(row)]));
+    }
+    if (trackEdge) pan.update(e);
+    const p=boardPoint(board,e,d.dx,d.dy),updates=new Map();
+    const atOrigin=p.x===d.origin.x && p.y===d.origin.y;
+    for (const {row,index} of d.hits) {
       const previous=points(row)[index];
       if (!previous || previous.x===p.x && previous.y===p.y) continue;
-      const next=move.before.get(row).slice();
-      next[index]={...next[index],...p};
-      updates.set(row,next);
+      const initial=d.before.get(row);
+      // A round trip must preserve the array identity checked by current().
+      updates.set(row,atOrigin?initial:initial.toSpliced(index,1,{...initial[index],...p}));
     }
+    if (!updates.size) return;
+    d.commit??=beginBend();
+    d.dirty=!atOrigin;
     flush(updates);
-    if (!fromPan) pan.update(e);
   }
-  layer.addEventListener('pointermove',drag);
+  layer.addEventListener('pointermove',e=>drag(e,true));
   layer.addEventListener('pointerup',e=>{
     if (move?.pointer!==e.pointerId) return;
     drag(e);
