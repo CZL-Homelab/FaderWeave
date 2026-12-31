@@ -211,8 +211,8 @@ export function patchMenu(canvas,zh) {
     on(box,'contextmenu',e=>e.preventDefault());
     on(box,'keydown',e=>{
       if (e.key==='F8') { close(); return; }
-      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) { e.stopPropagation(); return; }
       e.stopPropagation();
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.keyCode===229) return;
       if (e.key==='Escape') {
         e.preventDefault();
         // Step down one layer at a time; only the last Esc restores focus.
