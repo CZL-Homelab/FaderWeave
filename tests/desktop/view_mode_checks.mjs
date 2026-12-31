@@ -112,5 +112,25 @@ export async function viewModeChecks(page) {
     await key('v');
     assert.equal(await view.getAttribute('data-navigation'),'standard');
     assert.equal(await page.evaluate(()=>window.traffic.filter(x=>['start','mix','record'].includes(x.action)).length),0);
+    // An in-flight camera transition followed by a Hand drag must not
+    // intercept a bare emergency stop or send a parameter change.
+    await action('probe');
+    await view.focus();
+    await key('h');
+    assert.equal(await selectedTool(),'hand');
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    const writes=()=>page.evaluate(()=>window.traffic.filter(x=>x.action==='mix').length);
+    const baseline=await writes();
+    await key('Control+m');
+    await key('f');
+    const area=await view.boundingBox();
+    await mouse.move(area.x+95,area.y+55);
+    await mouse.down();
+    await mouse.move(area.x+195,area.y+105,{steps:4});
+    assert.equal(await writes(),baseline);
+    await key('F8');
+    await mouse.up();
+    await get('[data-action=probe]').first().waitFor();
+    assert.equal(await page.evaluate(()=>window.traffic.filter(x=>x.action==='stop').length),1);
   } finally { await page.close(); }
 }

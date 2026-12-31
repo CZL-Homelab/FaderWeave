@@ -25,13 +25,14 @@
     "sourceBlobs": {
       "src/lib/litegraph/src/LGraphNode.ts": "3f9e21e4d4c170d99f3e74ad463eec1775c4e6db",
       "src/lib/litegraph/src/DragAndScale.ts": "30c7f179fa569b3351a8f677a3f5631575a01896",
+      "src/lib/litegraph/src/measure.ts": "789d511a62f4688ec156d353ac5db1ed20d3ae52",
       "src/lib/litegraph/src/CanvasPointer.ts": "e4a8751bdc639f430f64f9cae3cd8d45d28e30e1",
       "src/lib/litegraph/src/LGraphCanvas.ts": "ead97a001531c5f89aa26b08f84be989962dbec1"
     },
     "licenseBlob": "1b52aa11c186c25f8d66f1de74c0d378851bfcff",
     "copyright": "Copyright (C) 2013 by Javi Agenjo",
     "license": "MIT",
-    "integration": "Extracted camera conversion, zoom, device detection and navigation from the wheel handler for the Studio viewport on 2026-12-30. Extracted marquee selection and free slot search on 2026-12-31."
+    "integration": "Extracted camera conversion, zoom, device detection and navigation from the wheel handler for the Studio viewport on 2026-12-30. Extracted marquee selection, free slot search, createBounds and immediate and animated camera fitting on 2026-12-31."
   },
   "liteGraphGroups": {
     "url": "https://github.com/Comfy-Org/ComfyUI_frontend",

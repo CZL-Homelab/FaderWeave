@@ -6,7 +6,7 @@
 
 **One audio canvas is the development priority.** Use the mixer for live controls and the graph to assemble and inspect audio paths. Every sound proposal below belongs on that canvas. See [milestones](architecture.md#next-milestones).
 
-Keep viewport stability, node and selection resizing, alignment and distribution in regression tests. Verify multi-wire and reroute selection and reconnection next, followed by frame, style and cross-route history. See the [interaction comparison](canvas-verification.md).
+Keep camera stability, resizing, equal-gap guides, the selection toolbar, Select/Hand, focus transitions, overlapping frames and two-sided reroutes in the [regression suite](canvas-verification.md). Next compare a shared reroute across several wires, its upstream replacement and compound undo with the pinned frontend. Studio currently copies the bends of a new branch. Sharing a signal must never silently change another send.
 
 | Priority | Scope | Acceptance |
 | --- | --- | --- |
