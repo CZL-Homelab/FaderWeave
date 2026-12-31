@@ -10,6 +10,7 @@ import { cameraChecks } from './camera_checks.mjs';
 import { sizingChecks } from './sizing_checks.mjs';
 import { interactionChecks } from './interaction_checks.mjs';
 import { canvasToolsChecks } from './canvas_tools_checks.mjs';
+import { canvasBudgetChecks } from './canvas_budget_checks.mjs';
 import { comfyNextChecks } from './comfy_next_checks.mjs';
 import { gestureChecks } from './gesture_checks.mjs';
 import { patchChecks } from './patch_checks.mjs';
@@ -1464,6 +1465,16 @@ async function run() {
     }
     return;
   }
+  // Explicit opt-in benchmark, never part of the default suite: one fresh
+  // synthetic page, closed even when a stage asserts.
+  if (process.argv.includes('--canvas-render-budget-browser')) {
+    console.log('START canvas render budget (browser)');
+    const page = await create();
+    try { await canvasBudgetChecks(page); }
+    finally { await page.close(); }
+    console.log('PASS canvas render budget (browser)');
+    return;
+  }
   if (process.argv.includes('--interactions-only')) return interactionChecks(create);
   if (process.argv.includes('--sizing-only')) return sizingChecks(await create());
   if (process.argv.includes('--canvas-tools-only')) return canvasToolsChecks(await create());
@@ -1547,6 +1558,7 @@ try {
   else if (process.argv.includes('--audition-only')) console.log('Interview audition UI passed.');
   else if (process.argv.includes('--programme-only')) console.log('Interview programme meter UI passed.');
   else if (process.argv.includes('--strips-only')) console.log('Studio channel layout and navigation passed.');
+  else if (process.argv.includes('--canvas-render-budget-browser')) console.log('Canvas render budget benchmark passed. Observational wall times and frame samples on one headless software-rendered machine, candidate checkout only; no hardware fps, DPI, GPU or audio acceptance claim and no speedup comparison.');
   else if (process.argv.includes('--studio-tail-only')) console.log('Studio tail segment passed. Meter, programme and audition checks, Linux and macOS host wording, Linux shortcuts, Voicemeeter imports, channel strips and the closing exercise.');
   else if (!process.argv.includes('--meter-bench')) console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
 } catch (error) {

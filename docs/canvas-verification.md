@@ -111,6 +111,12 @@ Unverified: real browser layout and paint timings, device-pixel rounding of `off
 
 中文摘要：大画布渲染路径改为脏区跳过——纯模块记录上次应用时的六类几何输入签名，仅在变化时重新测量布线；跳过的渲染零布局读取，且每条已应用路径与按当前几何暴力重算逐条一致。首绘、重置、重挂载与各类触发仍全量重测。浏览器实测指标（布局/绘制时间、设备像素取整、小地图变异数）仍未验证。
 
+### Browser observation entry · 浏览器观察入口（TEST-ONLY，2026-12-31）
+
+`node tests/desktop/browser.mjs --canvas-render-budget-browser` is an explicit opt-in branch, never part of the default suite. It runs inside the controlled software-Chrome runner on one fresh synthetic page and mounts the production canvas modules on the production-legal 8 × 8 scenes from `tests/canvas-budget-browser-scene.mjs` (4/8/16 send racks; 64/128/256 cards), whose legality through `rackPlan`, `saveScene`, `loadScene` and `readScenes` is checked without a browser by `node --test tests/canvas-budget-browser.test.mjs`. It reports observational wall times and frame samples — mount, first place, no-change renders, and a 20-move drag with per-move `d`-write and offset-read deltas — and asserts the strict functional invariants: skipped renders perform zero layout reads and zero path writes with byte-identical paths, every applied path equals a brute-force recomputation, each geometry trigger remeasures, unusable input fails open and recovers, the trusted drag applies its exact intended motion, neighbouring cables stay identical, and no host traffic, pointer capture or animation frames leak. Teardown restores the instrumentation even when a stage fails. This entry measures the candidate checkout only; a baseline would need a second checkout, which it never creates. Its numbers are no speedup claim and no hardware fps, DPI, GPU or audio acceptance claim.
+
+中文摘要：浏览器渲染预算观察入口为显式 opt-in 分支（默认套件不包含），仅报告观察性计时并断言严格功能不变量；只测当前检出，不构成加速对比，也不作硬件帧率、DPI、GPU 或音频验收声明。
+
 ## Further validation · 仍需验证
 
 The Shift+drag branch from a reroute point and the reroute edge pan have bounded Node gesture tests (`tests/canvas-advanced-links.test.mjs`); pointer feel, mixed-DPI behaviour and touchpad acceptance remain with the browser gesture checks. Repeat the same route-building task with experienced ComfyUI users, log slips and corrections, and compare completion time. Repeat on mixed-DPI monitors and after sleep. Check accessibility and touchpad gestures at each scale. Record remaining differences before adding new gestures.
