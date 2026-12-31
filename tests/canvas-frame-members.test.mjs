@@ -110,6 +110,20 @@ test('dragging the outer frame carries nested members once and excludes a crossi
   assert.equal(layout.points.size,2);
 });
 
+test('releasing primary while holding secondary finishes a frame and its members once',t=>{
+  const {frames,head,send,viewport,delta,history,writes}=mount(t);
+  const target=head(2),step=[27,19];
+  send(target,'pointerdown');
+  send(target,'pointermove',...step,{buttons:3});
+  send(target,'pointermove',60,28,{button:0,buttons:2,ctrlKey:true});
+  assert.equal(frames.busy(),false);
+  assert.equal(target.hasPointerCapture(1),false);
+  send(viewport,'pointerup',60,28,{button:2,buttons:0});
+  assert.deepEqual(delta(),[step,step,still,step,still,step,still,step,step,still]);
+  assert.deepEqual(writes,[1,0]);
+  assert.equal(history.length,1);
+});
+
 test('a pinned inner frame stays put under an outer drag and during cancellation',t=>{
   const {layout,head,send,history,delta}=mount(t);
   layout.groups.get(1).pinned=true;

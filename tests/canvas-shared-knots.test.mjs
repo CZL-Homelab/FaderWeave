@@ -261,6 +261,28 @@ test('off-center reroute clicks and small drift leave shared geometry untouched'
   assert.equal(s.past.length,3);
 });
 
+test('losing primary selects a shared reroute and ends any drag at its last held point',t=>{
+  const s=scene(t);
+  s.bend(300);
+  s.branch();
+  const el=s.knot('n3'),hover=event(401,251,{button:-1,buttons:0});
+  fire(el,'pointerdown',event(300,200));
+  fire(el,'pointermove',hover);
+  assert.equal(s.board.querySelectorAll('.fx-knot.canvas-selected').length,2);
+  assert.equal(s.past.length,2);
+  fire(el,'pointerdown',event(300,200));
+  fire(el,'pointermove',event(1080,217,{buttons:3}));
+  fire(el,'pointermove',event(401,251,{button:0,buttons:2}));
+  assert.equal(s.wires.busy(),false);
+  assert.equal(el.hasPointerCapture(1),false);
+  fire(el,'pointermove',hover);
+  fire(el,'pointerup',event(401,251,{button:2,buttons:0}));
+  s.dom.pumpFrames();
+  assert.equal(s.viewport.scrollLeft,0);
+  for (const port of [0,1]) assert.deepEqual(position(s.points('n3',port)),[[1080,217]]);
+  assert.equal(s.past.length,3);
+});
+
 test('a shared reroute starts at four CSS pixels and keeps its grab offset through zoom and pan',t=>{
   const s=scene(t);
   s.bend(300);
@@ -561,4 +583,16 @@ test('a full layout retires detached geometry before a live branch and restores 
   s.redo();
   assert.equal(bends.size,512);
   assert.equal(s.grab('n3').members.length,2);
+});
+
+test('a secondary up alone cannot move a shared reroute',t=>{
+  const s=scene(t);
+  s.bend(300);
+  s.branch();
+  const el=s.knot('n3');
+  fire(el,'pointerdown',event(300,200));
+  fire(el,'pointerup',event(401,251,{button:2,buttons:0}));
+  assert.equal(s.wires.busy(),false);
+  for (const port of [0,1]) assert.deepEqual(position(s.points('n3',port)),[[300,200]]);
+  assert.equal(s.past.length,2);
 });

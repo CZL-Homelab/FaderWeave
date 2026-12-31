@@ -278,3 +278,38 @@ test('a mixed P flips only explicit groups and cards once and undoes as a single
   assert.equal(pressed(tool),'true');
   assert.deepEqual(actions,[]);
 });
+
+test('group resize cancels without saving and a completed resize is one undo step',t=>{
+  const {box,dom,layout,frames,viewport,past,actions,key,undo,redo}=mount(t);
+  const bounds=()=>geometry(layout.groups.get(1));
+  const initial=bounds(),stored=dom.localStorage.getItem(slot);
+  const end={clientX:470,clientY:315};
+  const resize=()=>{
+    const grip=box().querySelector('.fx-frame-resize');
+    fire(grip,'pointerdown',{clientX:430,clientY:285});
+    fire(viewport,'pointermove',end);
+    dom.pumpFrames();
+    assert.deepEqual(bounds(),[150,100,320,215]);
+    assert.equal(past.length,0);
+    return grip;
+  };
+  for (const interruption of ['Escape','pointercancel']) {
+    const grip=resize();
+    if (interruption==='Escape') key('Escape');
+    else fire(viewport,interruption);
+    fire(viewport,'pointerup',{...end,buttons:0});
+    assert.equal(grip.classList.contains('active'),false);
+    assert.equal(frames.busy(),false);
+    assert.deepEqual(bounds(),initial);
+    assert.equal(dom.localStorage.getItem(slot),stored);
+    assert.equal(past.length,0);
+  }
+  resize();
+  fire(viewport,'pointerup',{...end,buttons:0});
+  assert.equal(past.length,1);
+  assert.equal(undo(),true);
+  assert.deepEqual(bounds(),initial);
+  assert.equal(redo(),true);
+  assert.deepEqual(bounds(),[150,100,320,215]);
+  assert.deepEqual(actions,[]);
+});

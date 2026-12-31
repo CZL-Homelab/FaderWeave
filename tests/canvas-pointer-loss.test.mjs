@@ -248,6 +248,97 @@ function withFixture(run, options) {
   finally { fx.frames.dispose(); fx.dom.uninstall(); }
 }
 
+test('losing the primary button commits the last held FX move even before paint', () => withFixture(fx => {
+  const id = 'ptr/n2', title = fx.title(id);
+  const down = fx.press(id);
+  fx.moveBy(id, GUIDE_MOVE.dx, GUIDE_MOVE.dy);
+  assert.equal(title.style.cursor, 'grabbing');
+  assert.equal(fx.layer().hidden, false);
+  fire(title, 'pointermove', { clientX: down.clientX + 27, clientY: down.clientY + 19, buttons: 3 });
+  const hover = { clientX: 800, clientY: 400, button: -1, buttons: 0 };
+  fire(title, 'pointermove', { ...hover, pointerId: 2 });
+  assert.equal(fx.frames.busy(), true);
+  fire(title, 'pointermove', hover);
+  assert.equal(fx.frames.busy(), false);
+  assert.equal(title.hasPointerCapture(1), false);
+  assert.notEqual(title.style.cursor, 'grabbing');
+  assert.equal(fx.layer().hidden, true);
+  assert.equal(fx.layer().childNodes.length, 0);
+  fx.moveBy(id, 60, 50);
+  fx.upBy(id, 60, 50);
+  assertCommitOnce(fx, id, { x: 447, y: 119 }, 'missed release');
+}));
+
+test('hover cannot turn a modified FX click into a drag', () => withFixture(fx => {
+  const id = 'ptr/n2';
+  fx.frames.select(['ptr/n1', id]);
+  fx.press(id, { shiftKey: true });
+  fx.moveBy(id, 2, 1);
+  fire(fx.title(id), 'pointermove', { clientX: 800, clientY: 400, button: -1, buttons: 0 });
+  assert.deepEqual(fx.selected(), ['ptr/n1']);
+  fx.upBy(id, 60, 50);
+  assertClean(fx, 'modified click without pointerup');
+}));
+
+test('a missed release cannot apply an Alt duplicate preview', () => withFixture(fx => {
+  const id = 'ptr/n2';
+  fx.press(id, { altKey: true });
+  fx.moveBy(id, 60, 50);
+  assert.equal(fx.marquee().dataset.mode, 'copy');
+  fire(fx.title(id), 'pointermove', { clientX: 800, clientY: 400, button: 0, buttons: 2 });
+  fx.upBy(id, 60, 50);
+  assertClean(fx, 'missed duplicate drop');
+}));
+
+// Mirror ComfyUI selectionResize.spec.ts. Zoom about the held pointer,
+// then measure the projected outline in client pixels before the next move.
+test('the east selection grip follows zoom mid-drag and commits once', () => withFixture(fx => {
+  const ids = ['ptr/n1', 'ptr/n2'];
+  fx.frames.select(ids);
+  const right = () => {
+    const { left, width } = fx.outline().style;
+    return fx.board._rect.left + (parseFloat(left) + parseFloat(width)) * fx.board._rect.width / BOARD_W;
+  };
+  const start = right();
+  fx.down(fx.handle('E'), start, 160);
+  fx.move(fx.viewport, start + 40, 160);
+  assert.equal(right(), start + 40);
+  fx.board._rect = { left: -(start + 40), top: -160, width: BOARD_W * 2, height: BOARD_H * 2 };
+  fx.frames.reproject();
+  assert.equal(right(), start + 40);
+  fx.move(fx.viewport, start + 100, 160);
+  assert.equal(right(), start + 100);
+  fx.up(fx.viewport, start + 100, 160);
+  assert.equal(right(), start + 100);
+  assert.equal(fx.history.length, 1);
+  const [layout, before, after] = fx.history[0];
+  const resized = ids.map(id => [layout.points.get(id), fx.frames.sizeOf(id)]);
+  assert.ok(resized.every(([, size]) => size[0] > CARD_W));
+  layout.restore(before);
+  assert.deepEqual(ids.map(id => layout.points.get(id)), ids.map(id => BASE_POSITIONS[id]));
+  assert.ok(ids.every(id => !fx.frames.sizeOf(id)));
+  layout.restore(after);
+  assert.deepEqual(ids.map(id => [layout.points.get(id), fx.frames.sizeOf(id)]), resized);
+}));
+
+test('zooming out keeps an off-centre corner grip and Escape restores the layout', () => withFixture(fx => {
+  const ids = ['ptr/n1', 'ptr/n2'];
+  fx.frames.select(ids);
+  const { style } = fx.outline();
+  const startX = parseFloat(style.left) + 2, startY = parseFloat(style.top) - 2;
+  fx.down(fx.handle('NW'), startX, startY);
+  const x = startX - 24, y = startY - 24;
+  fx.move(fx.viewport, x, y);
+  fx.board._rect = { left: x / 2, top: y / 2, width: BOARD_W / 2, height: BOARD_H / 2 };
+  fx.frames.reproject();
+  assert.equal(fx.board._rect.left + parseFloat(style.left) / 2, x - 2);
+  assert.equal(fx.board._rect.top + parseFloat(style.top) / 2, y + 2);
+  fire(fx.viewport, 'keydown', { key: 'Escape' });
+  assertClean(fx, 'zoomed resize');
+  assert.deepEqual(fx.selected(), ids);
+  assert.deepEqual(ids.map(id => fx.el(id).style.width), [CARD_W + 'px', CARD_W + 'px']);
+}));
+
 test('the FX body shows a grabbing cursor only beyond click drift and until release', () => withFixture(fx => {
   const card = fx.el('ptr/n2');
   fx.down(card, 526, 144);
@@ -777,3 +868,61 @@ test('pointercancel restores the drag, marquee and sizing state', pointercancelN
 test('window blur restores the prior selection and layout', blurNodeChecks);
 test('pointer drift below the threshold never records a move', driftThresholdNodeChecks);
 test('foreign pointer events leave the current gesture intact', foreignPointerNodeChecks);
+
+test('a secondary up alone cannot drop an Alt duplicate', () => withFixture(fx => {
+  const id = 'ptr/n2';
+  fx.press(id, { altKey: true });
+  fx.moveBy(id, 30, 20);
+  fire(fx.title(id), 'pointerup', { clientX: 800, clientY: 400, button: 2, buttons: 0 });
+  assertClean(fx, 'secondary release without a primary up');
+}));
+
+test('a missing primary release on blank space cannot block the next drag', () => withFixture(fx => {
+  fx.frames.select(['ptr/n1']);
+  fx.down(fx.board, 50, 50);
+  fire(fx.viewport, 'pointermove', { clientX: 50, clientY: 50, button: -1, buttons: 0 });
+  assert.deepEqual(fx.selected(), ['ptr/n1']);
+  fx.press('ptr/n2');
+  assert.equal(fx.frames.busy(), true);
+  fx.upBy('ptr/n2', 0, 0);
+  assert.deepEqual(fx.selected(), ['ptr/n2']);
+}, { mode: 'drag' }));
+
+test('selection resize translates the collapsed middle card without stretching it', () => withFixture(fx => {
+  const ids = ['ptr/n1', 'ptr/n2', 'ptr/n3'];
+  const middle = fx.el(ids[1]);
+  middle.dataset.collapsed = 'true';
+  middle.style.height = '58px';
+  middle.style.setProperty('--fx-base-height', '58px');
+  fx.frames.refresh();
+  fx.frames.select(ids);
+  const boxes = () => ids.map(id => {
+    const el = fx.el(id);
+    return [el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight];
+  });
+  const before = boxes();
+  fx.down(fx.handle('E'), 962, 160);
+  fx.move(fx.viewport, 1062, 160);
+  fx.up(fx.viewport, 1062, 160);
+  assert.deepEqual(boxes(), [[100, 100, 262, 120], [470, 100, 212, 58], [790, 100, 262, 120]]);
+  assert.equal(fx.history.length, 1);
+  assert.equal(fx.frames.sizeOf(ids[1]), undefined);
+  const [layout, rows] = fx.history[0];
+  layout.restore(rows);
+  fx.frames.refresh(rows);
+  assert.deepEqual(boxes(), before);
+  assert.equal(fx.actions.length, 0);
+}));
+
+test('releasing only the secondary button leaves the primary drag active', () => withFixture(fx => {
+  const id = 'ptr/n2', down = fx.press(id);
+  const at = { clientX: down.clientX + 40, clientY: down.clientY + 12, button: 2 };
+  // Chord changes are pointermove until the last button goes up.
+  fire(fx.title(id), 'pointermove', { ...at, buttons: 3 });
+  fire(fx.title(id), 'pointermove', { ...at, buttons: 1 });
+  fx.dom.pumpFrames();
+  assert.equal(fx.frames.busy(), true);
+  assert.equal(fx.history.length, 0);
+  fx.upBy(id, 70, 24);
+  assertCommitOnce(fx, id, { x: 490, y: 124 }, 'secondary up before primary');
+}));

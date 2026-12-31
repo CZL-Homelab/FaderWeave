@@ -142,6 +142,12 @@ export function withinClickDrift(down,event) {
   return Math.hypot(event.clientX-down.clientX,event.clientY-down.clientY)<4;
 }
 
+// A second button can keep the pointer active after the primary release.
+// Synthetic moves without a button mask give us no release information.
+export function lostPrimaryButton(event) {
+  return Number.isInteger(event.buttons) && (event.buttons & 1)===0;
+}
+
 // One outstanding frame only while a captured pointer is at a scrollable
 // edge. Re-evaluate the held pointer in world coordinates after each step.
 export function edgePan(viewport,redraw) {

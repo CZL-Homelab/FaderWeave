@@ -40,7 +40,7 @@ const GROUPS={
   dynamics:['动态','Dynamics'], mix:['混音','Mix'], utility:['实用','Utility']
 };
 
-// Keep ARIA references unique even while two canvases keep menus open.
+// Keep ARIA references unique across canvases and menu replacements.
 let listSeq=0;
 function listId(kind) {
   let id;
@@ -83,7 +83,7 @@ export function patchMenu(canvas,zh) {
       if (previous.isConnected) previous.focus({preventScroll:true});
       else canvas.focus({preventScroll:true});
     };
-    let navigateResults;
+    let navigateResults,selectResult;
     function position() {
       const rect=previous.getBoundingClientRect();
       const x=event.clientX || rect.left+14, y=event.clientY || rect.top+14;
@@ -106,7 +106,7 @@ export function patchMenu(canvas,zh) {
       return el;
     }
     function home() {
-      navigateResults=null;
+      navigateResults=selectResult=null;
       box.replaceChildren(head);
       // The review list sits between the title and the buttons on the home
       // layer only; the search layer keeps its own shape.
@@ -194,26 +194,32 @@ export function patchMenu(canvas,zh) {
       list.append(empty);
       const visible=[];
       let index=-1;
-      const clearSelection=()=>{
-        if (index<0) return;
-        visible[index].setAttribute('aria-selected','false');
-        index=-1;
-        search.removeAttribute('aria-activedescendant');
+      const select=next=>{
+        if (next===index) return;
+        if (index>=0) visible[index].setAttribute('aria-selected','false');
+        index=next;
+        if (index<0) return search.removeAttribute('aria-activedescendant');
+        visible[index].setAttribute('aria-selected','true');
+        search.setAttribute('aria-activedescendant',visible[index].id);
+      };
+      selectResult=(target,hover=false)=>{
+        const option=target.closest('[role=option]:not([hidden])');
+        const next=visible.indexOf(option);
+        if (hover && next<0) return;
+        select(next);
+        if (hover && list.contains(document.activeElement) && document.activeElement!==option)
+          option.focus({preventScroll:true});
       };
       // Keep typing in search while arrows move only the active option.
       navigateResults=step=>{
         if (!step) return visible[index<0?0:index]?.click();
         const next=index<0 ? (step>0 ? 0 : visible.length-1) : index+step;
         if (next<0 || next>=visible.length) return;
-        const option=visible[next];
-        if (index>=0) visible[index].setAttribute('aria-selected','false');
-        index=next;
-        option.setAttribute('aria-selected','true');
-        search.setAttribute('aria-activedescendant',option.id);
-        option.scrollIntoView?.({block:'nearest'});
+        select(next);
+        visible[next].scrollIntoView?.({block:'nearest'});
       };
       const apply=()=>{
-        clearSelection();
+        select(-1);
         list.scrollTop=0;
         visible.length=0;
         const q=search.value.trim().toLowerCase();
@@ -228,17 +234,32 @@ export function patchMenu(canvas,zh) {
         empty.hidden=visible.length>0;
       };
       search.oninput=apply;
-      search.onblur=clearSelection;
+      search.onblur=()=>select(-1);
       apply();
       position();
       search.focus({preventScroll:true});
     }
     on(document,'pointerdown',e=>{ if (!box.contains(e.target)) close(); },true);
     on(document,'focusin',e=>{ if (!box.contains(e.target)) close(); },true);
-    on(window,'blur',close);
-    on(window,'resize',close);
-    on(canvas,'scroll',close);
+    // A view change may remove the focused search or command. Leave an
+    // explicit move to another control alone.
+    const dismissOnViewChange=()=>box.contains(document.activeElement)?exit():close();
+    on(window,'blur',dismissOnViewChange);
+    on(window,'resize',dismissOnViewChange);
+    on(canvas,'scroll',dismissOnViewChange);
     on(box,'contextmenu',e=>e.preventDefault());
+    if (insert) {
+      // Delegate once across library rebuilds. Scrolling can change the hit
+      // target without moving the pointer away from the last coordinates.
+      let lastX=event.clientX,lastY=event.clientY;
+      on(box,'pointermove',e=>{
+        if (e.pointerType==='touch' || e.buttons || (e.clientX===lastX && e.clientY===lastY)) return;
+        lastX=e.clientX;
+        lastY=e.clientY;
+        selectResult?.(e.target,true);
+      });
+      on(box,'focusin',e=>selectResult?.(e.target));
+    }
     on(box,'keydown',e=>{
       if (e.key==='F8') { close(); return; }
       e.stopPropagation();
