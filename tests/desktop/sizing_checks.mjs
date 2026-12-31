@@ -147,6 +147,37 @@ export async function sizingChecks(page) {
   assert.deepEqual((await box(xy)).slice(2),baseline[0].slice(2));
   await key('Control+z');
   assert.deepEqual(await box(xy),beforeMove);
+  // Drag the selection, wheel-zoom at the pointer, then continue dragging.
+  // The outline has screen-space padding while the cards use board pixels.
+  await btn('fit');
+  await view.focus();
+  await key('Control+a');
+  const beforeZoom=await dims(),east=grip(bounds,'E');
+  const edgeBox=await east.boundingBox();
+  const x=edgeBox.x+edgeBox.width/2;
+  const y=edgeBox.y+edgeBox.height/2;
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.move(x+18,y,{steps:4});
+  const percent=()=>get('#zoom').evaluate(el=>parseInt(el.textContent,10));
+  const startScale=await percent();
+  await page.keyboard.down('Control');
+  for (let i=0;i<5;i++) {
+    const prior=await percent();
+    if (prior>startScale*1.4) break;
+    await page.mouse.wheel(0,-120);
+    await page.waitForFunction(n=>parseInt(document.querySelector('#zoom').textContent,10)>n,prior);
+  }
+  await page.keyboard.up('Control');
+  await page.mouse.move(x+30,y,{steps:3});
+  await page.waitForFunction(clientX=>{
+    const r=document.querySelector('.selection-handle.active[data-resize=E]')?.getBoundingClientRect();
+    return r && Math.abs(r.left+r.width/2-clientX)<2;
+  },x+30);
+  assert.notDeepEqual(await dims(),beforeZoom);
+  await key('Escape');
+  await page.mouse.up();
+  assert.deepEqual(await dims(),beforeZoom);
   assert.deepEqual(await controls(),initial);
   assert.deepEqual(await wires(),edges);
   assert.equal(await page.evaluate(()=>window.traffic.filter(e=>['mix','start'].includes(e.action)).length),0);

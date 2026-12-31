@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { canvasId } from '../../packages/routes/workflow.mjs';
-import { edgePan, withinClickDrift } from './canvas-camera.mjs';
+import { edgePan, lostPrimaryButton, withinClickDrift } from './canvas-camera.mjs';
 import { MAX_POINTS, insertKnot, wirePath, wireSegment } from './canvas-knots.mjs';
 
 // Like canvasId, unique for this editor lifetime. Store the number on each
@@ -432,16 +432,17 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,selectKno
     handle.setPointerCapture(e.pointerId);
     viewport.focus({preventScroll:true});
   });
-  function drag(e,trackEdge=false) {
+  function drag(e,fromPointerMove=false) {
     const d=move;
     if (!d || e.pointerId!==d.pointer) return;
+    if (fromPointerMove && lostPrimaryButton(e)) return finish(false);
     // As in CanvasPointer, test drift in client pixels only until drag
     // starts. A release may be the first event to cross the threshold.
     if (!d.before) {
       if (withinClickDrift(d,e)) return;
       d.before=new Map(d.hits.map(({row})=>[row,points(row)]));
     }
-    if (trackEdge) pan.update(e);
+    if (fromPointerMove) pan.update(e);
     const p=boardPoint(board,e,d.dx,d.dy),updates=new Map();
     const atOrigin=p.x===d.origin.x && p.y===d.origin.y;
     for (const {row,index} of d.hits) {
@@ -459,7 +460,7 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,selectKno
   layer.addEventListener('pointermove',e=>drag(e,true));
   layer.addEventListener('pointerup',e=>{
     if (move?.pointer!==e.pointerId) return;
-    drag(e);
+    if (!(e.button>0)) drag(e);
     finish(false);
   });
   for (const type of ['pointercancel','lostpointercapture']) layer.addEventListener(type,e=>{

@@ -93,6 +93,28 @@ export async function gestureChecks(page) {
   assert.equal(await search.getAttribute('aria-activedescendant'),null);
   await key('Escape');
   assert.equal(await menu.count(),0);
+  // Closing the focused search on a viewport scroll keeps Tab usable.
+  await view.focus();
+  await key('Tab');
+  assert.equal(await search.evaluate(el=>document.activeElement===el),true);
+  await view.dispatchEvent('scroll');
+  assert.equal(await menu.count(),0);
+  assert.equal(await view.evaluate(el=>document.activeElement===el),true);
+
+  // Change input devices without giving up the editable search field.
+  await key('Tab');
+  await search.fill('stereo');
+  await key('ArrowDown');
+  const widthOption=menu.locator('[data-patch=width]');
+  await widthOption.hover();
+  assert.equal(await current.getAttribute('data-patch'),'width');
+  assert.equal(await search.getAttribute('aria-activedescendant'),await widthOption.getAttribute('id'));
+  assert.equal(await search.evaluate(el=>document.activeElement===el),true);
+  await key('Enter');
+  assert.equal(await item('n3').getAttribute('data-kind'),'width');
+  assert.deepEqual(await arcs(),original);
+  await key('Control+z');
+  assert.equal(await item('n3').count(),0);
   await action('fit');
   const scale=()=>get('#zoom').evaluate(el=>parseInt(el.textContent,10));
   const normal=await scale();
@@ -150,6 +172,11 @@ export async function gestureChecks(page) {
   // Only the downstream span shares the bend when Shift starts a branch.
   const stroke=get('.fx-arc[data-from=n1][data-to=n2] .hit');
   const insertion=await point(stroke);
+  await page.mouse.dblclick(insertion.x,insertion.y,{delay:20});
+  await menu.locator('input').waitFor();
+  assert.equal(await menu.locator('[data-patch=note]').count(),0,'wire insertion targets a port');
+  await key('Escape');
+  assert.deepEqual(await arcs(),original);
   await page.keyboard.down('Alt');
   await page.mouse.click(insertion.x,insertion.y);
   await page.keyboard.up('Alt');

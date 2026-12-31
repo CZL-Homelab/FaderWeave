@@ -312,6 +312,45 @@ test('a port drag previews one cable starting at four CSS pixels', () => {
   assert.equal(s.commands.length, 0);
 });
 
+test('losing primary cancels port and Shift branch previews without dropping the cable', () => {
+  const s = scene(), group = s.row('n2'), output = s.ports.get('n2:out');
+  s.wires.bend(group, { clientX: 300, clientY: 260 });
+  for (const branch of [false, true]) {
+    const handle = branch ? group : output;
+    doc.pointTarget = s.board;
+    fire(branch ? s.knot(group) : output, 'pointerdown', { clientX: 300, clientY: 260, shiftKey: branch, buttons: 1 });
+    fire(handle, 'pointermove', { clientX: 1180, clientY: 400, buttons: 3 });
+    fire(handle, 'pointermove', { pointerId: 8, buttons: 0 });
+    assert.equal(hasGhost(s), true);
+    assert.equal(rafCbs.size, 1);
+    doc.pointTarget = branch ? s.board : s.ports.get('n4:b');
+    fire(handle, 'pointermove', { clientX: 700, clientY: 400, button: branch ? -1 : 0, buttons: branch ? 0 : 2 });
+    assert.equal(s.cables.busy(), false);
+    assert.equal(handle.hasPointerCapture(7), false);
+    assert.equal(hasGhost(s), false);
+    assert.equal(rafCbs.size, 0);
+    assert.equal(s.board.classList.contains('fx-wiring'), false);
+    assert.equal(s.board.querySelectorAll('.fx-armed,.fx-legal,.fx-target').length, 0);
+    fire(handle, 'pointerup', { clientX: 700, clientY: 400, button: branch ? 0 : 2, buttons: 0 });
+  }
+  assert.equal(s.commands.length + s.searches.length + s.fans.length + s.errors.length, 0);
+});
+
+test('neither a missed second tap nor a secondary release connects ports', () => {
+  const s = scene(), output = s.ports.get('n2:out'), input = s.ports.get('n4:b');
+  doc.pointTarget = input;
+  fire(output, 'pointerdown');
+  fire(output, 'pointerup');
+  fire(input, 'pointerdown');
+  fire(input, 'pointermove', { clientX: 1, button: -1, buttons: 0 });
+  assert.equal(s.cables.busy(), false);
+  fire(input, 'pointerup');
+  fire(output, 'pointerdown');
+  fire(output, 'pointerup', { clientX: 70, button: 2, buttons: 0 });
+  assert.equal(s.cables.busy(), false);
+  assert.equal(s.commands.length, 0);
+});
+
 test('clicking two ports highlights legal targets and connects without a drag preview', () => {
   const s = scene(), output = s.ports.get('n2:out'), input = s.ports.get('n4:b');
   fire(output, 'pointerdown');

@@ -93,7 +93,11 @@ export function graphTools(options) {
       toast.textContent=text;
     };
     toast.onclick=()=>{ toast.hidden=true; };
-    viewport.addEventListener('pointerdown',()=>{ toast.hidden=true; },true);
+    viewport.addEventListener('pointerdown',e=>{
+      toast.hidden=true;
+      // A blank pan can capture the click above the board.
+      if (arcClick && (e.button!==0 || !e.target.closest('.fx-arc'))) arcClick=null;
+    },true);
 
     let cursor, updateFrame;
     const pointer=event=>({target:viewport,preventDefault(){},stopPropagation(){},
@@ -402,7 +406,7 @@ export function graphTools(options) {
     function context(e) {
       if (hand) return e.preventDefault();
       if (!canEdit() || cables.busy() || e.target.closest('textarea,input,.fx-frame')) return;
-      lastClick=null;
+      lastClick=arcClick=null;
       const card=e.target.closest('.fx-card'), arc=e.target.closest('.fx-arc');
       const item=node(e.target.closest('[data-node]')?.dataset.node);
       const cable=e.target.closest('[data-path]')?.dataset.path;
@@ -479,20 +483,21 @@ export function graphTools(options) {
       search(e,scopeFor(),{draft:true});
     };
     board.addEventListener('click',e=>{
+      const prev=arcClick;
+      arcClick=null;
       const arc=e.target.closest('.fx-arc');
       if (!arc || !canEdit() || e.shiftKey || e.target.closest('.fx-reroute')) return;
       const {scope,to,port}=arc.dataset;
-      if (e.altKey) {
-        arcClick=null;
-        return view.wires.bend(arc,e);
-      }
-      if (arcClick?.mix===mix && arcClick.scope===scope && arcClick.to===to &&
-          arcClick.port===port && e.timeStamp-arcClick.time<430) {
-        arcClick=null;
+      if (e.altKey) return view.wires.bend(arc,e);
+      // ComfyUI f139c90d uses a 300 ms window and three times its 6 px
+      // click drift. Distant points on a long wire are separate clicks.
+      const gap=prev && e.timeStamp-prev.time;
+      if (prev?.mix===mix && prev.scope===scope && prev.to===to && prev.port===port &&
+          prev.button===e.button && gap>0 && gap<300 && Math.hypot(e.clientX-prev.x,e.clientY-prev.y)<=18) {
         search(e,scope,{to,port:Number(port)});
         return;
       }
-      arcClick={scope,to,port,mix,time:e.timeStamp};
+      arcClick={scope,to,port,mix,button:e.button,time:e.timeStamp,x:e.clientX,y:e.clientY};
       frames.select([arc]);
       viewport.focus({preventScroll:true});
     });

@@ -88,7 +88,8 @@ test('the first confirmation button describes the list with a page-unique id',t=
   openMenu(s,0,log,{review:REVIEW});
   openMenu(s,1,log,{review:REVIEW});
   const menus=[...s.dom.body.querySelectorAll('.patch-menu')];
-  assert.equal(menus.length,2,'two canvases keep two menus');
+  // This isolated fixture omits document capture to exercise simultaneous IDs.
+  assert.equal(menus.length,2,'the fixture holds both ID sets for comparison');
   const [firstMenu,secondMenu]=menus;
   const ids=[];
   for (const menu of menus) {
@@ -166,6 +167,73 @@ function openLibrary(t) {
   return {doc,menu,input,log,press,selected};
 }
 
+// fire() omits pointerType, so dispatch the pointer event directly.
+const move=(target,clientY,init={})=>target.dispatchEvent({
+  type:'pointermove',pointerType:'mouse',buttons:0,clientX:50,clientY,...init
+});
+
+test('moving over a library option updates the search selection confirmed by Enter',t=>{
+  const {doc,menu,input,log,press,selected}=openLibrary(t);
+  const pan=menu.querySelector('[data-patch=pan]');
+  pan.scrollIntoView=()=>assert.fail('hover must not scroll the list');
+  press('ArrowDown');
+  move(pan.querySelector('svg'),100);
+  assert.ok(doc.activeElement===input);
+  assert.deepEqual(selected(),['pan']);
+  assert.equal(input.getAttribute('aria-activedescendant'),pan.id);
+  press('Enter');
+  assert.deepEqual(log,['pan']);
+  assert.equal(menu.isConnected,false);
+  const afterClose=selected();
+  move(menu.querySelector('[data-patch=width]'),140);
+  assert.deepEqual(selected(),afterClose);
+});
+
+test('arrows continue from hover among matches until typing clears the selection',t=>{
+  const {menu,input,press,selected}=openLibrary(t);
+  const pan=menu.querySelector('[data-patch=pan]');
+  input.value='stereo';
+  fire(input,'input');
+  move(pan,100);
+  press('ArrowDown');
+  assert.deepEqual(selected(),['width']);
+  fire(pan,'pointerover');
+  move(pan,100); // Scrolling can change the target under a stationary pointer.
+  move(pan,110,{pointerType:'touch'});
+  move(pan,120,{buttons:1});
+  move(menu.querySelector('[data-patch=gain]'),60);
+  assert.deepEqual(selected(),['width']);
+  move(pan,105);
+  assert.deepEqual(selected(),['pan']);
+  input.value='pan';
+  fire(input,'input');
+  move(pan,105);
+  assert.deepEqual(selected(),[]);
+  assert.equal(input.getAttribute('aria-activedescendant'),null);
+});
+
+test('focus follows the pointer only within the current library results',t=>{
+  const {doc,menu,press,selected}=openLibrary(t);
+  const pan=menu.querySelector('[data-patch=pan]');
+  press('Tab');
+  assert.equal(doc.activeElement.dataset.patch,'gain');
+  move(pan,100);
+  assert.ok(doc.activeElement===pan);
+  assert.deepEqual(selected(),['pan']);
+  press('ArrowDown');
+  assert.equal(doc.activeElement.dataset.patch,'width');
+  fire(doc.activeElement,'focusin'); // The shim only sets activeElement on focus().
+  assert.deepEqual(selected(),['width']);
+  press('Tab');
+  move(pan,110);
+  assert.equal(doc.activeElement.dataset.patch,'back');
+  press('Escape');
+  fire(menu.querySelector('[data-patch=add]'),'click');
+  move(pan,120);
+  assert.deepEqual(selected(),[]);
+  assert.ok(doc.activeElement===menu.querySelector('input'));
+});
+
 test('library arrows keep search focused and Enter inserts the selected result',t=>{
   const {doc,menu,input,log,press,selected}=openLibrary(t);
   press('ArrowDown');
@@ -227,4 +295,41 @@ test('confirming runs the action once and leaves nothing behind',t=>{
   assert.ok(s.dom.doc.activeElement===s.canvases[0]);
   s.menus[0].close();
   assert.ok(!boxOf(s),'a second close is harmless');
+});
+
+for (const type of ['scroll','resize','blur']) {
+  test(type+' returns keyboard control to the canvas when dismissing a focused search',t=>{
+    const s=scene(t),log=[],canvas=s.canvases[0];
+    const events=new EventTarget();
+    s.dom.win.addEventListener=events.addEventListener.bind(events);
+    openMenu(s,0,log,{},kind=>log.push(kind));
+    const menu=boxOf(s);
+    fire(menu.querySelector('[data-patch=add]'),'click');
+    assert.ok(s.dom.doc.activeElement===menu.querySelector('input'));
+    if (type==='scroll') fire(canvas,type);
+    else events.dispatchEvent(new Event(type));
+    assert.equal(menu.isConnected,false);
+    assert.ok(s.dom.doc.activeElement===canvas,'the canvas can handle the next Tab');
+    assert.deepEqual(log,[]);
+  });
+}
+
+test('moving outside dismisses the old menu without reclaiming focus',t=>{
+  const s=scene(t,2),log=[];
+  const {body,doc}=s.dom;
+  // Delegate document capture through the shim's event tree.
+  doc.addEventListener=body.addEventListener.bind(body);
+  const target=s.canvases[1];
+  for (const type of ['focusin','pointerdown','scroll']) {
+    openMenu(s,0,log);
+    const first=boxOf(s);
+    target.focus();
+    fire(type==='scroll'?s.canvases[0]:target,type);
+    assert.equal(first.isConnected,false);
+    assert.ok(doc.activeElement===target);
+    openMenu(s,1,log);
+    assert.equal(body.querySelectorAll('.patch-menu').length,1);
+    s.menus[1].close();
+  }
+  assert.deepEqual(log,[]);
 });

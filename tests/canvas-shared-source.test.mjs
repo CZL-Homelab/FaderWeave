@@ -408,3 +408,60 @@ test('a recycled upstream tap cannot authorize changing a shared src cable',()=>
   assert.equal(commits,0);
   assert.deepEqual(mix.racks[scope],graph);
 });
+
+// ComfyUI_frontend f139c90d, reduceGesture.test.ts. Exercise the mounted
+// Studio wire listener with deterministic times and client coordinates.
+function wireClicks(t) {
+  const s=scene(t),board=s.card('n1').closest('.board');
+  const hit=board.querySelector('.fx-arc[data-to=n3][data-port="1"] .hit');
+  const arc=hit.closest('.fx-arc');
+  arc.getClientRects=()=>[arc.getBoundingClientRect()];
+  const viewport=board.closest('.viewport');
+  const click=(timeStamp,clientX=300)=>hit.dispatchEvent({
+    type:'click',detail:1,button:0,timeStamp,clientX,clientY:160
+  });
+  click(100);
+  assert.ok(arc.classList.contains('canvas-selected'));
+  assert.ok(!s.button('gain'));
+  return {s,hit,viewport,click};
+}
+
+test('wire clicks far apart stay single and the nearer pair opens search',t=>{
+  const {s,click}=wireClicks(t);
+  click(200,319);
+  assert.ok(!s.button('gain'));
+  click(499,337);
+  assert.ok(s.button('gain'));
+  assert.equal(s.model.past.length,0);
+});
+
+test('wire clicks at the time limit stay single',t=>{
+  const {s,click}=wireClicks(t);
+  click(400);
+  assert.ok(!s.button('gain'));
+  assert.equal(s.model.past.length,0);
+});
+
+test('wire clicks on either side of a context menu cannot form a double click',t=>{
+  const {s,hit,viewport,click}=wireClicks(t);
+  viewport.oncontextmenu({target:hit,button:2,clientX:300,clientY:160,timeStamp:150,
+    preventDefault(){},stopPropagation(){}});
+  const add=s.button('add');
+  assert.ok(add);
+  fire(add,'keydown',{key:'Escape'});
+  assert.ok(!s.button('add'));
+  click(200);
+  assert.ok(!s.button('gain'));
+  assert.equal(s.model.past.length,0);
+});
+
+test('wire clicks separated by a blank click do not open search',t=>{
+  const {s,viewport,click}=wireClicks(t);
+  // A blank pan captures the pointer on the viewport, above the board.
+  fire(viewport,'pointerdown',{clientX:8,clientY:8});
+  fire(viewport,'pointerup',{clientX:8,clientY:8,buttons:0});
+  fire(viewport,'click',{clientX:8,clientY:8});
+  click(200);
+  assert.ok(!s.button('gain'));
+  assert.equal(s.model.past.length,0);
+});
