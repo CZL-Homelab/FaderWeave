@@ -293,15 +293,66 @@ test('knotGesture encodes the pinned upstream reroute grab contract', () => {
   assert.equal(knotGesture({knot:true,part:'output'}), 'branch');
 });
 
+const hasGhost = s => s.layer.children.some(c => c.classList.contains('fx-ghost'));
+
+test('a port drag previews one cable starting at four CSS pixels', () => {
+  const s = scene(), output = s.ports.get('n2:out');
+  doc.pointTarget = s.ports.get('n4:b');
+  fire(output, 'pointerdown', { clientX: 380, clientY: 200 });
+  assert.equal(hasGhost(s), false);
+  fire(output, 'pointermove', { clientX: 383, clientY: 200 });
+  assert.equal(hasGhost(s), false);
+  fire(output, 'pointermove', { clientX: 384, clientY: 200 });
+  assert.ok(s.layer.querySelector('.fx-ghost')?.getAttribute('d'));
+  fire(output, 'pointermove', { clientX: 700, clientY: 222 });
+  assert.equal(s.layer.querySelectorAll('.fx-ghost').length, 1);
+  fire(output, 'pointercancel');
+  assert.equal(hasGhost(s), false);
+  assert.equal(s.cables.busy(), false);
+  assert.equal(s.commands.length, 0);
+});
+
+test('clicking two ports highlights legal targets and connects without a drag preview', () => {
+  const s = scene(), output = s.ports.get('n2:out'), input = s.ports.get('n4:b');
+  fire(output, 'pointerdown');
+  fire(output, 'pointerup', { clientX: 3 });
+  assert.equal(hasGhost(s), false);
+  assert.equal(output.classList.contains('fx-armed'), true);
+  assert.equal(input.classList.contains('fx-legal'), true);
+  assert.equal(s.ports.get('n1:a').classList.contains('fx-legal'), false);
+  fire(input, 'pointerdown');
+  assert.equal(hasGhost(s), false);
+  fire(input, 'pointerup');
+  assert.deepEqual(s.commands.map(({ op, args }) => [op, args.from, args.to, args.port]), [['link', 'n2', 'n4', 1]]);
+  assert.equal(s.cables.busy(), false);
+});
+
+test('a far release without a pointermove can move a wired input or preview a fan', () => {
+  const s = scene(), input = s.ports.get('n3:a'), output = s.ports.get('n2:out');
+  doc.pointTarget = s.ports.get('n4:b');
+  fire(input, 'pointerdown');
+  assert.equal(hasGhost(s), false);
+  fire(input, 'pointerup', { clientX: 40 });
+  assert.deepEqual(s.commands.map(({ op, args }) => [op, args.oldTo, args.to, args.port]), [['move-link', 'n3', 'n4', 1]]);
+
+  doc.pointTarget = s.ports.get('n1:out');
+  fire(output, 'pointerdown', { shiftKey: true });
+  assert.equal(hasGhost(s), false);
+  fire(output, 'pointerup', { clientX: 40 });
+  assert.deepEqual(s.fans.map(f => [f.from, f.replacement, f.targets.length]), [['n2', 'n1', 2]]);
+  assert.equal(s.commands.length, 1);
+});
+
 function socketDrag(s,arc,side,target,index=0,end='pointerup') {
   const socket=arc.querySelectorAll('[data-socket="'+side+'"]')[index];
   doc.pointTarget=target;
   fire(socket,'pointerdown',{clientX:400,clientY:200});
+  assert.equal(hasGhost(s),false);
   fire(socket,'pointermove',{clientX:520,clientY:310});
   fire(socket,end,{clientX:520,clientY:310});
   assert.equal(socket._captures.size,0);
   assert.equal(s.cables.busy(),false);
-  assert.equal(s.board.querySelector('.fx-ghost'),null);
+  assert.equal(hasGhost(s),false);
 }
 
 test('a socket drop carries only the relevant bends to the committed instance and port',()=>{
@@ -444,12 +495,15 @@ test('Shift+drag from a reroute point branches a new cable from the wire source'
   assert.equal(point._captures.size, 0, 'Shift leaves the point to the cable gesture');
   assert.equal(s.wires.busy(), false);
   assert.equal(s.board.classList.contains('fx-wiring'), true);
-  assert.ok(s.layer.children.some(c => c.classList.contains('fx-ghost')), 'a preview ghost appears');
+  assert.equal(hasGhost(s), false);
+  fire(group, 'pointermove', { clientX: 302, clientY: 262 });
+  assert.equal(hasGhost(s), false);
   fire(group, 'pointermove', { clientX: 700, clientY: 400 });
+  assert.equal(hasGhost(s), true, 'a preview ghost appears');
   fire(group, 'pointerup', { clientX: 700, clientY: 400 });
   assert.deepEqual(s.commands, [{ op: 'link', keys: [SCOPE], args: { from: 'n2', to: 'n4', port: 1 } }]);
   assert.equal(s.errors.length, 0);
-  assert.equal(s.layer.children.some(c => c.classList.contains('fx-ghost')), false, 'the ghost is removed');
+  assert.equal(hasGhost(s), false, 'the ghost is removed');
   assert.equal(s.board.classList.contains('fx-wiring'), false);
   assert.equal(s.visual.bends.size, 1, 'the preview leaves the original bend untouched until commit');
   assert.equal(s.records.length, 1, 'the insert stays a separate, undoable visual edit');
@@ -605,6 +659,7 @@ test('Shift+drag on a cable body still branches and a plain body press does noth
   doc.pointTarget = s.ports.get('n4:b');
   fire(hit, 'pointerdown', { button: 0, shiftKey: true, clientX: 400, clientY: 240 });
   assert.equal(s.board.classList.contains('fx-wiring'), true);
+  assert.ok(hasGhost(s), 'Shift on the segment itself previews immediately');
   fire(group, 'pointermove', { clientX: 700, clientY: 400 });
   fire(group, 'pointerup', { clientX: 700, clientY: 400 });
   assert.deepEqual(s.commands, [{ op: 'link', keys: [SCOPE], args: { from: 'n2', to: 'n4', port: 1 } }]);

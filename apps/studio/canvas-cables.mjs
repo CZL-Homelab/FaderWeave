@@ -185,15 +185,12 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     armedHandle=null;
     paint();
   }
-  function ensureGhost(d) {
-    if (d.ghost) return;
-    const ghost=document.createElementNS(view.layer.namespaceURI,'path');
-    ghost.classList.add('fx-ghost');
-    view.layer.append(ghost);
-    d.ghost=ghost;
-  }
   function drawGhost(d,e) {
-    if (!d.ghost) return;
+    if (!d.ghost) {
+      d.ghost=document.createElementNS(view.layer.namespaceURI,'path');
+      d.ghost.classList.add('fx-ghost');
+      view.layer.append(d.ghost);
+    }
     const box=board.getBoundingClientRect();
     if (!box.width || !box.height) return;
     const b={x:(e.clientX-box.left)*board.offsetWidth/box.width,
@@ -315,10 +312,9 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     drag={scope:origin.scope,origin,out:origin.out,id:origin.id,port:origin.port,
       mode,reroute,shared,oldFrom:link?.from,oldTo:link?.to,oldPort:link?.port,
       pending,handle,pointer:e.pointerId,x:e.clientX,y:e.clientY,ghost:null,moved:false};
-    if (!pending) {
-      ensureGhost(drag);
-      drawGhost(drag,e);
-    }
+    // Like LGraphCanvas, only Shift on a cable segment previews immediately.
+    // Ports and reroutes keep their highlights while waiting for a drag.
+    if (arc && !knot && !pending) drawGhost(drag,e);
     paint();
   }
   function move(e) {
@@ -328,7 +324,6 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     if (drag.pending) {
       drag.pending=null;
       drag.mode='normal';
-      ensureGhost(drag);
       paint();
     }
     drawGhost(drag,e);
