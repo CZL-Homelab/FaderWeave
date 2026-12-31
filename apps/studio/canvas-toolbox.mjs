@@ -319,13 +319,14 @@ export function canvasToolbox({zh,viewport,board,cards,boxes,bounds,editable,con
     count.title=tr('已选 '+total+' 项','Selected items · '+total)+' · Alt+F10';
     row.setAttribute('aria-label',tr('选区工具栏','Selection toolbar')+' · '+count.title);
     const cardsOnly=!!n && n===copyCount && !frame && !extras.size;
+    const withGroups=!!extras.size && n===copyCount && [...extras].every(item=>boxes.has(item));
     const allExtra=selector=>!n && !!extras.size && [...extras].every(v=>
       v.isConnected && v.matches(selector) && v.getClientRects().length);
     const links=allExtra('.fx-arc'),knots=allExtra('.fx-knot');
     const visible={
       fit:n && !frame,rename:frame || total===1 && n,style:n || frame,
       align:can,group:canGroup && !frame,ungroup:frame,
-      copy:copyCount && !frame,pin:cardsOnly,collapse:cardsOnly,
+      copy:copyCount && !frame,pin:frame || withGroups || cardsOnly,collapse:cardsOnly,
       delete:cardsOnly || links || knots,clear:true
     };
     for (const [key,b] of actions) b.hidden=!visible[key];
@@ -333,10 +334,18 @@ export function canvasToolbox({zh,viewport,board,cards,boxes,bounds,editable,con
     label(style,frame?tr('分组外观','Group style'):tr('节点外观','Node style'),icon('palette',17));
     label(remove,links?tr('删除所选效果连线','Delete selected FX links'):
       knots?tr('移除所选转接点','Remove selected reroutes'):tr('删除所选效果和便签','Delete selected effects and notes'),icon('trash',16));
-    if (cardsOnly) {
+    if (frame) {
+      label(pin,frame.pinned?tr('取消固定分组','Unpin group'):tr('固定分组','Pin group'),icon('pin',16));
+      pin.setAttribute('aria-pressed',String(!!frame.pinned));
+    } else if (withGroups) {
+      const flags=[...extras,...selection].map(item=>boxes.has(item)?!!item.pinned:cards.get(item).el.dataset.pinned==='true');
+      label(pin,tr('切换所选项的固定状态','Toggle pins on selected items'),icon('pin',16));
+      pin.setAttribute('aria-pressed',flags.every(Boolean)?'true':flags.some(Boolean)?'mixed':'false');
+    } else if (cardsOnly) {
       const all=field=>[...selection].every(id=>cards.get(id).el.dataset[field]==='true');
       const pinned=all('pinned'),collapsed=all('collapsed');
       label(pin,pinned?tr('取消固定','Unpin positions'):tr('固定位置','Pin positions'),icon('pin',16));
+      pin.removeAttribute('aria-pressed');
       label(collapse,collapsed?tr('展开节点','Expand nodes'):tr('折叠节点','Collapse nodes'),glyph(collapsed?'expand':'collapse'));
     }
     for (const b of options) b.disabled=!can?.(b.dataset.arrange);

@@ -28,14 +28,14 @@ export function graphTools(options) {
   const navigation=navigationSettings();
   let lastClick, mounted, arcClick, copied, hand=false;
   model.layoutBusy=()=>mounted?.busy();
+  function renderSelection(ids) {
+    render();
+    mounted?.frames.select(ids);
+    mounted?.viewport.focus({preventScroll:true});
+  }
   model.refreshLayout=(layout,rows)=>{
     if (mounted?.layout!==layout) return;
-    if (rows.changes) {
-      render();
-      mounted?.frames.select(rows.ids);
-      mounted?.viewport.focus({preventScroll:true});
-      return;
-    }
+    if (rows.changes) return renderSelection(rows.ids);
     mounted.frames.refresh(rows);
     mounted.frames.select(rows.map(([id])=>id));
   };
@@ -120,10 +120,7 @@ export function graphTools(options) {
         if (op==='pin') frames.remember(keys);
         visual.toggle(keys,op);
         end(model.recordLayout);
-        render();
-        mounted?.frames.select(keys);
-        mounted?.viewport.focus({preventScroll:true});
-        return;
+        return renderSelection(keys);
       }
       if (['paste','paste-inputs'].includes(op)) {
         if (!scope) return model.strips.open();
@@ -251,7 +248,7 @@ export function graphTools(options) {
     }});
     const frames=canvasFrames({
       navigation,dialog,channelHandles,channelPositions:model.positions,visual,reroutes:view.wires.reroutes,onTemplate:(selection,label,style)=>templates({selection,label,style}),
-      board,viewport,zh,layout,grow,recordLayout:model.recordLayout,
+      board,viewport,zh,layout,grow,renderSelection,recordLayout:model.recordLayout,
       editable:canEdit,action:command,menu:(e,rows)=>menu.open(e,tr('分组','Group'),rows),
       focus:key=>{ state.fx=key; },fitBounds:target=>camera.fit(target),selectionChanged:updateMap,change:ids=>{view.redraw(ids);updateMap();}
     });

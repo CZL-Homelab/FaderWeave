@@ -11,10 +11,12 @@
 }
 .board .fx-title:active, .fx-frame-head:active { cursor:grabbing }
 .board .fx-card[data-pinned="true"] .fx-title,
-.board .fx-card[data-pinned="true"] .fx-title:active { cursor:default }
+.board .fx-card[data-pinned="true"] .fx-title:active,
+.fx-frame[data-pinned="true"] .fx-frame-head { cursor:default }
 .fx-frame-layer { position:absolute; inset:0; pointer-events:none }
 .fx-frame {
   position:absolute;
+  container:fx-frame / inline-size;
   border:1px solid color-mix(in srgb,var(--blue) 55%,var(--line));
   background:color-mix(in srgb,var(--blue) 6%,transparent);
   color:var(--ink);
@@ -51,6 +53,7 @@
   margin-right:4px;
   background:radial-gradient(circle,var(--sub) 1px,transparent 1.5px) 0 0/5px 5px;
 }
+.fx-frame[data-pinned="true"] .fx-frame-head::before { visibility:hidden }
 .fx-frame-name, .fx-frame-rename {
   min-width:0;
   flex:1;
@@ -69,6 +72,10 @@
   user-select:text;
 }
 .fx-frame-head small {
+  max-width:30%;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
   font:12px var(--mono);
   color:var(--sub);
   border-radius:5px;
@@ -92,6 +99,19 @@
   color:var(--sub);
 }
 .fx-frame-head button:is(:hover,:focus-visible) { background:var(--surface); color:var(--ink) }
+.fx-frame-head [data-frame-pin][aria-pressed="true"] { color:var(--a); background:var(--well) }
+.fx-frame-head [data-frame-pin][aria-pressed="true"] svg { fill:currentColor }
+/* Leave room for the name editor and all four controls down to 172px. */
+@container fx-frame (max-width:340px) {
+  .fx-frame-head { gap:2px; padding-inline:8px }
+  .fx-frame-lower .fx-frame-head { padding-right:17px }
+  .fx-frame-head::before { display:none }
+  .fx-frame-head small { margin:0; padding-inline:3px; max-width:17% }
+}
+@container fx-frame (max-width:239px) {
+  .fx-frame-head small { display:none }
+  .fx-frame-head button { width:24px }
+}
 .fx-guides {
   position:absolute;
   inset:0;
@@ -123,6 +143,7 @@
 }
 .board.patching :is(.fx-frame-head,.fx-frame-resize) { pointer-events:none }
 @media (forced-colors:active) {
+  .fx-frame-head [data-frame-pin][aria-pressed="true"] { outline:2px solid Highlight; outline-offset:-2px }
   .board .fx-card.fx-selected { outline-color:Highlight }
   .fx-frame, .fx-marquee { border-color:Highlight; background:transparent }
   .fx-guide { background:Highlight }

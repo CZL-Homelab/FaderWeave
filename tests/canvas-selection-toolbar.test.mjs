@@ -223,13 +223,13 @@ test('one group exposes frame actions without applying commands to its members',
   const [frame]=layout.groups.values();
   assert.ok(frame);
   frames.select([frame]);
-  assert.deepEqual(visible(),['rename','style','ungroup','clear']);
+  assert.deepEqual(visible(),['rename','style','ungroup','pin','clear']);
   assert.equal(tool('rename').title,'重命名分组');
   const top=parseFloat(root.style.top);
   assert.ok(top+root.offsetHeight<=frame.y || top>=frame.y+36);
   board.querySelector('.fx-frame-head').focus();
   assert.deepEqual(frames.selected(),ids.slice(0,2));
-  assert.deepEqual(visible(),['rename','style','ungroup','clear']);
+  assert.deepEqual(visible(),['rename','style','ungroup','pin','clear']);
   tool('ungroup').onclick();
   assert.equal(layout.groups.size,0);
   assert.equal(log.length,0);
