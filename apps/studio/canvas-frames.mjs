@@ -786,7 +786,10 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   }
   function start(e) {
     suppressed=false;
-    if (editable && !editable()) return;
+    // In drag navigation ComfyUI handles Ctrl/Cmd marquee before its
+    // read-only check. In Hand the inert board can only target the viewport.
+    if (editable && !editable() && !(viewport.dataset.tool==='hand' && e.target===viewport &&
+        nav.mode==='drag' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey)) return;
     if (board.classList.contains('fx-space')) return;
     if (drag || e.button!==0 || !width || !height || board.classList.contains('patching')) return;
     const target=e.target;
@@ -999,6 +1002,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       if (drag) finish(true); else clear();
       return;
     }
+    if (viewport.dataset.tool==='hand') return;
     if (e.altKey || drag) return;
     if (g && ((!mod && !e.shiftKey && ['delete','backspace'].includes(code)) || (mod && e.shiftKey && code==='g'))) {
       consume(e);
@@ -1271,7 +1275,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       return {x:rect.x+dx,y:rect.y+dy};
     };
   }
-  return {refresh,dispose,sizing:()=>drag?.kind==='size',
+  return {refresh,dispose,syncSelection,sizing:()=>drag?.kind==='size',
     reproject() {
       if ((drag?.kind==='size' || drag?.guides) && drag.last) move(drag.last);
       positionSelection();

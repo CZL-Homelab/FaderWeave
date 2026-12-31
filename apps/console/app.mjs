@@ -417,6 +417,7 @@ document.addEventListener('keydown', event => {
     const key=event.key.toLowerCase();
     if (live || (key!=='z' && !(canvas && key==='y' && !event.shiftKey))) return;
     event.preventDefault();
+    if (canvas?.querySelector?.('.viewport[data-tool="hand"]')) return;
     if (event.shiftKey || key==='y') travel(model.future,model.past,canvas);
     else travel(model.past,model.future,canvas);
   } else if (event.key === '1' || event.key === '2') {

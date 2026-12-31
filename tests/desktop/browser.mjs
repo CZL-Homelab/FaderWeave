@@ -24,6 +24,7 @@ import { checkNodePanel, checkPanel, checkPanelHosts, checkProcessorPanel, check
 import { engineInfo, meterFrame, wire } from '../fixtures.mjs';
 import { signalPreviews } from './signal_previews.mjs';
 import { stripChecks } from './strip_checks.mjs';
+import { viewModeChecks } from './view_mode_checks.mjs';
 import { signalChecks } from './signal_checks.mjs';
 import { meterChecks } from './meter_checks.mjs';
 import { mediaChecks } from './media_checks.mjs';
@@ -1488,6 +1489,7 @@ async function run() {
   if (process.argv.includes('--gestures-only')) return gestureChecks(await create());
   if (process.argv.includes('--patch-only')) return patchChecks(await create());
   if (process.argv.includes('--strips-only')) return stripChecks(await create(),dev);
+  if (process.argv.includes('--view-mode-only')) return viewModeChecks(await create());
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
   if (process.argv.includes('--studio-tail-only')) return studioTail();
@@ -1520,6 +1522,8 @@ async function run() {
     console.log('START gesture checks');
     await gestureChecks(await create());
     console.log('PASS gesture checks');
+    await viewModeChecks(await create());
+    console.log('PASS Select / Hand tools');
     console.log('START canvas tools checks');
     await canvasToolsChecks(await create());
     await frameMembersChecks(await create());
