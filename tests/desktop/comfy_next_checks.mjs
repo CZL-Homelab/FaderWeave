@@ -590,6 +590,14 @@ export async function rerouteChecks(page) {
 
 // The sockets are real SVG hit targets even between two default-width
 // cards. Check the preview, committed geometry and actual history together.
+// A branch from a reroute shares that point instead of copying it: both arcs
+// keep their own .fx-knot on the same bend inside an outer .fx-reroute.fx-shared,
+// one drag of the shared handle moves both arcs and their hit lines at once,
+// and the shared input socket asks for confirmation before re-sourcing both
+// targets. The coincident handles overlap exactly, so every shared gesture
+// picks the topmost truly reachable handle by hit testing, never by DOM order.
+// The old drag/geometry helpers keep their fixed single-arc before/bend
+// references; the shared phase uses sharedDrag with its own edge snapshot.
 export async function rerouteSocketChecks(page) {
   const { get, key } = await baseline(page);
   await get('[data-action="fit"]').first().click();
@@ -608,11 +616,13 @@ export async function rerouteSocketChecks(page) {
   const knot=original.locator('.fx-knot');
   const position=el=>el.evaluate(n=>[+n.getAttribute('cx'),+n.getAttribute('cy')]);
   const bend=await position(knot);
-  const geometry=async arc=>{
-    assert.deepEqual(await position(arc.locator('.fx-knot')),bend);
-    const paths=await arc.locator('path').evaluateAll(paths=>paths.map(el=>el.getAttribute('d')));
+  assert.equal(await get('.fx-reroute.fx-shared').count(),0,'a lone reroute point is not shared');
+  const wiring=()=>get('.board').evaluate(el=>el.classList.contains('fx-wiring'));
+  const geometry=async (arc,at=bend)=>{
+    assert.deepEqual(await position(arc.locator('.fx-knot')),at);
+    const paths=await arc.locator('path').evaluateAll(rows=>rows.map(el=>el.getAttribute('d')));
     assert.equal(new Set(paths).size,1,'hit area and visible path agree');
-    assert.ok(paths[0].includes(' '+bend.join(',')+' C'),'cable goes through the bend');
+    assert.ok(paths[0].includes(' '+at.join(',')+' C'),'cable goes through the bend');
   };
   const drag=async (side,to,cancel)=>{
     const socket=original.locator('[data-socket='+side+']');
@@ -656,31 +666,149 @@ export async function rerouteSocketChecks(page) {
   await redo();
   await geometry(changed);
   await undo();
+  // The right-socket branch shares the reroute point: both arcs keep their
+  // own handle on the same bend and the outer wrap is marked fx-shared.
   await drag('output',mixB);
-  await geometry(original);
-  await geometry(branch);
-  assert.equal(await get('.fx-stacked').count(),2,'coincident points are marked');
-  const over=await center(knot);
-  await page.keyboard.down('Control');
-  await page.mouse.click(over.x,over.y);
-  await page.keyboard.up('Control');
-  assert.equal(await branch.locator('.fx-knot.canvas-selected').count(),1);
-  await key('Escape');
-  await page.mouse.move(over.x,over.y);
+  assert.equal(await branch.count(),1,'the branch fills the B input');
+  const shared=await edges(page);
+  assert.equal(shared.length,before.length+1);
+  assert.ok(shared.some(e=>e[1]==='n2'&&e[2]==='n3'&&e[3]==='1'),'the branch runs from the shared source');
+  assert.equal(await original.locator('.fx-knot').count(),1,'the original arc keeps its handle');
+  assert.equal(await branch.locator('.fx-knot').count(),1,'the branch keeps its own handle');
+  assert.deepEqual(await position(branch.locator('.fx-knot')),bend,'both handles sit on the shared bend');
+  assert.ok(await get('.fx-reroute.fx-shared').count()>=1,'the shared point is marked');
+  assert.equal(await get('.fx-reroute:not(.fx-shared)').count(),0,'no unshared reroute remains');
+  assert.ok(await page.evaluate(()=>[...document.querySelectorAll('.fx-arc[data-from=n2][data-to=n3] .fx-knot')]
+    .every(el=>el.closest('.fx-reroute')?.classList.contains('fx-shared'))),'each handle sits in a shared wrap');
+  // The coincident handles overlap exactly: hit testing picks the truly
+  // reachable top handle instead of trusting DOM order.
+  const topHandle=async ()=>{
+    const rows=await page.evaluate(()=>{
+      const found=[];
+      for (const arc of document.querySelectorAll('.fx-arc[data-from=n2][data-to=n3]')) {
+        const el=arc.querySelector('.fx-knot');
+        if (!el) continue;
+        const r=el.getBoundingClientRect();
+        const x=r.x+r.width/2,y=r.y+r.height/2;
+        const hit=document.elementFromPoint(x,y);
+        found.push({port:arc.dataset.port,x,y,reachable:!!hit&&hit.closest('.fx-knot')===el});
+      }
+      return found;
+    });
+    assert.equal(rows.length,2,'both arcs carry a handle at the shared point');
+    const reached=rows.filter(r=>r.reachable);
+    assert.equal(reached.length,1,'exactly one shared handle is truly reachable');
+    return reached[0];
+  };
+  // One drag of the shared handle moves both arcs and their hit lines in the
+  // same gesture; a single undo entry moves the pair back and the redo lifts
+  // it together again.
+  const top=await topHandle();
+  const board=await boardBox(page);
+  const inside=(x,y)=>x>board.left+4&&y>board.top+4&&
+    x<board.left+board.width*board.scale-4&&y<board.top+board.height*board.scale-4;
+  let target={x:top.x+90,y:top.y+70};
+  if (!inside(target.x,target.y)) target={x:top.x-90,y:top.y-70};
+  assert.ok(inside(target.x,target.y),'no free lane for the shared point drag');
+  const middle={x:(top.x+target.x)/2,y:(top.y+target.y)/2};
+  const landed=async at=>{
+    const w=await worldAt(page,at.x,at.y);
+    return [Math.round(w[0]),Math.round(w[1])];
+  };
+  await page.mouse.move(top.x,top.y);
   await page.mouse.down();
-  await page.mouse.move(over.x,over.y+50,{steps:5});
+  await page.mouse.move(middle.x,middle.y,{steps:4});
+  assert.ok(!(await wiring()),'a shared point drag is not a cable drag');
+  const mid=await landed(middle);
+  await geometry(original,mid);
+  await geometry(branch,mid);
   await page.mouse.up();
-  assert.equal(await get('.fx-stacked').count(),0);
-  assert.notDeepEqual(await position(branch.locator('.fx-knot')),bend);
-  await geometry(original);
+  const moved=await landed(target);
+  assert.notDeepEqual(moved,bend,'the shared point actually moved');
+  await geometry(original,moved);
+  await geometry(branch,moved);
   await undo();
+  await geometry(original);
   await geometry(branch);
-  await undo();
-  assert.deepEqual(await edges(page),before);
-  await geometry(original);
   await redo();
-  await geometry(branch);
+  await geometry(original,moved);
+  await geometry(branch,moved);
   await undo();
+  await geometry(original);
+  await geometry(branch);
+  // The shared input socket re-sources both targets only after an explicit
+  // confirmation; dropping it on the wire source opens the menu first.
+  const sharedDrag=async to=>{
+    const grab=await topHandle();
+    await page.mouse.move(grab.x,grab.y);
+    const sockets=[];
+    for (const arc of [original,branch]) {
+      const socket=arc.locator('.fx-socket[data-socket=input]');
+      if (await socket.evaluate(el=>Number(getComputedStyle(el).opacity)>0)) sockets.push(socket);
+    }
+    assert.equal(sockets.length,1,'the shared point reveals one reachable input socket');
+    const socket=sockets[0];
+    const start=await center(socket);
+    assert.ok(start.x<grab.x,'the input socket sits left of the shared point');
+    await page.mouse.move(start.x,start.y,{steps:3});
+    assert.ok(await socket.evaluate(el=>el.matches(':hover')),'can reach the input socket in the card gap');
+    await page.mouse.down();
+    await page.mouse.move(to.x,to.y,{steps:6});
+    const ghost=await get('.fx-ghost').getAttribute('d');
+    assert.ok(ghost.endsWith(' '+bend.join(',')),'preview anchors at the shared bend');
+    assert.deepEqual(await edges(page),shared,'no speculative graph edits');
+  };
+  assert.ok(await get('[data-action="redo"]').isEnabled(),'the undone move stays redoable');
+  await sharedDrag(out);
+  await page.mouse.up();
+  assert.equal(await get('.fx-ghost').count(),0,'the drop releases the preview');
+  assert.ok(!(await wiring()),'the menu does not leave a cable drag armed');
+  const confirmMenu=get('.patch-menu [data-patch="confirm-reroute"]');
+  await confirmMenu.waitFor({timeout:5000});
+  assert.deepEqual(await edges(page),shared,'opening the menu does not edit the graph');
+  assert.deepEqual(await position(original.locator('.fx-knot')),bend);
+  assert.deepEqual(await position(branch.locator('.fx-knot')),bend);
+  await key('Escape');
+  assert.equal(await get('.patch-menu').count(),0,'Esc dismisses the confirmation');
+  assert.deepEqual(await edges(page),shared,'Esc leaves the graph untouched');
+  assert.deepEqual(await position(original.locator('.fx-knot')),bend);
+  assert.deepEqual(await position(branch.locator('.fx-knot')),bend);
+  assert.ok(await get('[data-action="redo"]').isEnabled(),'the cancelled confirmation wrote no history');
+  await sharedDrag(out);
+  await page.mouse.up();
+  await confirmMenu.waitFor({timeout:5000});
+  await confirmMenu.click();
+  assert.equal(await get('.patch-menu').count(),0,'confirming closes the menu');
+  const scope=before[0][0];
+  const resourced=before
+    .map(e=>e[1]==='n2'&&e[2]==='n3'&&e[3]==='0'?[e[0],'n1','n3','0']:e)
+    .concat([[scope,'n1','n3','1']])
+    .sort();
+  const confirmedA=get('.fx-arc[data-from=n1][data-to=n3][data-port="0"]');
+  const confirmedB=get('.fx-arc[data-from=n1][data-to=n3][data-port="1"]');
+  assert.equal(await original.count(),0,'both targets left the old source together');
+  assert.equal(await branch.count(),0);
+  assert.equal(await confirmedA.count(),1);
+  assert.equal(await confirmedB.count(),1);
+  assert.deepEqual(await edges(page),resourced,'confirm re-sources both targets at once');
+  await geometry(confirmedA);
+  await geometry(confirmedB);
+  await undo();
+  assert.deepEqual(await edges(page),shared,'one undo reverts the whole group');
+  await geometry(original);
+  await geometry(branch);
+  await redo();
+  assert.deepEqual(await edges(page),resourced,'one redo re-applies the whole group');
+  await geometry(confirmedA);
+  await geometry(confirmedB);
+  await undo();
+  assert.deepEqual(await edges(page),shared);
+  // Undoing the branch ends the sharing: the lone arc carries no shared mark.
+  await undo();
+  assert.equal(await branch.count(),0);
+  assert.equal(await get('.fx-reroute.fx-shared').count(),0,'a lone arc carries no shared mark');
+  await geometry(original);
+  // The empty drop still offers the wire source through the search menu.
   await drag('output',await emptyPoint(page));
   await get('.patch-menu [data-patch=gain]').click();
   await geometry(get('.fx-arc[data-from=n2][data-to=n4]'));
