@@ -887,3 +887,42 @@ test('a missing primary release on blank space cannot block the next drag', () =
   fx.upBy('ptr/n2', 0, 0);
   assert.deepEqual(fx.selected(), ['ptr/n2']);
 }, { mode: 'drag' }));
+
+test('selection resize translates the collapsed middle card without stretching it', () => withFixture(fx => {
+  const ids = ['ptr/n1', 'ptr/n2', 'ptr/n3'];
+  const middle = fx.el(ids[1]);
+  middle.dataset.collapsed = 'true';
+  middle.style.height = '58px';
+  middle.style.setProperty('--fx-base-height', '58px');
+  fx.frames.refresh();
+  fx.frames.select(ids);
+  const boxes = () => ids.map(id => {
+    const el = fx.el(id);
+    return [el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight];
+  });
+  const before = boxes();
+  fx.down(fx.handle('E'), 962, 160);
+  fx.move(fx.viewport, 1062, 160);
+  fx.up(fx.viewport, 1062, 160);
+  assert.deepEqual(boxes(), [[100, 100, 262, 120], [470, 100, 212, 58], [790, 100, 262, 120]]);
+  assert.equal(fx.history.length, 1);
+  assert.equal(fx.frames.sizeOf(ids[1]), undefined);
+  const [layout, rows] = fx.history[0];
+  layout.restore(rows);
+  fx.frames.refresh(rows);
+  assert.deepEqual(boxes(), before);
+  assert.equal(fx.actions.length, 0);
+}));
+
+test('releasing only the secondary button leaves the primary drag active', () => withFixture(fx => {
+  const id = 'ptr/n2', down = fx.press(id);
+  const at = { clientX: down.clientX + 40, clientY: down.clientY + 12, button: 2 };
+  // Chord changes are pointermove until the last button goes up.
+  fire(fx.title(id), 'pointermove', { ...at, buttons: 3 });
+  fire(fx.title(id), 'pointermove', { ...at, buttons: 1 });
+  fx.dom.pumpFrames();
+  assert.equal(fx.frames.busy(), true);
+  assert.equal(fx.history.length, 0);
+  fx.upBy(id, 70, 24);
+  assertCommitOnce(fx, id, { x: 490, y: 124 }, 'secondary up before primary');
+}));

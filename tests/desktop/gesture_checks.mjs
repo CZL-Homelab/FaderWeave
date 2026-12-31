@@ -172,6 +172,11 @@ export async function gestureChecks(page) {
   // Only the downstream span shares the bend when Shift starts a branch.
   const stroke=get('.fx-arc[data-from=n1][data-to=n2] .hit');
   const insertion=await point(stroke);
+  await page.mouse.dblclick(insertion.x,insertion.y,{delay:20});
+  await menu.locator('input').waitFor();
+  assert.equal(await menu.locator('[data-patch=note]').count(),0,'wire insertion targets a port');
+  await key('Escape');
+  assert.deepEqual(await arcs(),original);
   await page.keyboard.down('Alt');
   await page.mouse.click(insertion.x,insertion.y);
   await page.keyboard.up('Alt');
