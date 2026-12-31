@@ -12,6 +12,14 @@ one process.
 | Audit tests | [tests/canvas-parity-audit.test.mjs](../tests/canvas-parity-audit.test.mjs) (26 tests) |
 | Companion checklist | [canvas-verification.md](canvas-verification.md) |
 
+## Follow-up on the single canvas · 后续复核
+
+The table below describes the original audit at `f9c4270`. See the [current checklist](canvas-verification.md) for follow-up changes.
+
+- **D1** · Period, F and the selection toolbar use LiteGraph framing. The [camera checks](../tests/desktop/fit_motion_checks.mjs) cover the 350 ms transition, external interruption and immediate placement with reduced motion. The explicit workspace Fit command retains the stable scrollbar calculation.
+- **D3** · [Mixed frame checks](../tests/desktop/frame_members_checks.mjs) exercise enclosing frames, header hit order, pinned and shared members, selection recovery and common movement limits. The canvas stays flat.
+- **N1 and N5** · The headless browser now checks [Hand mode](../tests/desktop/view_mode_checks.mjs), [gestures](../tests/desktop/gesture_checks.mjs) and [occupied scrollbars](../tests/desktop/camera_checks.mjs). Physical monitors, OS touchpad momentum and assistive technology still require separate checks.
+
 ## Method · 方法
 
 The upstream was studied at the exact revision with a targeted blobless fetch,

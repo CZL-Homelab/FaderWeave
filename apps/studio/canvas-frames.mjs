@@ -3,6 +3,7 @@ import { cleanStyle, paintStyle, styleEditor } from './canvas-style.mjs';
 import { cleanLabel, editLabel } from './canvas-labels.mjs';
 import { beginVisual, restoreVisual } from './canvas-journal.mjs';
 import { marqueeHits, selectMarquee, toggleItem } from './canvas-marquee.mjs';
+import { createBounds } from '../../third_party/litegraph/navigation.js';
 import { getAllNestedItems, orderGroups, recomputeInsideNodes } from '../../third_party/litegraph/groups.js';
 import { icon } from '../console/ui.mjs';
 import { gapElement, startGuideDrag } from './canvas-guides.mjs';
@@ -91,7 +92,7 @@ function place(el,{x,y,w,h}) {
   if (h!==undefined) el.style.height=h+'px';
 }
 
-export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,menu,focus,editable,action,selectionChanged,zoom,navigation,onTemplate,dialog,channelHandles,channelPositions,visual,reroutes}) {
+export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,menu,focus,editable,action,selectionChanged,fitBounds,navigation,onTemplate,dialog,channelHandles,channelPositions,visual,reroutes}) {
   const tr=(cn,en)=>zh?cn:en;
   const nav=navigation || {mode:'drag',guides:true};
   const {points,groups,styles,sizes,labels,save}=layout;
@@ -122,7 +123,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   // Selection toolbar integration. Resolve targets here, against the current
   // selection, and use the same edits and journal as shortcuts and menus.
   const toolbox=canvasToolbox({zh,viewport,board,cards,boxes,bounds,editable,control,run:arrange,commands:{
-    fit:()=>fit([...selection],true),
+    fit:fitSelection,
     rename:g=>g?rename(g):renameCard(selection.values().next().value),
     style:g=>editStyle([...selection],g),
     group:()=>group(),ungroup:g=>selectedFrame===g?remove(g):removeMixed([]),clear,
@@ -368,14 +369,29 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     }
     return {x,y,w:right-x,h:bottom-y};
   }
-  function fit(ids=selected(),scale=false) {
+  // Period and the selection toolbar share LiteGraph's positionable items.
+  // Links alone have no position. Explicit Locate below keeps its scale.
+  function* positionable(onlySelected) {
+    if (onlySelected && boxes.has(selectedFrame)) {
+      yield {boundingRect:rect(bounds(selectedFrame))};
+      return;
+    }
+    for (const id of onlySelected?selection:cards.keys()) yield {boundingRect:rect(cards.get(id))};
+    if (onlySelected && !extras.size) return;
+    for (const g of boxes.keys()) if (!onlySelected || extras.has(g))
+      yield {boundingRect:rect(bounds(g))};
+    for (const {el,pos:[x,y]} of reroutes()) if (el?.isConnected && (!onlySelected || extras.has(el))) {
+      const r=Number(el.getAttribute('r'));
+      yield {boundingRect:[x-r,y-r,2*r,2*r]};
+    }
+  }
+  function fitSelection() {
+    const target=createBounds(positionable(true)) ?? createBounds(positionable(false));
+    if (target) fitBounds(target);
+  }
+  function fit(ids=selected()) {
     if (typeof ids==='string') ids=[ids];
     if (!visible(ids).length) return;
-    if (scale && zoom) {
-      const r=extent(ids);
-      const target=Math.min(1.5,viewport.clientWidth/(r.w+88),viewport.clientHeight/(r.h+88));
-      zoom(target*width/board.getBoundingClientRect().width);
-    }
     const {x,y,w,h}=extent(ids);
     const area=viewport.getBoundingClientRect(), rect=board.getBoundingClientRect();
     if (!width || !height) return;
@@ -1280,7 +1296,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       if ((drag?.kind==='size' || drag?.guides) && drag.last) move(drag.last);
       positionSelection();
     },
-    channelSize,renameCard,setLabels,removeExtras,selected,allSelected:()=>[...selection],arrange,copyLayout,setSizes,sizeOf:id=>sizes.get(id),group,clear,fit,select,reset,forget,placeAt,remember,busy:()=>!!drag,
+    channelSize,renameCard,setLabels,removeExtras,selected,allSelected:()=>[...selection],arrange,copyLayout,setSizes,sizeOf:id=>sizes.get(id),group,clear,fit,fitSelection,select,reset,forget,placeAt,remember,busy:()=>!!drag,
     addFrame,channelSnap,clearGuides,editStyle,setStyles,styleOf:id=>styles.get(id),
     canGroup:()=>groups.size<128,
     positions:ids=>ids.map(id=>{const {x,y}=cards.get(id);return {x,y};})};
