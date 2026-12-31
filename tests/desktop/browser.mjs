@@ -10,6 +10,7 @@ import { cameraChecks } from './camera_checks.mjs';
 import { sizingChecks } from './sizing_checks.mjs';
 import { interactionChecks } from './interaction_checks.mjs';
 import { canvasToolsChecks } from './canvas_tools_checks.mjs';
+import { frameMembersChecks } from './frame_members_checks.mjs';
 import { canvasBudgetChecks } from './canvas_budget_checks.mjs';
 import { comfyNextChecks } from './comfy_next_checks.mjs';
 import { gestureChecks } from './gesture_checks.mjs';
@@ -1479,7 +1480,10 @@ async function run() {
   }
   if (process.argv.includes('--interactions-only')) return interactionChecks(create);
   if (process.argv.includes('--sizing-only')) return sizingChecks(await create());
-  if (process.argv.includes('--canvas-tools-only')) return canvasToolsChecks(await create());
+  if (process.argv.includes('--canvas-tools-only')) {
+    await canvasToolsChecks(await create());
+    return frameMembersChecks(await create());
+  }
   if (process.argv.includes('--comfy-next-only')) return comfyNextChecks(create);
   if (process.argv.includes('--gestures-only')) return gestureChecks(await create());
   if (process.argv.includes('--patch-only')) return patchChecks(await create());
@@ -1518,6 +1522,7 @@ async function run() {
     console.log('PASS gesture checks');
     console.log('START canvas tools checks');
     await canvasToolsChecks(await create());
+    await frameMembersChecks(await create());
     console.log('PASS canvas tools checks');
     console.log('START comfy next checks');
     await comfyNextChecks(create);
