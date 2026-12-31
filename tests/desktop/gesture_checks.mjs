@@ -93,8 +93,15 @@ export async function gestureChecks(page) {
   assert.equal(await search.getAttribute('aria-activedescendant'),null);
   await key('Escape');
   assert.equal(await menu.count(),0);
-  // Change input devices without giving up the editable search field.
+  // Closing the focused search on a viewport scroll keeps Tab usable.
   await view.focus();
+  await key('Tab');
+  assert.equal(await search.evaluate(el=>document.activeElement===el),true);
+  await view.dispatchEvent('scroll');
+  assert.equal(await menu.count(),0);
+  assert.equal(await view.evaluate(el=>document.activeElement===el),true);
+
+  // Change input devices without giving up the editable search field.
   await key('Tab');
   await search.fill('stereo');
   await key('ArrowDown');

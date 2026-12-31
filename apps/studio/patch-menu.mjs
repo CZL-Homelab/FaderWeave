@@ -40,7 +40,7 @@ const GROUPS={
   dynamics:['动态','Dynamics'], mix:['混音','Mix'], utility:['实用','Utility']
 };
 
-// Keep ARIA references unique even while two canvases keep menus open.
+// Keep ARIA references unique across canvases and menu replacements.
 let listSeq=0;
 function listId(kind) {
   let id;
@@ -241,9 +241,12 @@ export function patchMenu(canvas,zh) {
     }
     on(document,'pointerdown',e=>{ if (!box.contains(e.target)) close(); },true);
     on(document,'focusin',e=>{ if (!box.contains(e.target)) close(); },true);
-    on(window,'blur',close);
-    on(window,'resize',close);
-    on(canvas,'scroll',close);
+    // A view change may remove the focused search or command. Leave an
+    // explicit move to another control alone.
+    const dismissOnViewChange=()=>box.contains(document.activeElement)?exit():close();
+    on(window,'blur',dismissOnViewChange);
+    on(window,'resize',dismissOnViewChange);
+    on(canvas,'scroll',dismissOnViewChange);
     on(box,'contextmenu',e=>e.preventDefault());
     if (insert) {
       // Delegate once across library rebuilds. Scrolling can change the hit

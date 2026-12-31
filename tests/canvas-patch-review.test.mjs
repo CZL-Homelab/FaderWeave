@@ -88,7 +88,8 @@ test('the first confirmation button describes the list with a page-unique id',t=
   openMenu(s,0,log,{review:REVIEW});
   openMenu(s,1,log,{review:REVIEW});
   const menus=[...s.dom.body.querySelectorAll('.patch-menu')];
-  assert.equal(menus.length,2,'two canvases keep two menus');
+  // This isolated fixture omits document capture to exercise simultaneous IDs.
+  assert.equal(menus.length,2,'the fixture holds both ID sets for comparison');
   const [firstMenu,secondMenu]=menus;
   const ids=[];
   for (const menu of menus) {
@@ -294,4 +295,41 @@ test('confirming runs the action once and leaves nothing behind',t=>{
   assert.ok(s.dom.doc.activeElement===s.canvases[0]);
   s.menus[0].close();
   assert.ok(!boxOf(s),'a second close is harmless');
+});
+
+for (const type of ['scroll','resize','blur']) {
+  test(type+' returns keyboard control to the canvas when dismissing a focused search',t=>{
+    const s=scene(t),log=[],canvas=s.canvases[0];
+    const events=new EventTarget();
+    s.dom.win.addEventListener=events.addEventListener.bind(events);
+    openMenu(s,0,log,{},kind=>log.push(kind));
+    const menu=boxOf(s);
+    fire(menu.querySelector('[data-patch=add]'),'click');
+    assert.ok(s.dom.doc.activeElement===menu.querySelector('input'));
+    if (type==='scroll') fire(canvas,type);
+    else events.dispatchEvent(new Event(type));
+    assert.equal(menu.isConnected,false);
+    assert.ok(s.dom.doc.activeElement===canvas,'the canvas can handle the next Tab');
+    assert.deepEqual(log,[]);
+  });
+}
+
+test('moving outside dismisses the old menu without reclaiming focus',t=>{
+  const s=scene(t,2),log=[];
+  const {body,doc}=s.dom;
+  // Delegate document capture through the shim's event tree.
+  doc.addEventListener=body.addEventListener.bind(body);
+  const target=s.canvases[1];
+  for (const type of ['focusin','pointerdown','scroll']) {
+    openMenu(s,0,log);
+    const first=boxOf(s);
+    target.focus();
+    fire(type==='scroll'?s.canvases[0]:target,type);
+    assert.equal(first.isConnected,false);
+    assert.ok(doc.activeElement===target);
+    openMenu(s,1,log);
+    assert.equal(body.querySelectorAll('.patch-menu').length,1);
+    s.menus[1].close();
+  }
+  assert.deepEqual(log,[]);
 });
