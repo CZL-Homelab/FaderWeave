@@ -9,7 +9,7 @@ import { createDom, fire } from './canvas-dom-shim.mjs';
 
 async function studio(t, lang='en') {
   const {doc,body,uninstall}=createDom();
-  let camera, unmount, overview, changes=0;
+  let camera, unmount, overview, busy, busyOnPress, changes=0;
   t.after(()=>{
     overview?.dispose();
     unmount?.();
@@ -24,10 +24,13 @@ async function studio(t, lang='en') {
     lang,t:translator(lang),positions:new Map(),scroll:{x:0,y:0},zoom:1.25,patch(){},
     mix:{inputs:[{id:'in1',kind:'input',local:true}],buses:[],edges:[]},
     strips:{takeFocus(){},visible:()=>false,button:()=>''},
-    graphTools({viewport,state,scaled}) {
+    graphTools({viewport,state,scaled,busy:isBusy}) {
+      busy=isBusy;
+      // Studio's selection tools check the host before handling a press.
+      viewport.addEventListener('pointerdown',()=>{ busyOnPress=busy(); },{capture:true});
       camera=canvasCamera({viewport,state,board:viewport.querySelector('.board'),navigation:{},
         changed(value) { changes++; scaled(value); }});
-      return {camera,place(){},dispose:camera.dispose,busy:()=>false};
+      return {camera,place(){},dispose:camera.dispose,busy,sizing:()=>false};
     }
   };
   const get=selector=>body.querySelector(selector);
@@ -47,8 +50,73 @@ async function studio(t, lang='en') {
   overview=canvasMap({viewport,board,zh:lang==='zh',navigate:camera.navigateMap});
   overview.update();
   assert.equal(get('.canvas-map').hidden,false);
-  return {get,viewport,doc,camera,overview,model,changes:()=>changes};
+  return {get,viewport,doc,camera,overview,model,changes:()=>changes,busy,busyOnPress:()=>busyOnPress,
+    detach(){ unmount(); unmount=null; }};
 }
+
+// ComfyUI_frontend f139c90, LGraphCanvas.gesture.test.ts, drag zoom.
+const zoomPress={clientX:100,clientY:100,ctrlKey:true,shiftKey:true};
+test('a buttonless move ends drag zoom without applying the hover position',async t=>{
+  const {viewport,model,busy,changes}=await studio(t);
+  for (const ctrlKey of [true,false]) {
+    const initial=model.zoom;
+    fire(viewport,'pointerdown',zoomPress);
+    fire(viewport,'pointermove',{...zoomPress,clientY:75});
+    assert.equal(model.zoom,initial+.25);
+    const count=changes();
+    fire(viewport,'pointermove',{...zoomPress,ctrlKey,buttons:0,pointerId:8});
+    assert.ok(busy());
+    assert.ok(viewport.hasPointerCapture(1));
+    fire(viewport,'pointermove',{...zoomPress,ctrlKey,buttons:0,clientY:10});
+    fire(viewport,'pointermove',{buttons:0,clientY:220});
+    assert.equal(changes(),count);
+    assert.equal(model.zoom,initial+.25);
+    assert.ok(!busy());
+    assert.ok(!viewport.hasPointerCapture(1));
+  }
+});
+
+test('drag zoom waits for its modifiers and only the owning pointer can cancel it',async t=>{
+  const {viewport,model,busy}=await studio(t);
+  const command={...zoomPress,ctrlKey:false,metaKey:true};
+  fire(viewport,'pointerdown',command);
+  fire(viewport,'pointermove',{...command,clientY:75});
+  assert.equal(model.zoom,1.5);
+  fire(viewport,'pointerdown',{pointerId:2});
+  fire(viewport,'pointercancel',{pointerId:2});
+  assert.ok(!viewport.hasPointerCapture(2));
+  assert.ok(viewport.hasPointerCapture(1));
+  fire(viewport,'pointermove',{shiftKey:true,clientY:120});
+  fire(viewport,'pointermove',{metaKey:true,clientY:125});
+  assert.equal(model.zoom,1.5);
+  fire(viewport,'pointermove',{...command,clientY:50});
+  assert.equal(model.zoom,1.75);
+  fire(viewport,'pointercancel');
+  assert.equal(model.zoom,1.25);
+  assert.ok(!busy());
+});
+
+test('the next press after an unreleased drag zoom reaches the tools with a fresh anchor',async t=>{
+  const {viewport,model,busy,busyOnPress,detach}=await studio(t);
+  fire(viewport,'pointerdown',zoomPress);
+  fire(viewport,'pointermove',{...zoomPress,clientY:75});
+  fire(viewport,'pointerdown',{...zoomPress,clientY:200});
+  assert.equal(busyOnPress(),false);
+  fire(viewport,'pointermove',{...zoomPress,clientY:150});
+  assert.equal(model.zoom,2);
+  fire(viewport,'pointerdown',{clientX:10,clientY:50});
+  assert.equal(busyOnPress(),false);
+  assert.ok(viewport.classList.contains('panning'));
+  fire(viewport,'pointermove',{clientY:100});
+  assert.equal(model.zoom,2);
+  fire(viewport,'lostpointercapture');
+  assert.ok(!busy());
+  fire(viewport,'pointerdown',zoomPress);
+  assert.ok(busy());
+  detach();
+  assert.ok(!viewport.hasPointerCapture(1));
+  assert.ok(!busy());
+});
 
 for (const lang of ['zh','en']) test('Studio navigation names and current scale in '+lang,async t=>{
   const {get,camera}=await studio(t,lang);
