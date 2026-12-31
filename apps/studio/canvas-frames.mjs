@@ -3,7 +3,7 @@ import { cleanStyle, paintStyle, styleEditor } from './canvas-style.mjs';
 import { cleanLabel, editLabel } from './canvas-labels.mjs';
 import { beginVisual, restoreVisual } from './canvas-journal.mjs';
 import { marqueeHits, selectMarquee, toggleItem } from './canvas-marquee.mjs';
-import { recomputeInsideNodes } from '../../third_party/litegraph/groups.js';
+import { getAllNestedItems, orderGroups, recomputeInsideNodes } from '../../third_party/litegraph/groups.js';
 import { icon } from '../console/ui.mjs';
 import { gapElement, startGuideDrag } from './canvas-guides.mjs';
 import { arrangeSelection, defaultWidth, roundedBox, sizeHandles, startSizing, validSizePair, visualBox } from './canvas-sizing.mjs';
@@ -145,7 +145,9 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   };
   let extras=new Set();
   const selected=()=>[...selection].filter(id=>!channelId(id));
-  const snapshot=()=>[...selection,...extras];
+  // A header selects one frame. Its projected cards are for Studio controls,
+  // not independent selections when Shift adds another item.
+  const snapshot=()=>selectedFrame?[selectedFrame]:[...selection,...extras];
   const label=g=>g.name || tr('分组 ','Group ')+g.id;
   const refocus=()=>viewport.focus({preventScroll:true});
 
@@ -267,7 +269,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     const ids=entries.map(([k])=>k);
     const area=g?bounds(g):extent(ids);
     const multi=handle.classList.contains('selection-handle');
-    const previous=snapshot();
+    const previous=snapshot(),previousFrame=selectedFrame;
     if (id && !selection.has(id)) select(id);
     consume(e);
     refocus();
@@ -279,7 +281,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       if (group!==g) targets.push(visualBox(bounds(group),36));
     }
     handle.classList.add('active');
-    drag={kind:'size',g,end:g?startVisual([groups]):null,grip:handle,entries,ids,previous,rect:area,initial:point(e),before:geometry(entries),
+    drag={kind:'size',g,end:g?startVisual([groups]):null,grip:handle,entries,ids,previous,previousFrame,rect:area,initial:point(e),before:geometry(entries),
       pointer:e.pointerId,handle:capture,clientX:e.clientX,clientY:e.clientY,
       resize:startSizing({entries,area,group:g,dir:handle.dataset.resize,targets,scale:boardScale,show:showGuides})};
     toolbox.update(null);
@@ -300,7 +302,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     if (cancel) {
       if (d.g) { Object.assign(d.g,d.rect);positionFrames(); }
       else paint(d.before.map(([id,{x,y},,w,h])=>[id,{x,y,width:w,height:h}]));
-      choose(d.previous,false);
+      restoreSelection(d);
     } else if (d.moved) {
       if (d.g) { drawFrames();save();d.end(recordLayout);selectionChanged?.(); }
       else record(d.before);
@@ -312,8 +314,9 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     for (const [id,{el}] of cards) el.classList.toggle('fx-selected',selection.has(id));
     for (const [group,box] of boxes) {
       const ids=visible(group.ids);
-      box.classList.toggle('fx-frame-active',extras.has(group) || ids.length>0 && ids.every(id=>selection.has(id)));
-      box.classList.toggle('canvas-selected',extras.has(group));
+      const explicit=selectedFrame===group || extras.has(group);
+      box.classList.toggle('fx-frame-active',explicit || ids.length>0 && ids.every(id=>selection.has(id)));
+      box.classList.toggle('canvas-selected',explicit);
     }
   }
   function choose(ids,notify=true,frame) {
@@ -337,7 +340,21 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     if (notify && selected().length) focus(selected().at(-1));
     selectionChanged?.();
   }
-  function select(ids) { choose(Array.isArray(ids)?ids:[ids]); }
+  function restoreSelection({previous,previousFrame}) {
+    if (previousFrame) choose(visible(previousFrame.ids),false,previousFrame);
+    else choose(previous,false);
+  }
+  // Layout history outlives this DOM mount. Frame IDs are integers, distinct
+  // from card/channel strings. Never turn a restored header into a selection
+  // of deletable processors or keep an old frame object in the journal.
+  function select(ids) {
+    const items=Array.isArray(ids)?ids:[ids];
+    if (items.length===1 && Number.isInteger(items[0])) {
+      const frame=groups.get(items[0]);
+      if (boxes.has(frame)) return choose(visible(frame.ids),true,frame);
+    }
+    choose(items.map(id=>Number.isInteger(id)?groups.get(id):id));
+  }
   function clear() { choose([]); }
   function extent(ids) {
     let x=width,y=height,right=0,bottom=0;
@@ -382,32 +399,58 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
   // Migrate legacy ID lists once. Afterwards the frame is independent of its
   // contents. Read membership at geometry boundaries, never per pointer move.
   function recompute() {
-    if (!groups.size) return;
+    if (!groups.size) return [];
     const nodes=[...cards].filter(([id])=>!channelId(id)).map(([id,c])=>({id,boundingRect:rect(c)}));
+    const frames=[];
     for (const g of groups.values()) {
       if (g.x===undefined) wrap(g);
       if (g.x===undefined) continue;
       const unavailable=g.ids.filter(id=>!cards.has(id));
-      const inside=recomputeInsideNodes(rect(bounds(g)),nodes,[],[]);
+      const boundingRect=rect(bounds(g));
+      const inside=recomputeInsideNodes(boundingRect,nodes,[],[]);
       g.ids=[...unavailable,...Array.from(inside,n=>n.id)];
+      if (inside.size || !unavailable.length) frames.push({group:g,boundingRect});
     }
+    return orderGroups(frames);
   }
   // Freeze all positions for the gesture. This also catches cards just
   // dropped in a frame, fully enclosed frames, channels and cable bends.
   function contents(g) {
-    const children=[...boxes.keys()].filter(group=>!group.pinned).map(group=>({group,boundingRect:rect(bounds(group))}));
-    const hardware=channelHandles().filter(n=>!selection.has(n.id)),knots=reroutes();
-    const moved=new Set();
-    const primary=new Set();
-    for (const child of children) {
-      if (child.group!==g && !extras.has(child.group)) continue;
-      primary.add(child);
-      moved.add(child);
-      for (const item of recomputeInsideNodes(child.boundingRect,hardware,knots,children)) moved.add(item);
+    const children=[...boxes.keys()].map(group=>({group,pinned:group.pinned,boundingRect:rect(bounds(group))}));
+    const knots=reroutes();
+    const nodes=new Map();
+    for (const [id,c] of cards) nodes.set(id,{id,pinned:pinned(id),boundingRect:rect(c)});
+    // A standalone channel drag can happen between two frame gestures.
+    for (const handle of channelHandles()) {
+      const c=cards.get(handle.id);
+      if (!c) continue;
+      const [x,y,w,h]=handle.boundingRect;
+      Object.assign(c,{handle,x,y,w,h});
+      nodes.get(handle.id).boundingRect=handle.boundingRect;
     }
-    for (const k of knots) if (extras.has(k.el)) moved.add(k);
+    const primary=new Set(),covered=new Set();
+    if (!selectedFrame) for (const id of selection) if (!pinned(id)) primary.add(nodes.get(id));
+    for (const k of knots) if (extras.has(k.el)) primary.add(k);
+    // Strict enclosure means the same pass finds every level. Only explicit
+    // frames need a child list, even in a stack of 128 nested frames.
+    for (const child of children) {
+      if (child.pinned || child.group!==g && !extras.has(child.group)) continue;
+      primary.add(child);
+      if (covered.has(child)) continue;
+      child.children=recomputeInsideNodes(child.boundingRect,nodes.values(),knots,children);
+      for (const item of child.children) if (item.group) covered.add(item);
+    }
+    const moved=getAllNestedItems(primary);
+    const objects=[],ids=[],direct=new Set();
+    for (const item of moved) {
+      if (item.group || item.pos) objects.push(item);
+      else {
+        ids.push(item.id);
+        if (primary.has(item)) direct.add(item.id);
+      }
+    }
     function move(dx,dy,only=false) {
-      for (const item of moved) {
+      for (const item of objects) {
         const x=only && !primary.has(item)?0:dx,y=only && !primary.has(item)?0:dy;
         if (item.group) {
           item.group.x=clamp(item.boundingRect[0]+x,0,width-item.boundingRect[2]);
@@ -415,7 +458,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
         } else item.move(x,y);
       }
     }
-    return {move,moved,primary};
+    const selectionIds=selectedFrame?[selectedFrame.id]:[...selection,...children.filter(item=>primary.has(item)).map(item=>item.group.id)];
+    return {move,moved:objects,primary,ids,direct,selectionIds};
   }
   function positionFrames() {
     for (const [g,box] of boxes) {
@@ -461,7 +505,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     selectionChanged?.();
   }
   function remove(g) {
-    const end=startVisual([groups]);
+    const end=startVisual([groups],[g.id]);
     groups.delete(g.id);
     end(recordLayout);
     if (selectedFrame===g) clear();
@@ -571,7 +615,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     e.preventDefault();
     e.stopPropagation();
     const ids=visible(g.ids);
-    choose(ids);
+    choose(ids,true,g);
     const rows=[
       ['rename',tr('重命名分组','Rename group'),()=>rename(g),'settings'],
       ['fit',tr('定位分组','Center group'),()=>fit(ids),'fit']
@@ -592,12 +636,11 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     menu(e,rows);
   }
   function drawFrames() {
-    recompute();
+    const ordered=recompute();
     boxes.clear();
     layer.replaceChildren();
-    for (const g of groups.values()) {
+    for (const {group:g} of ordered) {
       const ids=visible(g.ids);
-      if (g.x===undefined || (!ids.length && g.ids.length)) continue;
       const fx=effectIds(ids), states=fx.map(nodeState);
       const muted=states.filter(s=>s.muted).length, bypassed=states.filter(s=>s.bypass).length;
       const mixedMute=!!fx.length && muted>0 && muted<fx.length;
@@ -665,6 +708,10 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       sizeHandles(box,'group',zh);
       boxes.set(g,box);
       layer.append(box);
+    }
+    if (selectedFrame) {
+      if (boxes.has(selectedFrame)) selection=new Set(visible(selectedFrame.ids));
+      else selectedFrame=undefined;
     }
     positionFrames();
     highlight();
@@ -755,7 +802,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     if (grip) return sizeStart(e,grip,g,id);
     const ctrl=e.ctrlKey || e.metaKey;
     const add=ctrl || e.shiftKey;
-    const previous=snapshot();
+    const previous=snapshot(),previousFrame=selectedFrame;
     const knot=target.closest('.fx-knot'),wire=target.closest('.wire');
     if ((knot || wire) && ctrl) {
       consume(e);
@@ -806,19 +853,19 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       }
     }
     const ids=kind==='duplicate'?selected():[...selection];
-    const movable=ids.filter(k=>!pinned(k));
+    const compound=kind==='move' && (g || extras.size);
+    const carry=compound?contents(g):null;
+    const movable=carry?.ids ?? ids.filter(k=>!pinned(k));
     if (!g && kind==='move' && (pinned(id) || !movable.length)) { refocus(); return; }
     consume(e);
     refocus();
     handle.setPointerCapture(e.pointerId);
     clearGuides();
     toolbox.update(null);
-    const compound=kind==='move' && (g || extras.size);
-    const carry=compound?contents(g):null;
-    // Equal-gap guides share the frozen membership used by the drag.
-    const guides=kind==='move' && nav.guides!==false ? startGuideDrag(cards,boxes.keys(),bounds,movable,carry) : null;
-    drag={kind,g,handle,id,add,ids,previous,initial:point(e),pointer:e.pointerId,
-      end:compound?startVisual([groups,points,channelPositions,visual.bends],ids):null,
+    // Use the same frozen union for edge clamping even with guides disabled.
+    const guides=kind==='move' && (carry || nav.guides!==false) ? startGuideDrag(cards,boxes.keys(),bounds,movable,carry) : null;
+    drag={kind,g,handle,id,add,ids,previous,previousFrame,initial:point(e),pointer:e.pointerId,
+      end:compound?startVisual([groups,points,channelPositions,visual.bends],carry.selectionIds):null,
       candidates:kind==='box'?marqueeHits(cards,boxes,bounds,reroutes):null,
       clientX:e.clientX,clientY:e.clientY,
       rect:g?bounds(g):extent(kind==='duplicate'?ids:movable),
@@ -832,8 +879,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     d.moved=true;
     const p=point(e);
     const dx=Math.round(p.x-d.initial.x),dy=Math.round(p.y-d.initial.y);
-    const frameOnly=!!(d.g && (e.ctrlKey || e.metaKey));
-    const scene=d.guides?.(frameOnly);
+    const explicitOnly=!!(d.carry && (e.ctrlKey || e.metaKey));
+    const scene=d.guides?.(explicitOnly);
     const r=scene?.rect ?? d.rect;
     if (d.kind==='box') {
       const x=Math.min(p.x,d.initial.x),y=Math.min(p.y,d.initial.y);
@@ -850,8 +897,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     if (d.kind==='size') return sizeMove(d,dx,dy,e.shiftKey?16:0);
     const snap=(v,pos)=>e.shiftKey?Math.round((pos+v)/16)*16-pos:v;
     let x=snap(dx,r.x), y=snap(dy,r.y), guides=null;
-    if (scene) {
-      const result=scene.snap({...r,x:r.x+x,y:r.y+y},boardScale(),e.shiftKey || nav.guides===false,
+    if (scene && nav.guides!==false) {
+      const result=scene.snap({...r,x:r.x+x,y:r.y+y},boardScale(),e.shiftKey,
         {x:r.x+(p.x-d.initial.x),y:r.y+(p.y-d.initial.y)});
       x+=result.dx;
       y+=result.dy;
@@ -877,12 +924,12 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       guides=null;
     }
     showGuides(guides);
-    d.carry?.move(x,y,frameOnly);
-    if (frameOnly) x=y=0;
+    d.carry?.move(x,y,explicitOnly);
     for (const [id,left,upper] of d.positions) {
       const c=cards.get(id);
-      c.x=clamp(left+x,0,width-c.w);
-      c.y=clamp(upper+y,0,height-c.h);
+      const move=!explicitOnly || d.carry.direct.has(id);
+      c.x=move?clamp(left+x,0,width-c.w):left;
+      c.y=move?clamp(upper+y,0,height-c.h):upper;
       write(c,true);
     }
     if (d.carry) positionFrames();
@@ -911,7 +958,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     if (d.handle.hasPointerCapture(d.pointer)) d.handle.releasePointerCapture(d.pointer);
     if (d.kind==='size') return sizeFinish(d,cancel);
     if (cancel) {
-      choose(d.previous,false);
+      restoreSelection(d);
       if (d.moved) d.carry?.move(0,0);
       if (d.kind==='move' || d.kind==='duplicate') restorePositions(d);
       positionFrames();
@@ -928,7 +975,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     } else if (d.moved) {
       if (d.kind==='move') for (const [id,left,upper] of d.positions) {
         const {x,y}=cards.get(id);
-        if (x===left && y===upper) continue;
+        if (channelId(id) || x===left && y===upper) continue;
         points.delete(id);
         points.set(id,{x,y});
       }
@@ -957,7 +1004,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     }
     if (viewport.dataset.tool==='hand') return;
     if (e.altKey || drag) return;
-    if (g && !mod && !e.shiftKey && ['delete','backspace'].includes(code)) {
+    if (g && ((!mod && !e.shiftKey && ['delete','backspace'].includes(code)) || (mod && e.shiftKey && code==='g'))) {
       consume(e);
       if (!e.repeat) remove(g);
       return;
