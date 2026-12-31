@@ -15,8 +15,7 @@ import { MAX_POINTS, insertKnot, wirePath } from '../apps/studio/canvas-knots.mj
 // ---- Independent oracle ----------------------------------------------------
 // Dense sampler of the exact cubics wirePath emits. Written separately from
 // the module so segment choice is checked against the geometry, not the
-// implementation under test. 2048 samples per segment bound the error far
-// below the 0.05 px ambiguity band used below.
+// implementation under test. Use a denser reference for long spans.
 const handle = (p, q) => Math.max(46, Math.abs(q.x - p.x) * 0.46);
 const cubicsOf = (a, knots, b) => {
   const pts = [a, ...knots, b];
@@ -98,6 +97,14 @@ test('fold-back cable: a click on the outgoing lobe inserts between the knots', 
   assert.ok(dists[1] < 0.31 && dists[0] > 4.9); // the click truly hugs segment 1
 });
 
+test('a shallow reverse span can pass under the pointer twice before the next knot', () => {
+  const a = { x: 4400, y: 80 }, bend = { x: 335, y: 139 }, b = { x: 5000, y: 81 };
+  const click = { x: 4501, y: 80 };
+  const [first, second] = denseDistances(a, [bend], b, click, 131072);
+  assert.ok(first < 0.1 && second > 2);
+  assert.deepEqual(insertKnot(a, b, [bend], click), [click, bend]);
+});
+
 // Hairpin: the click (370,320) is 0.15 px from segment 1's curve near knot
 // (380,330) while the chords measure 10.6 (seg 1) vs 10.3 (seg 2), so the
 // chord rule appended after the last knot instead of inserting between them.
@@ -135,6 +142,9 @@ test('an exact tie still keeps the earliest segment', () => {
   const point = { x: 100, y: 100 };
   assert.deepEqual(insertKnot({ x: 0, y: 0 }, { x: 200, y: 0 }, [{ x: 100, y: 0 }], point),
     [point, { x: 100, y: 0 }]);
+  const a = { x: 4400, y: 80 }, b = { x: 5000, y: 80 }, bend = { x: 335, y: 80 };
+  const overlap = { x: 4501, y: 80 };
+  assert.deepEqual(insertKnot(a, b, [bend], overlap), [overlap, bend]);
 });
 
 // ---- Endpoints ---------------------------------------------------------------

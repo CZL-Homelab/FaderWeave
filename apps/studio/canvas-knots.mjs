@@ -12,16 +12,14 @@ const requirePoint = (p, name) => {
   if (!isPoint(p)) throw new TypeError(name + ' must be a finite {x,y} point');
 };
 
-// Distance from pt to the cubic the board spline draws between p and q: the
-// same horizontal-handle Bezier wirePath paints, so hit selection and the
-// rendered curve agree even where a segment folds back over itself. Coarse
-// sampling plus one bounded ternary pass per segment: fixed work, no growth
-// with the point count beyond the segments already there, and only the click
-// path ever calls it. Zero-length spans stay valid single-point loops.
+const handleLength = (p, q) => Math.max(46, Math.abs(q.x - p.x) * 0.46);
+
+// Only Alt-click needs this bounded search. A reversed span can pass the
+// pointer twice, so refine each local minimum on each side of a fold.
 const SAMPLES = 64;
-const REFINE = 24;
+const REFINE = 40;
 function curveDistance(p, q, pt) {
-  const h = Math.max(46, Math.abs(q.x - p.x) * 0.46);
+  const h = handleLength(p, q), dx = q.x - p.x;
   const c1x = p.x + h, c2x = q.x - h;
   const dy = q.y - p.y;
   // Both handles carry their own endpoint's y, so y blends in closed form.
@@ -32,19 +30,33 @@ function curveDistance(p, q, pt) {
     const ey = pt.y - (p.y + (w2 + w3) * dy);
     return ex * ex + ey * ey;
   };
-  let bestT = 0, best = at(0);
-  for (let i = 1; i <= SAMPLES; i++) {
-    const d = at(i / SAMPLES);
-    if (d < best) { best = d; bestT = i / SAMPLES; }
-  }
-  // The closest point can sit anywhere in the winning coarse window; a
-  // bounded ternary search narrows it, and the coarse best stays as a floor.
-  let lo = Math.max(0, bestT - 1 / SAMPLES), hi = Math.min(1, bestT + 1 / SAMPLES);
-  for (let i = 0; i < REFINE && hi - lo > 1e-9; i++) {
-    const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
-    if (at(m1) < at(m2)) hi = m2; else lo = m1;
-  }
-  return Math.sqrt(Math.min(best, at((lo + hi) / 2)));
+  let best = Math.min(at(0), at(1));
+  const scan = (start, end) => {
+    const count = Math.max(1, Math.ceil((end - start) * SAMPLES));
+    const step = (end - start) / count;
+    let prev = Infinity, d = at(start);
+    for (let i = 0; i <= count && best > 0; i++) {
+      const next = i === count ? Infinity : at(start + (i + 1) * step);
+      if (d <= prev && d <= next) {
+        let lo = start + Math.max(0, i - 1) * step, hi = start + Math.min(count, i + 1) * step;
+        for (let j = 0; j < REFINE; j++) {
+          const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+          if (at(m1) < at(m2)) hi = m2; else lo = m1;
+        }
+        best = Math.min(best, d, at((lo + hi) / 2));
+      }
+      prev = d;
+      d = next;
+    }
+  };
+  // x'(t) / 3 = h + 2 (dx - 3h) t (1 - t). Split at the two extrema.
+  if (dx < h) {
+    const turn = (1 - Math.sqrt(1 - 2 * h / (3 * h - dx))) / 2;
+    scan(0, turn);
+    scan(turn, 1 - turn);
+    scan(1 - turn, 1);
+  } else scan(0, 1);
+  return Math.sqrt(best);
 }
 
 // Build the path d through a→knots→b with the board spline rule per segment.
@@ -57,7 +69,7 @@ export function wirePath(a, b, knots = []) {
   let d = 'M' + pts[0].x + ',' + pts[0].y;
   for (let i = 0; i < pts.length - 1; i++) {
     const p = pts[i], q = pts[i + 1];
-    const h = Math.max(46, Math.abs(q.x - p.x) * 0.46);
+    const h = handleLength(p, q);
     d += ' C' + (p.x + h) + ',' + p.y + ' ' + (q.x - h) + ',' + q.y + ' ' + q.x + ',' + q.y;
   }
   return d;
@@ -82,7 +94,8 @@ export function insertKnot(a, b, knots, point) {
   let best = 0, bestDist = Infinity;
   for (let i = 0; i < poly.length - 1; i++) {
     const dist = curveDistance(poly[i], poly[i + 1], point);
-    if (dist < bestDist) { bestDist = dist; best = i; }
+    // Preserve path order for coincident strokes within numerical precision.
+    if (dist < bestDist - 0.0001) { bestDist = dist; best = i; }
   }
   return [...list.slice(0, best), point, ...list.slice(best)];
 }
