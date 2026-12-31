@@ -66,3 +66,31 @@ export function recomputeInsideNodes(bounds, nodes, reroutes, groups) {
     }
     return children;
 }
+
+// 2026-12-31: LGraphGroup.recomputeInsideNodes orders parents before their
+// descendants. Insert each frame before its first child, retaining the order
+// of peers even when the original list was interleaved. Strict enclosure is
+// transitive, so any existing parent already precedes that child. No graph
+// mutation, recursion or ambiguous non-transitive sort comparator.
+export function orderGroups(groups) {
+    const ordered = [];
+    for (const group of groups) {
+        const index = ordered.findIndex(child => containsRect(group.boundingRect, child.boundingRect));
+        if (index < 0) ordered.push(group);
+        else ordered.splice(index, 0, group);
+    }
+    return ordered;
+}
+
+// ComfyUI_frontend f139c90, src/lib/litegraph/src/utils/collections.ts.
+// Adapted 2026-12-31: iterative walk of the frozen, bounded drag snapshot.
+export function getAllNestedItems(items) {
+    const allItems = new Set();
+    for (const item of items) if (!item.pinned) allItems.add(item);
+    // Set iteration visits additions once, including shared descendants.
+    for (const item of allItems) {
+        if (!item.children) continue;
+        for (const child of item.children) if (!child.pinned) allItems.add(child);
+    }
+    return allItems;
+}

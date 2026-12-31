@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { calculateEdgePanSpeed, STALL_LIMIT_MS, REFERENCE_FRAME_MS } from '../../third_party/comfyui/edgePan.js';
 import { DragAndScale, WheelNavigation } from '../../third_party/litegraph/navigation.js';
+import { centerViewOn, minimapScale } from '../../third_party/comfyui/minimap.js';
 
 // Keep the world in logical pixels. Native scroll covers the negative part
 // of the projected origin. Translation retains the subpixel remainder and
@@ -9,7 +10,14 @@ export function canvasCamera({board,viewport,state,navigation,changed}) {
   const ds=new DragAndScale(viewport);
   const wheel=new WheelNavigation(ds);
   const bounds=board.parentElement;
-  let width=0,height=0;
+  let width=0,height=0,motion;
+  function stop() {
+    if (!motion) return;
+    motion.events.abort();
+    cancelAnimationFrame(motion.frame);
+    ds.stopAnimation();
+    motion=undefined;
+  }
   function axis(length,origin,span) {
     const scroll=Math.max(0,Math.ceil(-origin-1e-7));
     const start=origin+scroll;
@@ -29,6 +37,7 @@ export function canvasCamera({board,viewport,state,navigation,changed}) {
     state.camera={tx,ty,scale:ds.scale};
   }
   function present(w,h,scale,fit) {
+    stop();
     width=w;
     height=h;
     ds.scale=scale;
@@ -41,18 +50,80 @@ export function canvasCamera({board,viewport,state,navigation,changed}) {
     return [state.camera.tx-viewport.scrollLeft,state.camera.ty-viewport.scrollTop];
   }
   function grow(w,h) {
+    stop();
     const [x,y]=origin();
     width=w;
     height=h;
     state.extent={w,h};
     project(x,y);
   }
-  function apply(op) {
+  function sync() {
     const [x,y]=origin();
     ds.offset=[x/ds.scale,y/ds.scale];
-    op();
+  }
+  function redraw() {
     project(ds.offset[0]*ds.scale,ds.offset[1]*ds.scale);
     changed(ds.scale);
+  }
+  function apply(op) {
+    stop();
+    sync();
+    op();
+    redraw();
+  }
+  // Native scroll alone cannot centre a point close to a board edge. Use
+  // the same camera translation as Hand mode, in one projection per event.
+  function navigateMap(u,v,dy) {
+    const scale=dy?minimapScale(ds,dy):ds.scale;
+    if (!scale || !width || !height || !state.camera) return;
+    apply(()=>{
+      ds.scale=scale;
+      centerViewOn(ds,u*width,v*height,{width:viewport.offsetWidth,height:viewport.offsetHeight});
+    });
+  }
+  function panBy(dx,dy) {
+    stop();
+    const [x,y]=origin();
+    project(x+dx,y+dy);
+    changed(ds.scale);
+  }
+  // A command owns at most one pending frame. A new gesture takes control
+  // immediately, including drags handled by other tools in the capture phase.
+  function fit(target) {
+    stop();
+    const doc=viewport.ownerDocument,win=doc.defaultView;
+    if (doc.hidden || !viewport.isConnected || !state.camera) return;
+    const w=viewport.offsetWidth,h=viewport.offsetHeight;
+    if (!w || !h) return;
+    const options={viewport:[0,0,w,h]};
+    const reduced=win.matchMedia('(prefers-reduced-motion: reduce)');
+    sync();
+    if (reduced.matches) {
+      ds.fitToBounds(target,options);
+      return redraw();
+    }
+    const events=new AbortController();
+    const capture={capture:true,signal:events.signal};
+    doc.addEventListener('pointerdown',stop,capture);
+    doc.addEventListener('wheel',stop,{...capture,passive:true});
+    doc.addEventListener('keydown',e=>{ if (e.key==='Escape') stop(); },capture);
+    doc.addEventListener('visibilitychange',stop,capture);
+    win.addEventListener('blur',stop,capture);
+    ds.animateToBounds(target,redraw,options);
+    // Compare the actual DOM offsets after native scroll quantization.
+    // Rebuilding ds.offset each frame would introduce subpixel drift.
+    let [left,top]=origin();
+    function tick() {
+      if (motion?.events!==events) return;
+      if (doc.hidden || !viewport.isConnected || state.camera?.scale!==ds.scale ||
+          viewport.offsetWidth!==w || viewport.offsetHeight!==h ||
+          state.camera.tx-viewport.scrollLeft!==left || state.camera.ty-viewport.scrollTop!==top) return stop();
+      ds.advanceAnimation(reduced.matches?Infinity:performance.now());
+      if (!ds.animating) return stop();
+      [left,top]=origin();
+      motion.frame=requestAnimationFrame(tick);
+    }
+    motion={events,frame:requestAnimationFrame(tick)};
   }
   function zoom(next,point) {
     apply(()=>ds.changeScale(next,point?[point.clientX,point.clientY]:undefined));
@@ -61,7 +132,7 @@ export function canvasCamera({board,viewport,state,navigation,changed}) {
     if (navigation.mode==='standard' && !e.ctrlKey && !e.metaKey && e.target.closest('textarea,select,[contenteditable]')) return;
     apply(()=>wheel.processMouseWheel(e,navigation.mode==='standard'?'pan':'zoom'));
   }
-  return {present,grow,zoom,scroll,dispose:()=>wheel.dispose()};
+  return {present,grow,fit,panBy,zoom,navigateMap,scroll,dispose(){stop();wheel.dispose();}};
 }
 
 // One outstanding frame only while a captured pointer is at a scrollable
