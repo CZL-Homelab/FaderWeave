@@ -3,9 +3,9 @@ import { findFreeSlot } from '../../third_party/litegraph/slots.js';
 import { edgePan } from './canvas-camera.mjs';
 import { spline } from './canvas-board.mjs';
 
-// A cable end can only move inside the same send or bus. Cross-route edits
-// go through the normal mixer patch and device checks.
-export function canvasCables({board,view,racks,edge,editable,command,search,error,previewFan}) {
+// As in LiteGraph connect(), a new link replaces the occupied input only.
+// An FX output may also fan out to a sibling destination on the same strip.
+export function canvasCables({board,view,racks,edge,sibling,editable,command,search,error,previewFan}) {
   const abort=new AbortController();
   const on=(el,type,fn,capture=false)=>el.addEventListener(type,fn,{signal:abort.signal,capture});
   let drag, armed, armedHandle, marks=[];
@@ -138,6 +138,11 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
       if (!endpoint) continue;
       if (resolveTarget(ctx,endpoint)) mark(port,['fx-legal','fx-target']);
     }
+    if (ctx.mode==='normal' && ctx.origin.out && edge(ctx.scope)) {
+      for (const el of board.querySelectorAll('.node.sink,.fx-sum')) {
+        if (sibling?.(ctx.scope,el.dataset.node || el.dataset.scope)) mark(el,['fx-target']);
+      }
+    }
     if (!active) return;
     for (const card of board.querySelectorAll('.fx-card')) {
       if (card.dataset.scope!==ctx.scope) continue;
@@ -203,7 +208,11 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
     if (body) return body;
     const {scope,out,mode}=d;
     const route=edge(scope);
-    const id=el?.closest?.('[data-node]')?.dataset.node;
+    const id=el?.closest?.('[data-node]')?.dataset.node || el?.closest?.('.fx-sum')?.dataset.scope;
+    if (mode==='normal' && out && route && id && id!==route.destinationNode) {
+      const send=sibling?.(scope,id);
+      if (send) return {send};
+    }
     if ((mode==='move' || out) && id===(route?.destinationNode || scope))
       return {id:'out',port:0,scope,out:false};
     if ((mode==='move' || mode==='fan' || !out) &&
@@ -230,7 +239,8 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
     const arc=e.shiftKey && e.target.closest('.fx-arc');
     const handle=arc || e.target.closest('.fx-port');
     if (!handle || e.button!==0) return;
-    const origin=arc?{scope:arc.dataset.scope,id:arc.dataset.from,out:true,port:0}:read(handle);
+    const feed=arc && arc.dataset.from==='src' && racks.get(arc.dataset.scope)?.feed;
+    const origin=arc?{scope:feed?.scope || arc.dataset.scope,id:feed?.from || arc.dataset.from,out:true,port:0}:read(handle);
     if (!origin) return;
     if (!editable()) {
       if (drag || armed) cancel();
@@ -322,11 +332,12 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
       d.mode='normal';
     }
     const target=targetAt(e,d);
-    const resolved=target ? resolveTarget(d,target) : null;
+    const resolved=target && !target.send ? resolveTarget(d,target) : null;
     const origin=d.origin, mode=d.mode, scope=d.scope;
     const oldFrom=d.oldFrom, oldTo=d.oldTo, oldPort=d.oldPort;
     finishDrag();
     if (!editable()) return;
+    if (target?.send) return command(origin.id==='src'?'direct':'feed',[target.send.id],{scope,from:origin.id});
     if (mode==='fan') {
       if (resolved) previewFan(e,origin,resolved.endpoint.id,outgoing(origin));
       else if (target) error();
@@ -364,11 +375,13 @@ export function canvasCables({board,view,racks,edge,editable,command,search,erro
     const first=armed, send=edge(first.scope);
     cancel();
     if (!side || !board.contains(side) || e.button!==0 || !editable() || e.target.closest('select,.fx-tap')) return;
-    const id=side.dataset.node;
+    const id=side.dataset.node || side.dataset.scope;
     const target=first.out && id===(send?.destinationNode || first.scope) ? {id:'out',out:false,port:0} :
       !first.out && ((id && id===send?.sourceNode) || side.dataset.scope===first.scope) ? {id:'src',out:true}:null;
     e.preventDefault();
     e.stopImmediatePropagation();
+    const other=first.out && send && !target && sibling?.(first.scope,id);
+    if (other) return command('feed',[other.id],{scope:first.scope,from:first.id});
     if (!target) error();
     else connectClick(first,{...target,scope:first.scope});
   },true);

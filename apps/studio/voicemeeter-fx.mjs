@@ -344,7 +344,9 @@ export function reviewEffects(current,preset) {
       return edge.id===imported.id && edge.enabled===imported.enabled &&
         (!edge.enabled || (matches(mix.buses[j],j) && allowed(edge)));
     });
-    if (!same(item,source.inputs[i]) || !matchesRoutes || !paths.some(e=>e.enabled)) {
+    // A strip-only preset cannot describe an existing cross-send tap.
+    if (!same(item,source.inputs[i]) || !matchesRoutes || !paths.some(e=>e.enabled) ||
+        paths.some(e=>racks[e.id]?.feed)) {
       conflicts.push(item.id);
       continue;
     }

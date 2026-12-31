@@ -4,7 +4,7 @@ import { configure, routingIssue } from '../../packages/routes/studio.mjs';
 import { db, esc, icon, name, secondaryLabel, tag } from '../console/ui.mjs';
 import { platform } from './host.mjs';
 import { cleanMacros } from './macros.mjs';
-import { command, panel as dialog } from './view.mjs';
+import { command, endpointHints, panel as dialog } from './view.mjs';
 
 const kinds = {i:'deviceGroup',a:'appGroup',l:'loopGroup',m:'mediaTitle',o:'outDevice'};
 const words = text => text.normalize('NFKC').toLowerCase().trim().split(/\s+/);
@@ -155,22 +155,25 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
     if (input && page.devices.some(d=>d.key==='m:player')) tabs.push('m');
     const groups = tabs.map(k=>page.devices.filter(d=>d.key[0]===k));
     const list=groups.flat();
+    const {reference,hint:peer}=endpointHints(page.devices,t);
     const channel = entry => `<option value="${entry.id}" ${entry===item?'selected':''}>${tag(entry)} · ${name(entry,t)}</option>`;
     const bank = (key,entries)=>`<optgroup label="${t(key)}">${entries.map(channel).join('')}</optgroup>`;
     const tab = (kind,n) => `<button type="button" data-action="device-filter" data-kind="${kind}">
       ${t(kind ? kinds[kind] : 'allSources')} <small>${n}</small></button>`;
     const option = (d,i) => {
+      const tip=peer(d);
       const here = page.from===d.key, used = page.used.get(identity(d.key));
       const metadata = [t(kinds[d.key[0]]),info(d,t)].filter(Boolean).join('　·　');
       return `<label class="device-option" data-current="${here}">
         <input name="device-choice" type="radio" value="${i}" ${page.to===d.key?'checked':''} ${used || page.readonly?'disabled':''}>
-        <span class="device-label"><strong dir="auto">${esc(d.title)}</strong><small>${metadata}</small></span>
+        <span class="device-label"><strong dir="auto">${esc(d.title)}</strong><small>${metadata}</small>${tip?'<small class="endpoint-peer">'+esc(tip)+'</small>':''}</span>
         <span class="device-badges">${here?`<b>${t('currentDevice')}</b>`:''}
         ${d.preferred?`<span>${t('preferred')}</span>`:''}${used?`<span>${t('selectedSlot')} ${tag(used)}</span>`:''}</span></label>`;
     };
     const title = icon(input?'mic':'monitor',20) + t(input?'chooseInput':'chooseOutput') + `<small>${platform.engine}</small>`;
     show('pick-device',dialog(title,t,`
       <div class="device-context">
+        <label for="device-channel">${t('slotLabel')}</label>
         <select id="device-channel" aria-label="${t('chooseSlot')}">${bank('inputs',mix.inputs)}${bank('buses',mix.buses)}</select>
         <span class="device-now" data-missing="${!!missing}">${t('currentDevice')} · ${missing?t('missing')+' · ':''}<b dir="auto">${original?esc(source(original)):secondaryLabel(item,t)}</b></span>
       </div>
@@ -180,6 +183,7 @@ export function devicePicker({model,state,panel,show,close,post,query,recorder,c
       <div class="device-tabs">${input ? tab('',list.length)+tabs.map((kind,i)=>tab(kind,groups[i].length)).join('') :
         `<strong>${t('outDevice')} · ${list.length}</strong>`}
         ${platform.name==='windows'?`<button data-action="sound-settings" type="button">${icon('settings',14)} ${t('soundSettings')}</button>`:''}</div>
+      ${input?'':reference}
       <div class="device-list" role="radiogroup" aria-label="${t('endpoint')}">
         ${list.map(option).join('')}<p class="device-none">${t(page.failed?'scanError':list.length?'noMatch':'emptyList')}</p>
       </div>

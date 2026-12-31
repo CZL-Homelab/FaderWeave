@@ -38,19 +38,60 @@ function rows(graph,scope,visual,layout) {
   return {nodes,h,span:left.at(-1),position:n=>point(left[column(n.id)],(h-sizes[column(n.id)])/2+offsets.get(n.id))};
 }
 
-export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,session,canPanel,visual,layout,beginBend}) {
+// Auto placement is a one-time initial position, just like a node's pos in
+// LiteGraph. Only a new card has to find space. The map holds logical pixels
+// and is independent of selection, viewport dimensions and wire activity.
+export function canvasOrigins(state,mix,layout,positions) {
+  const saved=state.origins ??= new Map();
+  layout.origins=saved;
+  const valid=new Set([...mix.inputs,...mix.buses].map(n=>'@'+n.id));
+  for (const [scope,graph] of Object.entries(mix.racks || {})) {
+    for (const n of graph.nodes) valid.add(scope+'/'+n.id);
+    valid.add('Σ'+scope);
+  }
+  const occupied=new Map();
+  const manual=id=>id.startsWith('@')?positions.get(id.slice(1)):layout.points.get(id);
+  for (const [id,box] of saved) {
+    if (!valid.has(id)) saved.delete(id);
+    else occupied.set(id,{...box,...manual(id)});
+  }
+  const extending=saved.size>0;
+  return function origin(id,x,y,w,h) {
+    let p=saved.get(id);
+    if (!p) {
+      p={x:Math.round(x),y:Math.round(y),w,h};
+      if (extending && !manual(id)) {
+        const column=[...occupied.values()].filter(r=>p.x<r.x+r.w+10 && p.x+w+10>r.x);
+        for (const r of column.sort((a,b)=>a.y-b.y)) {
+          if (p.y+h+10<=r.y) break;
+          p.y=Math.max(p.y,r.y+r.h+10);
+        }
+      }
+      saved.set(id,p);
+    }
+    p.w=w;
+    p.h=h;
+    const actual={...p,...manual(id)};
+    occupied.set(id,actual);
+    return actual;
+  };
+}
+
+export function canvasBoard({origin=(_id,x,y)=>({x,y}),board,racks,edge,zh,command,title,state,inspect,session,canPanel,visual,layout,beginBend}) {
   const layer=document.createElementNS('http://www.w3.org/2000/svg','svg');
   layer.classList.add('fx-links');
   board.querySelector('.nodes').before(layer);
   const cards=new Map(), sums=new Map(), tracks=new Map(), links=[];
   let sendWidth=0,busWidth=0,top=62;
+  const shared=new Set([...racks.values()].filter(g=>g.feed).map(g=>g.feed.scope));
+  const visibleIds=new Set(session.nodes.map(n=>n.id));
   for (const [scope,graph] of racks) {
     const send=edge(scope);
     const data=rows(graph,scope,visual,layout);
-    if (!data.span) continue;
+    if (!data.span && !graph.feed && (!send || graph.links.some(l=>l.to==='out'))) continue;
     if (send) sendWidth=Math.max(sendWidth,data.span);
     else busWidth=Math.max(busWidth,data.span);
-    tracks.set(scope,{...data,top,send});
+    tracks.set(scope,{...data,top,send,feed:graph.feed});
     top+=data.h+42;
     if (!send) {
       const sum=document.createElement('button');
@@ -73,12 +114,12 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
       el.classList.toggle('fx-lines-off',!!style.lines);
       el.dataset.scope=scope;
       el.dataset.fxKey=key;
-      el.classList.toggle('fx-offline',!!send && !send.enabled);
+      el.classList.toggle('fx-offline',!!send && !send.enabled && !shared.has(scope));
       board.append(el);
       cards.set(key,el);
     }
     for (const link of graph.links) {
-      if (link.to==='rec') continue;
+      if (link.to==='rec' || (link.to==='out' && send && !visibleIds.has(send.destinationNode))) continue;
       const group=document.createElementNS(layer.namespaceURI,'g');
       group.classList.add('wire','fx-arc');
       group.dataset.scope=scope;
@@ -88,16 +129,28 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
       group.innerHTML='<title></title><path class="under"/><path class="line"/><path class="hit"/>';
       group.firstChild.textContent=title(scope);
       layer.append(group);
-      links.push({scope,group,link});
+      const feed=link.from==='src' ? graph.feed : null;
+      if (feed) group.dataset.feed=feed.scope+'/'+feed.from;
+      links.push({scope,group,link,feed});
     }
   }
   const has=tracks.size>0;
-  const minWidth=has?740+sendWidth+busWidth+(busWidth?130:0):0;
+  // Keep a clear lane for the first three processors even on a bare patch.
+  const minWidth=Math.max(740+3*(defaultWidth+44),740+sendWidth+busWidth+(busWidth?130:0));
   const alignments=new Map();
   // Align channel endpoints to their first insert lane. Additional endpoints
   // occupy clear rows below it so a dry wire need not cross unrelated cards.
   let bottom=top;
-  if (has) {
+  if (!has) {
+    // Leave a full-height insert lane for the initial route. Its first
+    // dynamics card and the selection frame should clear the next strip.
+    for (const side of [true,false]) {
+      const bank=session.nodes.filter(n=>(n.kind==='input')===side);
+      bank.forEach((n,i)=>alignments.set(n.id,i?380+(i-1)*122:156));
+      bottom=Math.max(bottom,alignments.get(bank.at(-1)?.id) || 0);
+    }
+    bottom+=64;
+  } else {
     for (const [scope,row] of tracks) {
       const middle=row.top+row.h/2-16;
       if (row.send) {
@@ -115,8 +168,8 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
       }
     }
   }
-  const minHeight=has?Math.max(420,bottom+10):0;
-  const align=(id,h,size)=>has?(h-minHeight)/2+alignments.get(id)-size/2:undefined;
+  const minHeight=Math.max(420,bottom+10);
+  const align=(id,h,size)=>(h-minHeight)/2+alignments.get(id)-size/2;
   let view;
   // Cable geometry only depends on the inputs the budget signature covers.
   // A render that changes none of them keeps the last measured paths exact.
@@ -127,8 +180,9 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
     return sum?point(sum.offsetLeft,sum.offsetTop+16):source(id,false);
   };
   function anchor(scope,id,out,port=0) {
-    const {send}=tracks.get(scope);
+    const {send,feed}=tracks.get(scope);
     if (id==='src') {
+      if (feed) return anchor(feed.scope,feed.from,true);
       if (send) return source(send.sourceNode,true);
       const el=sums.get(scope);
       return point(el.offsetLeft+el.offsetWidth,el.offsetTop+16);
@@ -164,11 +218,11 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
     let hiddenChanged=false, sumChanged=false;
     for (const [scope,row] of tracks) {
       const {send}=row;
-      const visible=!send || !send.enabled || drawn.has(scope);
-      const left=(w-minWidth)/2+370+(send?0:sendWidth+130);
+      const visible=!send || !send.enabled || drawn.has(scope) || shared.has(scope);
+      const left=370+(send?0:sendWidth+130);
       const y=(h-minHeight)/2+row.top;
       if (!send) {
-        const x=left-130, top=y+row.h/2-32;
+        const {x,y:top}=origin('Σ'+scope,left-130,y+row.h/2-32,110,32);
         if (budget.sumMoved(scope,x,top)) sumChanged=true;
         move(sums.get(scope),x,top);
       } else changes.set(scope,{replace:true});
@@ -177,16 +231,21 @@ export function canvasBoard({board,racks,edge,zh,command,title,state,inspect,ses
         if (el.hidden!==!visible) { el.hidden=!visible; hiddenChanged=true; }
         if (reset) {
           const p=row.position(n);
-          move(el,left+p.x,y+p.y);
+          const key=scope+'/'+n.id, collapsed=visual.get(key).collapse;
+          const size=collapsed?null:layout.sizes.get(key);
+          const pos=origin(key,left+p.x,y+p.y,size?.[0] || defaultWidth,
+            Math.max(size?.[1] || 0,widgetHeight(n,collapsed)));
+          move(el,pos.x,pos.y);
         }
       }
     }
     for (const {scope,group} of links) {
       const {send}=tracks.get(scope);
       const path=drawn.get(scope);
-      group.style.display=send?.enabled && !path?'none':'';
+      const sharedInput=shared.has(scope) && group.dataset.to!=='out';
+      group.style.display=send?.enabled && !path && !sharedInput?'none':'';
       group.classList.toggle('current',scope===state.edge);
-      group.classList.toggle('gated',!!send && !path?.open);
+      group.classList.toggle('gated',!!send && !path?.open && !sharedInput);
       group.classList.toggle('fx-unpatched',!!send && !send.enabled);
       group.classList.toggle('fx-bus',!send);
     }

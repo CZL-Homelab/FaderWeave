@@ -13,6 +13,7 @@ import { canvasToolsChecks } from './canvas_tools_checks.mjs';
 import { canvasBudgetChecks } from './canvas_budget_checks.mjs';
 import { comfyNextChecks } from './comfy_next_checks.mjs';
 import { gestureChecks } from './gesture_checks.mjs';
+import { sendChecks } from './send_checks.mjs';
 import { patchChecks } from './patch_checks.mjs';
 import { programmeChecks } from './programme_checks.mjs';
 import { auditionChecks } from './audition_checks.mjs';
@@ -1456,6 +1457,7 @@ async function studioTail() {
 
 async function run() {
   if (process.argv.includes('--version-only')) return buildIdentity();
+  if (process.argv.includes('--send-only')) return sendChecks(await create(),dev);
   if (process.argv.includes('--camera-only')) {
     for (const deviceScaleFactor of [1,1.25,1.5,2]) {
       const context=await browser.newContext({deviceScaleFactor,reducedMotion:'reduce',locale:'zh-CN'});
@@ -1508,6 +1510,7 @@ async function run() {
   if (panelMode) return panels();
   if (!process.argv.includes('--record-only')) {
     console.log('START patch checks');
+    await sendChecks(await create(),dev);
     await patchChecks(await create());
     console.log('PASS patch checks');
     console.log('START gesture checks');

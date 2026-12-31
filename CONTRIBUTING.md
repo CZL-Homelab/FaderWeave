@@ -26,17 +26,17 @@ Keep two protected branches. `main` is the default and holds accepted changes. `
 2. After integration testing, open a PR from this repository's **develop** into **main**. Record the tested SHA, Windows and Fedora results, gaps and rollback. Pause merges into develop during final review. If its tip moves, repeat acceptance.
 3. Use a merge commit for promotion. Before the next promotion, if develop lacks the latest main merge commit, bring it in via a sync PR into develop using a merge commit. A topic based on develop that merges origin/main can carry that sync. Never reset a shared branch. Check both histories with `git merge-base --is-ancestor origin/main origin/develop` before promotion.
 
-Start each independent change from the current remote base in a separate branch and worktree. For example, one contributor can work on the graph while another verifies the Linux host. These commands assume the shared repository is `origin`. For a fork, fetch and branch from `upstream/develop`, then push your topic to your fork.
+Start each independent change from the current remote base in a separate branch and worktree. For example, one contributor can work on the graph while another verifies the Linux host. Run these commands from the primary checkout. On Windows keep linked worktrees together in its ignored `.worktrees/` directory. Check `git worktree list` first and reuse an existing checkout for the same branch. These commands assume the shared repository is `origin`. For a fork, fetch and branch from `upstream/develop`, then push your topic to your fork.
 
 ```sh
 git fetch origin --prune
-git worktree add --no-track -b feat/graph-guides ../fw-guides origin/develop
-cd ../fw-guides
+git worktree add --no-track -b feat/graph-guides .worktrees/fw-guides origin/develop
+cd .worktrees/fw-guides
 git rev-parse HEAD
 ```
 
 - Before editing, agree on a branch owner, touched files, interface, base SHA and verification steps. Give shared schemas, translations, asset lists and build files one integrator. Keep each worktree's dependencies and build outputs local.
-- Push with `git push -u origin feat/graph-guides` after committing. Open one PR per independently testable change. Link dependencies. For a dependent change, wait for its prerequisite to reach develop, then replay only your own commits on the updated base and rerun combined checks.
+- Push the first verified checkpoint with `git push -u origin feat/graph-guides`. Push each subsequent verified checkpoint to the same topic so other contributors can see the work before handoff. Open one PR per independently testable change. Link dependencies. For a dependent change, wait for its prerequisite to reach develop, then replay only your own commits on the updated base and rerun combined checks.
 - For a handoff, push a reviewed checkpoint, record the exact commit, PR, pending work and tests passed or skipped. The next machine fetches that branch, checks the SHA and takes over only after the previous writer stops. For simultaneous changes use different branches. Never force-push another contributor's work.
 - Review the final diff and CI on the current base. After each merge run `git pull --ff-only` in the clean checkout tracking the target branch. If it diverged, preserve the local work and inspect the history. Installation and release are separate decisions.
 
@@ -44,14 +44,14 @@ git rev-parse HEAD
 
 长期保留 `main` 和 `develop`。默认分支 `main` 只接收本仓库 `develop` 的验收 PR。Windows 和 Fedora 从最新 `origin/develop` 各开临时分支，建 PR 时手动选择 **base 为 develop**。临时分支合并后自动删除。两个长期分支禁止强推、直接推送和删除。
 
-下面以两台机器各自克隆共享仓库为例。已有同名工作树时直接进入对应目录快进更新。
+下面以两台机器各自克隆共享仓库为例。在主仓库根目录执行命令。Windows 工作树统一放进该仓库已忽略的 `.worktrees/` 目录。先用 `git worktree list` 核对已有分支和路径，已签出的分支直接进入对应目录快进更新。
 
 ```sh
 git fetch origin --prune
-git worktree add --track -b develop ../fw-develop origin/develop
-git -C ../fw-develop pull --ff-only
+git worktree add --track -b develop .worktrees/fw-develop origin/develop
+git -C .worktrees/fw-develop pull --ff-only
 # Windows
-git worktree add --no-track -b feat/graph-guides ../fw-guides origin/develop
+git worktree add --no-track -b feat/graph-guides .worktrees/fw-guides origin/develop
 # Fedora
 git worktree add --no-track -b fix/linux-host ../fw-linux origin/develop
 ```
@@ -60,12 +60,12 @@ git worktree add --no-track -b fix/linux-host ../fw-linux origin/develop
 
 ```sh
 git fetch origin
-git worktree add --track -b feat/graph-guides ../fw-guides origin/feat/graph-guides
-git -C ../fw-guides rev-parse HEAD
+git worktree add --track -b feat/graph-guides .worktrees/fw-guides origin/feat/graph-guides
+git -C .worktrees/fw-guides rev-parse HEAD
 ```
 
 1. 开工前约定负责人、基线提交、文件范围、接口和验收方法。共享协议、翻译、资源清单及构建文件由一人整合。两台机器同时开发时各用独立分支，依赖目录、构建产物和本机配置留在各自工作树。
-2. 每项独立改动单开 PR。有关联的 PR 互相链接，有依赖时等前置 PR 合入 develop，再从最新 develop 开分支，只移植下游独有的提交，再做组合回归。
+2. 每完成一个可复验的阶段就推送自己的临时分支，让另一端及时看到进度。首次执行 `git push -u origin feat/graph-guides`，后续在同一分支执行 `git push`。每项独立改动单开 PR。有关联的 PR 互相链接，有依赖时等前置 PR 合入 develop，再从最新 develop 开分支，只移植下游独有的提交，再做组合回归。
 3. 换机前先提交并推送已检查的进度，在 PR 里写清分支、提交 SHA、已测与未测项、下一步和回退方法。接手人按上面的命令核对 SHA，原负责人停写后再接手同一分支。不要强推覆盖他人提交。
 4. 在 Windows 用合成设备，在 Fedora 用[隔离的 PipeWire 测试环境](docs/verification.md#linux-checks)。核对最新基线下的差异和 CI 后通过 PR 合并。两个长期分支分别在干净工作树执行 `git pull --ff-only` 快进同步，出现分叉时先保留本地工作再排查。合并、更新本机和发布版本分别处理。
 5. 独立任务优先压缩合并。验收前用 `git fetch origin` 和 `git merge-base --is-ancestor origin/main origin/develop` 检查基线。若缺上次主线合并提交，在基于 develop 的临时分支执行 `git merge origin/main`，通过 PR 用 **Create a merge commit** 合入 develop，保留主线历史。不要压缩这次同步。

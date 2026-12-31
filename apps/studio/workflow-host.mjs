@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { tag } from '../console/ui.mjs';
-import { emptyGraph, assignRacks, withoutRecorder, editGraph, processorId, sameGraph } from '../../packages/routes/workflow.mjs';
+import { emptyGraph, assignRacks, detachMissingFeeds, withoutRecorder, editGraph, processorId, sameGraph } from '../../packages/routes/workflow.mjs';
 import { mountWorkflow, positionRecorder } from './workflow.mjs';
 
 export function workflowHost({model,apply,render,recorder,openCard}) {
@@ -30,7 +30,7 @@ export function workflowHost({model,apply,render,recorder,openCard}) {
     if (graph.nodes.length===2 && graph.links.length===1 && !graph.bypass &&
         JSON.stringify(graph)===JSON.stringify(emptyGraph())) delete racks[scope];
     else racks[scope]=graph;
-    apply(()=>assignRacks(model.mix,racks),true);
+    apply(()=>assignRacks(model.mix,detachMissingFeeds(model.mix,racks)),true);
   }
   function travel(from,to) {
     if (!root.open || !from.length) return;

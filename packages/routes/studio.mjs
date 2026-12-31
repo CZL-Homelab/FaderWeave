@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { channels, trace, visitRoutes } from './mix.mjs';
-import { assignRacks, rackPlan } from './workflow.mjs';
+import { assignRacks, detachMissingFeeds, rackPlan } from './workflow.mjs';
 import { cleanMacros, createMacro, rebindMacros } from '../../apps/studio/macros.mjs';
 
 export const limits = { inputs: 8, outputs: 8, scenes: 24 };
@@ -98,7 +98,7 @@ export function configure(mix, inputs, buses) {
     for (const bus of next.buses) if (!rebound(bus.id) && mix.racks[bus.id]) retained[bus.id]=mix.racks[bus.id];
     for (const e of next.edges) if (!rebound(e.sourceNode) && !rebound(e.destinationNode) && mix.racks[e.id])
       retained[e.id]=mix.racks[e.id];
-    assignRacks(next,retained);
+    assignRacks(next,detachMissingFeeds(mix,retained));
   }
   if (mix.macros?.length) next.macros = rebindMacros(mix,next);
   return next;

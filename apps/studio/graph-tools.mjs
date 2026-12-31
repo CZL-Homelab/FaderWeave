@@ -4,7 +4,7 @@ import { presets, processorId } from '../../packages/routes/workflow.mjs';
 import { patchMenu } from './patch-menu.mjs';
 import { canvasModel } from './canvas-model.mjs';
 import { canvasFrames, canvasLayout } from './canvas-frames.mjs';
-import { canvasBoard } from './canvas-board.mjs';
+import { canvasBoard, canvasOrigins } from './canvas-board.mjs';
 import { canvasCables } from './canvas-cables.mjs';
 import { appearance, boardPoint } from './canvas-wires.mjs';
 import { canvasMap } from './canvas-map.mjs';
@@ -66,7 +66,7 @@ export function graphTools(options) {
     const shown=e=>e && node(e.sourceNode) && node(e.destinationNode);
     const bus=id=>node(id)?.kind!=='input' && !!node(id);
     const scopeFor=id=>{
-      if (bus(id) || shown(edge(id))) return id;
+      if (bus(id) || shown(edge(id)) || (id && racks.has(id))) return id;
       const pair=edge(state.edge);
       if (shown(pair) && (!id || pair.sourceNode===id)) return pair.id;
       const matches=mix.edges.filter(e=>e.sourceNode===id && shown(e));
@@ -127,6 +127,9 @@ export function graphTools(options) {
       const meta=['paste','paste-inputs','duplicate','delete','preset'].includes(op)
         ?beginVisual(layout,[layout.styles,layout.labels,layout.groups,layout.sizes,layout.points,visual.bends],keys):null;
       const result=edits.change(op,keys,args);
+      if (!result && op==='feed') return error(tr(
+        '分流未应用。检查是否回接上游，或分流后超过每路 16 个效果、全局 8 个延时类效果的限制。',
+        'Branch unchanged. Check for a loop, more than 16 effects per send or more than 8 delay-based effects overall.'));
       if (!result) return error();
       if (op==='copy') copied=capture;
       if (result===true) return;
@@ -151,13 +154,19 @@ export function graphTools(options) {
       }
       meta?.(model.recordLayout,true);
       current.select(select);
-      if (result.length && !args.point) current.fit(result);
+
       mounted.viewport.focus({preventScroll:true});
     }
     const racks=new Map(Object.entries(mix.racks || {}).filter(([id])=>bus(id)||shown(edge(id))));
+    // A hidden first output does not own the shared FX cards exclusively.
+    for (const {feed} of racks.values()) if (feed && !racks.has(feed.scope))
+      racks.set(feed.scope,mix.racks[feed.scope]);
     const visual=appearance(state,racks);
-    const layout=state.canvasLayout??=canvasLayout(mix.probe?'':[mix.layout || 'local',mix.inputs.length,mix.buses.length].join('.'));
-    const view=canvasBoard({board,racks,layout,edge,zh,command,title,state,inspect,session,visual,canPanel:!!model.inUse,beginBend:()=>{
+    const slot=mix.probe?'':[mix.layout || 'local',mix.inputs.length,mix.buses.length].join('.');
+    const layout=state.canvasLayout??=canvasLayout(slot);
+    layout.retarget(slot);
+    const origin=canvasOrigins(state,mix,layout,model.positions);
+    const view=canvasBoard({origin,board,racks,layout,edge,zh,command,title,state,inspect,session,visual,canPanel:!!model.inUse,beginBend:()=>{
       const end=beginVisual(layout,[visual.bends]);
       return ()=>end(model.recordLayout);
     }});
@@ -243,7 +252,11 @@ export function graphTools(options) {
       },only,{scopes,addLabel,filter:kind=>kind!=='note' || draft});
     }
     const search=(e,scope,args={})=>addMenu(e,scope,[],args,true);
-    const cables=canvasCables({board,view,racks,edge,editable:canEdit,command,error,
+    function sibling(scope,destination) {
+      const source=edge(scope)?.sourceNode;
+      return source && bus(destination) && mix.edges.find(e=>e.sourceNode===source && e.destinationNode===destination);
+    }
+    const cables=canvasCables({board,view,racks,edge,sibling,editable:canEdit,command,error,
       previewFan:(e,{scope,id:from},replacement,targets)=>{
         const text=replacement===null?tr('断开全部下游','Disconnect all outputs'):from+' → '+replacement;
         const list=targets.map(l=>l.to+' '+(l.port?'B':'A')).join(', ');
@@ -340,6 +353,7 @@ export function graphTools(options) {
       const ids=frames.selected();
       const fx=key && racks.get(scope).nodes.find(n=>n.id===key.split('/')[1]);
       const effect=fx && fx.kind!=='note';
+      const feed=arc?.dataset.from==='src' && racks.get(scope)?.feed;
       const wire=arc && {to:arc.dataset.to,port:Number(arc.dataset.port)};
       const knot=e.target.closest('.fx-knot');
       const port=e.target.closest('.fx-port')?.dataset.port;
@@ -354,7 +368,7 @@ export function graphTools(options) {
       const run=cmd=>()=>command(cmd,ids);
       const rows=[
         incoming && ['unlink',tr('断开此输入','Disconnect input'),()=>command('unlink',[scope],incoming),'cable'],
-        arc && ['upstream',tr('定位上游','Go to upstream'),()=>follow(scope,arc.dataset.from),'undo'],
+        arc && ['upstream',tr('定位上游','Go to upstream'),()=>follow(feed?.scope || scope,feed?.from || arc.dataset.from),'undo'],
         arc && ['downstream',tr('定位下游','Go to downstream'),()=>follow(scope,arc.dataset.to),'next'],
         arc && [knot?'remove-knot':'bend',knot?tr('删除转接点','Remove reroute'):tr('新增转接点 · Alt+单击','Add reroute · Alt+click'),
           ()=>view.wires.bend(arc,e,knot?Number(knot.dataset.index):undefined),'cable'],
@@ -389,6 +403,7 @@ export function graphTools(options) {
         id && scope && !fx && ['presets',tr('替换为预设…','Replace with preset…'),()=>menu.open(e,title(scope),
           presets.map(p=>[p.id,tr(...p.label),()=>command('preset',[scope],{id:p.id}),'pulse'])),'layers'],
         id && racks.has(scope) && !fx && ['chain',racks.get(scope).bypass?tr('启用整条链','Enable chain'):tr('旁路整条链','Bypass chain'),()=>command('chain',[scope]),'pulse'],
+        feed && ['direct',tr('换回输入直连','Replace with direct input'),()=>command('direct',[scope]),'cable'],
         arc && ['unlink',tr('断开此连接','Remove link'),()=>command('unlink',[scope],wire),'cable'],
         (cable || arc && edge(scope)?.enabled) && ['disconnect',tr('断开发送','Disconnect send'),()=>{
           const route=edge(scope);
@@ -477,7 +492,14 @@ export function graphTools(options) {
     });
     viewport.parentElement.querySelector('[data-action=arrange]')?.addEventListener('click',()=>frames.reset());
     mounted={viewport,frames,layout,reveal,busy:()=>busy()||cables.busy()||frames.busy()||view.wires.busy(),scope:()=>scopeFor(),open:library};
-    return {activate,inputDrop,camera,channelSize:frames.channelSize,sizing:frames.sizing,busy:mounted.busy,navigation,channelSnap:frames.channelSnap,clearGuides:frames.clearGuides,align:view.align,minWidth:view.minWidth,minHeight:view.minHeight,
+    function directDrop(source,destination) {
+      const send=mix.edges.find(e=>e.sourceNode===source && e.destinationNode===destination);
+      const graph=racks.get(send?.id);
+      if (!graph || (!graph.feed && graph.links.some(l=>l.to==='out'))) return false;
+      command('direct',[send.id]);
+      return true;
+    }
+    return {origin,activate,inputDrop,directDrop,camera,channelSize:frames.channelSize,sizing:frames.sizing,busy:mounted.busy,navigation,channelSnap:frames.channelSnap,clearGuides:frames.clearGuides,align:view.align,minWidth:view.minWidth,minHeight:view.minHeight,
       beginChannelMove(id) {
         const end=beginVisual(layout,[model.positions],['@'+id]);
         return ()=>end(model.recordLayout);

@@ -25,7 +25,7 @@ const title=text=>typeof text==='string' ? [...text.normalize('NFC').replace(/[^
 // transport state out of this local layout, including when the view is filtered.
 export function canvasLayout(key) {
   const points=new Map(), groups=new Map(), styles=new Map(), sizes=new Map(), labels=new Map();
-  const slot=key && 'fw.canvas.v1.'+key;
+  let slot=key && 'fw.canvas.v1.'+key;
   try {
     const raw=slot && localStorage.getItem(slot);
     const data=raw && raw.length<=131072 && JSON.parse(raw);
@@ -77,7 +77,11 @@ export function canvasLayout(key) {
   }
   // A camera remount must reuse the same automatic lanes. Adopt edited
   // dimensions as lane constraints only when explicitly arranging again.
-  return {points,groups,styles,sizes,labels,laneSizes:new Map(sizes),save,restore};
+  return {points,groups,styles,sizes,labels,laneSizes:new Map(sizes),save,restore,
+    retarget(key) {
+      const next=key && 'fw.canvas.v1.'+key;
+      if (next!==slot) { slot=next; save(); }
+    }};
 }
 
 function place(el,{x,y,w,h}) {
@@ -853,6 +857,10 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     const snappedX=x, snappedY=y;
     x=clamp(x,-r.x,width-r.x-r.w);
     y=clamp(y,-r.y,height-r.y-r.h);
+    // The hardware transform and DOM offsets use integer logical pixels.
+    // Give reroutes and frames the identical delta at fractional zoom.
+    x=Math.round(x);
+    y=Math.round(y);
     if (d.kind==='duplicate') {
       clearGuides();
       d.point={x:r.x+x,y:r.y+y};
@@ -861,7 +869,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       place(marquee,{...r,...d.point});
       return;
     }
-    if (scene && (x!==snappedX || y!==snappedY)) {
+    if (scene && (x!==Math.round(snappedX) || y!==Math.round(snappedY))) {
       scene.reset();
       guides=null;
     }
@@ -1056,8 +1064,14 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     let right=width,bottom=height;
     for (const el of elements) {
       const id=el.dataset.fxKey;
-      if (el.dataset.collapsed==='true') continue;
-      const size=sizes.get(id),pos=points.get(id);
+      const size=sizes.get(id),pos=points.get(id) ?? layout.origins?.get(id);
+      if (el.dataset.collapsed==='true') {
+        if (pos && !el.hidden) {
+          right=Math.max(right,pos.x+el.offsetWidth);
+          bottom=Math.max(bottom,pos.y+el.offsetHeight);
+        }
+        continue;
+      }
       const w=size?.[0] ?? defaultWidth;
       const h=Math.max(size?.[1] || 0,parseInt(el.style.getPropertyValue('--fx-base-height'),10));
       if (el.style.height!==h+'px' || (el.style.width || defaultWidth+'px')!==w+'px') {
@@ -1065,7 +1079,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
         el.style.height=h+'px';
         resized.add(id);
       }
-      if (size && pos && !el.hidden) {
+      if (pos && !el.hidden) {
         right=Math.max(right,pos.x+w);
         bottom=Math.max(bottom,pos.y+h);
       }

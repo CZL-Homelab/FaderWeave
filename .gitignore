@@ -8,6 +8,7 @@
 *.p12
 *.key
 /.private/
+/.worktrees/
 mcp-session.json
 *.session.json
 /local-sessions/

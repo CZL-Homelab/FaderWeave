@@ -35,8 +35,9 @@ export function canvasHistory() {
   function mark(before,after) {
     const ids=new Set([...Object.keys(before.racks ?? {}),...Object.keys(after.racks ?? {})]);
     const scopes=[...ids].filter(id=>!sameRack(before.racks?.[id],after.racks?.[id]));
-    if (!scopes.length) return false;
-    tags.set(before,scopes);
+    const sends=after.edges.filter((edge,i)=>edge.enabled!==before.edges[i]?.enabled).map(e=>e.id);
+    if (!scopes.length && !sends.length) return false;
+    tags.set(before,{scopes,sends});
     return true;
   }
   function transfer(entry,inverse) {
@@ -58,7 +59,7 @@ export function canvasHistory() {
   function travel(model,from,to,allowed) {
     const i=from.findLastIndex(entry=>tags.has(entry));
     if (i<0) return 'none';
-    const entry=from[i], scopes=tags.get(entry);
+    const entry=from[i], {scopes,sends}=tags.get(entry);
     const project=mix=>{
       const racks={...mix.racks};
       for (const id of scopes) {
@@ -66,6 +67,11 @@ export function canvasHistory() {
         else delete racks[id];
       }
       const next=mixSnapshot(mix);
+      for (const id of sends) {
+        const edge=next.edges.find(e=>e.id===id), previous=entry.edges.find(e=>e.id===id);
+        if (!edge || !previous || edge.enabled===previous.enabled) throw Error('Send changed');
+        edge.enabled=previous.enabled;
+      }
       assignRacks(next,racks);
       return next;
     };

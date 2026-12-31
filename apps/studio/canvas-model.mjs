@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
-  assignRacks, canvasId, catalog, editGraph, emptyGraph, processorId, withRecorder, withoutRecorder, makePreset
+  assignRacks, detachMissingFeeds, canvasId, catalog, editGraph, emptyGraph, processorId, withRecorder, withoutRecorder, makePreset
 } from '../../packages/routes/workflow.mjs';
 import { editCanvas } from './canvas-edit.mjs';
 import { instantiateTemplate } from './canvas-templates.mjs';
@@ -84,12 +84,21 @@ export function canvasModel({model,apply,recorder,openCard}) {
     const on=toggle && !eligible.every(n=>n[field]);
     const previous=restores.get(mark);
     const retained=on ? new Set(eligible.filter(n=>n[field]).map(canvasId)):null;
+    const patch=command==='feed' || command==='direct';
+    const target=patch?mix.edges.find(e=>e.id===keys[0]):null;
+    if (patch && (!target || keys.length!==1 || target.id===args.scope)) return false;
     try {
       for (const [scope,ids] of batches) {
         const graph=racks[scope] ?? emptyGraph();
         const first=graph.nodes.find(n=>n.id===ids[0]);
         let next;
-        if (toggle || ['enable','bypass','mute','unmute'].includes(command)) {
+        if (patch) {
+          // Replacing a sink cable leaves the old cards available for rewiring.
+          // Never duplicate the raw send or change either destination's gain.
+          next=editCanvas(graph,'link',[],{from:'src',to:'out'});
+          if (command==='feed') next.feed={scope:args.scope,from:args.from};
+          else delete next.feed;
+        } else if (toggle || ['enable','bypass','mute','unmute'].includes(command)) {
           const targets=graph.nodes.filter(n=>ids.includes(n.id) && n.kind!=='note' &&
             !(toggle && !on && previous?.has(canvasId(n)))).map(n=>n.id);
           if (!targets.length) continue;
@@ -106,6 +115,7 @@ export function canvasModel({model,apply,recorder,openCard}) {
         else if (command==='remove-tap') next=withoutRecorder(graph);
         else if (command==='preset') {
           next=makePreset(args.id);
+          if (graph.feed) next.feed={...graph.feed};
           if (graph.nodes.some(n=>n.id==='rec')) next=withRecorder(next);
         } else if (template) {
           next=instantiateTemplate(graph,args.parts[keys.indexOf(scope)]);
@@ -140,12 +150,16 @@ export function canvasModel({model,apply,recorder,openCard}) {
         for (const n of next.nodes) {
           if (n.id!=='rec' && !graph.nodes.some(p=>p.id===n.id)) added.push(scope+'/'+n.id);
         }
-        const direct=next.nodes.length===2 && next.links.length===1 && !next.bypass;
+        if (next.feed && !next.links.some(l=>l.from==='src')) delete next.feed;
+        const direct=!next.feed && next.nodes.length===2 && next.links.length===1 && !next.bypass;
         if (direct) delete racks[scope];
         else racks[scope]=next;
       }
-      if ([...batches.keys()].every(key=>sameRack(mix.racks?.[key],racks[key]))) return [];
-      apply(()=>assignRacks(mix,racks),false,true);
+      if ((!target || target.enabled) && [...batches.keys()].every(key=>sameRack(mix.racks?.[key],racks[key]))) return [];
+      apply(()=>{
+        assignRacks(mix,detachMissingFeeds(mix,racks));
+        if (target) target.enabled=true;
+      },false,true);
     } catch { return false; }
     if (toggle) {
       if (on) restores.set(mark,retained);
