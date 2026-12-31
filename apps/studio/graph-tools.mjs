@@ -221,7 +221,7 @@ export function graphTools(options) {
       navigation,dialog,channelHandles,channelPositions:model.positions,visual,reroutes:view.wires.reroutes,onTemplate:(selection,label,style)=>templates({selection,label,style}),
       board,viewport,zh,layout,grow,recordLayout:model.recordLayout,
       editable:canEdit,action:command,menu:(e,rows)=>menu.open(e,tr('分组','Group'),rows),
-      focus:key=>{ state.fx=key; },zoom,selectionChanged:updateMap,change:ids=>{view.redraw(ids);updateMap();}
+      focus:key=>{ state.fx=key; },fitBounds:target=>camera.fit(target),selectionChanged:updateMap,change:ids=>{view.redraw(ids);updateMap();}
     });
     const camera=canvasCamera({board,viewport,state,navigation,changed:scale=>{
       scaled(scale);
@@ -482,8 +482,7 @@ export function graphTools(options) {
       if (['.','f','0'].includes(k)) {
         e.preventDefault();
         if (k==='0') viewport.parentElement.querySelector('#zoom').click();
-        else if (ids.length) frames.fit(ids,true);
-        else viewport.parentElement.querySelector('[data-action=fit]').click();
+        else if (!e.repeat) frames.fitSelection();
       }
       if (k==='tab' && e.target===viewport) {
         e.preventDefault();

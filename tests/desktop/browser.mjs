@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { cameraChecks } from './camera_checks.mjs';
+import { fitMotionChecks } from './fit_motion_checks.mjs';
 import { sizingChecks } from './sizing_checks.mjs';
 import { interactionChecks } from './interaction_checks.mjs';
 import { canvasToolsChecks } from './canvas_tools_checks.mjs';
@@ -1461,7 +1462,10 @@ async function run() {
   if (process.argv.includes('--camera-only')) {
     for (const deviceScaleFactor of [1,1.25,1.5,2]) {
       const context=await browser.newContext({deviceScaleFactor,reducedMotion:'reduce',locale:'zh-CN'});
-      try { await cameraChecks(await create({context}),48); }
+      try {
+        await fitMotionChecks(await create({context}));
+        await cameraChecks(await create({context}),48);
+      }
       finally { await context.close(); }
       console.log('Canvas stabilized at '+deviceScaleFactor*100+'% DPI');
     }
@@ -1529,6 +1533,7 @@ async function run() {
     await interactionChecks(create);
     console.log('PASS interaction checks');
     console.log('START camera checks');
+    await fitMotionChecks(await create());
     await cameraChecks(await create());
     console.log('PASS camera checks');
   }
