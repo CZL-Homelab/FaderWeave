@@ -18,7 +18,7 @@ const SLOT = 'fw.canvas.v1.pointer-loss';
 // is the residue material the loss paths have to clear.
 const GUIDE_MOVE = { dx: 320, dy: 0 };
 
-function nodeFixture({ guides = true } = {}) {
+function nodeFixture({ guides = true, mode = 'standard' } = {}) {
   const dom = createDom();
   // The shim's window ignores addEventListener, but production registers
   // window.addEventListener('blur', ...) once per canvasFrames. Install a
@@ -89,7 +89,7 @@ function nodeFixture({ guides = true } = {}) {
     editable: () => true,
     action: (op, keys, args) => actions.push([op, keys, args]),
     selectionChanged: () => {}, zoom: () => {},
-    navigation: { mode: 'standard', guides },
+    navigation: { mode, guides },
     onTemplate: () => {}, dialog: { close() {} },
     channelHandles: () => [], channelPositions: new Map(),
     visual: { bends: new Map() }, reroutes: () => []
@@ -544,6 +544,39 @@ function foreignPointerNodeChecks() {
     assert.deepEqual(fx.positions()['ptr/n1'], BASE_POSITIONS['ptr/n1'], 'foreign: untouched cards stay home');
     assert.deepEqual(fx.positions()['ptr/n3'], BASE_POSITIONS['ptr/n3'], 'foreign: untouched cards stay home');
   });
+}
+
+for (const mode of ['drag', 'standard']) {
+  test('modified empty clicks preserve selection until a real marquee in ' + mode + ' mode', () => withFixture(fx => {
+    const initial = ['ptr/n2', 'ptr/n3'];
+    fx.frames.select(initial);
+    const release = (x, y, mods) => {
+      fire(fx.viewport, 'pointerup', { clientX: x, clientY: y, buttons: 0, ...mods });
+      fx.dom.pumpFrames();
+    };
+    for (const mods of [{ ctrlKey: true }, { metaKey: true }]) {
+      fx.down(fx.board, 50, 50, mods);
+      assert.deepEqual(fx.selected(), initial, 'press does not flash an empty selection');
+      release(52, 51, mods);
+      assert.deepEqual(fx.selected(), initial, 'click within the drift threshold');
+      assertClean(fx, 'modified click');
+    }
+    const ctrl = { ctrlKey: true };
+    fx.down(fx.board, 50, 50, ctrl);
+    fire(fx.viewport, 'pointermove', { clientX: 360, clientY: 280, ...ctrl });
+    fx.dom.pumpFrames();
+    assert.deepEqual(fx.selected(), ['ptr/n1']);
+    fire(fx.viewport, 'pointercancel');
+    assert.deepEqual(fx.selected(), initial);
+    assertClean(fx, 'cancelled replacement');
+    fx.down(fx.board, 50, 50, ctrl);
+    release(360, 280, ctrl);
+    assert.deepEqual(fx.selected(), ['ptr/n1'], 'a completed rectangle replaces the selection');
+    fx.down(fx.board, 50, 50, ctrl);
+    release(50, 50, {});
+    assert.deepEqual(fx.selected(), [], 'releasing Ctrl before pointerup makes this a plain click');
+    assertClean(fx, 'empty click');
+  }, { mode }));
 }
 
 test('losing capture cancels the selected card gesture', captureLossNodeChecks);
