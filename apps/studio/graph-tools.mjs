@@ -130,7 +130,8 @@ export function graphTools(options) {
       const capture=op==='copy' || op==='duplicate'?frames.copyLayout(keys):null;
       const meta=['paste','paste-inputs','duplicate','delete','preset'].includes(op)
         ?beginVisual(layout,[layout.styles,layout.labels,layout.groups,layout.sizes,layout.points,visual.bends],keys):null;
-      const previous=reroute && model.past.at(-1);
+      const rewire=visual.bends.size && ['link','unlink','move-link','reroute','fan','feed','direct','add','parallel','delete','preset'].includes(op);
+      const previous=rewire && model.past.at(-1);
       const result=edits.change(op,keys,args);
       if (!result && op==='feed') return error(tr(
         '分流未应用。检查是否回接上游，或分流后超过每路 16 个效果、全局 8 个延时类效果的限制。',
@@ -145,11 +146,14 @@ export function graphTools(options) {
       if (!mounted) return;
       // The successful graph edit has already rebuilt the board. Attach
       // the new cable geometry only to that edit, never a no-op or a lock.
-      if (reroute && model.past.at(-1)!==previous) {
-        const end=beginVisual(layout,[visual.bends]);
-        const to=op==='add'?result[0]?.split('/')[1]:args.to ?? 'out';
-        mounted.wires.inherit(reroute,scope,to,args.port ?? 0);
-        end(model.recordLayout,true);
+      if (rewire && model.past.at(-1)!==previous) {
+        const end=meta?null:beginVisual(layout,[visual.bends]);
+        if (reroute) {
+          const to=op==='add'?result[0]?.split('/')[1]:args.to ?? 'out';
+          mounted.wires.inherit(reroute,scope,to,args.port ?? 0);
+        } else if (op==='fan' && args.replacement!==null) mounted.wires.inheritFan(scope,args,visual);
+        visual.retireDetached(model.mix.racks);
+        end?.(model.recordLayout,true);
       }
       if (op==='preset') mounted?.frames.forget([...view.cards.keys()].filter(id=>id.startsWith(scope+'/')));
       const select=result.length?result:keys.filter(id=>id.includes('/'));

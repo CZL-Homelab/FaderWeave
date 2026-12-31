@@ -220,13 +220,53 @@ test('confirmation rechecks geometry, processor identities, cables and recording
 
 test('Shift on the original output still previews all four links as a fan',t=>{
   const s=scene(t);
+  const before=structuredClone(s.state.bends);
   s.drag(s.port('n2'),s.port('n1'),true);
   assert.equal(s.button('confirm-reroute'),null);
   const fan=s.button('confirm-fan');
   assert.match(fan.textContent,/4 links.*n5 A/);
   fire(fan,'click');
   assert.equal(s.graph().links.filter(l=>l.from==='n2').length,4);
-  assert.deepEqual(s.log,['commit']);
+  assert.deepEqual(s.log,['commit','attach']);
+  const visual=appearance(s.state,new Map(Object.entries(s.model.mix.racks)));
+  for (const {key,to,port} of s.members) {
+    assert.equal(visual.bends.has(key),false);
+    assert.deepEqual(visual.bends.get(visual.wire(scope,link('n2',to,port))),before.get(key));
+  }
+  assert.equal(s.undo(),'moved');
+  assert.deepEqual(s.state.bends,before);
+});
+
+test('disconnect retires only the detached bends and a fresh link cannot rejoin an old trunk',t=>{
+  const s=scene(t);
+  const before=structuredClone(s.state.bends), {key}=s.members[1];
+  fire(s.port('n3','b'),'pointerdown',{altKey:true,clientX:400,clientY:180});
+  assert.equal(inputs(s.graph())[1][0],undefined);
+  const after=structuredClone(before);
+  after.delete(key);
+  assert.deepEqual(s.state.bends,after);
+  assert.deepEqual(s.log,['commit','attach']);
+  assert.equal(s.undo(),'moved');
+  assert.deepEqual(s.state.bends,before);
+  assert.equal(s.redo(),'moved');
+  assert.deepEqual(s.state.bends,after);
+  s.render();
+  s.drag(s.port('n3','b'),s.port('n1'));
+  assert.deepEqual(inputs(s.graph()),destinations('n1'));
+  assert.deepEqual(s.state.bends,after);
+});
+
+test('a hidden send still owns its local and tapped bends after a visible edit',t=>{
+  const s=scene(t);
+  const owner='in1:A1',peer='in1:A2';
+  assignRacks(s.model.mix,{[scope]:s.graph(),[owner]:fixture(),[peer]:{...emptyGraph(),feed:{scope:owner,from:'n3'}}});
+  const racks=new Map(Object.entries(s.model.mix.racks)), visual=appearance(s.state,racks);
+  const hidden=[owner,peer].map(id=>visual.wire(id,racks.get(id).links.at(-1)));
+  for (const key of hidden) visual.bends.set(key,[{x:170,y:60}]);
+  s.render();
+  fire(s.port('n3','b'),'pointerdown',{altKey:true,clientX:400,clientY:180});
+  assert.equal(visual.bends.size,4);
+  for (const key of hidden) assert.deepEqual(visual.bends.get(key),[{x:170,y:60}]);
 });
 
 test('a single member keeps the direct input-socket move on Mix B',t=>{

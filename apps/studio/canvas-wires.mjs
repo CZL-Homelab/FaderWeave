@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { canvasId } from '../../packages/routes/workflow.mjs';
 import { edgePan } from './canvas-camera.mjs';
-import { MAX_POINTS, wirePath, wireSegment } from './canvas-knots.mjs';
+import { MAX_POINTS, insertKnot, wirePath, wireSegment } from './canvas-knots.mjs';
 
 // Like canvasId, unique for this editor lifetime. Store the number on each
 // branch so independently cloned journal deltas retain the same identity.
@@ -29,8 +29,8 @@ export function boardPoint(board,event) {
 export function appearance(state,racks) {
   const flags=state.flags ??= new Map();
   const bends=state.bends ??= new Map();
-  const token=(scope,id)=>{
-    const n=racks.get(scope)?.nodes.find(item=>item.id===id);
+  const token=(scope,id,graphs=racks)=>{
+    const n=graphs.get(scope)?.nodes.find(item=>item.id===id);
     return scope+'/'+(canvasId(n) ?? id);
   };
   const key=id=>token(...id.split('/'));
@@ -44,12 +44,22 @@ export function appearance(state,racks) {
       if (flags.size>1024) flags.delete(flags.keys().next().value);
     }
   }
-  function wire(scope,link) {
-    const feed=link.from==='src' && racks.get(scope)?.feed;
-    const start=feed?token(feed.scope,feed.from):token(scope,link.from);
-    return start+'>'+token(scope,link.to)+':'+link.port;
+  function wire(scope,link,graphs=racks) {
+    const feed=link.from==='src' && graphs.get(scope)?.feed;
+    const start=feed?token(feed.scope,feed.from,graphs):token(scope,link.from,graphs);
+    return start+'>'+token(scope,link.to,graphs)+':'+link.port;
   }
-  return {get,toggle,all,wire,bends,flags,links:scope=>racks.get(scope)?.links ?? []};
+  // Only undo may restore a detached cable's old chain. Check all racks,
+  // including hidden sends and their upstream taps, at edit boundaries.
+  function retireDetached(graphs) {
+    if (!bends.size) return;
+    const current=new Map(Object.entries(graphs ?? {}));
+    const detached=new Set(bends.keys());
+    for (const [scope,graph] of current) for (const link of graph.links)
+      detached.delete(wire(scope,link,current));
+    for (const key of detached) bends.delete(key);
+  }
+  return {get,toggle,all,wire,bends,flags,retireDetached,links:scope=>racks.get(scope)?.links ?? []};
 }
 
 // Bend handles are local layout only. Use the same paths for hit testing
@@ -335,6 +345,17 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
     }
     flush(updates,true);
   }
+  // Moving an entire output preserves the whole chain on every branch.
+  // The old and new racks can have different feed identities for 'src'.
+  function inheritFan(scope,{replacement,targets},previous) {
+    const updates=new Map();
+    for (const link of targets) {
+      const knots=bends.get(previous.wire(scope,link));
+      const row=byKey.get(visual.wire(scope,{...link,from:replacement}));
+      if (knots && row) updates.set(row,knots);
+    }
+    flush(updates,true);
+  }
   // LinkConnector.dragFromLinkSegment starts the branch at the upstream
   // end of this span. The first span has no reroute to inherit.
   function grabSegment(arc,e) {
@@ -353,14 +374,14 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
     if (index===undefined) {
       const a=anchor(row.scope,row.link.from,true), b=anchor(row.scope,row.link.to,false,row.link.port);
       const p=boardPoint(board,e);
-      if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || knots.length>=MAX_POINTS-2) return;
-      const at=wireSegment(a,b,knots,p);
+      const next=insertKnot(a,b,knots,p), at=next.indexOf(p);
+      if (at<0) return;
       // The segment entering a shared knot belongs to every chain through
       // that knot. Refuse the whole insertion if any chain is already full.
       const hits=through(row,at);
       if (hits.some(hit=>points(hit.row).length>=MAX_POINTS-2)) return;
       if (hits.length>1) p.shared=++nextShared;
-      for (const hit of hits) updates.set(hit.row,points(hit.row).toSpliced(hit.index,0,p));
+      for (const hit of hits) updates.set(hit.row,hit.row===row?next:points(hit.row).toSpliced(hit.index,0,p));
     } else {
       if (!knots[index]) return;
       for (const hit of through(row,index)) updates.set(hit.row,points(hit.row).toSpliced(hit.index,1));
@@ -466,6 +487,6 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
     return row?handles(through(row,Number(el.dataset.index))):[el];
   };
   reroutes.flush=flush;
-  return {bend,redraw,reroutes,grab,grabSegment,current,inherit,subscribe:fn=>{changed=fn;},
+  return {bend,redraw,reroutes,grab,grabSegment,current,inherit,inheritFan,subscribe:fn=>{changed=fn;},
     busy:()=>!!move,cancel,dispose(){disposed=true;window.removeEventListener('blur',cancel);changed=null;cancel();}};
 }

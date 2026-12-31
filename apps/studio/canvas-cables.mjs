@@ -370,7 +370,7 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     if (!editable()) return;
     if (d.shared) {
       if (!target) return;
-      if (!resolved || !view.wires.current?.(d.reroute)) return error();
+      if (!resolved || !view.wires.current(d.reroute)) return error();
       return previewReroute(e,{...d.shared,replacement:resolved.endpoint.id},d.reroute);
     }
     if (target?.send) return command(origin.id==='src'?'direct':'feed',[target.send.id],{scope,from:origin.id},d.reroute);
