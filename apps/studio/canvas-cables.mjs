@@ -2,6 +2,7 @@
 import { findFreeSlot } from '../../third_party/litegraph/slots.js';
 import { edgePan } from './canvas-camera.mjs';
 import { spline } from './canvas-board.mjs';
+import { knotGesture } from './canvas-wires.mjs';
 
 // As in LiteGraph connect(), a new link replaces the occupied input only.
 // An FX output may also fan out to a sibling destination on the same strip.
@@ -45,7 +46,7 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
   function normalLink(a,b) {
     if (!a || !b || a.scope!==b.scope || a.out===b.out) return null;
     const out=a.out ? a : b, input=a.out ? b : a;
-    if (out.id===input.id || out.id==='out' || input.id==='src') return null;
+    if (out.id===input.id || out.id==='out' || input.id==='src' || out.id==='rec' || input.id==='rec') return null;
     if (hasPath(a.scope,input.id,out.id)) return null;
     return {from:out.id,to:input.id,port:input.port};
   }
@@ -191,7 +192,10 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     if (!box.width || !box.height) return;
     const b={x:(e.clientX-box.left)*board.offsetWidth/box.width,
       y:(e.clientY-box.top)*board.offsetHeight/box.height};
-    if (d.mode==='move') {
+    if (d.reroute) {
+      const a=d.reroute.knots[d.reroute.index];
+      d.ghost.setAttribute('d',d.origin.out?spline(a,b):spline(b,a));
+    } else if (d.mode==='move') {
       const a=view.anchor(d.scope,d.oldFrom,true,0);
       d.ghost.setAttribute('d',spline(a,b));
     } else {
@@ -215,6 +219,9 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     }
     if ((mode==='move' || out) && id===(route?.destinationNode || scope))
       return {id:'out',port:0,scope,out:false};
+    // With a shared feed, 'src' is the tapped effect, not the hardware
+    // channel under the pointer. Replacing that feed has its own command.
+    if (mode==='source' && route && id===route.sourceNode && racks.get(scope)?.feed) return;
     if ((mode==='move' || mode==='fan' || !out) &&
         (id && id===route?.sourceNode || el?.closest?.('.fx-sum')?.dataset.scope===scope))
       return {id:'src',scope,out:true};
@@ -231,23 +238,28 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
   }
 
   function start(e) {
-    // Shift+drag on a cable or on one of its reroute points branches a new
-    // cable from the wire source, matching the pinned upstream reroute and
-    // link-segment drags. The point keeps its plain drag; knotGesture in
-    // canvas-wires lets a Shift press through without capturing it.
-    const knot=e.target.closest('.fx-knot');
-    const arc=e.shiftKey && e.target.closest('.fx-arc');
-    const handle=arc || e.target.closest('.fx-port');
+    // As in LinkConnector.dragFromReroute / dragFromRerouteToOutput
+    // (ComfyUI_frontend f139c90), the socket fixes the direction. A branch
+    // uses the actual upstream output, while a source edit is scoped to the
+    // destination's rack. Never treat a shared feed as a local processor.
+    const socket=e.target.closest('.fx-socket');
+    const knot=socket || e.target.closest('.fx-knot');
+    const arc=(socket || e.shiftKey) && e.target.closest('.fx-arc');
+    const handle=socket || arc || e.target.closest('.fx-port');
     if (!handle || e.button!==0) return;
+    const reroute=knot && arc && view.wires.grab(arc,knot);
+    if (knot && (!reroute || view.wires.busy())) return;
+    if (socket && (e.altKey || e.ctrlKey || e.metaKey)) return;
+    const source=reroute && knotGesture({knot:true,part:reroute.part,shiftKey:e.shiftKey})==='source';
     const feed=arc && arc.dataset.from==='src' && racks.get(arc.dataset.scope)?.feed;
-    const origin=arc?{scope:feed?.scope || arc.dataset.scope,id:feed?.from || arc.dataset.from,out:true,port:0}:read(handle);
+    const origin=source?{scope:arc.dataset.scope,id:arc.dataset.to,out:false,port:Number(arc.dataset.port)}:
+      arc?{scope:feed?.scope || arc.dataset.scope,id:feed?.from || arc.dataset.from,out:true,port:0}:read(handle);
     if (!origin) return;
     if (!editable()) {
       if (drag || armed) cancel();
       return;
     }
-    // A reroute point whose drag is already running stays with canvas-wires.
-    if (drag || (knot && arc && view.wires?.busy?.())) return;
+    if (drag) return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -273,16 +285,14 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
       armedHandle=null;
     }
     const link=!origin.out ? incoming(origin.scope,origin.id,origin.port) : undefined;
+    if (source && (!link || link.from!==arc.dataset.from || link.to==='rec')) return;
     // Plain dragging an occupied input reroutes that cable; Shift keeps its
     // previous move/fan shortcuts.
-    const mode=pending || arc ? 'normal' : link ? 'move' :
+    const mode=source ? 'source' : pending || arc ? 'normal' : link ? 'move' :
       e.shiftKey && origin.out && outgoing(origin).length ? 'fan' : 'normal';
     try { handle.setPointerCapture?.(e.pointerId); } catch { /* Synthetic pointers. */ }
     drag={scope:origin.scope,origin,out:origin.out,id:origin.id,port:origin.port,
-      mode,oldFrom:mode==='move' ? link.from : undefined,
-      oldTo:mode==='move' ? origin.id : undefined,
-      oldPort:mode==='move' ? origin.port : undefined,
-      grabbed:mode==='move' ? origin : undefined,
+      mode,reroute,oldFrom:link?.from,oldTo:link?.to,oldPort:link?.port,
       pending,handle,pointer:e.pointerId,x:e.clientX,y:e.clientY,ghost:null,moved:false};
     if (!pending) {
       ensureGhost(drag);
@@ -320,7 +330,7 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     if (!moved) {
       const origin=d.origin, handle=d.handle;
       finishDrag();
-      if (d.mode!=='fan' && !handle.classList.contains('fx-arc')) {
+      if (!d.reroute && d.mode!=='fan' && !handle.classList.contains('fx-arc')) {
         armed=origin;
         armedHandle=handle;
         paint();
@@ -337,29 +347,30 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     const oldFrom=d.oldFrom, oldTo=d.oldTo, oldPort=d.oldPort;
     finishDrag();
     if (!editable()) return;
-    if (target?.send) return command(origin.id==='src'?'direct':'feed',[target.send.id],{scope,from:origin.id});
+    if (target?.send) return command(origin.id==='src'?'direct':'feed',[target.send.id],{scope,from:origin.id},d.reroute);
     if (mode==='fan') {
       if (resolved) previewFan(e,origin,resolved.endpoint.id,outgoing(origin));
       else if (target) error();
       return;
     }
-    if (mode==='move') {
+    if (mode==='move' || mode==='source') {
       if (!target) return;
       if (!resolved) return error();
       const plan=resolved.plan;
       if (plan.from===oldFrom && plan.to===oldTo && plan.port===oldPort) return;
-      command('move-link',[scope],{oldFrom,oldTo,oldPort,...plan});
+      command('move-link',[scope],{oldFrom,oldTo,oldPort,...plan},d.reroute);
       return;
     }
     if (target) {
       if (!resolved) return error();
       const plan=resolved.plan;
-      command('link',[scope],{from:plan.from,to:plan.to,port:plan.port});
+      if (d.reroute && incoming(scope,plan.to,plan.port)?.from===plan.from) return;
+      command('link',[scope],plan,d.reroute);
       return;
     }
     const hit=document.elementFromPoint(e.clientX,e.clientY);
     if (hit && board.contains(hit) && !hit.closest('.node,.fx-card,.wire,.fx-frame,.fx-sum,.fx-tap'))
-      search(e,scope,origin.out ? {branchFrom:origin.id} : {to:origin.id,port:origin.port});
+      search(e,scope,origin.out ? {branchFrom:origin.id} : {to:origin.id,port:origin.port},d.reroute);
     else error();
   }
 

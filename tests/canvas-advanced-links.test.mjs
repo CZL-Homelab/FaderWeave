@@ -8,7 +8,9 @@
 // (dragFromReroute, dragFromLinkSegment) and renderer/core/canvas/
 // useAutoPan.ts (already extracted as third_party/comfyui/edgePan.js).
 // A plain button 0 press on a reroute point moves the point; Shift turns the
-// same press into a branch drag from the wire source. Reroute drags reuse the
+// same press into a branch drag from the wire source. The input socket
+// seeks a new source (dragFromRerouteToOutput), and the output branches.
+// Reroute drags reuse the
 // shared edge pan curve. These Node tests drive the real canvas-wires and
 // canvas-cables entry points through a minimal synthetic DOM; the browser
 // gesture checks remain the full visual acceptance path.
@@ -18,6 +20,7 @@ import { canvasCables } from '../apps/studio/canvas-cables.mjs';
 import { appearance, canvasWires, knotGesture } from '../apps/studio/canvas-wires.mjs';
 import { beginVisual, restoreVisual } from '../apps/studio/canvas-journal.mjs';
 import { editCanvas } from '../apps/studio/canvas-edit.mjs';
+import { canvasModel } from '../apps/studio/canvas-model.mjs';
 import { createNode, emptyGraph, validateGraph, withRecorder } from '../packages/routes/workflow.mjs';
 
 // ---------------------------------------------------------------------------
@@ -182,7 +185,7 @@ globalThis.window = win;
 // The n2 -> n3 wire carries the reroute point under test.
 // ---------------------------------------------------------------------------
 const SCOPE = 'bus.A1';
-function scene() {
+function fixture() {
   const graph = emptyGraph();
   graph.links = [];
   for (const kind of ['gain', 'highpass', 'delay', 'mix']) graph.nodes.push(createNode(graph, kind, 100, 100));
@@ -191,6 +194,9 @@ function scene() {
     { from: 'n2', to: 'n3', port: 0 }, { from: 'n3', to: 'out', port: 0 },
     { from: 'n2', to: 'n4', port: 0 }
   ]) graph.links.push(link);
+  return graph;
+}
+function scene({graph=fixture(),workspace={},editable=()=>true}={}) {
   const racks = new Map([[SCOPE, graph]]);
 
   const viewport = new El('div');
@@ -246,7 +252,7 @@ function scene() {
   const anchor = (scope, id, out, port = 0) =>
     ({ x: 60 + order.indexOf(id) * 160, y: 200 + (out ? 0 : port * 22) });
 
-  const visual = appearance({}, racks);
+  const visual = appearance(workspace, racks);
   const layout = { restore: rows => restored.push(rows) };
   const restored = [];
   const records = [];
@@ -255,24 +261,24 @@ function scene() {
     return () => end((l, before, after) => records.push({ before, after }));
   };
   const wires = canvasWires({ board, layer, anchor, visual, links, beginBend });
-  const commands = [], errors = [], searches = [], fans = [];
+  const commands = [], errors = [], searches = [], fans = [], grabs = [];
   const cables = canvasCables({
     board, view: { layer, anchor, wires }, racks,
     edge: () => ({ sourceNode: 'm:mic', destinationNode: 'm:player' }),
-    editable: () => true,
-    command: (op, keys, args = {}) => commands.push({ op, keys, args }),
+    editable,
+    command: (op, keys, args = {}, grab) => { commands.push({ op, keys, args }); grabs.push(grab); },
     error: () => errors.push(true),
     search: (e, scope, args) => searches.push({ scope, args }),
     previewFan: (e, origin, replacement, targets) => fans.push({ from: origin?.id, replacement, targets })
   });
   const row = from => links.find(r => r.link.from === from).group;
   const knot = (group, index = 0) =>
-    group.children.find(c => c.classList.contains('fx-knot') && c.dataset.index === String(index));
+    group.querySelector('.fx-knot[data-index="' + index + '"]');
   const dragFrom = (el, props) => {
     fire(el, 'pointerdown', { button: 0, ...props });
     fire(el, 'pointermove', { clientX: (props?.clientX ?? 0) + 40, clientY: (props?.clientY ?? 0) + 20, ...props });
   };
-  return { graph, racks, viewport, board, layer, links, ports, anchor, visual, layout,
+  return { graph, racks, viewport, board, layer, links, ports, anchor, visual, layout,workspace,grabs,
     restored, records, wires, cables, commands, errors, searches, fans, row, knot, dragFrom };
 }
 test('knotGesture encodes the pinned upstream reroute grab contract', () => {
@@ -283,6 +289,108 @@ test('knotGesture encodes the pinned upstream reroute grab contract', () => {
   assert.equal(knotGesture(), null);
   assert.equal(knotGesture(null), null);
   assert.equal(knotGesture({ knot: true }), 'move'); // defaults: button 0, no Shift
+  assert.equal(knotGesture({knot:true,part:'input',shiftKey:true}), 'source');
+  assert.equal(knotGesture({knot:true,part:'output'}), 'branch');
+});
+
+function socketDrag(s,arc,side,target,index=0,end='pointerup') {
+  const socket=arc.querySelectorAll('[data-socket="'+side+'"]')[index];
+  doc.pointTarget=target;
+  fire(socket,'pointerdown',{clientX:400,clientY:200});
+  fire(socket,'pointermove',{clientX:520,clientY:310});
+  fire(socket,end,{clientX:520,clientY:310});
+  assert.equal(socket._captures.size,0);
+  assert.equal(s.cables.busy(),false);
+  assert.equal(s.board.querySelector('.fx-ghost'),null);
+}
+
+test('a socket drop carries only the relevant bends to the committed instance and port',()=>{
+  for (const input of [true,false]) {
+    const s=scene(),arc=s.row('n2');
+    for (const x of [410,460,510]) s.wires.bend(arc,{clientX:x,clientY:200});
+    const [key,knots]=[...s.visual.bends][0];
+    socketDrag(s,arc,input?'input':'output',s.ports.get(input?'n1:out':'n4:b').closest('.fx-card'),1);
+    const [{op,args}]=s.commands;
+    assert.equal(op,input?'move-link':'link');
+    assert.deepEqual(args,input?
+      {from:'n1',to:'n3',port:0,oldFrom:'n2',oldTo:'n3',oldPort:0}:
+      {from:'n2',to:'n4',port:1});
+    const graph=editCanvas(s.graph,op,[],args);
+    const current=scene({graph,workspace:s.workspace});
+    const newKey=current.visual.wire(SCOPE,args);
+    const end=beginVisual(current.layout,[current.visual.bends]);
+    current.wires.inherit(s.grabs[0],SCOPE,args.to,args.port);
+    const bends=current.visual.bends;
+    assert.deepEqual(bends.get(newKey),input?knots.slice(1):knots.slice(0,2));
+    assert.equal(bends.has(key),!input);
+    assert.equal(bends.has(current.visual.wire(SCOPE,{...args,port:1-args.port})),false);
+    end((layout,before,after,attach)=>{
+      assert.equal(attach,true);
+      restoreVisual(before);
+      assert.deepEqual(bends,new Map([[key,knots]]));
+      restoreVisual(after);
+      assert.equal(bends.has(key),!input);
+      assert.equal(bends.get(newKey).length,2);
+    },true);
+  }
+});
+
+test('socket drops reject stale and locked edits, feedback, foreign racks and cancelled gestures',()=>{
+  let editable=true;
+  const s=scene({editable:()=>editable}),arc=s.row('n2');
+  s.wires.bend(arc,{clientX:410,clientY:200});
+  const saved=structuredClone(s.visual.bends);
+  for (const end of ['pointercancel','lostpointercapture']) {
+    socketDrag(s,arc,'input',s.ports.get('n1:out'),0,end);
+    socketDrag(s,arc,'output',s.ports.get('n4:b'),0,end);
+  }
+  socketDrag(s,arc,'output',s.ports.get('n1:a'));
+  socketDrag(s,arc,'input',s.ports.get('n3:out'));
+  socketDrag(s,arc,'input',s.ports.get('n4:b'));
+  socketDrag(s,arc,'input',s.ports.get('n2:out'));
+  socketDrag(s,arc,'output',s.ports.get('n3:a'));
+  const card=s.ports.get('n4:b').closest('.fx-card');
+  card.dataset.scope='other';
+  socketDrag(s,arc,'output',s.ports.get('n4:b'));
+  socketDrag(s,arc,'input',s.ports.get('n4:out'));
+  editable=false;
+  socketDrag(s,arc,'input',s.ports.get('n1:out'));
+  assert.equal(s.commands.length,0);
+  editable=true;
+  socketDrag(s,arc,'input',s.ports.get('n1:out'));
+  const [{op,keys,args}]=s.commands;
+  const model={mix:{racks:{[SCOPE]:s.graph}}};
+  let checked=false,applied=false;
+  const lock=canvasModel({model,recorder:{allowed:()=>{ checked=true; return false; }},apply:()=>{ applied=true; }});
+  assert.equal(lock.change(op,keys,args),false);
+  assert.ok(checked && !applied);
+  const stale=editCanvas(s.graph,'link',[],{from:'src',to:'n3'});
+  assert.throws(()=>editCanvas(stale,op,[],args));
+  assert.deepEqual(s.visual.bends,saved);
+  assert.equal(s.records.length,1);
+});
+
+test('branching from a shared feed resolves the upstream processor, retaining the original feed',()=>{
+  const graph=fixture();
+  graph.feed={scope:'peer',from:'n2'};
+  const s=scene({graph}),arc=s.row('src');
+  s.racks.set('peer',fixture());
+  const hardware=new El('div');
+  hardware.dataset.node='m:mic';
+  s.board.append(hardware);
+  s.wires.bend(s.row('n2'),{clientX:450,clientY:200});
+  socketDrag(s,s.row('n2'),'input',hardware);
+  assert.equal(s.commands.length,0,'the shared src is not the raw input channel');
+  s.wires.bend(arc,{clientX:120,clientY:200});
+  const target=s.ports.get('n4:b');
+  socketDrag(s,arc,'output',target);
+  assert.equal(s.commands.length,0,'a same-named local node must not impersonate the feed');
+  const card=target.closest('.fx-card');
+  card.dataset.scope='peer';
+  card.dataset.fxKey='peer/n4';
+  socketDrag(s,arc,'output',target);
+  assert.deepEqual(s.commands,[{op:'link',keys:['peer'],args:{from:'n2',to:'n4',port:1}}]);
+  assert.deepEqual(graph.feed,{scope:'peer',from:'n2'});
 });
 
 test('a plain drag on a reroute point moves only geometry and records one undo delta', () => {

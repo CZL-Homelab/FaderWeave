@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { icon } from '../console/ui.mjs';
 
 let sequence = 0;
 
 // A compact toolbar entry for local canvas preferences. This module owns only
 // its controls and listeners; pointer gestures and preference storage stay with
 // the caller.
-export function canvasNavigation({ viewport, zh, preferences, onTemplates, onChange } = {}) {
+export function canvasNavigation({ viewport, zh, preferences, onTemplates, onChange, hand=false, onTool } = {}) {
   const inert = () => ({ dispose() {} });
   if (!viewport || typeof viewport.closest !== 'function') return inert();
   const workspace = viewport.closest('.graph-workspace');
@@ -32,6 +33,95 @@ export function canvasNavigation({ viewport, zh, preferences, onTemplates, onCha
   const root = doc.createElement('div');
   root.className = 'canvas-nav';
   root.dataset.canvasNavigation = '';
+
+  // ComfyUI's Select / Hand switch is independent of the wheel preference.
+  // Keep this menu local to the graph. A remount keeps the active tool but
+  // never writes a lock into a saved scene or the navigation preference.
+  const tool = doc.createElement('button');
+  tool.type = 'button';
+  tool.className = 'tool canvas-nav-button canvas-tool';
+  tool.dataset.canvasTool = '';
+  tool.setAttribute('aria-haspopup','menu');
+  tool.setAttribute('aria-expanded','false');
+  tool.setAttribute('aria-controls',id+'-tool');
+  const toolsMenu = doc.createElement('div');
+  toolsMenu.id = id+'-tool';
+  toolsMenu.hidden = true;
+  toolsMenu.className = 'canvas-tool-menu';
+  toolsMenu.setAttribute('role','menu');
+  toolsMenu.setAttribute('aria-label',tr('画布工具','Canvas tool'));
+  const choices = [tr('选择','Select'),tr('抓手','Hand')].map((label,index)=>{
+    const item=doc.createElement('button');
+    const key=index?'H':'V';
+    item.type='button';
+    item.dataset.tool=index?'hand':'select';
+    item.setAttribute('role','menuitemradio');
+    item.setAttribute('aria-label',label);
+    item.setAttribute('aria-keyshortcuts',key);
+    item.innerHTML=icon(index?'hand':'cursor',16)+label+'<kbd>'+key+'</kbd>';
+    listen(item,'click',()=>chooseTool(!!index));
+    toolsMenu.append(item);
+    return item;
+  });
+  function syncTool() {
+    const current=choices[Number(hand)];
+    tool.dataset.canvasTool=current.dataset.tool;
+    tool.title=toolsMenu.getAttribute('aria-label')+' · '+current.getAttribute('aria-label')+' (V / H)';
+    tool.setAttribute('aria-label',tool.title);
+    tool.innerHTML=icon(hand?'hand':'cursor',16)+icon('down',12);
+    for (const item of choices) {
+      item.tabIndex=item===current?0:-1;
+      item.setAttribute('aria-checked',String(item===current));
+    }
+  }
+  function toolMenu(show) {
+    toolsMenu.hidden=!show;
+    tool.setAttribute('aria-expanded',String(show));
+    if (show) {
+      setOpen(false);
+      choices[Number(hand)].focus({preventScroll:true});
+    }
+  }
+  function chooseTool(next) {
+    toolMenu(false);
+    setOpen(false);
+    if (next!==hand && onTool?.(next)===false) return;
+    hand=next;
+    templates.disabled=hand;
+    syncTool();
+    viewport.focus({preventScroll:true});
+  }
+  listen(tool,'click',()=>toolMenu(toolsMenu.hidden));
+  listen(tool,'keydown',e=>{
+    if (e.key==='ArrowDown' || e.key==='ArrowUp') {
+      e.preventDefault();
+      toolMenu(true);
+    }
+  });
+  listen(toolsMenu,'keydown',e=>{
+    if (e.key==='Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      toolMenu(false);
+      tool.focus({preventScroll:true});
+    } else if (e.key==='ArrowDown' || e.key==='ArrowUp') {
+      e.preventDefault();
+      const next=choices[e.target===choices[0]?1:0];
+      next.focus({preventScroll:true});
+    }
+  });
+  listen(toolsMenu,'focusout',e=>{
+    if (!toolsMenu.contains(e.relatedTarget) && e.relatedTarget!==tool) toolMenu(false);
+  });
+  listen(doc,'keydown',e=>{
+    if (e.defaultPrevented || e.isComposing || e.keyCode===229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
+        e.target.closest('input,textarea,select,dialog,[contenteditable],.patch-menu') ||
+        (e.target!==doc.body && !workspace.contains(e.target)) || doc.querySelector('dialog[open]')) return;
+    const key=e.key.toLowerCase();
+    if (key!=='h' && key!=='v') return;
+    e.preventDefault();
+    if (!e.repeat) chooseTool(key==='h');
+  });
 
   const templates = doc.createElement('button');
   templates.type = 'button';
@@ -151,7 +241,7 @@ export function canvasNavigation({ viewport, zh, preferences, onTemplates, onCha
 
   form.append(modeGroup, guidesRow);
   panel.append(heading, form);
-  root.append(templates, settings, panel);
+  root.append(tool, toolsMenu, templates, settings, panel);
 
   const actions = tools.querySelector('.actions');
   if (actions) actions.prepend(root);
@@ -162,6 +252,7 @@ export function canvasNavigation({ viewport, zh, preferences, onTemplates, onCha
     standard.input.checked = mode === 'standard';
     drag.input.checked = mode === 'drag';
     guidesInput.checked = prefs.guides !== false;
+    templates.disabled=hand;
     root.dataset.mode = mode;
     root.dataset.guides = String(prefs.guides !== false);
   }
@@ -186,9 +277,11 @@ export function canvasNavigation({ viewport, zh, preferences, onTemplates, onCha
   });
   listen(settings, 'click', event => {
     event.preventDefault?.();
+    toolMenu(false);
     setOpen(!open);
   });
   listen(doc, 'pointerdown', event => {
+    if (!toolsMenu.hidden && !toolsMenu.contains(event.target) && !tool.contains(event.target)) toolMenu(false);
     if (!open || disposed) return;
     const target = event?.target;
     if (target && root.contains?.(target)) return;
@@ -204,9 +297,11 @@ export function canvasNavigation({ viewport, zh, preferences, onTemplates, onCha
     setOpen(false, true);
   });
 
+  syncTool();
   sync();
 
   return {
+    select() { if (hand) chooseTool(false); },
     dispose() {
       if (disposed) return;
       disposed = true;

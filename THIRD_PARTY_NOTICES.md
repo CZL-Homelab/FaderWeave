@@ -90,6 +90,8 @@ On 2026-12-30 FaderWeave contributors adapted the MIT-licensed [rectangle tests 
 
 On 2026-12-31 FaderWeave contributors also extracted [createBounds](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/measure.ts#L333-L354) and the [immediate and animated framing methods](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/DragAndScale.ts#L206-L391) into [navigation.js](third_party/litegraph/navigation.js) under the same MIT license. Node 24 removed the TypeScript types. The adaptation keeps scale and offset on the camera instance and uses the DOM viewport in CSS pixels. Studio schedules and cancels frames, including when reduced motion is requested.
 
+On 2026-12-31 FaderWeave contributors adapted the ordering rule in [LGraphGroup.ts](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphGroup.ts#L454-L473) and the nested movement set in [utils/collections.ts](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/utils/collections.ts#L19-L62) in [groups.js](third_party/litegraph/groups.js). Studio orders a copy of the visible frames for DOM hit testing and iterates a frozen selection once per drag with a visited set. The same MIT notice applies.
+
 ```text
 Copyright (C) 2013 by Javi Agenjo
 
