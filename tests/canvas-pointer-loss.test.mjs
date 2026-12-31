@@ -248,6 +248,48 @@ function withFixture(run, options) {
   finally { fx.frames.dispose(); fx.dom.uninstall(); }
 }
 
+test('losing the primary button commits the last held FX move even before paint', () => withFixture(fx => {
+  const id = 'ptr/n2', title = fx.title(id);
+  const down = fx.press(id);
+  fx.moveBy(id, GUIDE_MOVE.dx, GUIDE_MOVE.dy);
+  assert.equal(title.style.cursor, 'grabbing');
+  assert.equal(fx.layer().hidden, false);
+  fire(title, 'pointermove', { clientX: down.clientX + 27, clientY: down.clientY + 19, buttons: 3 });
+  const hover = { clientX: 800, clientY: 400, button: -1, buttons: 0 };
+  fire(title, 'pointermove', { ...hover, pointerId: 2 });
+  assert.equal(fx.frames.busy(), true);
+  fire(title, 'pointermove', hover);
+  assert.equal(fx.frames.busy(), false);
+  assert.equal(title.hasPointerCapture(1), false);
+  assert.notEqual(title.style.cursor, 'grabbing');
+  assert.equal(fx.layer().hidden, true);
+  assert.equal(fx.layer().childNodes.length, 0);
+  fx.moveBy(id, 60, 50);
+  fx.upBy(id, 60, 50);
+  assertCommitOnce(fx, id, { x: 447, y: 119 }, 'missed release');
+}));
+
+test('hover cannot turn a modified FX click into a drag', () => withFixture(fx => {
+  const id = 'ptr/n2';
+  fx.frames.select(['ptr/n1', id]);
+  fx.press(id, { shiftKey: true });
+  fx.moveBy(id, 2, 1);
+  fire(fx.title(id), 'pointermove', { clientX: 800, clientY: 400, button: -1, buttons: 0 });
+  assert.deepEqual(fx.selected(), ['ptr/n1']);
+  fx.upBy(id, 60, 50);
+  assertClean(fx, 'modified click without pointerup');
+}));
+
+test('a missed release cannot apply an Alt duplicate preview', () => withFixture(fx => {
+  const id = 'ptr/n2';
+  fx.press(id, { altKey: true });
+  fx.moveBy(id, 60, 50);
+  assert.equal(fx.marquee().dataset.mode, 'copy');
+  fire(fx.title(id), 'pointermove', { clientX: 800, clientY: 400, button: 0, buttons: 2 });
+  fx.upBy(id, 60, 50);
+  assertClean(fx, 'missed duplicate drop');
+}));
+
 test('the FX body shows a grabbing cursor only beyond click drift and until release', () => withFixture(fx => {
   const card = fx.el('ptr/n2');
   fx.down(card, 526, 144);
@@ -777,3 +819,22 @@ test('pointercancel restores the drag, marquee and sizing state', pointercancelN
 test('window blur restores the prior selection and layout', blurNodeChecks);
 test('pointer drift below the threshold never records a move', driftThresholdNodeChecks);
 test('foreign pointer events leave the current gesture intact', foreignPointerNodeChecks);
+
+test('a secondary up alone cannot drop an Alt duplicate', () => withFixture(fx => {
+  const id = 'ptr/n2';
+  fx.press(id, { altKey: true });
+  fx.moveBy(id, 30, 20);
+  fire(fx.title(id), 'pointerup', { clientX: 800, clientY: 400, button: 2, buttons: 0 });
+  assertClean(fx, 'secondary release without a primary up');
+}));
+
+test('a missing primary release on blank space cannot block the next drag', () => withFixture(fx => {
+  fx.frames.select(['ptr/n1']);
+  fx.down(fx.board, 50, 50);
+  fire(fx.viewport, 'pointermove', { clientX: 50, clientY: 50, button: -1, buttons: 0 });
+  assert.deepEqual(fx.selected(), ['ptr/n1']);
+  fx.press('ptr/n2');
+  assert.equal(fx.frames.busy(), true);
+  fx.upBy('ptr/n2', 0, 0);
+  assert.deepEqual(fx.selected(), ['ptr/n2']);
+}, { mode: 'drag' }));

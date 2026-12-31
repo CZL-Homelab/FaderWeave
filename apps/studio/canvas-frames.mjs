@@ -9,7 +9,7 @@ import { getAllNestedItems, orderGroups, recomputeInsideNodes } from '../../thir
 import { icon } from '../console/ui.mjs';
 import { gapElement, startGuideDrag } from './canvas-guides.mjs';
 import { arrangeSelection, defaultWidth, roundedBox, sizeHandles, startSizing, validSizePair, visualBox } from './canvas-sizing.mjs';
-import { edgePan, withinClickDrift } from './canvas-camera.mjs';
+import { edgePan, lostPrimaryButton, withinClickDrift } from './canvas-camera.mjs';
 import { canvasToolbox } from './canvas-toolbox.mjs';
 
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
@@ -1170,21 +1170,32 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     if (command==='delete' && extras.size) return removeMixed(ids);
     batch(command,ids);
   }
+  function missingRelease(e) {
+    // Flush only an unpainted held move. Hover cannot start or extend a drag.
+    if (drag.last && pending!==undefined) move(drag.last);
+    // Duplicating processors requires an explicit drop.
+    if (drag.kind==='duplicate' && drag.moved) return finish(true);
+    const {ctrlKey,metaKey,shiftKey}=e;
+    finish(false,{button:0,ctrlKey,metaKey,shiftKey});
+  }
   on(viewport,'scroll',positionSelection);
   on(viewport,'keydown',shortcut);
   on(viewport,'pointerdown',start);
   on(viewport,'pointermove',e=>{
     if (e.pointerId===blankPress?.pointer) {
+      if (lostPrimaryButton(e)) return finish(true);
       blankPress.moved ||= !withinClickDrift(blankPress,e);
       return;
     }
     if (e.pointerId!==drag?.pointer) return;
     consume(e);
+    if (lostPrimaryButton(e)) return missingRelease(e);
     // A pointer can cross the threshold and return before the next paint.
     if (drag.clickSelection && !withinClickDrift(drag,e)) drag.clickSelection=null;
     cancelAnimationFrame(pending);
     drag.last=e;
     pending=requestAnimationFrame(()=>{
+      pending=undefined;
       move(e);
       if (drag?.moved && ['move','duplicate'].includes(drag.kind)) pan.update(e);
     });
@@ -1193,6 +1204,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     if (e.pointerId===blankPress?.pointer) return finish(false,e);
     if (e.pointerId!==drag?.pointer) return;
     consume(e);
+    if (e.button>0) return missingRelease(e);
     move(e);
     finish(false,e);
   });

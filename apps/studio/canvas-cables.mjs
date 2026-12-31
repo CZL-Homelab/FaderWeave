@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { canvasId, editGraph } from '../../packages/routes/workflow.mjs';
 import { findFreeSlot } from '../../third_party/litegraph/slots.js';
-import { edgePan, withinClickDrift } from './canvas-camera.mjs';
+import { edgePan, lostPrimaryButton, withinClickDrift } from './canvas-camera.mjs';
 import { spline } from './canvas-board.mjs';
 import { knotGesture } from './canvas-wires.mjs';
 
@@ -320,6 +320,7 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
   }
   function move(e) {
     if (!drag || e.pointerId!==drag.pointer) return;
+    if (lostPrimaryButton(e)) return cancel();
     if (!drag.moved && withinClickDrift(drag,e)) return;
     drag.moved=true;
     if (drag.pending) {
@@ -335,6 +336,7 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     if (!drag || e.pointerId!==drag.pointer) return;
     e.preventDefault();
     e.stopPropagation();
+    if (e.button!==0) return cancel();
     const d=drag;
     const moved=d.moved || !withinClickDrift(d,e);
     // Only plain taps start or complete click-to-connect. A modifier held
