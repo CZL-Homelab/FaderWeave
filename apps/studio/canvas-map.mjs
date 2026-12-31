@@ -33,7 +33,7 @@ const pct = value => `${(value * 100).toFixed(3)}%`;
 // commands stay with the caller. Board mutations are cached incrementally so
 // large annotated graphs avoid rescanning and rebuilding every node on each
 // update; scrolling only repaints the viewport box.
-export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
+export function canvasMap({ board, viewport, zh, navigate, prefs={} } = {}) {
   const inert = () => ({ update() {}, dispose() {} });
   const host = viewport?.parentElement;
   if (typeof document === 'undefined' || !board || !viewport || !host) return inert();
@@ -517,22 +517,17 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
     windowEl.style.height = height;
   }
 
-  function syncViewport(br, vw, vh) {
-    if (disposed) return;
-    const box = br || board.getBoundingClientRect();
+  function onScroll() {
+    if (!active || disposed) return;
+    const box = board.getBoundingClientRect();
     const vr = viewport.getBoundingClientRect();
     if (!(box.width > 0) || !(box.height > 0)) {
       paintViewport(null);
       return;
     }
-    const width = vw ?? (viewport.clientWidth || vr.width);
-    const height = vh ?? (viewport.clientHeight || vr.height);
+    const width = viewport.clientWidth || vr.width;
+    const height = viewport.clientHeight || vr.height;
     paintViewport(visibleRect(box, vr, width, height));
-  }
-
-  function onScroll() {
-    if (!active || disposed) return;
-    syncViewport();
   }
 
   function bindScroll() {
@@ -566,31 +561,13 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
     invalidate();
   }
 
-  function scrollBy(dx, dy) {
-    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
-    if (typeof viewport.scrollBy === 'function') viewport.scrollBy(dx, dy);
-    else if (typeof viewport.scrollTo === 'function') viewport.scrollTo(viewport.scrollLeft + dx, viewport.scrollTop + dy);
-    else {
-      viewport.scrollLeft += dx;
-      viewport.scrollTop += dy;
-    }
-  }
-
-  function jump(event) {
+  function jump(event, dy = 0) {
     if (!active || disposed) return;
     const mr = map.getBoundingClientRect();
-    const br = board.getBoundingClientRect();
-    const vr = viewport.getBoundingClientRect();
-    if (!(mr.width > 0) || !(mr.height > 0) || !(br.width > 0) || !(br.height > 0)) return;
+    if (!(mr.width > 0) || !(mr.height > 0)) return;
     const u = clamp(((event.clientX || 0) - mr.left) / mr.width, 0, 1);
     const v = clamp(((event.clientY || 0) - mr.top) / mr.height, 0, 1);
-    const left = (vr.left || 0) + (viewport.clientLeft || 0);
-    const top = (vr.top || 0) + (viewport.clientTop || 0);
-    const vw = viewport.clientWidth || vr.width;
-    const vh = viewport.clientHeight || vr.height;
-    scrollBy(br.left + u * br.width - (left + vw / 2),
-      br.top + v * br.height - (top + vh / 2));
-    syncViewport(br, vw, vh);
+    navigate(u, v, dy);
   }
 
   const pointerOf = event => event.pointerId ?? 0;
@@ -619,7 +596,7 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
   });
 
   listen(map, 'pointerdown', event => {
-    if (!active || disposed || event.button !== 0 || event.isPrimary === false) return;
+    if (!active || disposed || dragPointer !== null || event.button !== 0 || event.isPrimary === false) return;
     event.preventDefault();
     dragPointer = pointerOf(event);
     root.classList.add('canvas-map-dragging');
@@ -649,38 +626,33 @@ export function canvasMap({ board, viewport, zh, zoom, prefs={} } = {}) {
   listen(map, 'click', event => {
     if (!active || disposed) return;
     event.preventDefault();
-    jump(event);
+    // Pointerdown already positioned the camera. Never replay a cancelled
+    // gesture through a trailing browser click. Retain non-pointer activation.
+    if (!event.detail) jump(event);
   });
 
   listen(map, 'wheel', event => {
-    if (!active || disposed || typeof zoom !== 'function') return;
-    let dy = Number(event.deltaY) || 0;
-    if (!dy) return;
+    if (!active || disposed || !Number.isFinite(event.deltaY) || !event.deltaY) return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.deltaMode === 1) dy *= 16;
-    else if (event.deltaMode === 2) dy *= viewport.clientHeight || 400;
-    dy = clamp(dy, -240, 240);
-    if (!dy) return;
-    const factor = Math.exp(-dy * 0.0015);
-    zoom(factor);
-    jump(event);
-    if (active && !disposed) syncViewport();
+    jump(event, event.deltaY);
   }, { passive: false });
 
   listen(map, 'keydown', event => {
     if (!active || disposed) return;
     const step = event.shiftKey ? 0.25 : 0.1;
-    const br = board.getBoundingClientRect();
     let dx = 0, dy = 0;
-    if (event.key === 'ArrowLeft') dx = -br.width * step;
-    else if (event.key === 'ArrowRight') dx = br.width * step;
-    else if (event.key === 'ArrowUp') dy = -br.height * step;
-    else if (event.key === 'ArrowDown') dy = br.height * step;
+    if (event.key === 'ArrowLeft') dx = -step;
+    else if (event.key === 'ArrowRight') dx = step;
+    else if (event.key === 'ArrowUp') dy = -step;
+    else if (event.key === 'ArrowDown') dy = step;
     else return;
     event.preventDefault();
-    scrollBy(dx, dy);
-    syncViewport(br);
+    const br = board.getBoundingClientRect(), vr = viewport.getBoundingClientRect();
+    if (!(br.width > 0) || !(br.height > 0)) return;
+    const u = (vr.left + vr.width / 2 - br.left) / br.width;
+    const v = (vr.top + vr.height / 2 - br.top) / br.height;
+    navigate(clamp(u + dx, 0, 1), clamp(v + dy, 0, 1), 0);
   });
 
   listen(win, 'blur', () => finishDrag());

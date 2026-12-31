@@ -1,57 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Minimap pointer checks: press/drag anchoring inside the viewport box, outside
 // positioning, focus-loss cancellation, DPR independence and hidden-state recovery.
-// 小地图指针锚点回归：视口框内按下拖动、外部点击定位、失焦取消、DPR 无关性与隐藏恢复。
-// 纯合成 Node 场景：无浏览器、无真实设备、无音频、无 npm 依赖；只驱动
-// apps/studio/canvas-map.mjs 与共享 DOM 替身，不改 camera/navigation 等主线区域。
-//
-// Upstream reference — ComfyUI_frontend f139c90ddbb00255dc312dc386aeea0af560311e,
-// read read-only at the pinned revision (blobless fetch; same pin as
-// docs/canvas-parity-audit.md and third_party/upstreams.json):
-//
-//   src/renderer/extensions/minimap/composables/useMinimapInteraction.ts
-//     handlePointerDown: isDragging = true; updateContainerRect();
-//       setPointerCapture(pointerId); handlePointerMove(e) — the view is centred
-//       on the pressed point even when the press starts inside the viewport box.
-//       The whole extensions/minimap directory contains no anchor logic at this
-//       revision: there is no anchor-preserving branch to port.
-//     handlePointerMove while dragging: centre the view on the pointer's world
-//       point — the viewport centre follows the pointer on every move.
-//     handlePointerUp / handlePointerCancel, and pointerleave (wired in MiniMap.vue):
-//       end the drag and release pointer capture.
-//     No window-blur handler; useMinimap.ts keeps the map active only while the
-//     document visibility state is not 'hidden'.
-//   browser_tests/tests/minimap.spec.ts "Dragging on minimap pans the main canvas
-//   progressively" pins the centre-follow drag; "Minimap viewport transform updates
-//   during overlay drag" pins the box repainting mid-drag.
-//
-// Comparison outcome pinned by this file (2026-12-31, synthetic cases below):
-//   1. Press inside the viewport box + drag: upstream centres the view on the
-//      pressed point and then keeps the viewport centre on the pointer; the
-//      original grab point is NOT held at a fixed relative anchor (the brief's
-//      "keeps a relative anchor" describes neither revision). canvas-map.mjs is
-//      identical (jump on pointerdown, jump on pointermove). No production
-//      change; pinned as shared upstream behaviour.
-//   2. Click outside the viewport box: both centre the view on the click.
-//      Identical; pinned, including Studio's extra redundant click listener.
-//   3. Focus loss: canvas-map cancels the drag on window blur (finishDrag);
-//      upstream has no blur handler and instead pauses on document hidden.
-//      Studio is a strict superset; pinned, no change.
-//   4. Viewport-box repaint mechanism (recorded, not a difference): jump()'s
-//      trailing syncViewport() redraw uses the pre-scroll board rect, so the
-//      synchronous box style lags one step; the authoritative repaint comes from
-//      the viewport scroll subscription (the module header: "scrolling only
-//      repaints the viewport box"). Real browsers deliver that scroll event
-//      before the next paint, so the settled box is always correct — the same
-//      end state as upstream, whose rAF loop reads fresh offsets every frame.
-//      The harness models that delivery with settle(); a broken scroll
-//      subscription still fails these checks.
-//   DPR: canvas-map never reads devicePixelRatio; identical gestures at DPR
-//   1/1.25/1.5/2 and fractional layout rects stay finite and centred
-//   (parity-audit divergence D2: the camera stays DPR-independent).
-//   Hidden recovery: visibilitychange, user-hidden (Alt+Shift+M) and collapse
-//      deactivate the map, cancel an in-flight drag and re-arm after restore,
-//      including mutations that arrived while hidden. Pinned.
+// ComfyUI_frontend f139c90, useMinimapInteraction.ts and useMinimapViewport.ts.
+// Pointerdown calls the move handler immediately, including inside the viewport
+// box. Exercise the real Studio camera with synthetic CSS layout and scroll
+// delivery. The browser suite checks native layout and pointer capture.
+import { canvasCamera } from '../apps/studio/canvas-camera.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { canvasMap } from '../apps/studio/canvas-map.mjs';
@@ -116,7 +70,7 @@ function setup(overrides = {}) {
   const fireWin = registry(dom.win);
   if (overrides.dpr !== undefined) {
     dom.win.devicePixelRatio = overrides.dpr;
-    globalThis.devicePixelRatio = overrides.dpr;
+
   }
 
   const host = dom.doc.createElement('div');
@@ -133,34 +87,25 @@ function setup(overrides = {}) {
 
   const board = dom.doc.createElement('div');
   board.className = 'graph-board';
+  const state = {};
   const syncBoardRect = () => {
+    const { tx = 0, ty = 0, scale = 1 } = state.camera ?? {};
     board._rect = {
-      left: boardBase.left - viewport.scrollLeft,
-      top: boardBase.top - viewport.scrollTop,
-      width: boardBase.width,
-      height: boardBase.height
+      left: boardBase.left + tx - viewport.scrollLeft,
+      top: boardBase.top + ty - viewport.scrollTop,
+      width: boardBase.width * scale,
+      height: boardBase.height * scale
     };
   };
-  // Native-scroll model: scrollBy clamps to the scrollable range and the board's
-  // client rect moves with the scroll, exactly like a real scrolled container.
-  // A real scrollBy that changes the position queues a scroll event delivered
-  // before the next paint; settle() below plays that delivery out.
   let pendingScroll = false;
-  viewport.scrollBy = (dx, dy) => {
-    const nextX = clamp(viewport.scrollLeft + (Number.isFinite(dx) ? dx : 0), 0, maxScroll.x);
-    const nextY = clamp(viewport.scrollTop + (Number.isFinite(dy) ? dy : 0), 0, maxScroll.y);
-    if (nextX !== viewport.scrollLeft || nextY !== viewport.scrollTop) {
-      viewport.scrollLeft = nextX;
-      viewport.scrollTop = nextY;
-      syncBoardRect();
-      pendingScroll = true;
-    }
+  viewport.scrollTo = (x, y) => {
+    if (viewport.scrollLeft !== x || viewport.scrollTop !== y) pendingScroll = true;
+    viewport.scrollLeft = x;
+    viewport.scrollTop = y;
   };
-  syncBoardRect();
   const settle = () => {
-    if (!pendingScroll) return;
+    if (pendingScroll) fire(viewport, 'scroll');
     pendingScroll = false;
-    fire(viewport, 'scroll');
   };
 
   const addItem = (className, left, top, width, height) => {
@@ -186,11 +131,21 @@ function setup(overrides = {}) {
 
   dom.body.appendChild(host);
   host.appendChild(viewport);
-  viewport.appendChild(board);
+  const bounds = dom.doc.createElement('div');
+  viewport.appendChild(bounds);
+  bounds.appendChild(board);
 
   const zooms = [];
+  const camera = canvasCamera({
+    board, viewport, state, navigation: {}, changed(scale) {
+      syncBoardRect();
+      if (scale !== (zooms.at(-1) ?? 1)) zooms.push(scale);
+    }
+  });
+  camera.present(boardBase.width, boardBase.height, 1, false);
+  syncBoardRect();
   const api = canvasMap({
-    board, viewport, zh: false, zoom: factor => zooms.push(factor), prefs: {}
+    board, viewport, zh: false, navigate: camera.navigateMap, prefs: {}
   });
   api.update();
 
@@ -211,7 +166,7 @@ function setup(overrides = {}) {
   const move = (fx, fy, init) => pointer('pointermove', fx, fy, init);
   const release = (fx, fy, init) => pointer('pointerup', fx, fy, init);
 
-  const scroll = () => ({ x: viewport.scrollLeft, y: viewport.scrollTop });
+  const scroll = () => ({ x: viewport.scrollLeft - state.camera.tx, y: viewport.scrollTop - state.camera.ty });
   const setScroll = (x, y) => {
     viewport.scrollLeft = clamp(x, 0, maxScroll.x);
     viewport.scrollTop = clamp(y, 0, maxScroll.y);
@@ -247,8 +202,8 @@ function setup(overrides = {}) {
 
   const teardown = () => {
     api.dispose();
+    camera.dispose();
     dom.uninstall();
-    delete globalThis.devicePixelRatio;
   };
   return {
     dom, api, host, viewport, board, rootEl, mapEl, viewEl, toggleEl, zooms, addItem,
@@ -336,7 +291,7 @@ test('press outside the viewport box positions the view; a bare click positions 
     // listener; upstream achieves the same through pointerdown.
     const clickPoint = s.boardAt(0.70, 0.30);
     const clickTarget = s.centreTarget(clickPoint.x, clickPoint.y);
-    fire(s.mapEl, 'click', s.mapPoint(0.70, 0.30));
+    fire(s.mapEl, 'click', { ...s.mapPoint(0.70, 0.30), detail: 0 });
     near(s.scroll().x, clickTarget.x, 'scroll.x after bare click');
     near(s.scroll().y, clickTarget.y, 'scroll.y after bare click');
     s.settle();
@@ -352,6 +307,54 @@ test('press outside the viewport box positions the view; a bare click positions 
     s.press(0.5, 0.5);
     assert.ok(s.rootEl.classList.contains('canvas-map-dragging'), 'primary press still drags');
     s.release(0.5, 0.5);
+  } finally { s.teardown(); }
+});
+
+test('an edge click and wheel can centre the point beyond the native scroll range', () => {
+  const s = setup();
+  try {
+    centre(s);
+    const check = (x, y, scale) => {
+      const rect = s.board.getBoundingClientRect();
+      near(rect.left + x * rect.width, VIEW.left + VIEW.width / 2, 'centre x');
+      near(rect.top + y * rect.height, VIEW.top + VIEW.height / 2, 'centre y');
+      near(rect.width / BOARD.width, scale, 'scale');
+    };
+    s.press(0.02, 0.03);
+    check(0.02, 0.03, 1);
+    s.release(0.02, 0.03);
+    fire(s.mapEl, 'keydown', { key: 'ArrowRight' });
+    check(0.12, 0.03, 1);
+    fire(s.mapEl, 'keydown', { key: 'ArrowLeft', shiftKey: true });
+    check(0, 0.03, 1);
+    const wheel = (deltaY, deltaMode) => fire(s.mapEl, 'wheel', {
+      ...s.mapPoint(0.98, 0.97), deltaY, deltaMode
+    });
+    wheel(-120, 0);
+    check(0.98, 0.97, 1.1);
+    wheel(1, 1);
+    check(0.98, 0.97, 0.99);
+    wheel(0, 2);
+    check(0.98, 0.97, 0.99);
+    for (let i = 0; i < 30; i++) wheel(-1, 1);
+    const atLimit = s.zooms.at(-1);
+    assert.ok(atLimit <= 10 && atLimit * 1.1 > 10);
+    fire(s.mapEl, 'wheel', { ...s.mapPoint(0.1, 0.1), deltaY: -1 });
+    check(0.98, 0.97, atLimit);
+  } finally { s.teardown(); }
+});
+
+test('a second primary pointer and a trailing browser click cannot replay a drag', () => {
+  const s = setup();
+  try {
+    s.press(0.4, 0.45);
+    const before = s.scroll();
+    s.press(0.7, 0.9, { pointerId: 8 });
+    assert.ok(s.mapEl.hasPointerCapture(7));
+    assert.ok(!s.mapEl.hasPointerCapture(8));
+    s.fireWin('blur');
+    fire(s.mapEl, 'click', { ...s.mapPoint(0.8, 0.2), detail: 1 });
+    assert.deepEqual(s.scroll(), before);
   } finally { s.teardown(); }
 });
 

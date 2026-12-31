@@ -17,6 +17,7 @@ Use Node 24 and `npm ci --ignore-scripts`. The browser fixtures run a stopped en
 | R · [Node and selection sizing](../tests/desktop/sizing_checks.mjs) | `node tests/desktop/browser.mjs --sizing-only` |
 | C · [Groups, templates and appearance](../tests/desktop/canvas_tools_checks.mjs) | `node tests/desktop/browser.mjs --canvas-tools-only` |
 | G · [Pointer and keyboard](../tests/desktop/gesture_checks.mjs) | `node tests/desktop/browser.mjs --gestures-only` |
+| H · [Select and Hand tools](../tests/desktop/view_mode_checks.mjs) | `node tests/desktop/browser.mjs --view-mode-only` |
 | P · [Patch and group](../tests/desktop/patch_checks.mjs) | `node tests/desktop/browser.mjs --patch-only` |
 | W · [Widgets](../tests/desktop/widget_checks.mjs) | `node tests/desktop/widget_checks.mjs` |
 | M · [Transactions](../tests/canvas-links.test.mjs) | `node --test --test-concurrency=1 tests/canvas-*.test.mjs` |
@@ -28,6 +29,7 @@ Use Node 24 and `npm ci --ignore-scripts`. The browser fixtures run a stopped en
 | Resize · 尺寸 | Resize XY and notes with their content. Check the wire anchors, opposite corner, eight selection handles, fixed gaps, collapsed and pinned items, template sizes and cancel. Fit after a resize without reflowing channels. Double-click a corner to restore the original dimensions. | R, M |
 | Arrange · 排列 | Verify six alignments, two distribution axes and both size matches. Disable invalid actions. Undo without restoring an earlier mix. | R, M |
 | Navigation · 导航 | Wheel and drag keep the pointed region in view. Middle or Space drag from a title leaves the card in place. | G, S |
+| Select / Hand · 选择与抓手 | H pans from any card, even at Fit. V restores editing. Ctrl marquee takes precedence in Drag mode. Check arrow navigation, keyboard focus, a blur mid-pan, cancellation, remounts, text entry and undo isolation in a stopped scene. | H |
 | Focus · 对焦 | Period frames selected effects. The full graph fits when the selection is empty. | G, P |
 | Selection · 点选 | Toggling membership and opening a context menu on a member preserve the intended set. | G, P |
 | Marquee · 框选 | Shift adds and Alt subtracts from the initial snapshot. Esc restores it. Move a channel, cards, a reroute and their enclosing group by exactly the same displacement. Undo and redo, then delete two selected effect wires and undo. | G, I |
@@ -47,9 +49,11 @@ Use Node 24 and `npm ci --ignore-scripts`. The browser fixtures run a stopped en
 | Clipboard · 粘贴 | Paste cards from two sends into one bus. Check names, size, internal cables, unchanged original paths and undo/redo. Copies get fresh identities. Optional upstream paste previews the unchanged source and never reconnects external outputs. | G, I, M |
 | History · 历史 | Delete does not bridge a fork or mixer. Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y stay within graph edits, preserving later channel mutes. | G, M, P |
 | Parameters · 参数 | Click to type, drag to adjust. Enter commits once, Esc restores. F8 remains a host action. | G, W, S |
-| Minimap · 小地图 | Show frames, links and viewport, navigate, hide links or hide the entire map. Hidden views have no polling loop. | G, P |
+| Minimap · 小地图 | Press inside or outside the viewport box, drag to the opposite edge, then scroll. The indicated world point stays at the centre, even beyond native scroll limits. Wheel steps multiply scale by 1.1 or 0.9. Check blur, secondary pointers and recovery after hiding the map. | [Pointer tests](../tests/canvas-map-pointer.test.mjs), V, G, P |
 
 ## Reproduction and differences · 对照基线
+
+小地图内按下即居中，按住拖动时跟随指针。滚轮向上放大 10%，向下缩小 10%，超出缩放范围时保留当前视角。用方向键移动视角，按住 Shift 加大步幅。检查四个角，尤其是原生滚动条已到尽头时，视图仍应居中且不改变节点坐标。失焦、指针取消、隐藏后都应结束拖动。
 
 The upstream [group algorithm](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphGroup.ts#L422-L470) checks node centers, reroute points and complete frame enclosure. The test starts with two outer cards selected, leaves the center card unselected, then moves the group. Moving the middle card outside must exclude it from movement and bypass. Dragging it back must restore both. Check the same trace with two interior cards. A visual frame never creates a second editing level.
 
@@ -61,6 +65,7 @@ Studio uses its own audio port checks, guarded mute and recording locks. Header 
 
 | Reference at f139c90 | Studio result or next check · 当前差异与下一步 |
 | --- | --- |
+| [Tool selector](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/components/graph/CanvasModeSelector.vue), [keys](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/platform/keybindings/defaults.ts#L216-L226), [primary button](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts#L2454-L2475) | H and V select distinct tools in both navigation modes. Studio uses an inert DOM board and camera translation. 仅锁定画布编辑，调音台、停止混音和小地图仍可用。 |
 | [DragAndScale](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/DragAndScale.ts#L150-L205) and [wheel input](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts#L3896-L3943) | Ported the camera and wheel recognition. The graph stays in logical pixels with native scroll. 视口变换独立于节点位置。画布仍有边界。 |
 | [Corner resize](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/packages/graph-model/src/arrange/cornerResize.ts) and [snap solver](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/packages/graph-model/src/arrange/snapSolver.ts) | Direct ports for channels, effects, notes and frames. 四角固定对角。尺寸下限按内容计算。检查改动两端设备尺寸后端口与线头重合。 |
 | [Selection resize](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/browser_tests/tests/selection/selectionResize.spec.ts) and [alignment](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/renderer/core/canvas/smartGuides/useAlignSelection.ts) | Ported the two layout algorithms and exposed all ten actions. 多选缩放保留间距。支持卡片移动、缩放、排列撤销。分布后继续拖动保持等间距仍待接入。 |

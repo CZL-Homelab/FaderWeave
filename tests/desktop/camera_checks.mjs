@@ -94,6 +94,33 @@ export async function cameraChecks(page,frames=12) {
   assert.deepEqual(await layout(),before);
   await get('#zoom').click();
   await get('.canvas-map').waitFor();
+  // A native scrollbar alone cannot centre a point five pixels from the
+  // minimap edge. Include a drag across both axes and one wheel event.
+  const map=get('.canvas-map-board'), mr=await map.boundingBox();
+  const edge={x:Math.round(mr.x+5),y:Math.round(mr.y+9)};
+  const far={x:Math.round(mr.x+mr.width-7),y:Math.round(mr.y+mr.height-5)};
+  const checkCentre=async (point,scale)=>{
+    const [dx,dy,factor]=await map.evaluate((el,p)=>{
+      const m=el.getBoundingClientRect(),v=document.querySelector('.viewport').getBoundingClientRect();
+      const board=document.querySelector('.board'),b=board.getBoundingClientRect();
+      return [b.x+(p.x-m.x)*b.width/m.width-v.x-v.width/2,
+        b.y+(p.y-m.y)*b.height/m.height-v.y-v.height/2,b.width/board.offsetWidth];
+    },point);
+    assert.ok(Math.max(Math.abs(dx),Math.abs(dy))<1.1,'minimap centre drift '+[dx,dy]);
+    assert.ok(Math.abs(factor-scale)<0.001,'minimap scale '+factor);
+  };
+  await page.mouse.move(edge.x,edge.y);
+  await page.mouse.down();
+  await checkCentre(edge,1);
+  await page.mouse.move(far.x,far.y,{steps:5});
+  await page.mouse.up();
+  await checkCentre(far,1);
+  await page.mouse.wheel(0,-120);
+  await page.waitForFunction(()=>document.querySelector('#zoom').textContent==='110%');
+  await checkCentre(far,1.1);
+  assert.deepEqual(await layout(),before);
+  await btn('fit');
+  await get('#zoom').click();
   for (const action of ['details','hide-details','fit']) {
     if (action==='details') {
       await get('.node.src .node-id').first().dblclick();

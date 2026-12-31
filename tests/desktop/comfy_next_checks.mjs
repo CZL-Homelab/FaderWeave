@@ -588,6 +588,109 @@ export async function rerouteChecks(page) {
   await key('Escape');
 }
 
+// The sockets are real SVG hit targets even between two default-width
+// cards. Check the preview, committed geometry and actual history together.
+export async function rerouteSocketChecks(page) {
+  const { get, key } = await baseline(page);
+  await get('[data-action="fit"]').first().click();
+  const original=get('.fx-arc[data-from=n2][data-to=n3][data-port="0"]');
+  const changed=get('.fx-arc[data-from=n1][data-to=n3][data-port="0"]');
+  const branch=get('.fx-arc[data-from=n2][data-to=n3][data-port="1"]');
+  const card=id=>get(cardSel(id));
+  const port=(id,dir)=>card(id).locator('.fx-port[data-port='+dir+']');
+  const undo=()=>travel(page,get,'Control+z');
+  const redo=()=>travel(page,get,'Control+y');
+  const before=await edges(page);
+  const p=await point(original.locator('.hit'));
+  await page.keyboard.down('Alt');
+  await page.mouse.click(p.x,p.y);
+  await page.keyboard.up('Alt');
+  const knot=original.locator('.fx-knot');
+  const position=el=>el.evaluate(n=>[+n.getAttribute('cx'),+n.getAttribute('cy')]);
+  const bend=await position(knot);
+  const geometry=async arc=>{
+    assert.deepEqual(await position(arc.locator('.fx-knot')),bend);
+    const paths=await arc.locator('path').evaluateAll(paths=>paths.map(el=>el.getAttribute('d')));
+    assert.equal(new Set(paths).size,1,'hit area and visible path agree');
+    assert.ok(paths[0].includes(' '+bend.join(',')+' C'),'cable goes through the bend');
+  };
+  const drag=async (side,to,cancel)=>{
+    const socket=original.locator('[data-socket='+side+']');
+    const c=await center(knot);
+    await page.mouse.move(c.x,c.y);
+    assert.ok(await socket.evaluate(el=>Number(getComputedStyle(el).opacity)>0),'socket revealed on hover');
+    const start=await center(socket);
+    assert.equal(side==='input',start.x<c.x);
+    await page.mouse.move(start.x,start.y,{steps:3});
+    assert.ok(await socket.evaluate(el=>el.matches(':hover')),'can reach '+side+' socket in the card gap');
+    await page.mouse.down();
+    await page.mouse.move(to.x,to.y,{steps:6});
+    const ghost=await get('.fx-ghost').getAttribute('d');
+    assert.ok(side==='input'?ghost.endsWith(' '+bend.join(',')):ghost.startsWith('M'+bend.join(',')+' '),
+      'preview anchors at the selected bend');
+    assert.deepEqual(await edges(page),before,'no speculative graph edits');
+    if (cancel==='escape') await key('Escape');
+    if (cancel==='blur') await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+    await page.mouse.up();
+    assert.equal(await get('.fx-ghost,.fx-wiring,.fx-legal,.fx-armed').count(),0);
+  };
+  const out=await center(port('n1','out'));
+  const mixB=await center(port('n3','b'));
+  await drag('input',out,'escape');
+  await drag('output',mixB,'blur');
+  await drag('input',await center(port('n3','out'))); // self
+  await drag('input',mixB); // wrong direction
+  await drag('output',await center(port('n1','in'))); // feedback
+  await drag('input',await emptyPoint(page));
+  assert.deepEqual(await edges(page),before);
+  assert.equal(await get('.patch-menu').count(),0);
+  await undo();
+  assert.equal(await get('.fx-reroute').count(),0,'no cancelled grab wrote history');
+  await redo();
+  await drag('input',out);
+  assert.equal(await original.count(),0);
+  await geometry(changed);
+  await undo();
+  assert.deepEqual(await edges(page),before);
+  await geometry(original);
+  await redo();
+  await geometry(changed);
+  await undo();
+  await drag('output',mixB);
+  await geometry(original);
+  await geometry(branch);
+  assert.equal(await get('.fx-stacked').count(),2,'coincident points are marked');
+  const over=await center(knot);
+  await page.keyboard.down('Control');
+  await page.mouse.click(over.x,over.y);
+  await page.keyboard.up('Control');
+  assert.equal(await branch.locator('.fx-knot.canvas-selected').count(),1);
+  await key('Escape');
+  await page.mouse.move(over.x,over.y);
+  await page.mouse.down();
+  await page.mouse.move(over.x,over.y+50,{steps:5});
+  await page.mouse.up();
+  assert.equal(await get('.fx-stacked').count(),0);
+  assert.notDeepEqual(await position(branch.locator('.fx-knot')),bend);
+  await geometry(original);
+  await undo();
+  await geometry(branch);
+  await undo();
+  assert.deepEqual(await edges(page),before);
+  await geometry(original);
+  await redo();
+  await geometry(branch);
+  await undo();
+  await drag('output',await emptyPoint(page));
+  await get('.patch-menu [data-patch=gain]').click();
+  await geometry(get('.fx-arc[data-from=n2][data-to=n4]'));
+  await undo();
+  assert.deepEqual(await edges(page),before);
+  await geometry(original);
+  await undo();
+  assert.ok(await get('[data-action=undo]').isDisabled());
+}
+
 // Gate 5 · Real browser zoom and viewport geometry on the synthetic host.
 // Ctrl+wheel must zoom anchored under the pointer, a plain wheel must only pan
 // in standard navigation, the tool buttons must step by ten percent and fit
@@ -667,7 +770,7 @@ export async function zoomGeometryChecks(page) {
 // closes in finally even when a gate fails. No page may touch the host action
 // channel: saving and recalling scenes stays inside localStorage.
 export async function comfyNextChecks(create) {
-  for (const gate of [mixedSelectionChecks, equalGapChecks, historyChecks, rerouteChecks, zoomGeometryChecks]) {
+  for (const gate of [mixedSelectionChecks, equalGapChecks, historyChecks, rerouteChecks, rerouteSocketChecks, zoomGeometryChecks]) {
     const page = await create();
     try {
       await gate(page);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { calculateEdgePanSpeed, STALL_LIMIT_MS, REFERENCE_FRAME_MS } from '../../third_party/comfyui/edgePan.js';
 import { DragAndScale, WheelNavigation } from '../../third_party/litegraph/navigation.js';
+import { centerViewOn, minimapScale } from '../../third_party/comfyui/minimap.js';
 
 // Keep the world in logical pixels. Native scroll covers the negative part
 // of the projected origin. Translation retains the subpixel remainder and
@@ -57,11 +58,26 @@ export function canvasCamera({board,viewport,state,navigation,changed}) {
   function zoom(next,point) {
     apply(()=>ds.changeScale(next,point?[point.clientX,point.clientY]:undefined));
   }
+  // Native scroll alone cannot centre a point close to a board edge. Use
+  // the same camera translation as Hand mode, in one projection per event.
+  function navigateMap(u,v,dy) {
+    const scale=dy?minimapScale(ds,dy):ds.scale;
+    if (!scale || !width || !height || !state.camera) return;
+    apply(()=>{
+      ds.scale=scale;
+      centerViewOn(ds,u*width,v*height,{width:viewport.offsetWidth,height:viewport.offsetHeight});
+    });
+  }
+  function panBy(dx,dy) {
+    const [x,y]=origin();
+    project(x+dx,y+dy);
+    changed(ds.scale);
+  }
   function scroll(e) {
     if (navigation.mode==='standard' && !e.ctrlKey && !e.metaKey && e.target.closest('textarea,select,[contenteditable]')) return;
     apply(()=>wheel.processMouseWheel(e,navigation.mode==='standard'?'pan':'zoom'));
   }
-  return {present,grow,zoom,scroll,dispose:()=>wheel.dispose()};
+  return {present,grow,zoom,panBy,navigateMap,scroll,dispose:()=>wheel.dispose()};
 }
 
 // One outstanding frame only while a captured pointer is at a scrollable
