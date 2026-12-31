@@ -248,6 +248,32 @@ function withFixture(run, options) {
   finally { fx.frames.dispose(); fx.dom.uninstall(); }
 }
 
+test('the FX body shows a grabbing cursor only beyond click drift and until release', () => withFixture(fx => {
+  const card = fx.el('ptr/n2');
+  fx.down(card, 526, 144);
+  assert.equal(card.hasPointerCapture(1), true);
+  fx.move(card, 528, 144);
+  assert.notEqual(card.style.cursor, 'grabbing');
+  fx.move(card, 556, 164);
+  assert.equal(card.style.cursor, 'grabbing');
+  fx.up(card, 556, 164);
+  assert.notEqual(card.style.cursor, 'grabbing');
+  assert.equal(fx.history.length, 1);
+}));
+
+test('the FX title releases its grabbing cursor when capture is lost or the drag is cancelled', () => {
+  for (const stop of ['loseCapture', 'cancel', 'blurWindow']) withFixture(fx => {
+    const id = 'ptr/n2', title = fx.title(id);
+    fx.press(id);
+    assert.notEqual(title.style.cursor, 'grabbing');
+    fx.moveBy(id, 35, 15);
+    assert.equal(title.style.cursor, 'grabbing');
+    fx[stop](id);
+    assert.notEqual(title.style.cursor, 'grabbing');
+    assert.equal(fx.history.length, 0);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Gate 1 · capture loss mid-drag · 中途丢失 capture
 // ---------------------------------------------------------------------------

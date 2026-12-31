@@ -4,12 +4,14 @@
   outline:2px solid var(--a);
   outline-offset:2px;
 }
-.board .fx-title, .fx-frame-head {
+/* Studio owns the drag cursor from the first move past click drift to finish.
+   A title can still be :active after Escape or loss of pointer capture. */
+.board .fx-title, .board .fx-title:active, .fx-frame-head {
   touch-action:none;
   user-select:none;
   cursor:grab;
 }
-.board .fx-title:active, .fx-frame-head:active { cursor:grabbing }
+.fx-frame-head:active { cursor:grabbing }
 .board .fx-card[data-pinned="true"] .fx-title,
 .board .fx-card[data-pinned="true"] .fx-title:active,
 .fx-frame[data-pinned="true"] .fx-frame-head { cursor:default }

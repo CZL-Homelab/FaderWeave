@@ -967,8 +967,14 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
   }
   function move(e) {
     const d=drag;
-    if (!d.moved && withinClickDrift(d,e)) return;
-    d.moved=true;
+    if (!d.moved) {
+      if (withinClickDrift(d,e)) return;
+      d.moved=true;
+      if (d.handle.matches('.fx-title,.fx-card')) {
+        d.cursor=d.handle.style.cursor || '';
+        d.handle.style.cursor='grabbing';
+      }
+    }
     const p=point(e);
     const dx=Math.round(p.x-d.initial.x),dy=Math.round(p.y-d.initial.y);
     const explicitOnly=!!(d.carry && (e.ctrlKey || e.metaKey));
@@ -1053,6 +1059,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     const d=drag;
     if (!d) return;
     drag=null;
+    if (d.cursor!==undefined) d.handle.style.cursor=d.cursor;
     pan.stop();
     cancelAnimationFrame(pending);
     clearGuides();
