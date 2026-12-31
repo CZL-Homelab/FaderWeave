@@ -962,7 +962,7 @@ export function mountWorkflow(root,api) {
     } else command(d.wf);
   });
   on(root,'keydown',e=>{
-    if (e.isComposing || e.altKey || e.metaKey || e.key==='F8') return;
+    if (e.isComposing || e.keyCode===229 || e.altKey || e.metaKey || e.key==='F8') return;
     const key = e.key.toLowerCase();
     const field = e.target.matches('textarea,input:not([type=range]),select');
     if (key==='escape' && (gesture || armed)) abortGesture();

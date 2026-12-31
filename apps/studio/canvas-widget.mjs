@@ -156,7 +156,7 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
     area.addEventListener('keydown',e=>{
       if (e.key==='F8') return;
       e.stopPropagation();
-      if (e.isComposing) return;
+      if (e.isComposing || e.keyCode===229) return;
       if (e.key==='Escape' || (e.key==='Enter' && (e.ctrlKey || e.metaKey))) {
         e.preventDefault();
         if (e.key==='Escape') area.value=node.text??'';
@@ -294,7 +294,7 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
     input.addEventListener('keydown',e=>{
       if (e.key==='F8') return;
       e.stopPropagation();
-      if (e.isComposing) return;
+      if (e.isComposing || e.keyCode===229) return;
       if (e.key==='Enter' || e.key==='Escape') {
         e.preventDefault();
         leave(e.key==='Enter',true);

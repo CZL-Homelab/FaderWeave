@@ -14,7 +14,7 @@ import { canvasToolsChecks } from './canvas_tools_checks.mjs';
 import { frameMembersChecks } from './frame_members_checks.mjs';
 import { canvasBudgetChecks } from './canvas_budget_checks.mjs';
 import { comfyNextChecks } from './comfy_next_checks.mjs';
-import { gestureChecks } from './gesture_checks.mjs';
+import { checkImeKey, gestureChecks } from './gesture_checks.mjs';
 import { pointerLossChecks } from './pointer_loss_checks.mjs';
 import { sendChecks } from './send_checks.mjs';
 import { patchChecks } from './patch_checks.mjs';
@@ -944,6 +944,9 @@ async function workflow() {
   await wf('undo');
   await wf('redo');
   await page.locator('#wf-search').fill('gain');
+  const beforeCandidate=await nodes();
+  await checkImeKey(page.locator('#wf-search'),'Enter');
+  assert.equal(await nodes(),beforeCandidate);
   await page.locator('[data-wf-add=gain]').click();
   const number=page.locator('[data-wf-number="0"]');
   await number.fill('-8');
