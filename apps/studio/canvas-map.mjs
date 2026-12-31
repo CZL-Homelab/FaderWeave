@@ -75,6 +75,7 @@ export function canvasMap({ board, viewport, zh, navigate, prefs={} } = {}) {
   linesToggle.type = 'button';
   linesToggle.className = 'canvas-map-lines';
   linesToggle.textContent = tr('线路', 'Links');
+  linesToggle.setAttribute('aria-label', tr('小地图线路', 'Minimap links'));
   head.append(toggle, linesToggle);
 
   const body = doc.createElement('div');
@@ -85,7 +86,10 @@ export function canvasMap({ board, viewport, zh, navigate, prefs={} } = {}) {
   map.className = 'canvas-map-board';
   map.tabIndex = 0;
   map.setAttribute('role', 'group');
-  map.setAttribute('aria-label', tr('小地图：点击或拖动跳转视图', 'Minimap: click or drag to move the view'));
+  map.setAttribute('aria-label', tr('小地图', 'Minimap'));
+  map.setAttribute('aria-description', tr(
+    '点击、拖动或按方向键移动视图。按住 Shift 可加大步长。',
+    'Click, drag or use the arrow keys to move the view. Hold Shift for larger steps.'));
 
   const groupLayer = doc.createElement('div');
   groupLayer.className = 'canvas-map-groups';
@@ -149,7 +153,6 @@ export function canvasMap({ board, viewport, zh, navigate, prefs={} } = {}) {
   function syncLines() {
     const hint = showWires ? tr('隐藏线路', 'Hide links') : tr('显示线路', 'Show links');
     linesToggle.title = hint;
-    linesToggle.setAttribute('aria-label', hint);
     linesToggle.setAttribute('aria-pressed', String(showWires));
     root.classList.toggle('canvas-map-no-lines', !showWires);
   }
@@ -561,6 +564,14 @@ export function canvasMap({ board, viewport, zh, navigate, prefs={} } = {}) {
     invalidate();
   }
 
+  function hide() {
+    deactivate();
+    if (!root.hidden && viewport.isConnected && root.contains(doc.activeElement)) {
+      viewport.focus({ preventScroll: true });
+    }
+    root.hidden = true;
+  }
+
   function jump(event, dy = 0) {
     if (!active || disposed) return;
     const mr = map.getBoundingClientRect();
@@ -639,7 +650,8 @@ export function canvasMap({ board, viewport, zh, navigate, prefs={} } = {}) {
   }, { passive: false });
 
   listen(map, 'keydown', event => {
-    if (!active || disposed) return;
+    if (!active || disposed || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.ctrlKey || event.metaKey || event.altKey) return;
     const step = event.shiftKey ? 0.25 : 0.1;
     let dx = 0, dy = 0;
     if (event.key === 'ArrowLeft') dx = -step;
@@ -658,24 +670,21 @@ export function canvasMap({ board, viewport, zh, navigate, prefs={} } = {}) {
   listen(win, 'blur', () => finishDrag());
 
   listen(doc, 'keydown', event => {
-    if (disposed || event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.metaKey ||
-        !event.altKey || !event.shiftKey || event.code !== 'KeyM' || doc.querySelector('dialog[open],.patch-menu') ||
+    if (disposed || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+        event.ctrlKey || event.metaKey || !event.altKey || !event.shiftKey || event.code !== 'KeyM' ||
+        doc.querySelector('dialog[open],.patch-menu') ||
         event.target.closest('input,textarea,select,[contenteditable]')) return;
     event.preventDefault();
     prefs.hidden = userHidden = !userHidden;
-    if (userHidden) {
-      deactivate();
-      root.hidden = true;
-    } else update();
+    if (userHidden) hide();
+    else update();
   });
 
   listen(doc,'visibilitychange',()=>doc.hidden ? deactivate() : update());
   function update() {
     if (disposed || doc.hidden) return;
     if (userHidden || board.isConnected === false || viewport.isConnected === false || host.isConnected === false) {
-      deactivate();
-      root.hidden = true;
-      return;
+      return hide();
     }
     const hostWidth = Math.max(host.clientWidth || 0, host.offsetWidth || 0, host.getBoundingClientRect().width || 0);
     const br = board.getBoundingClientRect();
@@ -683,19 +692,13 @@ export function canvasMap({ board, viewport, zh, navigate, prefs={} } = {}) {
     const vw = viewport.clientWidth || vr.width;
     const vh = viewport.clientHeight || vr.height;
     if (hostWidth < MIN_HOST_WIDTH || !(br.width > 0) || !(br.height > 0) || !(vw > 0) || !(vh > 0)) {
-      deactivate();
-      root.hidden = true;
-      return;
+      return hide();
     }
 
     const vis = visibleRect(br, vr, vw, vh);
     const full = !!vis && vis.x <= EDGE && vis.y <= EDGE &&
       vis.x + vis.w >= 1 - EDGE && vis.y + vis.h >= 1 - EDGE;
-    if (full) {
-      deactivate();
-      root.hidden = true;
-      return;
-    }
+    if (full) return hide();
 
     root.hidden = false;
     body.hidden = collapsed;
