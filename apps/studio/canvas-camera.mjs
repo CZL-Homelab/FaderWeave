@@ -132,7 +132,8 @@ export function canvasCamera({board,viewport,state,navigation,changed}) {
     if (navigation.mode==='standard' && !e.ctrlKey && !e.metaKey && e.target.closest('textarea,select,[contenteditable]')) return;
     apply(()=>wheel.processMouseWheel(e,navigation.mode==='standard'?'pan':'zoom'));
   }
-  return {present,grow,fit,panBy,zoom,navigateMap,scroll,dispose(){stop();wheel.dispose();}};
+  return {present,grow,fit,panBy,zoom,navigateMap,scroll,minScale:ds.min_scale,maxScale:ds.max_scale,
+    dispose(){stop();wheel.dispose();}};
 }
 
 // One outstanding frame only while a captured pointer is at a scrollable
