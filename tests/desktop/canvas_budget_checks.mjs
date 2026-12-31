@@ -9,9 +9,9 @@
 // synthetic scenes from tests/canvas-budget-browser-scene.mjs (4/8/16 send
 // racks of four processors and twelve notes; 64/128/256 cards).
 //
-// Wall times and frame samples are observational only: this entry reports
-// them and never gates on a timing or fps threshold. The deterministic
-// functional invariants stay strict: skipped no-change renders perform zero
+// Wall times and next-animation-frame waits are observational only: this
+// entry reports them and never gates on a timing or fps threshold. The
+// deterministic functional invariants stay strict: skipped no-change renders perform zero
 // layout reads and zero path writes with byte-identical paths, every applied
 // path equals a brute-force recomputation, each geometry trigger remeasures,
 // unusable input fails open and recovers, the trusted pointer drag applies
@@ -29,6 +29,7 @@
 // assertions are exact; guide snapping itself is covered by the Node canvas
 // gesture tests and the browser gesture checks, not by this benchmark.
 import assert from 'node:assert/strict';
+import { catalog } from '../packages/routes/workflow.mjs';
 import { budgetScene, validateBudgetScene } from '../canvas-budget-browser-scene.mjs';
 
 const SIZES = [4, 8, 16];
@@ -128,6 +129,11 @@ async function benchMount(payload) {
   root.id = 'fw-budget-bench';
   root.className = 'graph-surface graph-workspace';
   root.style.cssText = 'position:fixed;left:0;top:0;width:1280px;height:800px;z-index:2147483000';
+  // Register the bench before the first DOM insertion or module call: a mount
+  // that throws midway must still leave cleanup a handle on the root and on
+  // every module allocated so far, so a failed mount leaks neither.
+  const budget = { root, payload };
+  window.__fwBudget = budget;
   const viewport = document.createElement('div');
   viewport.className = 'viewport';
   viewport.tabIndex = 0;
@@ -146,6 +152,8 @@ async function benchMount(payload) {
   viewport.append(bounds);
   root.append(viewport);
   document.body.append(root);
+  budget.viewport = viewport;
+  budget.board = board;
   const handles = [];
   for (const item of payload.session) {
     const at = payload.locations[item.id];
@@ -181,14 +189,19 @@ async function benchMount(payload) {
   const state = { flags: new Map(), bends: new Map(), edge: null };
   const visual = appearance(state, racks);
   const layout = canvasLayout('');
+  budget.visual = visual;
+  budget.layout = layout;
   const commands = [], actions = [];
   const view = canvasBoard({
     board, racks, edge, zh: false,
     command: (op, keys, args) => commands.push([op, keys, args]),
     title: scope => scope, state, inspect: () => {},
-    session: payload.session, canPanel: false, visual, layout,
+    // canvasBoard reads the session through session.nodes, the production
+    // contract; the channel-handle loop above reads the array itself.
+    session: { nodes: payload.session }, canPanel: false, visual, layout,
     beginBend: () => () => {}
   });
+  budget.view = view;
   const frames = canvasFrames({
     viewport, board, zh: false, layout,
     recordLayout: () => {}, grow: () => {}, change: ids => view.redraw(ids),
@@ -200,8 +213,10 @@ async function benchMount(payload) {
     channelHandles: () => handles, channelPositions: new Map(),
     visual, reroutes: view.wires.reroutes
   });
+  budget.frames = frames;
+  budget.commands = commands;
+  budget.actions = actions;
   frames.refresh();
-  const budget = { root, viewport, board, view, frames, visual, layout, payload, commands, actions };
   budget.snapshot = () => [...view.layer.querySelectorAll('.wire')].map(group => ({
     scope: group.dataset.scope, from: group.dataset.from, to: group.dataset.to,
     port: group.dataset.port,
@@ -210,7 +225,6 @@ async function benchMount(payload) {
     display: group.style.display
   }));
   budget.dOnly = () => budget.snapshot().map(row => row.d.join('|'));
-  window.__fwBudget = budget;
   return {
     mountMs: performance.now() - t0,
     cards: board.querySelectorAll('section.fx-card').length,
@@ -299,9 +313,13 @@ async function benchDragPrep({ key }) {
   }, { capture: true, once: true });
   budget.card = card;
   const node = key.split('/')[1];
+  // Serialized into the page, so this encoder is local and must stay
+  // byte-identical to the driver's rowKey: scope|from|to|port, with the
+  // dataset port string.
+  const keyOf = row => row.scope + '|' + row.from + '|' + row.to + '|' + row.port;
   const target = budget.snapshot().filter(row =>
     row.scope === key.split('/')[0] && (row.from === node || row.to === node))
-    .map(rowKey);
+    .map(keyOf);
   return {
     startX, startY, key,
     left0: card.style.left, top0: card.style.top,
@@ -314,8 +332,9 @@ async function benchDragSample() {
   const budget = window.__fwBudget;
   const instrument = window.__fwBudgetInstrument;
   const t0 = performance.now();
-  // The drag move was queued on an earlier animation frame callback; this
-  // second callback runs after it in the same frame.
+  // Observational next-rAF wait: the drag move was queued on an earlier
+  // animation frame callback, so this measures the time from this call to
+  // the next animation-frame callback - not end-to-end frames per second.
   await new Promise(resolve => requestAnimationFrame(resolve));
   // Force layout after the move's writes without touching instrumented reads.
   void document.documentElement.clientHeight;
@@ -415,9 +434,10 @@ async function benchTriggerChannel({ channel }) {
     place();
     out.moveReads = instrument.counts.offsetReads;
     out.moveDs = budget.dOnly();
+    out.beforeDs = before;
     out.changed = beforeRows
       .filter((row, index) => row.d.join('|') !== out.moveDs[index])
-      .map(row => ({ scope: row.scope, from: row.from, to: row.to }));
+      .map(row => ({ scope: row.scope, from: row.from, to: row.to, port: row.port }));
     instrument.reset();
     place();
     out.idleReads = instrument.counts.offsetReads;
@@ -471,17 +491,21 @@ async function benchCleanup() {
   const out = { disposed: false };
   try {
     // The instrumentation comes off first, under its own guard, so a failing
-    // dispose below can never leave the prototype wrappers installed.
+    // dispose below can never leave the prototype wrappers installed. It is
+    // restored even when the mount threw before any module was allocated.
     try { instrument?.restore(); } catch { out.restoreFailed = true; }
     if (budget) {
-      try {
-        budget.frames.dispose();
-        budget.view.wires.dispose();
-        out.disposed = true;
-      } catch { out.disposeFailed = true; }
+      // Dispose each allocated module independently: one failing dispose
+      // must not skip the other or the root removal below.
+      try { budget.frames?.dispose(); } catch { out.disposeFailed = true; }
+      try { budget.view?.wires?.dispose(); } catch { out.disposeFailed = true; }
+      out.disposed = Boolean(budget.frames) && Boolean(budget.view);
     }
   } finally {
-    budget?.root.remove();
+    // Remove the exact bench root even when the mount threw before the view
+    // or frames existed, then drop the global handles unconditionally.
+    try { budget?.root?.remove(); } catch { out.removeFailed = true; }
+    document.getElementById('fw-budget-bench')?.remove();
     delete window.__fwBudget;
     delete window.__fwBudgetInstrument;
   }
@@ -492,10 +516,60 @@ async function benchCleanup() {
 
 // ---- Node driver -----------------------------------------------------------
 
+const isDsp = node => Object.hasOwn(catalog, node.kind) && node.kind !== 'note';
+
 function targetOf(scene) {
   const scope = scene.sends[0];
-  const node = [...scene.racks.get(scope).nodes].find(item => item.kind !== 'note');
+  const graph = scene.racks.get(scope);
+  const byId = new Map(graph.nodes.map(item => [item.id, item]));
+  // A middle real DSP: exactly one input and one output cable, both ending
+  // at other catalog processors. The literal src/out terminals and notes
+  // never qualify, so the drag target is always a real fx card.
+  const node = graph.nodes.find(item => {
+    if (!isDsp(item)) return false;
+    const up = graph.links.filter(link => link.to === item.id);
+    const down = graph.links.filter(link => link.from === item.id);
+    return up.length === 1 && down.length === 1 &&
+      isDsp(byId.get(up[0].from)) && isDsp(byId.get(down[0].to));
+  });
+  assert.ok(node, 'the bench needs a middle real DSP card with exactly two cables');
   return { scope, node: node.id, key: scope + '/' + node.id };
+}
+
+// Pure fixture validation, run in Node before any serialization: the page
+// functions only receive the payload, so every structural assumption they
+// rely on is proven here. Returns the drag target, the channel-move trigger
+// and the exact source-anchored rows a channel move must affect.
+function fixtureFacts(scene) {
+  assert.ok(Array.isArray(scene.session) && scene.session.length > 0,
+    'the session adapter wraps a non-empty session array');
+  const ids = new Set();
+  for (const item of scene.session) {
+    assert.ok(typeof item.id === 'string' && item.id.length > 0, 'session ids exist');
+    assert.ok(item.kind === 'input' || item.kind === 'bus', 'session kinds are channels');
+    assert.ok(!ids.has(item.id), 'session ids are unique');
+    ids.add(item.id);
+    const at = scene.locations[item.id];
+    assert.ok(at && [at.x, at.y, at.w, at.h].every(Number.isFinite),
+      'every session channel has a finite location box');
+  }
+  const target = targetOf(scene);
+  const graph = scene.racks.get(target.scope);
+  assert.ok(isDsp(graph.nodes.find(item => item.id === target.node)),
+    'the target is a catalog processor card');
+  // The channel-move trigger: the source channel of the first send.
+  const channel = scene.mix.edges.find(item => item.id === scene.sends[0]).sourceNode;
+  // Every send path anchored at that channel owns one source-anchored row.
+  const anchored = scene.paths.filter(path => path.sourceNode === channel);
+  assert.ok(anchored.length > 0, 'the channel anchors at least one send');
+  const firstCard = scope => {
+    const card = scene.racks.get(scope).nodes.find(isDsp);
+    assert.ok(card, 'every rack owns a processor card');
+    return card.id;
+  };
+  const expectedRows = anchored.map(path =>
+    ({ scope: path.id, from: 'src', to: firstCard(path.id), port: '0' }));
+  return { target, channel, expectedRows };
 }
 
 function assertBrute(brute, wires) {
@@ -525,7 +599,8 @@ export async function canvasBudgetChecks(page) {
   for (const size of SIZES) {
     const scene = budgetScene(size);
     const validated = validateBudgetScene(scene);
-    const target = targetOf(scene);
+    const facts = fixtureFacts(scene);
+    const target = facts.target;
     const payload = {
       racks: Object.fromEntries(scene.racks),
       edges: scene.mix.edges.map(item => ({ id: item.id, sourceNode: item.sourceNode,
@@ -620,12 +695,23 @@ export async function canvasBudgetChecks(page) {
       assert.equal(flags.resumeReads, 0, 'skips must resume after recovery');
       assert.ok(flags.finalEqual);
 
-      const channel = await page.evaluate(benchTriggerChannel,
-        { channel: scene.mix.edges.find(item => item.id === scene.sends[0]).sourceNode });
+      const channel = await page.evaluate(benchTriggerChannel, { channel: facts.channel });
       assert.ok(channel.moveReads > 0, 'a moved channel box must remeasure');
-      assert.equal(channel.changed.length, 1, 'only the source-anchored cable moves');
-      assert.equal(channel.changed[0].scope, target.scope);
-      assert.equal(channel.changed[0].from, 'src');
+      // The scene sends the first channel to both A buses, so the move must
+      // affect exactly its two source-anchored rows; every other row keeps a
+      // byte-identical path (per-index d comparison) and the box is restored.
+      const expectedKeys = facts.expectedRows.map(row => rowKey(row)).sort();
+      assert.equal(channel.changed.length, expectedKeys.length,
+        'exactly the source-anchored cables move');
+      assert.deepEqual(channel.changed.map(row => rowKey(row)).sort(), expectedKeys,
+        'the moved cables are exactly the channel-anchored rows');
+      assert.equal(channel.beforeDs.length, channel.moveDs.length, 'wire rows are stable');
+      const moved = [];
+      channel.beforeDs.forEach((ds, index) => {
+        if (ds !== channel.moveDs[index]) moved.push(index);
+      });
+      assert.equal(moved.length, channel.changed.length,
+        'only the changed cables differ; all other rows are identical');
       assert.equal(channel.idleReads, 0);
       assert.ok(channel.idleStable);
       assert.ok(channel.restoreReads > 0, 'restoring the box must remeasure');
@@ -646,7 +732,7 @@ export async function canvasBudgetChecks(page) {
       assert.equal(cleanup.leftover, 0);
       assert.equal(cleanup.instrumentLeft, false);
 
-      const frameMs = samples.map(sample => sample.ms);
+      const nextFrameMs = samples.map(sample => sample.ms);
       // Every sample carries cumulative counters, so each per-move value is
       // the delta against an independent preceding dWrites and offsetReads
       // counter; both must be nonnegative.
@@ -671,9 +757,10 @@ export async function canvasBudgetChecks(page) {
       console.log(` placeN renders=${RENDERS} offsetReads=${placeN.counts.offsetReads} ` +
         `rectReads=${placeN.counts.rectReads} dWrites=${placeN.counts.dWrites} pathsEqual=${placeN.equal} ` +
         `ms/render=${(placeN.ms / RENDERS).toFixed(2)}`);
-      console.log(` drag moves=${MOVES} applied=${MOVES} frameSample count=${frameMs.length} ` +
-        `median=${median(frameMs).toFixed(2)}ms range=${Math.min(...frameMs).toFixed(2)}-${Math.max(...frameMs).toFixed(2)}ms ` +
-        `(observational) dWrites/move median=${median(dPerMove)} offsetReads/move median=${median(readsPerMove)}`);
+      console.log(` drag moves=${MOVES} applied=${MOVES} next-rAF wait count=${nextFrameMs.length} ` +
+        `median=${median(nextFrameMs).toFixed(2)}ms range=${Math.min(...nextFrameMs).toFixed(2)}-${Math.max(...nextFrameMs).toFixed(2)}ms ` +
+        `(time from sample call to the next animation-frame callback; observational, not end-to-end FPS) ` +
+        `dWrites/move median=${median(dPerMove)} offsetReads/move median=${median(readsPerMove)}`);
       console.log(` drag recovered busy=false capture=false raf=${post.rafPending}/${prep.rafBaseline} ` +
         `card=${post.left},${post.top} strayIgnored=true affectedRows=${changed}/2 othersIdentical=true`);
       console.log(` trigger stableReads=${flags.stableReads} flags>${flags.flagReads} hidden+restore ok ` +

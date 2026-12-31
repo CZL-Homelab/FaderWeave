@@ -1558,7 +1558,7 @@ try {
   else if (process.argv.includes('--audition-only')) console.log('Interview audition UI passed.');
   else if (process.argv.includes('--programme-only')) console.log('Interview programme meter UI passed.');
   else if (process.argv.includes('--strips-only')) console.log('Studio channel layout and navigation passed.');
-  else if (process.argv.includes('--canvas-render-budget-browser')) console.log('Canvas render budget benchmark passed. Observational wall times and frame samples on one headless software-rendered machine, candidate checkout only; no hardware fps, DPI, GPU or audio acceptance claim and no speedup comparison.');
+  else if (process.argv.includes('--canvas-render-budget-browser')) console.log('Canvas render budget benchmark passed. Observational wall times and next-animation-frame waits on one headless software-rendered machine, candidate checkout only; no hardware fps, DPI, GPU or audio acceptance claim and no speedup comparison.');
   else if (process.argv.includes('--studio-tail-only')) console.log('Studio tail segment passed. Meter, programme and audition checks, Linux and macOS host wording, Linux shortcuts, Voicemeeter imports, channel strips and the closing exercise.');
   else if (!process.argv.includes('--meter-bench')) console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
 } catch (error) {
