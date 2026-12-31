@@ -106,6 +106,12 @@ export function graphTools(options) {
     viewport.addEventListener('pointerleave',()=>{cursor=null;});
     function command(op,keys,args={},reroute) {
       if (!canEdit()) return;
+      // Confirm against the original board. A successful change synchronously
+      // remounts the wires, and only that new board can inherit the bends.
+      if (reroute) {
+        const {wires}=view;
+        if (mounted?.wires!==wires || !wires.current(reroute)) return error();
+      }
       const scope=keys[0]?.split('/')[0] || scopeFor();
       if (op==='mixer') return model.strips.showMixer(scope);
       if (['pin','collapse','lines'].includes(op)) {
@@ -282,16 +288,23 @@ export function graphTools(options) {
       const source=edge(scope)?.sourceNode;
       return source && bus(destination) && mix.edges.find(e=>e.sourceNode===source && e.destinationNode===destination);
     }
+    function previewLinks(e,scope,args,grab) {
+      const {from,replacement,targets}=args;
+      if (grab && !edits.change('preview-reroute',[scope],args)) return error();
+      const text=replacement===null?tr('断开全部下游','Disconnect all outputs'):from+' → '+replacement;
+      const list=targets.map(l=>l.to+' '+(l.port?'B':'A')).join(', ');
+      const confirm=grab?tr('确认换源 · ','Confirm source change · '):tr('确认 ','Confirm ');
+      menu.open(e,title(scope)+' · '+text,[
+        [grab?'confirm-reroute':'confirm-fan',confirm+targets.length+tr(' 条 · ',' links · ')+list,
+          ()=>command(grab?'reroute':'fan',[scope],args,grab),'cable'],
+        ['cancel',tr('取消','Cancel'),()=>{},'close']
+      ]);
+    }
     const cables=canvasCables({board,view,racks,edge,sibling,editable:canEdit,command,error,
       previewFan:(e,{scope,id:from},replacement,targets)=>{
-        const text=replacement===null?tr('断开全部下游','Disconnect all outputs'):from+' → '+replacement;
-        const list=targets.map(l=>l.to+' '+(l.port?'B':'A')).join(', ');
-        menu.open(e,title(scope)+' · '+text,[
-          ['confirm-fan',tr('确认 ','Confirm ')+targets.length+tr(' 条 · ',' links · ')+list,
-            ()=>command('fan',[scope],{from,replacement,targets}),'cable'],
-          ['cancel',tr('取消','Cancel'),()=>{},'close']
-        ]);
+        previewLinks(e,scope,{from,replacement,targets});
       },
+      previewReroute:(e,args,grab)=>previewLinks(e,args.scope,args,grab),
       search:(e,scope,args,reroute)=>search(e,scope,{...args,drop:true},reroute)});
     function previewPaste(e,scope) {
       const links=edits.upstream(scope);
@@ -483,7 +496,7 @@ export function graphTools(options) {
       command('link',[id],{from:'src',to:card.dataset.fxKey.split('/')[1],port:target.dataset.port==='b'?1:0});
     };
     viewport.addEventListener('keydown',e=>{
-      if (e.defaultPrevented || e.isComposing || e.target.closest('input,textarea,select,button,[contenteditable],[role=slider],.fx-xy')) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode===229 || e.target.closest('input,textarea,select,button,[contenteditable],[role=slider],.fx-xy')) return;
       const mod=e.ctrlKey || e.metaKey, k=e.key.toLowerCase();
       if (view.wires.busy() && k==='escape') { e.preventDefault(); view.wires.cancel(); return; }
       if (!available() || cables.busy() || frames.busy() || view.wires.busy()) return;
