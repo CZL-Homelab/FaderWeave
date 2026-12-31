@@ -40,12 +40,11 @@ const GROUPS={
   dynamics:['动态','Dynamics'], mix:['混音','Mix'], utility:['实用','Utility']
 };
 
-// Review lists need a page-unique id so aria-describedby never points at a
-// duplicate or stale element, even while two canvases keep menus open.
-let reviewSeq=0;
-function reviewListId() {
+// Keep ARIA references unique even while two canvases keep menus open.
+let listSeq=0;
+function listId(kind) {
   let id;
-  do { id='patch-review-'+(++reviewSeq); } while (document.getElementById(id));
+  do { id='patch-'+kind+'-'+(++listSeq); } while (document.getElementById(id));
   return id;
 }
 
@@ -62,7 +61,7 @@ export function patchMenu(canvas,zh) {
     // Batch rewiring confirmations pass their already-localized review lines
     // here. Keep only real strings; every line renders verbatim, never HTML.
     const review=Array.isArray(options.review)?options.review.filter(line=>typeof line==='string' && line!==''):[];
-    const reviewId=review.length?reviewListId():null;
+    const reviewId=review.length?listId('review'):null;
     const parent=canvas.closest('dialog') || document.body;
     const box=document.createElement('div');
     box.className='patch-menu';
@@ -84,7 +83,7 @@ export function patchMenu(canvas,zh) {
       if (previous.isConnected) previous.focus({preventScroll:true});
       else canvas.focus({preventScroll:true});
     };
-    let layer='home';
+    let navigateResults;
     function position() {
       const rect=previous.getBoundingClientRect();
       const x=event.clientX || rect.left+14, y=event.clientY || rect.top+14;
@@ -107,7 +106,7 @@ export function patchMenu(canvas,zh) {
       return el;
     }
     function home() {
-      layer='home';
+      navigateResults=null;
       box.replaceChildren(head);
       // The review list sits between the title and the buttons on the home
       // layer only; the search layer keeps its own shape.
@@ -136,7 +135,6 @@ export function patchMenu(canvas,zh) {
       box.querySelector('button')?.focus({preventScroll:true});
     }
     function library() {
-      layer='library';
       box.replaceChildren(head);
       if (!searchOnly) button('back',tr('返回菜单','Back to menu'),home,'layers');
       let scope;
@@ -153,6 +151,13 @@ export function patchMenu(canvas,zh) {
       box.append(search);
       const list=document.createElement('div');
       list.className='patch-results';
+      list.id=listId('results');
+      list.setAttribute('role','listbox');
+      list.setAttribute('aria-label',search.placeholder);
+      search.setAttribute('role','combobox');
+      search.setAttribute('aria-autocomplete','list');
+      search.setAttribute('aria-expanded','true');
+      search.setAttribute('aria-controls',list.id);
       box.append(list);
       const allow=typeof options.filter==='function'?options.filter:()=>true;
       // Group candidates by their first appearance, keeping catalog order.
@@ -173,6 +178,9 @@ export function patchMenu(canvas,zh) {
         const buttons=[];
         for (const [kind,def] of entries) {
           const el=button(kind,tr(...def.label),()=>insert(kind,scope?.value),'plus',tr(...def.hint));
+          el.id=list.id+'-'+kind;
+          el.setAttribute('role','option');
+          el.setAttribute('aria-selected','false');
           el.dataset.find=[kind,...def.label,...def.hint,
             ...(ALIASES[kind]??[]),...(meta??[group])].join(' ').toLowerCase();
           list.append(el);
@@ -184,21 +192,43 @@ export function patchMenu(canvas,zh) {
       empty.textContent=tr('没有匹配的节点','No matching nodes');
       empty.hidden=true;
       list.append(empty);
+      const visible=[];
+      let index=-1;
+      const clearSelection=()=>{
+        if (index<0) return;
+        visible[index].setAttribute('aria-selected','false');
+        index=-1;
+        search.removeAttribute('aria-activedescendant');
+      };
+      // Keep typing in search while arrows move only the active option.
+      navigateResults=step=>{
+        if (!step) return visible[index<0?0:index]?.click();
+        const next=index<0 ? (step>0 ? 0 : visible.length-1) : index+step;
+        if (next<0 || next>=visible.length) return;
+        const option=visible[next];
+        if (index>=0) visible[index].setAttribute('aria-selected','false');
+        index=next;
+        option.setAttribute('aria-selected','true');
+        search.setAttribute('aria-activedescendant',option.id);
+        option.scrollIntoView?.({block:'nearest'});
+      };
       const apply=()=>{
+        clearSelection();
+        list.scrollTop=0;
+        visible.length=0;
         const q=search.value.trim().toLowerCase();
-        let any=false;
         for (const {header,buttons} of sections) {
-          let shown=0;
+          const start=visible.length;
           for (const el of buttons) {
             el.hidden=q?!el.dataset.find.includes(q):false;
-            if (!el.hidden) shown++;
+            if (!el.hidden) visible.push(el);
           }
-          header.hidden=!shown;
-          any ||= shown>0;
+          header.hidden=visible.length===start;
         }
-        empty.hidden=any;
+        empty.hidden=visible.length>0;
       };
       search.oninput=apply;
+      search.onblur=clearSelection;
       apply();
       position();
       search.focus({preventScroll:true});
@@ -216,20 +246,21 @@ export function patchMenu(canvas,zh) {
       if (e.key==='Escape') {
         e.preventDefault();
         // Step down one layer at a time; only the last Esc restores focus.
-        if (!searchOnly && layer==='library') home(); else exit();
+        if (!searchOnly && navigateResults) home(); else exit();
         return;
       }
-      if (e.key==='Enter' && e.target.type==='search') {
+      const step=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0;
+      if (e.target.type==='search' && (step || e.key==='Enter')) {
         e.preventDefault();
-        box.querySelector('.patch-results button:not([hidden])')?.click();
+        navigateResults(step);
         return;
       }
       if (e.target.tagName==='SELECT' && e.key!=='Tab') return;
-      const buttons=[...box.querySelectorAll('button:not([hidden]),input,select')];
-      const i=buttons.indexOf(e.target);
-      if (e.key==='Tab' || e.key==='ArrowUp' || e.key==='ArrowDown') {
+      if (e.key==='Tab' || step) {
         e.preventDefault();
-        const next=e.key==='ArrowUp' || (e.key==='Tab' && e.shiftKey) ? -1:1;
+        const buttons=[...box.querySelectorAll('button:not([hidden]),input,select')];
+        const i=buttons.indexOf(e.target);
+        const next=step || (e.shiftKey?-1:1);
         buttons[(i+next+buttons.length)%buttons.length].focus();
       }
     });
