@@ -38,11 +38,12 @@ Use Node 24 and `npm ci --ignore-scripts`. The browser fixtures run a stopped en
 | Search · 检索 | Background creation offers a target and adds a detached card at the pointer. Aliases work across languages. | G |
 | Drop on background · 拖空 | Cancelling changes nothing. A branch keeps the old destinations. Only wireable choices appear. | G, M |
 | Ports · 端口 | Click both ends, validate A/B and reject cycles. Preview fan-out edits and reject stale destinations. | G, M, P |
-| Wires · 线段 | Insert at a specific port. A draggable bend changes geometry only; Shift+drag from a bend branches from the wire source and reroute drags reuse the edge pan. Deleting a selected FX link leaves the send enabled. | G, P, M |
+| Wires · 线段 | Shift-drag from the stroke before a bend and then after it. Only the latter branch should share that bend. Disconnect the fan and undo once to restore both paths. Reconnecting a detached input manually starts a fresh cable. | G, P, M |
 | Menus · 菜单 | Hit targets determine commands. Esc returns one level and narrow menus remain in view. | G, P |
 | Mixed frames · 组合拖动 | Small frame first, large enclosing frame second. Grab the inner title, add a card, move and cancel. Repeat at a corner with guides off. Undo and Delete must dissolve only the frame. | [C](../tests/desktop/frame_members_checks.mjs) |
-| Reroute sockets · 转接点接头 | Drag the input grip to change source. Branch with the output grip, pull apart stacked bends and undo. Reject loops and stale arcs. | [Advanced links](../tests/desktop/comfy_next_checks.mjs) · `node tests/desktop/browser.mjs --comfy-next-only` |
+| Reroute sockets · 转接点接头 | Branch from the output socket to Mix B. Drag the shared point and check both paths. Pull the input socket to a new output, cancel, then confirm and undo once. Check both target ports, unrelated branches, stale links and cycles. | [Advanced links](../tests/desktop/comfy_next_checks.mjs) · `node tests/desktop/browser.mjs --comfy-next-only` |
 | Groups · 分组 | Include a new card by its center. Move, resize, drag out, drag back and apply bypass. Pinned items stay fixed. Dissolving preserves the cards. | C, G, P |
+| Group pin · 固定组框 | Pin the frame. Drag its header and corners, then move a card inside it. Release the pin with P and repeat. Check selection, undo, reload and the independent pin on each card. | C, M |
 | Templates · 模板 | Place only internal links, assign distinct destinations, preserve styles, and undo the entire insert. Reject malformed, locked or oversized edits atomically. | C, M |
 | Navigation · 导航 | Switch between drag and standard navigation, pan, zoom and toggle six-pixel edge and center guides. | C, G |
 | Style · 样式 | Adjust group and card shape or color. Preview or cancel an adjustable translucent dashed bypass tint without modifying signals. | C |
@@ -74,6 +75,8 @@ Studio uses its own audio port checks, guarded mute and recording locks. Header 
 | [Selection resize](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/browser_tests/tests/selection/selectionResize.spec.ts) and [alignment](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/renderer/core/canvas/smartGuides/useAlignSelection.ts) | Ported the two layout algorithms and exposed all ten actions. 多选缩放保留间距。支持卡片移动、缩放、排列撤销。分布后继续拖动可吸附等间距，按住 Shift 切换为网格。 |
 | [Edge pan](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/renderer/core/canvas/useAutoPan.ts) | Card and FX cable drags reuse the speed curve. 到边界自动滚动。移出边缘、取消或失去焦点时停止。设备接线使用宿主的停靠逻辑。 |
 | [Group and link selection](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts) | Header Delete dissolves the frame. Reuse [selection intent](../third_party/comfyui/selectionIntent.js) and [hit tests](../third_party/litegraph/marquee.js). 先选卡片、分组和转接点，空选区再判断连线。可按 Ctrl 逐条追加。 |
+| [Frame pin](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphGroup.ts#L281-L298) and [P command](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/composables/useCoreCommands.ts#L607-L621) | P acts on selected frames and cards. Studio also provides a button in the frame header and saves the frame pin locally. 固定组框不会连带固定框内卡片。 |
+| [Reroute chains](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraph.ts#L1892-L1977) and [changing the source](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/canvas/LinkConnector.ts#L899-L938) | Follow the links through the grabbed point. Studio requires confirmation for multiple targets and rejects the entire change if any destination fails validation. 只改经过该点的分支。目标有一处无效就全部保留原状。 |
 | [Link drag](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts) | Drop on a compatible body and move a connected input. [Free slot lookup](../third_party/litegraph/slots.js) runs for both preview and drop. Shift+drag from a cable or reroute point branches from the wire source, matching `dragFromLinkSegment` and `dragFromReroute`; reroute drags reuse the [edge pan](../third_party/comfyui/edgePan.js) curve. 优先空输入，满载、环路、跨发送和取消时原线不变。按住 Shift 从线缆或转接点拖出即从线源分叉；转接点拖动复用边缘平移速度曲线。 |
 | [Selection toolbox](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/components/graph/SelectionToolbox.vue) | F2 and context menus edit local titles. Right-click for colors. 改名、样式与分组编辑可撤销。跨路径粘贴只带内部连线。[浏览器专项](comfy-next-browser-acceptance.md)覆盖 Alt+F10、方向键与等距吸附。 |
 
@@ -125,8 +128,22 @@ Unverified: real browser layout and paint timings, device-pixel rounding of `off
 
 中文摘要：浏览器渲染预算观察入口为显式 opt-in 分支（默认套件不包含），仅报告观察性计时并断言严格功能不变量；只测当前检出，不构成加速对比，也不作硬件帧率、DPI、GPU 或音频验收声明。
 
+### Shared reroutes and frame pins · 共享转接点与组固定
+
+Fedora, Node 24, headless Chrome 159, software rendering, four logical CPUs. Three runs per version compared `a45f1d8` with `8735341` and `58312c3` (the same Studio code). All three sizes retained zero layout reads and zero path writes over ten unchanged placements. Each drag used a median of 10 offset reads and 6 path writes per move. Hidden views resumed correctly, and the completed drag left no pointer capture or pending animation frames. In the 260 card Node fixture the drag still used 7 offset reads and 6 path writes per move.
+
+| Chrome cards | Mount, baseline → candidate | Wait for next frame, baseline → candidate |
+| --- | --- | --- |
+| 64 | 109.5 → 108.6 ms | 12.10 → 11.95 ms |
+| 128 | 285.0 → 290.0 ms | 11.80 → 11.65 ms |
+| 256 | 959.8 → 966.6 ms | 12.05 → 11.90 ms |
+
+The table gives the median of three mount measurements and the median of three 20-move frame-wait medians. Mounts on the 256 card fixture ranged from 698 to 971 ms on the shared host. The fixture measures ordinary cards and cables. Use the socket and frame cases above to check shared bends and pin gestures separately.
+
+三轮软件渲染观察使用普通卡片和连线。表中为挂载时间与下一帧回调等待时间的中位数。共享弯点和组固定需另按上方操作逐项验收。
+
 ## Further validation · 仍需验证
 
-A branch copies upstream bends into its own wire. Coincident dots can be moved apart. A single shared reroute that edits several downstream links at once remains a difference from ComfyUI. The Shift+drag branch from a reroute point and the reroute edge pan have bounded Node gesture tests (`tests/canvas-advanced-links.test.mjs`); pointer feel, mixed-DPI behaviour and touchpad acceptance remain with the browser gesture checks. Repeat the same route-building task with experienced ComfyUI users, log slips and corrections, and compare completion time. Repeat on mixed-DPI monitors and after sleep. Check accessibility and touchpad gestures at each scale. Record remaining differences before adding new gestures.
+Sharing a reroute is limited to a single send or bus. A tap into a sibling send shares the upstream signal and keeps separate cable geometry. Studio has no floating, unconnected reroute chains. Repeat the route-building task with experienced ComfyUI users, record errors and corrections, and compare completion times. Test mixed-DPI displays and recovery after sleep. Check accessibility and touchpad gestures at each scale.
 
 实机收听、真实设备拔插、混合 DPI 下跨屏拖动和长时稳定性要单独验证。图中存在连线只说明配置已建立。实际送达必须在接收端确认。
