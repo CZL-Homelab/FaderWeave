@@ -281,6 +281,62 @@ export function detachMissingFeeds(mix,racks) {
   return racks;
 }
 
+// Start at the edited inputs. Earlier taps and sibling branches keep their
+// signal. Traverse configured wiring even when muted, bypassed or disabled.
+// This is a bounded preview on validated racks, independent of the compiler.
+export function affectedOutputs(mix,scope,targets) {
+  requireValue(mix && typeof mix==='object' && Array.isArray(mix.buses) &&
+    Array.isArray(mix.edges) && typeof scope==='string' && Array.isArray(targets));
+  const racks=mix.racks;
+  const graph=racks?.[scope];
+  if (!graph || !Array.isArray(graph.links)) return [];
+  const edges=new Map(mix.edges.map(edge=>[edge.id,edge]));
+  // Index every feed once: tapped rack -> tapped node -> the sends it feeds.
+  const taps=new Map();
+  for (const [id,rack] of Object.entries(racks)) {
+    const feed=rack?.feed;
+    if (!feed || typeof feed.scope!=='string' || typeof feed.from!=='string') continue;
+    let byNode=taps.get(feed.scope);
+    if (!byNode) taps.set(feed.scope,byNode=new Map());
+    const list=byNode.get(feed.from);
+    if (list) list.push(id); else byNode.set(feed.from,[id]);
+  }
+  const reached=new Set(), seen=new Map(), stack=[];
+  const visit=(rackId,nodeId)=>{
+    let nodes=seen.get(rackId);
+    if (!nodes) seen.set(rackId,nodes=new Set());
+    if (nodes.has(nodeId)) return;
+    nodes.add(nodeId);
+    stack.push([rackId,nodeId]);
+  };
+  for (const target of targets) {
+    if (!target || typeof target!=='object') continue;
+    // Only a cable present in this rack can be rewired by the preview.
+    if (graph.links.some(link=>link.to===target.to && link.port===target.port)) visit(scope,target.to);
+  }
+  while (stack.length) {
+    const [rackId,nodeId]=stack.pop();
+    const rack=racks[rackId];
+    if (!rack || !Array.isArray(rack.links)) continue;
+    if (nodeId==='out') {
+      // A send's output is its edge's destination; a bus rack is the bus itself.
+      const edge=edges.get(rackId);
+      reached.add(edge?edge.destinationNode:rackId);
+      continue; // Anything behind out, the recorder tap, adds no destination.
+    }
+    for (const link of rack.links) if (link.from===nodeId) visit(rackId,link.to);
+    const input=edges.get(rackId)?.sourceNode;
+    if (input===undefined) continue;
+    for (const fedId of taps.get(rackId)?.get(nodeId) ?? []) {
+      if (fedId===rackId) continue;
+      const fedEdge=edges.get(fedId);
+      // Continue only another send of the same input, from its own src on.
+      if (fedEdge && fedEdge.sourceNode===input) visit(fedId,'src');
+    }
+  }
+  return mix.buses.map(bus=>bus.id).filter(id=>reached.has(id));
+}
+
 export function rackPlan(mix) {
   const racks=mix.racks;
   if (!racks) return [];
