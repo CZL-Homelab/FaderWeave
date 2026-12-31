@@ -120,11 +120,82 @@ function scene(t) {
 }
 
 function drag(el,x,y,end='pointerup') {
-  fire(el,'pointerdown',event(300,200));
+  // These unscaled scenes can grab a different knot after a split or undo.
+  fire(el,'pointerdown',event(+el.getAttribute('cx'),+el.getAttribute('cy')));
   fire(el,'pointermove',event(x,y));
   fire(el,end,event(x,y));
   assert.equal(el.hasPointerCapture(1),false);
 }
+
+test('off-center reroute clicks and small drift leave shared geometry untouched',t=>{
+  const s=scene(t);
+  s.bend(300);
+  s.branch();
+  const el=s.knot('n3',0,1),grab=s.grab('n3');
+  let changes=0;
+  s.wires.subscribe(()=>changes++);
+  s.dom.resetCounts();
+  fire(el,'pointerdown',event(304,197));
+  fire(el,'pointerup',event(304,197));
+  assert.ok(s.wires.current(grab));
+  for (const end of ['pointerup','pointercancel','lostpointercapture']) {
+    fire(el,'pointerdown',event(304,197));
+    fire(el,'pointermove',event(307,199));
+    fire(el,end,event(307,199));
+    assert.equal(s.wires.busy(),false);
+    assert.equal(el.hasPointerCapture(1),false);
+    assert.ok(s.wires.current(grab));
+  }
+  assert.equal(changes,0);
+  assert.equal(s.dom.count.dWrites,0);
+  assert.equal(s.past.length,2);
+
+  // A coalesced drag may first cross the threshold on the release itself.
+  fire(el,'pointerdown',event(304,197));
+  fire(el,'pointerup',event(308,197));
+  for (const port of [0,1]) assert.deepEqual(position(s.points('n3',port)),[[304,200]]);
+  assert.equal(s.past.length,3);
+});
+
+test('a shared reroute starts at four CSS pixels and keeps its grab offset through zoom and pan',t=>{
+  const s=scene(t);
+  s.bend(300);
+  s.branch();
+  const el=s.knot('n3',0,1);
+  const xy=()=>[0,1].map(port=>position(s.points('n3',port))[0]);
+  // At 75% zoom the center is (265,180). Keep the fractional grab offset
+  // until the final position is rounded, even when the board scrolls.
+  s.board._rect={left:40,top:30,width:825,height:540};
+  fire(el,'pointerdown',event(266,178));
+  fire(el,'pointermove',event(269,178));
+  assert.deepEqual(xy(),[[300,200],[300,200]]);
+  fire(el,'pointermove',event(270,178));
+  assert.deepEqual(xy(),[[305,200],[305,200]]);
+  s.board._rect.left-=6;
+  s.board._rect.top+=3;
+  fire(el,'pointerup',event(270,178));
+  assert.deepEqual(xy(),[[313,196],[313,196]]);
+  assert.equal(s.past.length,3);
+  s.undo();
+  assert.deepEqual(xy(),[[300,200],[300,200]]);
+  s.redo();
+  assert.deepEqual(xy(),[[313,196],[313,196]]);
+});
+
+test('a clamped reroute can return inside the threshold and release without an edit',t=>{
+  const s=scene(t);
+  s.bend(300);
+  s.branch();
+  const el=s.knot('n3'),grab=s.grab('n3');
+  fire(el,'pointerdown',event(304,197));
+  fire(el,'pointermove',event(1120,-20));
+  assert.deepEqual(position(s.points('n3',1)),[[1100,0]]);
+  fire(el,'pointermove',event(306,198));
+  assert.deepEqual(position(s.points('n3',1)),[[302,201]]);
+  fire(el,'pointerup',event(304,197));
+  assert.ok(s.wires.current(grab));
+  assert.equal(s.past.length,2);
+});
 
 test('only a committed branch shares its prefix, with per-arc sockets and one attached undo',t=>{
   const s=scene(t);
