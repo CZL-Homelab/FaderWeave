@@ -52,7 +52,9 @@ const paths = {
 export const icon = (key, size = 18) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[key] || paths.input}"/></svg>`;
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = value => String(value).replace(/[&<>"']/g, c => entities[c]);
-export const name = (item, t) => esc(item.alias || (item.local && item.titleKey
+// Some imported output labels are a literal zero. Keep it in the editable
+// scene but show the assigned endpoint instead of an ambiguous zero heading.
+export const name = (item, t) => esc((item.local && item.kind!=='input' && item.alias==='0'?item.src:item.alias) || (item.local && item.titleKey
   ? t(item.titleKey) : item.role ? t(item.role) : item.name || item.id));
 export const secondaryLabel = (item, t) => item.local
   ? (item.probeKey ? t(item.probeKey) : esc(item.src) || t(item.target ? 'unresolved' : 'unassigned'))
@@ -93,11 +95,12 @@ export function toolbar({ t, mix, live, past, future, dirty }) {
     </div>`;
 }
 
+const endpointKind=item=>({i:'inputDevice',o:'outDevice',l:'loopDevice',a:'processDevice',m:'mediaTitle'})[item.target?.[0]];
 export function deviceButton(item,{mix,t,live}) {
   if (!item.local || live || mix.probe) return '';
   const text=item.target ? secondaryLabel(item,t) : t('chooseDevice');
   return `<button type="button" class="assign" data-state="${item.target?'assigned':'empty'}"
-    title="${text} · ${t('devices')}" aria-label="${tag(item)} · ${t('chooseDevice')} · ${text}"
+    title="${tag(item)} · ${endpointKind(item)?t(endpointKind(item))+' · ':''}${text} · ${t('devices')}" aria-label="${tag(item)} · ${t('chooseDevice')} · ${text}"
     data-action="pick-device" data-id="${item.id}"><span dir="auto">${text}</span>${icon('down',13)}</button>`;
 }
 
@@ -188,6 +191,7 @@ export function inspector({ mix, selected, t, live, processing, strips }) {
       <div><span class="tag">${tag(item)}</span><strong dir="auto">${name(item,t)}</strong></div>
       <div class="peak"><span>${t('peak')}</span><output data-peak="${item.id}">—</output></div>
     </div>
+    ${item.local && !live && endpointKind(item)?`<div class="endpoint-name">${t(endpointKind(item))} · <bdi>${secondaryLabel(item,t)}</bdi></div>`:''}
     <div class="history" aria-label="${t('history')}">
       <svg viewBox="0 0 256 68" preserveAspectRatio="none" aria-hidden="true">
         <defs><linearGradient id="area" x1="0" y1="0" x2="0" y2="1">

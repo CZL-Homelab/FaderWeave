@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { channels } from '../../packages/routes/mix.mjs';
-import { catalog, compileGraph } from '../../packages/routes/workflow.mjs';
+import { catalog, compileGraph, rackPlan } from '../../packages/routes/workflow.mjs';
 import { btn, icon, name, tag } from '../console/ui.mjs';
 import { panel as form } from './view.mjs';
 
@@ -39,9 +39,8 @@ function preferences(raw,items) {
 
 // Use the compiled signal path. Notes, idle islands and bypassed processors
 // must not appear as active effects. Shared stages are printed only once.
-export function stripChain(graph,lang,t) {
-  if (graph.bypass) return t('stripBypassed');
-  const ops = compileGraph(graph);
+export function stripChain(graph,lang,t,ops=compileGraph(graph)) {
+  if (graph.bypass && !graph.feed) return t('stripBypassed');
   if (!ops.length) return t('stripDirect');
   if (ops[0][0]==='silence') return t('stripBlocked');
   const names = ops.map(([kind])=>catalog[kind].label[lang==='zh'?0:1]);
@@ -50,7 +49,8 @@ export function stripChain(graph,lang,t) {
 }
 
 export function stripView({model,panel,show,close,render}) {
-  let classic = false;
+  let classic = false, pending;
+  const branches=new Map();
   let compact = read(key) === 'compact';
   let layout, prefs, owner, lastSelection, focus, storageFailed;
   const visible = new Set();
@@ -62,11 +62,25 @@ export function stripView({model,panel,show,close,render}) {
   function refresh() {
     if (!active()) return;
     const mix = model.mix;
+    branches.clear();
+    if (Object.values(mix.racks || {}).some(g=>g.feed)) {
+      for (const [input,bus,ops] of rackPlan(mix)) {
+        const id=mix.edges[input*mix.buses.length+bus]?.id;
+        if (mix.racks[id]?.feed) branches.set(id,ops);
+      }
+    }
     if (owner !== model.positions) {
       if (panel.open && panel.dataset.form==='strip-layout') close();
       owner = model.positions;
       layout = key + '.' + (mix.layout || 'custom') + '.' + mix.inputs.length + '.' + mix.buses.length;
-      prefs = preferences(mix.probe ? null : read(layout),items());
+      const saved=mix.probe ? null : read(layout);
+      const carried=!saved && pending?.owner===owner;
+      prefs = preferences(carried?pending.prefs:saved,items());
+      pending=null;
+      if (carried && !mix.probe) {
+        try { localStorage.setItem(layout,JSON.stringify({assigned:prefs.assigned,hidden:[...prefs.hidden],pinned:[...prefs.pinned]})); }
+        catch { /* Keep local visibility for this session. */ }
+      }
       lastSelection = focus = null;
       reveal.clear();
     } else if (lastSelection && model.selected !== lastSelection && find(model.selected) && !visible.has(model.selected)) {
@@ -234,7 +248,7 @@ export function stripView({model,panel,show,close,render}) {
   function summary(id) {
     const graph=model.mix.racks?.[id];
     if (!graph) return '';
-    return `<small class="strip-chain">${icon('graph',13)}<span>${stripChain(graph,model.lang,model.t)}</span></small>`;
+    return `<small class="strip-chain">${icon('graph',13)}<span>${stripChain(graph,model.lang,model.t,branches.get(id))}</span></small>`;
   }
   function handle(action,id,button) {
     if (!active() || !action.startsWith('strip-')) return false;
@@ -272,6 +286,10 @@ export function stripView({model,panel,show,close,render}) {
   }
   return {
     button, refresh, open, hide, handle, jump, summary,
+    carry(positions,next) {
+      if (owner===model.positions && prefs && !next.probe && (prefs.assigned || prefs.hidden.size || items().some(i=>i.target)))
+        pending={owner:positions,prefs:{assigned:prefs.assigned,hidden:[...prefs.hidden],pinned:[...prefs.pinned]}};
+    },
     get classic() { return classic; },
     get compact() { return compact; },
     visible:id=>visible.has(id),

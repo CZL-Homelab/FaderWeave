@@ -19,3 +19,4 @@
   .board.fx-wiring .fx-port.fx-legal { outline:3px solid Highlight; }
   .fx-port.fx-armed { outline:3px solid CanvasText; }
 }
+.board.fx-wiring :is(.node.sink,.fx-sum).fx-target { outline:2px dashed var(--a); outline-offset:2px; }

@@ -13,6 +13,19 @@ function shown(context,edge) {
 
 // Presentation state follows the layout, never the saved or live mix.
 const workspaces = new WeakMap();
+// Preserve geometry across device form commits without reusing the owner
+// that authorizes controls, undo entries, or a cached clipboard.
+export function carryCanvas(context,next) {
+  const ids=new Set([...next.inputs,...next.buses].map(item=>item.id));
+  const positions=new Map([...context.positions].filter(([id])=>ids.has(id)));
+  const state=workspaces.get(context.positions);
+  if (state) {
+    const {world,extent,camera,map,flags,bends,canvasLayout,origins,isolate,channelWidth,packed}=state;
+    workspaces.set(positions,{world,extent,camera,map,flags,bends,canvasLayout,origins,isolate,channelWidth,packed});
+  }
+  context.strips?.carry(positions,next);
+  return {positions,zoom:context.zoom,scroll:context.scroll};
+}
 function workspace(context) {
   if (context.live || !context.patch || !context.mix.inputs[0]?.local) return null;
   const {mix,positions,selected} = context;
@@ -104,7 +117,7 @@ export function mountGraph(context, choose) {
   if (!state && dense) document.querySelector('.legend').textContent = t('dense');
   const banks = state ? [session.nodes.filter(item=>item.kind==='input'),session.nodes.filter(item=>item.kind!=='input')] : [];
   const rows = state && Math.max(banks[0].length,banks[1].length);
-  const packed = rows > 4;
+  const packed = state && context.graphTools ? (state.packed ??= rows > 4) : rows > 4;
   const height = packed ? (mix.probe ? 70 : 86) : 98;
   if (packed) root.classList.add('packed');
   const sizes = Object.fromEntries(session.nodes.map(item => [item.id, { width: 230, height }]));
@@ -225,7 +238,9 @@ export function mountGraph(context, choose) {
       cable.target = sink;
       if (sink) {
         const edge = context.mix.edges.find(p => p.sourceNode === cable.id && p.destinationNode === sink.dataset.node);
-        sink.classList.add(edge?.enabled ? 'patch-remove' : 'patch-hover');
+        const rack=mix.racks?.[edge?.id];
+        const replace=rack && (rack.feed || !rack.links.some(l=>l.to==='out'));
+        sink.classList.add(edge?.enabled && !replace ? 'patch-remove' : 'patch-hover');
       }
     }
     const box = root.getBoundingClientRect();
@@ -366,6 +381,7 @@ export function mountGraph(context, choose) {
     const compact = logicalW < 630;
     root.classList.toggle('compact', compact);
     width = compact ? Math.round(logicalW * 0.365) : clamp(Math.round(logicalW * 0.285), 216, 290);
+    if (tools) width=state.channelWidth ??= width;
     // Extending the scrollable area must not recenter automatic lanes.
     laneW=logicalW;
     laneH=logicalH;
@@ -375,6 +391,11 @@ export function mountGraph(context, choose) {
     }
     const fitted = Math.min(1, w / logicalW, h / logicalH);
     // Very large sessions remain scrollable at a readable scale.
+    // A topology edit may expand the world. Preserve the last projection
+    // until an explicit Fit/Arrange or a viewport resize in fit mode.
+    if (tools && state.camera && !state.fitRequested && !root.style.width &&
+        (context.zoom===null || context.zoom==='fit')) context.zoom=state.camera.scale;
+    if (tools) delete state.fitRequested;
     scale = context.zoom === 'fit' ? fitted : context.zoom || Math.min(w / logicalW, state ? normal : Math.max(0.72, fitted));
     root.style.width = logicalW + 'px';
     root.style.height = logicalH + 'px';
@@ -392,7 +413,8 @@ export function mountGraph(context, choose) {
       const y = point ? point.absolute ? point.y : point.y * (logicalH - height) :
         tools?.align?.(item.id,laneH,height) ?? layout[item.id].y + (laneH - contentH) / 2;
       const size=tools?.channelSize(item.id,width,height);
-      place(item.id,x,y,size?.[0] ?? width,size?.[1] ?? height);
+      const p=tools?.origin('@'+item.id,x,y,size[0],size[1]);
+      place(item.id,point?x:p?.x ?? x,point?y:p?.y ?? y,size?.[0] ?? width,size?.[1] ?? height);
     }
     drawConnections(true);
   }
@@ -448,7 +470,9 @@ export function mountGraph(context, choose) {
     const source = cable.id, sink = cable.target?.dataset.node;
     const moved=Math.hypot(event.clientX-cable.x,event.clientY-cable.y)>5;
     endPatch();
-    if (sink) patch(source,sink);
+    if (sink) {
+      if (!tools?.directDrop?.(source,sink)) patch(source,sink);
+    }
     else if (moved) tools?.inputDrop?.(event,source);
   };
   nodes.onlostpointercapture = event => {
@@ -487,7 +511,11 @@ export function mountGraph(context, choose) {
       bus.onchange = () => selectPair(source.value,bus.value,bus.value,true);
       surface.querySelector('#graph-link').onclick = () => context.patch(source.value,bus.value);
     }
+    surface.querySelector('[data-action=fit]')?.addEventListener('click',()=>{ state.fitRequested=true; });
     surface.querySelector('[data-action=arrange]')?.addEventListener('click',()=>{
+      delete state.origins;
+      delete state.packed;
+      delete state.channelWidth;
       delete state.world;
       delete state.extent;
       delete state.camera;

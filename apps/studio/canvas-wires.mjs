@@ -29,7 +29,9 @@ export function appearance(state,racks) {
     }
   }
   function wire(scope,link) {
-    return token(scope,link.from)+'>'+token(scope,link.to)+':'+link.port;
+    const feed=link.from==='src' && racks.get(scope)?.feed;
+    const start=feed?token(feed.scope,feed.from):token(scope,link.from);
+    return start+'>'+token(scope,link.to)+':'+link.port;
   }
   return {get,toggle,all,wire,bends,flags};
 }
@@ -49,6 +51,7 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend}) {
     row.key=visual.wire(row.scope,row.link);
     byArc.set(row.group,row);
     index(row.scope+'/'+row.link.from,row);
+    if (row.feed) index(row.feed.scope+'/'+row.feed.from,row);
     index(row.scope+'/'+row.link.to,row);
   }
   function state(row) {
@@ -78,7 +81,8 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend}) {
       row,
       d:wirePath(a,b,knots),
       knots,
-      hide:[link.from,link.to].some(id=>visual.get(scope+'/'+id).lines)
+      hide:[link.from,link.to].some(id=>visual.get(scope+'/'+id).lines) ||
+        !!(row.feed && visual.get(row.feed.scope+'/'+row.feed.from).lines)
     };
   }
   function apply({row,d,knots,hide}) {

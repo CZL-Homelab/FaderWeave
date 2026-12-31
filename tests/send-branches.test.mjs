@@ -80,6 +80,9 @@ test('scenes validate tap ownership and endpoints, rebind cuts a lost feed witho
   mix.buses[5].target='o:'+'a'.repeat(64);
   assert.ok(change('feed',[b],cable));
   const saved=saveScene(mix,'Synthetic branch');
+  assert.equal(change('feed',[b],{scope:a,from:'n8'}),false);
+  assert.equal(change('feed',[b],{scope:'in1:B2',from:'n1'}),false);
+  assert.deepEqual(saveScene(mix,'Synthetic branch'),saved);
   assert.deepEqual(rackPlan(loadScene(saved)),rackPlan(mix));
   for (const feed of [{scope:'in1:B1',from:'n1'}, {...cable,from:'src'}, {...cable,from:'n9'}, {...cable,extra:true}]) {
     assert.throws(()=>assignRacks(mix,{...mix.racks,'in1:B1':makePreset('room'),[b]:{...emptyGraph(),feed}}));

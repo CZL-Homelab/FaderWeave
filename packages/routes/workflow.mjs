@@ -267,6 +267,8 @@ export function detachMissingFeeds(mix,racks) {
   for (const [id,graph] of Object.entries(racks)) {
     if (!graph.feed) continue;
     const {scope,from}=graph.feed;
+    const previous=mix.racks?.[id]?.feed;
+    if (previous?.scope!==scope || previous.from!==from) continue;
     const before=mix.racks?.[scope]?.nodes.find(n=>n.id===from);
     const after=racks[scope]?.nodes.find(n=>n.id===from);
     if (after && canvasId(before)===canvasId(after)) continue;

@@ -3,7 +3,7 @@ import { channels, faderPosition, faderDb, followSource, warnings } from '../../
 import { demoMix, demoLevels } from '../../packages/routes/demo.mjs';
 import { translator } from './i18n.mjs';
 import { btn, consoleMarkup, db, esc, icon, inspector, links, modalContent, name, navigation, side, toolbar } from './ui.mjs';
-import { graphMarkup, mountGraph } from './graph.mjs';
+import { carryCanvas, graphMarkup, mountGraph } from './graph.mjs';
 import { listen } from './live.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -472,17 +472,17 @@ function receive(event) {
   }
 }
 
-function changeContext(mix, selected, observer = false) {
+function changeContext(mix, selected, observer = false, keepCanvas = false) {
   live = model.live = observer;
   phase = { phase: 'connecting' };
   generation = info = levels = previewChange = null;
   readings.clear();
   reviewBuses.clear();
   if (modal.open) modal.close();
-  Object.assign(model, { mix, selected, past: [], future: [], dirty: false,
-    positions: new Map(), zoom: null, scroll: {x:0,y:0} });
   unmount?.();
   unmount = null;
+  const canvas=keepCanvas ? carryCanvas(model,mix) : {positions:new Map(),zoom:null,scroll:{x:0,y:0}};
+  Object.assign(model, { mix, selected, past: [], future: [], dirty: false, ...canvas });
 }
 
 if (embedded) {

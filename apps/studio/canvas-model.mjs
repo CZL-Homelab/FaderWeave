@@ -84,18 +84,19 @@ export function canvasModel({model,apply,recorder,openCard}) {
     const on=toggle && !eligible.every(n=>n[field]);
     const previous=restores.get(mark);
     const retained=on ? new Set(eligible.filter(n=>n[field]).map(canvasId)):null;
-    const target=command==='feed'?mix.edges.find(e=>e.id===keys[0]):null;
-    if (command==='feed' && (!target || keys.length!==1 || target.id===args.scope)) return false;
+    const patch=command==='feed' || command==='direct';
+    const target=patch?mix.edges.find(e=>e.id===keys[0]):null;
+    if (patch && (!target || keys.length!==1 || target.id===args.scope)) return false;
     try {
       for (const [scope,ids] of batches) {
         const graph=racks[scope] ?? emptyGraph();
         const first=graph.nodes.find(n=>n.id===ids[0]);
         let next;
-        if (command==='feed' || command==='direct') {
+        if (patch) {
           // Replacing a sink cable leaves the old cards available for rewiring.
           // Never duplicate the raw send or change either destination's gain.
           next=editCanvas(graph,'link',[],{from:'src',to:'out'});
-          if (target) next.feed={scope:args.scope,from:args.from};
+          if (command==='feed') next.feed={scope:args.scope,from:args.from};
           else delete next.feed;
         } else if (toggle || ['enable','bypass','mute','unmute'].includes(command)) {
           const targets=graph.nodes.filter(n=>ids.includes(n.id) && n.kind!=='note' &&
