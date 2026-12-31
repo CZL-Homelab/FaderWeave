@@ -1,117 +1,116 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
-/* The caller positions and hides the root. Only the trigger and the open
-   popover take pointer input; the popover has no full-screen backdrop. */
+/* A sibling of the scrolling viewport. Neither the offscreen board nor an
+   invisible backdrop should change the scroll range or catch a gesture. */
 .fx-toolbox {
   position: absolute;
-  pointer-events: auto;
-  z-index: 30;
-  display: inline-flex;
-  align-items: center;
   width: max-content;
-  box-sizing: border-box;
-  color: var(--ink, #e6e6e6);
+  z-index: 6;
+  pointer-events: none;
+  color: var(--ink);
   font: 12px/1.3 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
   text-align: left;
   user-select: none;
 }
-.fx-toolbox *,
-.fx-toolbox *::before,
-.fx-toolbox *::after { box-sizing: border-box; }
-
+.fx-toolbox[hidden],
+.fx-toolbox [hidden] { display: none !important; }
+.viewport.panning ~ .fx-toolbox,
+.viewport:has(> .bounds > .board:is(.patching,.fx-wiring)) ~ .fx-toolbox,
+.viewport:has(.fx-knot:active,[data-dragging=true]) ~ .fx-toolbox,
+.viewport:focus-within:has(:is(input,textarea,select,[contenteditable],[role=textbox]):focus) ~ .fx-toolbox {
+  visibility: hidden;
+}
+.fx-toolbox * { box-sizing: border-box; }
+.fx-toolbox-row,
+.fx-toolbox-panel {
+  width: max-content;
+  pointer-events: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: 0 4px 14px var(--shadow);
+}
+.fx-toolbox-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.fx-toolbox-count {
+  flex: none;
+  min-width: 28px;
+  margin-right: 2px;
+  padding: 0 6px;
+  border-right: 1px solid var(--line);
+  color: var(--a);
+  font: 600 12px/18px var(--mono);
+  text-align: center;
+}
 .fx-toolbox button {
-  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   gap: 2px;
-  min-width: 0;
+  width: 30px;
+  height: 30px;
   min-height: 0;
-  margin: 0;
   padding: 0;
+  margin: 0;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
-  color: var(--sub, var(--muted, #a0a6b0));
-  font: inherit;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
+  color: var(--sub);
   cursor: pointer;
   appearance: none;
-  -webkit-appearance: none;
+  transition: background-color 90ms, color 90ms;
 }
-.fx-toolbox .fx-toolbox-menu {
-  width: auto;
-  min-width: 34px;
-  height: 32px;
-  padding: 0 7px;
-  border-color: var(--line, var(--border, #3a3f47));
-  border-radius: 9px;
-  background: var(--raised, var(--surface, #1f232a));
-  color: var(--sub, var(--muted, #a0a6b0));
-  box-shadow: 0 3px 12px var(--shadow, rgba(0, 0, 0, .35));
+.fx-toolbox .fx-toolbox-menu { width: 40px; }
+.fx-toolbox-row.compact { visibility: hidden; }
+.fx-toolbox .fx-toolbox-reveal {
+  position: absolute;
+  pointer-events: auto;
+  width: 36px;
+  height: 36px;
+  border-color: var(--line);
+  border-radius: 10px;
+  box-shadow: 0 4px 14px var(--shadow);
+  background: var(--raised);
 }
-.fx-toolbox .fx-toolbox-menu:hover {
-  border-color: var(--sub, var(--muted, #a0a6b0));
-  background: var(--hover, color-mix(in srgb, var(--ink, #e6e6e6) 8%, transparent));
-  color: var(--ink, #e6e6e6);
+.fx-toolbox .focus-only:not(:focus) { opacity: 0; pointer-events: none; }
+.fx-toolbox svg { display: block; flex: none; pointer-events: none; }
+.fx-toolbox .fx-toolbox-menu svg:last-child { opacity: .72; }
+.fx-toolbox button:enabled:hover,
+.fx-toolbox button:focus-visible {
+  background: var(--hover);
+  color: var(--ink);
 }
-.fx-toolbox .fx-toolbox-menu[aria-expanded="true"] {
-  border-color: var(--a-line, color-mix(in srgb, var(--a, #5aa7ff) 42%, var(--line, #3a3f47)));
-  background: var(--selected, var(--hover, #2e363e));
-  color: var(--a, var(--accent, #5aa7ff));
+.fx-toolbox button:focus-visible {
+  outline: 2px solid var(--a);
+  outline-offset: -2px;
 }
-.fx-toolbox .fx-toolbox-menu:focus-visible {
-  outline: 2px solid var(--a, var(--accent, #5aa7ff));
-  outline-offset: 2px;
+.fx-toolbox button[aria-expanded=true],
+.fx-toolbox button:enabled:active {
+  border-color: var(--a-line);
+  background: var(--a-bg);
+  color: var(--a);
+}
+.fx-toolbox [data-selection-action=delete]:enabled:is(:hover,:focus-visible) { color: var(--danger); }
+.fx-toolbox button:disabled {
+  opacity: .4;
+  cursor: default;
 }
 
-.fx-toolbox .fx-toolbox-panel {
+.fx-toolbox-panel {
   position: absolute;
-  top: calc(100% + 6px);
-  left: calc(50% + var(--fx-toolbox-shift, 0px));
-  z-index: 1;
-  display: block;
-  width: max-content;
-  max-width: calc(100vw - 16px);
-  margin: 0;
   padding: 6px;
-  border: 1px solid var(--line, var(--border, #3a3f47));
-  border-radius: 11px;
-  background: var(--raised, var(--surface, #1f232a));
-  color: var(--ink, #e6e6e6);
-  box-shadow: 0 12px 34px var(--shadow, rgba(0, 0, 0, .35));
-  transform: translateX(-50%);
-  pointer-events: auto;
-  text-align: left;
-  user-select: none;
+  box-shadow: 0 10px 28px var(--shadow);
 }
-.fx-toolbox .fx-toolbox-panel::before {
-  content: "";
-  position: absolute;
-  top: -5px;
-  left: 50%;
-  width: 8px;
-  height: 8px;
-  border-top: 1px solid var(--line, var(--border, #3a3f47));
-  border-left: 1px solid var(--line, var(--border, #3a3f47));
-  border-radius: 1px 0 0 0;
-  background: var(--raised, var(--surface, #1f232a));
-  transform: translateX(-50%) rotate(45deg);
-  pointer-events: none;
-}
-.fx-toolbox .fx-toolbox-panel-body {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  max-width: 100%;
-  max-height: calc(100dvh - 36px);
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-.fx-toolbox .fx-toolbox-group {
+.fx-toolbox-panel-body,
+.fx-toolbox-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -119,65 +118,41 @@
   min-width: 0;
   max-width: 100%;
 }
+.fx-toolbox-panel-body {
+  gap: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
 
-.fx-toolbox .fx-toolbox-option {
-  width: 30px;
-  min-width: 30px;
-  height: 30px;
-  min-height: 30px;
-  padding: 0;
-  color: var(--sub, var(--muted, #a0a6b0));
+@container (max-width: 360px) {
+  .fx-toolbox-row { gap: 0; }
+  .fx-toolbox-row button { width: 28px; }
+  .fx-toolbox-row .fx-toolbox-menu { width: 34px; }
+  .fx-toolbox-count { min-width: 23px; padding-inline: 4px; }
 }
-.fx-toolbox .fx-toolbox-option:enabled:hover {
-  background: var(--hover, color-mix(in srgb, var(--ink, #e6e6e6) 8%, transparent));
-  color: var(--ink, #e6e6e6);
+@media (prefers-reduced-motion: reduce) {
+  .fx-toolbox,
+  .fx-toolbox * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto;
+  }
 }
-.fx-toolbox .fx-toolbox-option:enabled:active {
-  background: var(--selected, var(--hover, #2e363e));
-  color: var(--ink, #e6e6e6);
-}
-.fx-toolbox .fx-toolbox-option:disabled {
-  color: var(--muted, var(--sub, #a0a6b0));
-  opacity: .36;
-  cursor: default;
-}
-.fx-toolbox .fx-toolbox-option:focus-visible {
-  outline: 2px solid var(--a, var(--accent, #5aa7ff));
-  outline-offset: -2px;
-}
-.fx-toolbox svg {
-  display: block;
-  flex: none;
-  pointer-events: none;
-}
-.fx-toolbox .fx-toolbox-menu svg:last-child { opacity: .72; }
-
-.fx-toolbox { transform:translateX(-50%); }
-.fx-toolbox .fx-toolbox-panel.above { top:auto; bottom:calc(100% + 6px); }
-.fx-toolbox .fx-toolbox-panel.above::before { top:auto; bottom:-5px; transform:translateX(-50%) rotate(225deg); }
-.fx-toolbox[hidden],
-.fx-toolbox [hidden] { display: none !important; }
-
 @media (forced-colors: active) {
-  .fx-toolbox .fx-toolbox-menu,
-  .fx-toolbox .fx-toolbox-panel,
-  .fx-toolbox .fx-toolbox-panel::before {
+  .fx-toolbox-row,
+  .fx-toolbox .fx-toolbox-reveal,
+  .fx-toolbox-panel {
     border-color: CanvasText;
     background: Canvas;
     color: CanvasText;
     box-shadow: none;
   }
-  .fx-toolbox .fx-toolbox-menu:hover,
-  .fx-toolbox .fx-toolbox-option:enabled:hover {
+  .fx-toolbox button:enabled:hover,
+  .fx-toolbox button[aria-expanded=true] {
     background: Highlight;
     color: HighlightText;
   }
-  .fx-toolbox .fx-toolbox-menu[aria-expanded="true"] {
-    border-color: Highlight;
-    background: Highlight;
-    color: HighlightText;
-  }
-  .fx-toolbox .fx-toolbox-option:disabled { color: GrayText; }
-  .fx-toolbox .fx-toolbox-menu:focus-visible,
-  .fx-toolbox .fx-toolbox-option:focus-visible { outline-color: Highlight; }
+  .fx-toolbox button:disabled { color: GrayText; opacity: 1; }
+  .fx-toolbox button:focus-visible { outline-color: Highlight; }
 }

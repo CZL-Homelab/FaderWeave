@@ -231,7 +231,12 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
   }
 
   function start(e) {
-    const arc=e.shiftKey && !e.target.closest('.fx-knot') && e.target.closest('.fx-arc');
+    // Shift+drag on a cable or on one of its reroute points branches a new
+    // cable from the wire source, matching the pinned upstream reroute and
+    // link-segment drags. The point keeps its plain drag; knotGesture in
+    // canvas-wires lets a Shift press through without capturing it.
+    const knot=e.target.closest('.fx-knot');
+    const arc=e.shiftKey && e.target.closest('.fx-arc');
     const handle=arc || e.target.closest('.fx-port');
     if (!handle || e.button!==0) return;
     const feed=arc && arc.dataset.from==='src' && racks.get(arc.dataset.scope)?.feed;
@@ -241,7 +246,8 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
       if (drag || armed) cancel();
       return;
     }
-    if (drag) return;
+    // A reroute point whose drag is already running stays with canvas-wires.
+    if (drag || (knot && arc && view.wires?.busy?.())) return;
     e.preventDefault();
     e.stopPropagation();
 

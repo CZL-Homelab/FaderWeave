@@ -10,6 +10,8 @@ import { cameraChecks } from './camera_checks.mjs';
 import { sizingChecks } from './sizing_checks.mjs';
 import { interactionChecks } from './interaction_checks.mjs';
 import { canvasToolsChecks } from './canvas_tools_checks.mjs';
+import { canvasBudgetChecks } from './canvas_budget_checks.mjs';
+import { comfyNextChecks } from './comfy_next_checks.mjs';
 import { gestureChecks } from './gesture_checks.mjs';
 import { sendChecks } from './send_checks.mjs';
 import { patchChecks } from './patch_checks.mjs';
@@ -50,7 +52,7 @@ const origin = 'https://studio.faderweave.invalid';
 const browser = await chromium.launch({
   channel:process.env.FW_BROWSER || 'chrome',headless:true,
   ignoreDefaultArgs:process.argv.includes('--camera-only')?['--hide-scrollbars']:[],
-  args:['--disable-background-networking','--disable-sync','--disable-component-update']
+  args:['--disable-background-networking','--disable-sync','--disable-component-update',...(process.env.FW_BROWSER_SOFTWARE?['--disable-gpu']:[])]
 });
 const errors = [];
 const dev = (prefix, digit) => prefix + ':' + String(digit).repeat(64);
@@ -1263,16 +1265,43 @@ async function previews() {
 const panelMode = ['--panel-bench','--panel-nodes','--panel-fx','--panel-hosts','--panel-pair','--panel-only'].find(arg=>process.argv.includes(arg));
 async function panels() {
   const fixture = {browser,create,click:(page,key)=>key==='workflow'?legacyWorkflow(page):click(page,key),screenshot,rehearseWithPhone};
-  if (panelMode==='--panel-pair') return checkPanelPair(fixture);
-  if (panelMode==='--panel-hosts') return checkPanelHosts(fixture);
-  if (panelMode==='--panel-fx') return checkProcessorPanel(fixture);
-  if (panelMode!=='--panel-nodes') await checkPanel(fixture);
+  if (panelMode==='--panel-pair') {
+    console.log('START panel pair');
+    const result = await checkPanelPair(fixture);
+    console.log('PASS panel pair');
+    return result;
+  }
+  if (panelMode==='--panel-hosts') {
+    console.log('START panel hosts');
+    const result = await checkPanelHosts(fixture);
+    console.log('PASS panel hosts');
+    return result;
+  }
+  if (panelMode==='--panel-fx') {
+    console.log('START processor panel');
+    const result = await checkProcessorPanel(fixture);
+    console.log('PASS processor panel');
+    return result;
+  }
+  if (panelMode!=='--panel-nodes') {
+    console.log('START quick panel');
+    await checkPanel(fixture);
+    console.log('PASS quick panel');
+  }
   if (panelMode==='--panel-bench') return;
+  console.log('START node panel');
   await checkNodePanel(fixture);
+  console.log('PASS node panel');
   if (panelMode==='--panel-nodes') return;
+  console.log('START processor panel');
   await checkProcessorPanel(fixture);
+  console.log('PASS processor panel');
+  console.log('START panel pair');
   await checkPanelPair(fixture);
+  console.log('PASS panel pair');
+  console.log('START panel hosts');
   await checkPanelHosts(fixture);
+  console.log('PASS panel hosts');
 }
 
 async function deviceChecks(page) {
@@ -1391,6 +1420,41 @@ async function deviceChecks(page) {
   await page.close();
 }
 
+// TEST-ONLY: the default suite's stages after panels() in one helper, so the
+// supervisor can run this segment alone with --studio-tail-only. Order, call
+// arguments, assertions and the optional --images previews match the inline
+// sequence the default runner uses. Every stage opens a fresh synthetic page
+// or its own host context, so the segment needs no state from earlier stages.
+async function studioTail() {
+  console.log('START meter checks');
+  await meterChecks(await create());
+  console.log('PASS meter checks');
+  console.log('START programme checks');
+  await programmeChecks(await create(),screenshot);
+  console.log('PASS programme checks');
+  console.log('START audition checks');
+  await auditionChecks(await create(),screenshot);
+  console.log('PASS audition checks');
+  console.log('START host wording linux');
+  await hostWording('linux','PipeWire');
+  console.log('PASS host wording linux');
+  console.log('START host wording macos');
+  await hostWording('macos','Core Audio');
+  console.log('PASS host wording macos');
+  console.log('START linux shortcuts');
+  await linuxShortcuts();
+  console.log('PASS linux shortcuts');
+  console.log('START imports');
+  await imports();
+  console.log('PASS imports');
+  console.log('START strip checks');
+  await stripChecks(await create(),dev);
+  console.log('PASS strip checks');
+  console.log('START exercise');
+  await exercise();
+  console.log('PASS exercise');
+}
+
 async function run() {
   if (process.argv.includes('--version-only')) return buildIdentity();
   if (process.argv.includes('--send-only')) return sendChecks(await create(),dev);
@@ -1403,47 +1467,88 @@ async function run() {
     }
     return;
   }
+  // Explicit opt-in benchmark, never part of the default suite: one fresh
+  // synthetic page, closed even when a stage asserts.
+  if (process.argv.includes('--canvas-render-budget-browser')) {
+    console.log('START canvas render budget (browser)');
+    const page = await create();
+    try { await canvasBudgetChecks(page); }
+    finally { await page.close(); }
+    console.log('PASS canvas render budget (browser)');
+    return;
+  }
   if (process.argv.includes('--interactions-only')) return interactionChecks(create);
   if (process.argv.includes('--sizing-only')) return sizingChecks(await create());
   if (process.argv.includes('--canvas-tools-only')) return canvasToolsChecks(await create());
+  if (process.argv.includes('--comfy-next-only')) return comfyNextChecks(create);
   if (process.argv.includes('--gestures-only')) return gestureChecks(await create());
   if (process.argv.includes('--patch-only')) return patchChecks(await create());
   if (process.argv.includes('--strips-only')) return stripChecks(await create(),dev);
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
+  if (process.argv.includes('--studio-tail-only')) return studioTail();
+  console.log('START media checks');
   await mediaChecks(await create({media:true}),fixtures[7].key);
+  console.log('PASS media checks');
   if (process.argv.includes('--media-only')) return;
+  console.log('START swap checks');
   await swapChecks(await create(),screenshot);
+  console.log('PASS swap checks');
+  console.log('START device checks');
   await deviceChecks(await create());
+  console.log('PASS device checks');
   if (process.argv.includes('--devices-only')) return;
+  console.log('START signal checks');
   await signalChecks(await create());
+  console.log('PASS signal checks');
   if (process.argv.includes('--signals-only')) return;
-  if (!process.argv.includes('--record-only')) await workflow();
+  if (!process.argv.includes('--record-only')) {
+    console.log('START workflow');
+    await workflow();
+    console.log('PASS workflow');
+  }
   if (panelMode) return panels();
   if (!process.argv.includes('--record-only')) {
+    console.log('START patch checks');
     await sendChecks(await create(),dev);
     await patchChecks(await create());
+    console.log('PASS patch checks');
+    console.log('START gesture checks');
     await gestureChecks(await create());
+    console.log('PASS gesture checks');
+    console.log('START canvas tools checks');
     await canvasToolsChecks(await create());
+    console.log('PASS canvas tools checks');
+    console.log('START comfy next checks');
+    await comfyNextChecks(create);
+    console.log('PASS comfy next checks');
+    console.log('START sizing checks');
     await sizingChecks(await create());
+    console.log('PASS sizing checks');
+    console.log('START interaction checks');
     await interactionChecks(create);
+    console.log('PASS interaction checks');
+    console.log('START camera checks');
     await cameraChecks(await create());
+    console.log('PASS camera checks');
   }
+  console.log('START recording');
   await recording();
+  console.log('PASS recording');
   if (process.argv.includes('--effects-only') || process.argv.includes('--record-only')) return;
+  console.log('START build identity');
   await buildIdentity();
+  console.log('PASS build identity');
+  console.log('START pairing');
   await pairing();
+  console.log('PASS pairing');
+  console.log('START interview');
   await interview();
+  console.log('PASS interview');
+  console.log('START panels');
   await panels();
-  await meterChecks(await create());
-  await programmeChecks(await create(),screenshot);
-  await auditionChecks(await create(),screenshot);
-  await hostWording('linux','PipeWire');
-  await hostWording('macos','Core Audio');
-  await linuxShortcuts();
-  await imports();
-  await stripChecks(await create(),dev);
-  await exercise();
+  console.log('PASS panels');
+  await studioTail();
   if (process.argv.includes('--previews')) await previews();
 }
 try {
@@ -1456,6 +1561,8 @@ try {
   else if (process.argv.includes('--audition-only')) console.log('Interview audition UI passed.');
   else if (process.argv.includes('--programme-only')) console.log('Interview programme meter UI passed.');
   else if (process.argv.includes('--strips-only')) console.log('Studio channel layout and navigation passed.');
+  else if (process.argv.includes('--canvas-render-budget-browser')) console.log('Canvas render budget benchmark passed. Observational wall times and next-animation-frame waits on one headless software-rendered machine, candidate checkout only; no hardware fps, DPI, GPU or audio acceptance claim and no speedup comparison.');
+  else if (process.argv.includes('--studio-tail-only')) console.log('Studio tail segment passed. Meter, programme and audition checks, Linux and macOS host wording, Linux shortcuts, Voicemeeter imports, channel strips and the closing exercise.');
   else if (!process.argv.includes('--meter-bench')) console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
 } catch (error) {
   console.error(errors);

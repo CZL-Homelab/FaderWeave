@@ -4,6 +4,7 @@ import { canvasWires } from './canvas-wires.mjs';
 import { canvasWidget, widgetHeight } from './canvas-widget.mjs';
 
 import { defaultWidth, sizeHandles } from './canvas-sizing.mjs';
+import { wireGeometryBudget } from './canvas-render-budget.mjs';
 const move=(el,x,y)=>{
   const left=Math.round(x)+'px', top=Math.round(y)+'px';
   if (el.style.left!==left) el.style.left=left;
@@ -76,7 +77,7 @@ export function canvasOrigins(state,mix,layout,positions) {
   };
 }
 
-export function canvasBoard({origin,board,racks,edge,zh,command,title,state,inspect,session,canPanel,visual,layout,beginBend}) {
+export function canvasBoard({origin=(_id,x,y)=>({x,y}),board,racks,edge,zh,command,title,state,inspect,session,canPanel,visual,layout,beginBend}) {
   const layer=document.createElementNS('http://www.w3.org/2000/svg','svg');
   layer.classList.add('fx-links');
   board.querySelector('.nodes').before(layer);
@@ -170,6 +171,9 @@ export function canvasBoard({origin,board,racks,edge,zh,command,title,state,insp
   const minHeight=Math.max(420,bottom+10);
   const align=(id,h,size)=>(h-minHeight)/2+alignments.get(id)-size/2;
   let view;
+  // Cable geometry only depends on the inputs the budget signature covers.
+  // A render that changes none of them keeps the last measured paths exact.
+  const budget=wireGeometryBudget();
   const source=(id,out)=>point(view.locations[id].x+(out?view.locations[id].w:0),view.locations[id].y+view.locations[id].h/2);
   const target=id=>{
     const sum=sums.get(id);
@@ -211,19 +215,20 @@ export function canvasBoard({origin,board,racks,edge,zh,command,title,state,insp
     view={locations,width,height,w,h};
     const drawn=new Map(paths.map(p=>[p.id,p]));
     const changes=new Map();
+    let hiddenChanged=false, sumChanged=false;
     for (const [scope,row] of tracks) {
       const {send}=row;
       const visible=!send || !send.enabled || drawn.has(scope) || shared.has(scope);
       const left=370+(send?0:sendWidth+130);
       const y=(h-minHeight)/2+row.top;
       if (!send) {
-        const p=origin('Σ'+scope,left-130,y+row.h/2-32,110,32);
-        move(sums.get(scope),p.x,p.y);
-      }
-      else changes.set(scope,{replace:true});
+        const {x,y:top}=origin('Σ'+scope,left-130,y+row.h/2-32,110,32);
+        if (budget.sumMoved(scope,x,top)) sumChanged=true;
+        move(sums.get(scope),x,top);
+      } else changes.set(scope,{replace:true});
       for (const n of row.nodes) {
         const el=cards.get(scope+'/'+n.id);
-        if (el.hidden!==!visible) el.hidden=!visible;
+        if (el.hidden!==!visible) { el.hidden=!visible; hiddenChanged=true; }
         if (reset) {
           const p=row.position(n);
           const key=scope+'/'+n.id, collapsed=visual.get(key).collapse;
@@ -247,7 +252,10 @@ export function canvasBoard({origin,board,racks,edge,zh,command,title,state,insp
     for (const p of paths) {
       if (!tracks.has(p.id) && sums.has(p.destinationNode)) changes.set(p.id,{target:target(p.destinationNode)});
     }
-    redraw();
+    // Remeasure cables only when a geometry input changed; otherwise the
+    // applied paths are already exact and this render costs no layout reads.
+    if (budget.redrawNeeded({reset,hiddenChanged,sumChanged,locations,
+      bends:visual.bends,flags:visual.flags})) redraw();
     return changes;
   }
   return {cards,layer,tracks,wires,align,minWidth,minHeight,place,redraw,anchor,channelMoved,
