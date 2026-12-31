@@ -123,9 +123,14 @@ export function createNode(graph,kind,x,y) {
   return {id:'n'+num,kind,x,y,values:catalog[kind].params.map(p=>p.initial),bypass:false,text:''};
 }
 function check(graph) {
-  requireValue(fields(graph,['nodes','links','bypass','guardBypass']) && typeof graph.bypass==='boolean'
+  requireValue(fields(graph,['nodes','links','bypass','guardBypass','feed']) && typeof graph.bypass==='boolean'
     && (!Object.hasOwn(graph,'guardBypass') || graph.guardBypass===true)
     && Array.isArray(graph.nodes) && graph.nodes.length<=31 && Array.isArray(graph.links) && graph.links.length<=34);
+  if (Object.hasOwn(graph,'feed')) {
+    const f=graph.feed;
+    requireValue(fields(f,['scope','from']) && typeof f.scope==='string' && f.scope.length<=64 &&
+      typeof f.from==='string' && /^n[1-9]\d{0,5}$/.test(f.from));
+  }
   const ids=new Map(), incoming=new Map();
   let notes=0, count=0;
   for (const n of graph.nodes) {
@@ -190,11 +195,12 @@ export function bypassBlocked(graph) {
 
 // Output-driven lowering. Skip disconnected islands and notes. Never turn a
 // missing input into dry sound. Slot zero is the single gated stereo source.
-export function compileGraph(graph) {
+export function compileGraph(graph,exit='out') {
   const {ids,incoming,ordered}=check(graph);
   // Keep the dry path explicitly saved by older releases, even if their
   // comparison rack is unfinished. New bypasses and node mutes honor cuts.
-  if (graph.bypass && !graph.guardBypass &&
+  requireValue(exit==='out' || (ids.has(exit) && !terminal(ids.get(exit).kind) && ids.get(exit).kind!=='note'));
+  if (exit==='out' && graph.bypass && !graph.guardBypass &&
       !onOutputPath(graph,graph.nodes.filter(n=>n.muted).map(n=>n.id))) return [];
   const active=new Set(), signals=new Map([['src',true]]);
   const parents=id=>incoming.get(id);
@@ -209,7 +215,7 @@ export function compileGraph(graph) {
     if (!bypass && kind==='mix') live=(live && values[0]>-60) || (signals.get(b) && values[1]>-60);
     signals.set(id,Boolean(live));
   }
-  if (!signals.get('out')) return [['silence',0,0]];
+  if (!signals.get(exit)) return [['silence',0,0]];
   if (graph.bypass) return [];
   const visit=id=>{
     if (!signals.get(id) || active.has(id)) return;
@@ -219,7 +225,7 @@ export function compileGraph(graph) {
     if (n.bypass || n.kind!=='mix' || n.values[0]>-60) visit(a);
     if (n.kind==='mix' && !n.bypass && n.values[1]>-60) visit(b);
   };
-  visit('out');
+  visit(exit);
   const plan=[], slots=new Map([['src',0]]);
   for (const id of ordered) {
     if (!active.has(id) || id==='src' || id==='out') continue;
@@ -236,20 +242,60 @@ export function compileGraph(graph) {
   return plan;
 }
 
+// A cable to a second send shares the editable upstream cards. The engine
+// evaluates each destination on its own clock, before its own fader. Remap
+// slot zero to the tapped output, including both arms of downstream mixes.
+const historyNode=kind=>['delay','dualEcho','shortIR','reverb','chorus','flanger'].includes(kind);
+function sendPlan(racks,edges,id,exit,visited) {
+  requireValue(!visited.has(id) && Object.hasOwn(racks,id));
+  visited.add(id);
+  const graph=racks[id], local=compileGraph(graph,exit);
+  if (!graph.feed) return local;
+  const {scope,from}=graph.feed;
+  requireValue(edges.has(id) && edges.get(id).sourceNode===edges.get(scope)?.sourceNode);
+  const upstream=sendPlan(racks,edges,scope,from,visited);
+  if (local[0]?.[0]==='silence' || upstream[0]?.[0]==='silence') return [['silence',0,0]];
+  const offset=upstream.length;
+  requireValue(offset+local.length<=16);
+  return upstream.concat(local.map(([kind,a,b,...params])=>
+    [kind,a+offset,kind==='mix'?b+offset:0,...params]));
+}
+
+// Local deletion or rebind must never reconnect a dry microphone or follow a
+// recycled address. Imported scenes instead go through strict validation.
+export function detachMissingFeeds(mix,racks) {
+  for (const [id,graph] of Object.entries(racks)) {
+    if (!graph.feed) continue;
+    const {scope,from}=graph.feed;
+    const before=mix.racks?.[scope]?.nodes.find(n=>n.id===from);
+    const after=racks[scope]?.nodes.find(n=>n.id===from);
+    if (after && canvasId(before)===canvasId(after)) continue;
+    const cut=editGraph(graph);
+    delete cut.feed;
+    cut.links=cut.links.filter(l=>l.from!=='src');
+    if (cut.bypass) cut.guardBypass=true;
+    racks[id]=cut;
+  }
+  return racks;
+}
+
 export function rackPlan(mix) {
   const racks=mix.racks;
   if (!racks) return [];
   requireValue(typeof racks==='object' && !Array.isArray(racks) && Object.keys(racks).length<=16);
   const plans=[];
   let count=0, delays=0;
+  const edges=new Map(mix.edges.map(edge=>[edge.id,edge]));
+  let histories=0;
   const possible=new Set([...mix.buses,...mix.edges].map(item=>item.id));
   for (const [id,graph] of Object.entries(racks)) {
     requireValue(possible.has(id));
-    const ops=compileGraph(graph);
+    const ops=sendPlan(racks,edges,id,'out',new Set());
+    histories+=ops.filter(([kind])=>historyNode(kind)).length;
     for (const n of graph.nodes) {
       if (n.kind==='recorder') requireValue(mix.buses.some(bus=>bus.id===id));
       if (!terminal(n.kind) && n.kind!=='note') count++;
-      if (['delay','dualEcho','shortIR','reverb','chorus','flanger'].includes(n.kind)) delays++;
+      if (historyNode(n.kind)) delays++;
     }
     if (!ops.length) continue;
     const edge=mix.edges.find(item=>item.id===id);
@@ -258,7 +304,7 @@ export function rackPlan(mix) {
     requireValue(bus>=0 && (!edge || input>=0));
     plans.push([input,bus,ops]);
   }
-  requireValue(count<=64 && delays<=8 && plans.reduce((n,row)=>n+row[2].length,0)<=64);
+  requireValue(count<=64 && delays<=8 && histories<=8 && plans.reduce((n,row)=>n+row[2].length,0)<=64);
   return plans;
 }
 
