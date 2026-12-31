@@ -321,7 +321,15 @@ test('a socket drop carries only the relevant bends to the committed instance an
     const end=beginVisual(current.layout,[current.visual.bends]);
     current.wires.inherit(s.grabs[0],SCOPE,args.to,args.port);
     const bends=current.visual.bends;
-    assert.deepEqual(bends.get(newKey),input?knots.slice(1):knots.slice(0,2));
+    if (input) assert.deepEqual(bends.get(newKey),knots.slice(1));
+    else {
+      const branch=bends.get(newKey);
+      assert.deepEqual(branch.map(({x,y})=>({x,y})),knots.slice(0,2));
+      assert.deepEqual(bends.get(key).slice(0,2),branch);
+      assert.ok(branch.every(p=>p.shared));
+      assert.notEqual(branch[0].shared,branch[1].shared);
+      assert.deepEqual(bends.get(key)[2],knots[2]);
+    }
     assert.equal(bends.has(key),!input);
     assert.equal(bends.has(current.visual.wire(SCOPE,{...args,port:1-args.port})),false);
     end((layout,before,after,attach)=>{
@@ -443,14 +451,24 @@ test('Shift+drag from a reroute point branches a new cable from the wire source'
   assert.equal(s.errors.length, 0);
   assert.equal(s.layer.children.some(c => c.classList.contains('fx-ghost')), false, 'the ghost is removed');
   assert.equal(s.board.classList.contains('fx-wiring'), false);
-  assert.equal(s.visual.bends.size, 1, 'branching never touches the reroute geometry');
+  assert.equal(s.visual.bends.size, 1, 'the preview leaves the original bend untouched until commit');
   assert.equal(s.records.length, 1, 'the insert stays a separate, undoable visual edit');
 
   // The recorded plan passes the real edit layer: valid, acyclic, single input.
-  const next = editCanvas(structuredClone(s.graph), 'link', [], s.commands[0].args);
+  const next = editCanvas(s.graph, 'link', [], s.commands[0].args);
   assert.equal(validateGraph(next), true);
   assert.ok(next.links.some(l => l.from === 'n2' && l.to === 'n4' && l.port === 1));
   assert.deepEqual(s.graph.links, s.racks.get(SCOPE).links, 'the scene graph itself is untouched');
+  const current=scene({graph:next,workspace:s.workspace});
+  current.wires.inherit(s.grabs[0],SCOPE,'n4',1);
+  const branch=current.links.find(r=>r.link.to==='n4' && r.link.port===1).group;
+  assert.ok(branch.querySelector('.fx-shared'));
+  const knot=current.knot(branch);
+  fire(knot,'pointerdown',{clientX:300,clientY:260});
+  fire(knot,'pointerup',{clientX:320,clientY:280});
+  assert.equal(current.knot(current.row('n2')).getAttribute('cx'),'320');
+  assert.equal(current.records.length,1);
+  assert.equal(current.records[0].before.changes.length,2);
 });
 
 test('a branch from a reroute point rejects cycles and keeps the recorder untouchable', () => {
@@ -555,6 +573,25 @@ test('undo restores inserted and removed reroute points through the real journal
   restoreVisual(s.records[2].after);
   assert.equal(s.visual.bends.has(key), false, 'redo of the removal clears it again');
   assert.equal(s.restored.length, 0, 'beginVisual alone never restores; the host record does');
+});
+
+test('Shift-drag shares only the bends before the grabbed cable segment', () => {
+  for (const [x,count] of [[390,0],[440,1],[480,2],[530,3]]) {
+    const s=scene(), arc=s.row('n2');
+    for (const clientX of [410,460,510]) s.wires.bend(arc,{clientX,clientY:200});
+    const hit=arc.querySelector('.hit');
+    doc.pointTarget=s.ports.get('n4:b');
+    fire(hit,'pointerdown',{button:0,shiftKey:true,clientX:x,clientY:200});
+    fire(arc,'pointermove',{clientX:700,clientY:400});
+    fire(arc,'pointerup',{clientX:700,clientY:400});
+    const [{op,args}]=s.commands;
+    assert.equal(op,'link');
+    const graph=editCanvas(s.graph,op,[],args);
+    const current=scene({graph,workspace:s.workspace});
+    if (s.grabs[0]) current.wires.inherit(s.grabs[0],SCOPE,args.to,args.port);
+    const bends=current.visual.bends.get(current.visual.wire(SCOPE,args)) || [];
+    assert.deepEqual(bends.map(p=>p.x),[410,460,510].slice(0,count));
+  }
 });
 
 test('Shift+drag on a cable body still branches and a plain body press does nothing', () => {

@@ -14,7 +14,7 @@ const requirePoint = (p, name) => {
 
 const handleLength = (p, q) => Math.max(46, Math.abs(q.x - p.x) * 0.46);
 
-// Only Alt-click needs this bounded search. A reversed span can pass the
+// Only insertion and branching need this search. A reversed span can pass the
 // pointer twice, so refine each local minimum on each side of a fold.
 const SAMPLES = 64;
 const REFINE = 40;
@@ -75,27 +75,25 @@ export function wirePath(a, b, knots = []) {
   return d;
 }
 
-// Insert point into the knot list on the segment whose DRAWN curve passes
-// closest to it, so an Alt click on a folded or crossing cable lands in the
-// interval under the pointer instead of the nearest straight chord. The
-// pinned upstream (ComfyUI_frontend f139c90, resolvePointerTarget.ts) hit
-// tests the rendered Bezier stroke and takes the first hit in path order;
-// ties here keep the earliest segment as well. The polyline is a→knots→b,
-// so segment i of it starts at knot index i; the new point lands right after
-// that segment's start. Non-finite points and an already full list are
-// ignored, and the input array is never mutated: a fresh list is always
-// returned.
-export function insertKnot(a, b, knots, point) {
-  requirePoint(a, 'insertKnot start');
-  requirePoint(b, 'insertKnot end');
-  const list = Array.isArray(knots) ? knots.filter(isPoint).slice(0, MAX_POINTS - 2) : [];
-  if (!isPoint(point) || list.length >= MAX_POINTS - 2) return list.slice();
-  const poly = [a, ...list, b];
+// Segment i has i bends upstream. Like the stroke hit test in ComfyUI
+// f139c90, resolve folds on the drawn curve and prefer the first tied span.
+// Shift-drag needs the same interval as Alt-click even on a full cable.
+export function wireSegment(a, b, knots, point) {
+  const poly = [a, ...knots.slice(0, MAX_POINTS - 2), b];
   let best = 0, bestDist = Infinity;
   for (let i = 0; i < poly.length - 1; i++) {
     const dist = curveDistance(poly[i], poly[i + 1], point);
     // Preserve path order for coincident strokes within numerical precision.
     if (dist < bestDist - 0.0001) { bestDist = dist; best = i; }
   }
-  return [...list.slice(0, best), point, ...list.slice(best)];
+  return best;
+}
+
+export function insertKnot(a, b, knots, point) {
+  requirePoint(a, 'insertKnot start');
+  requirePoint(b, 'insertKnot end');
+  const list = Array.isArray(knots) ? knots.filter(isPoint).slice(0, MAX_POINTS - 2) : [];
+  if (!isPoint(point) || list.length >= MAX_POINTS - 2) return list;
+  list.splice(wireSegment(a, b, list, point), 0, point);
+  return list;
 }

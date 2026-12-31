@@ -4,6 +4,8 @@ User-visible changes are grouped by version. Preview builds can change before th
 
 ## 0.11.0-dev · In development
 
+- Pin a group from its header or press P to hold the frame in place while editing the cards inside it.
+- Branch at a reroute to share the upstream bends within a send or bus. Review the affected ports and outputs before changing the source. Undo restores the wires and bends together.
 - Move frame contents by position, including newly enclosed cards and reroutes. Save reusable groups with internal links, select a navigation mode and use smart guides. Customize card shapes, colors and the dashed bypass tint. [Large boards](docs/canvas-verification.md) update moved endpoints and minimap items incrementally, and the [render-budget check](docs/canvas-verification.md) records that unchanged renders skip wire remeasurement.
 - [Choose strip spacing, hide or pin channels and locate a send in either view](docs/routing-controls.md). Hiding a channel leaves its audio, recording and shortcuts active.
 - [Right-click the graph](docs/node-studio.md) to add a processor, inspect a node or build a parallel branch. See send inserts on the routing canvas.

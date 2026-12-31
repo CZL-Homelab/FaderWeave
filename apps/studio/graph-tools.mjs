@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { tag } from '../console/ui.mjs';
-import { presets, processorId } from '../../packages/routes/workflow.mjs';
+import { affectedOutputs, canvasId, editGraph, presets, processorId } from '../../packages/routes/workflow.mjs';
 import { patchMenu } from './patch-menu.mjs';
 import { canvasModel } from './canvas-model.mjs';
 import { canvasFrames, canvasLayout } from './canvas-frames.mjs';
@@ -28,14 +28,14 @@ export function graphTools(options) {
   const navigation=navigationSettings();
   let lastClick, mounted, arcClick, copied, hand=false;
   model.layoutBusy=()=>mounted?.busy();
+  function renderSelection(ids) {
+    render();
+    mounted?.frames.select(ids);
+    mounted?.viewport.focus({preventScroll:true});
+  }
   model.refreshLayout=(layout,rows)=>{
     if (mounted?.layout!==layout) return;
-    if (rows.changes) {
-      render();
-      mounted?.frames.select(rows.ids);
-      mounted?.viewport.focus({preventScroll:true});
-      return;
-    }
+    if (rows.changes) return renderSelection(rows.ids);
     mounted.frames.refresh(rows);
     mounted.frames.select(rows.map(([id])=>id));
   };
@@ -106,6 +106,12 @@ export function graphTools(options) {
     viewport.addEventListener('pointerleave',()=>{cursor=null;});
     function command(op,keys,args={},reroute) {
       if (!canEdit()) return;
+      // Confirm against the original board. A successful change synchronously
+      // remounts the wires, and only that new board can inherit the bends.
+      if (reroute) {
+        const {wires}=view;
+        if (mounted?.wires!==wires || !wires.current(reroute)) return error();
+      }
       const scope=keys[0]?.split('/')[0] || scopeFor();
       if (op==='mixer') return model.strips.showMixer(scope);
       if (['pin','collapse','lines'].includes(op)) {
@@ -114,10 +120,7 @@ export function graphTools(options) {
         if (op==='pin') frames.remember(keys);
         visual.toggle(keys,op);
         end(model.recordLayout);
-        render();
-        mounted?.frames.select(keys);
-        mounted?.viewport.focus({preventScroll:true});
-        return;
+        return renderSelection(keys);
       }
       if (['paste','paste-inputs'].includes(op)) {
         if (!scope) return model.strips.open();
@@ -127,7 +130,8 @@ export function graphTools(options) {
       const capture=op==='copy' || op==='duplicate'?frames.copyLayout(keys):null;
       const meta=['paste','paste-inputs','duplicate','delete','preset'].includes(op)
         ?beginVisual(layout,[layout.styles,layout.labels,layout.groups,layout.sizes,layout.points,visual.bends],keys):null;
-      const previous=reroute && model.past.at(-1);
+      const rewire=visual.bends.size && ['link','unlink','move-link','reroute','fan','feed','direct','add','parallel','delete','preset'].includes(op);
+      const previous=rewire && model.past.at(-1);
       const result=edits.change(op,keys,args);
       if (!result && op==='feed') return error(tr(
         '分流未应用。检查是否回接上游，或分流后超过每路 16 个效果、全局 8 个延时类效果的限制。',
@@ -142,11 +146,14 @@ export function graphTools(options) {
       if (!mounted) return;
       // The successful graph edit has already rebuilt the board. Attach
       // the new cable geometry only to that edit, never a no-op or a lock.
-      if (reroute && model.past.at(-1)!==previous) {
-        const end=beginVisual(layout,[visual.bends]);
-        const to=op==='add'?result[0]?.split('/')[1]:args.to ?? 'out';
-        mounted.wires.inherit(reroute,scope,to,args.port ?? 0);
-        end(model.recordLayout,true);
+      if (rewire && model.past.at(-1)!==previous) {
+        const end=meta?null:beginVisual(layout,[visual.bends]);
+        if (reroute) {
+          const to=op==='add'?result[0]?.split('/')[1]:args.to ?? 'out';
+          mounted.wires.inherit(reroute,scope,to,args.port ?? 0);
+        } else if (op==='fan' && args.replacement!==null) mounted.wires.inheritFan(scope,args,visual);
+        visual.retireDetached(model.mix.racks);
+        end?.(model.recordLayout,true);
       }
       if (op==='preset') mounted?.frames.forget([...view.cards.keys()].filter(id=>id.startsWith(scope+'/')));
       const select=result.length?result:keys.filter(id=>id.includes('/'));
@@ -245,7 +252,7 @@ export function graphTools(options) {
     }});
     const frames=canvasFrames({
       navigation,dialog,channelHandles,channelPositions:model.positions,visual,reroutes:view.wires.reroutes,onTemplate:(selection,label,style)=>templates({selection,label,style}),
-      board,viewport,zh,layout,grow,recordLayout:model.recordLayout,
+      board,viewport,zh,layout,grow,renderSelection,recordLayout:model.recordLayout,
       editable:canEdit,action:command,menu:(e,rows)=>menu.open(e,tr('分组','Group'),rows),
       focus:key=>{ state.fx=key; },fitBounds:target=>camera.fit(target),selectionChanged:updateMap,change:ids=>{view.redraw(ids);updateMap();}
     });
@@ -282,16 +289,39 @@ export function graphTools(options) {
       const source=edge(scope)?.sourceNode;
       return source && bus(destination) && mix.edges.find(e=>e.sourceNode===source && e.destinationNode===destination);
     }
+    function previewLinks(e,scope,args,grab) {
+      const {from,replacement,targets}=args;
+      const operation=grab?'reroute':'fan';
+      if (!edits.change('preview-'+operation,[scope],args)) return error();
+      const text=replacement===null?tr('断开全部下游','Disconnect all outputs'):from+' → '+replacement;
+      const outputs=()=>affectedOutputs(mix,scope,targets);
+      const affected=outputs(), labels=mix.buses.filter(bus=>affected.includes(bus.id)).map(tag);
+      const ports=targets.map(({to,port})=>to+' '+(port?'B':'A'));
+      const review=[
+        tr('目标端口 · ','Target ports · ')+ports.join(tr('、',', ')),
+        labels.length?tr('涉及的输出 · ','Affected outputs · ')+labels.join(tr('、',', ')):
+          tr('尚未连接到输出','No connected outputs')
+      ];
+      const confirm=grab?tr('确认换源 · ','Confirm source change · '):tr('确认修改 ','Confirm changes to ');
+      const commit=()=>{
+        // Another send can start or stop tapping this rack while its own
+        // wiring is unchanged. Never apply a different impact than reviewed.
+        if (outputs().join()!==affected.join()) return error(tr(
+          '受影响的输出已变化，请重新预览连线。','Affected outputs changed. Review the cables again.'));
+        command(operation,[scope],args,grab);
+      };
+      menu.open(e,title(scope)+' · '+text,[
+        ['confirm-'+operation,confirm+targets.length+tr(' 条连线',targets.length===1?' link':' links'),commit,'cable'],
+        ['cancel',tr('取消','Cancel'),()=>{},'close']
+      ],undefined,false,{review});
+    }
     const cables=canvasCables({board,view,racks,edge,sibling,editable:canEdit,command,error,
       previewFan:(e,{scope,id:from},replacement,targets)=>{
-        const text=replacement===null?tr('断开全部下游','Disconnect all outputs'):from+' → '+replacement;
-        const list=targets.map(l=>l.to+' '+(l.port?'B':'A')).join(', ');
-        menu.open(e,title(scope)+' · '+text,[
-          ['confirm-fan',tr('确认 ','Confirm ')+targets.length+tr(' 条 · ',' links · ')+list,
-            ()=>command('fan',[scope],{from,replacement,targets}),'cable'],
-          ['cancel',tr('取消','Cancel'),()=>{},'close']
-        ]);
+        const source=editGraph(racks.get(scope)), {feed}=source;
+        const feedId=feed && canvasId(racks.get(feed.scope)?.nodes.find(n=>n.id===feed.from));
+        previewLinks(e,scope,{scope,source,feedId,from,replacement,targets});
       },
+      previewReroute:(e,args,grab)=>previewLinks(e,args.scope,args,grab),
       search:(e,scope,args,reroute)=>search(e,scope,{...args,drop:true},reroute)});
     function previewPaste(e,scope) {
       const links=edits.upstream(scope);
@@ -483,7 +513,7 @@ export function graphTools(options) {
       command('link',[id],{from:'src',to:card.dataset.fxKey.split('/')[1],port:target.dataset.port==='b'?1:0});
     };
     viewport.addEventListener('keydown',e=>{
-      if (e.defaultPrevented || e.isComposing || e.target.closest('input,textarea,select,button,[contenteditable],[role=slider],.fx-xy')) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode===229 || e.target.closest('input,textarea,select,button,[contenteditable],[role=slider],.fx-xy')) return;
       const mod=e.ctrlKey || e.metaKey, k=e.key.toLowerCase();
       if (view.wires.busy() && k==='escape') { e.preventDefault(); view.wires.cancel(); return; }
       if (!available() || cables.busy() || frames.busy() || view.wires.busy()) return;

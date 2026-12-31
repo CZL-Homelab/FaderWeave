@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Synthetic Studio workspace. Run the production wire and frame gestures,
+// graph copies and both kinds of history without a host or audio session.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { studioMix } from '../packages/routes/studio.mjs';
+import { assignRacks, createNode, emptyGraph, mixSnapshot, rackPlan } from '../packages/routes/workflow.mjs';
+import { editCanvas } from '../apps/studio/canvas-edit.mjs';
+import { canvasFrames, canvasLayout } from '../apps/studio/canvas-frames.mjs';
+import { canvasHistory } from '../apps/studio/canvas-history.mjs';
+import { beginVisual } from '../apps/studio/canvas-journal.mjs';
+import { appearance, canvasWires } from '../apps/studio/canvas-wires.mjs';
+import { createDom, fire } from './canvas-dom-shim.mjs';
+
+const scope='in1:A1',peer='in1:A2';
+const event=(x,y,mods)=>({clientX:x,clientY:y,...mods});
+const position=knots=>knots.map(({x,y})=>[x,y]);
+
+function scene(t) {
+  const dom=createDom(),workspace={},layout=canvasLayout(),history=canvasHistory();
+  const model={mix:studioMix(1,2)},past=[],future=[],reads=[];
+  const graph=emptyGraph();
+  for (const kind of ['gain','highpass','mix','gain','gain']) graph.nodes.push(createNode(graph,kind,0,0));
+  graph.links=[['src','n1'],['n1','n2'],['n2','n3'],['n2','n4'],['n3','out']].map(([from,to])=>({from,to,port:0}));
+  assignRacks(model.mix,{[scope]:graph});
+  const create=dom.doc.createElement;
+  dom.doc.createElement=tag=>Object.assign(create(tag),{
+    toggleAttribute(name,on) { if (on) this.setAttribute(name,''); else this.removeAttribute(name); }
+  });
+  function add(parent,cls) {
+    const el=dom.doc.createElement('div');
+    el.className=cls;
+    Object.assign(el.style,{width:'1100px',height:'720px'});
+    parent.append(el);
+    return el;
+  }
+  const viewport=add(dom.body,'viewport'),board=add(viewport,'board');
+  let wires,frames,visual,layer;
+  const record=(layout,before,after,attach)=>{
+    if (attach) return history.attach(past.at(-1),layout,before,after);
+    const entry=mixSnapshot(model.mix);
+    history.markLayout(entry,layout,before,after);
+    past.push(entry);
+    future.length=0;
+  };
+  function dispose() {
+    frames?.dispose();
+    wires?.dispose();
+    layer?.remove();
+  }
+  t.after(()=>{ dispose(); dom.uninstall(); });
+  function mount({zh=false,omitOutput=false}={}) {
+    dispose();
+    const racks=new Map(Object.entries(model.mix.racks));
+    visual=appearance(workspace,racks);
+    layer=dom.doc.createElementNS(dom.doc.svgNamespace,'svg');
+    board.append(layer);
+    const links=[];
+    for (const [rack,g] of racks) for (const link of g.links) {
+      if (omitOutput && link.to==='out') continue;
+      const group=dom.doc.createElementNS(layer.namespaceURI,'g');
+      group.classList.add('fx-arc','wire');
+      Object.assign(group.dataset,{scope:rack,...link});
+      group.innerHTML='<path class="line"/><path class="hit"/><path class="under"/>';
+      layer.append(group);
+      links.push({scope:rack,link,group});
+    }
+    const anchor=(rack,id,out,port)=>{
+      reads.push([rack,id,out,port]);
+      return {x:out?100:900,y:200};
+    };
+    wires=canvasWires({board,layer,visual,links,zh,anchor,beginBend(){
+      const end=beginVisual(layout,[visual.bends]);
+      return ()=>end(record);
+    }});
+    wires.redraw();
+    for (const el of layer.querySelectorAll('.fx-knot')) el.getClientRects=()=>[el.getBoundingClientRect()];
+    frames=canvasFrames({board,viewport,layout,visual,zh,recordLayout:record,
+      reroutes:wires.reroutes,channelHandles:()=>[],channelPositions:new Map(),
+      navigation:{mode:'standard',guides:false},editable:()=>true,change:wires.redraw,
+      action:()=>assert.fail('geometry must not issue a graph command')});
+    frames.refresh();
+  }
+  mount();
+  function travel(from,to) {
+    if (!history.travelLayout(from,to,true)) assert.equal(history.travel(model,from,to,()=>true),'moved');
+    mount();
+  }
+  const arc=(to,port=0,rack=scope)=>layer.querySelector('[data-scope="'+rack+'"][data-to="'+to+'"][data-port="'+port+'"]');
+  const knot=(to,index=0,port=0,rack)=>arc(to,port,rack).querySelectorAll('.fx-knot')[index];
+  const key=(to,port=0,rack=scope)=>visual.wire(rack,model.mix.racks[rack].links.find(l=>l.to===to && l.port===port));
+  const points=(...args)=>workspace.bends.get(key(...args)) ?? [];
+  function grab(to,index=0,port=0,part='input') {
+    const socket=arc(to,port).querySelectorAll('[data-socket="'+part+'"]')[index];
+    const g=wires.grab(arc(to,port),socket);
+    assert.equal(wires.current(g),true);
+    return g;
+  }
+  function edit(racks,g,to,port,rack=scope) {
+    const before=mixSnapshot(model.mix);
+    assignRacks(model.mix,racks);
+    assert.equal(history.mark(before,model.mix),true);
+    past.push(before);
+    future.length=0;
+    mount();
+    if (!g) return;
+    const end=beginVisual(layout,[visual.bends]);
+    wires.inherit(g,rack,to,port);
+    end(record,true);
+  }
+  function branch(index=0,to='n3',port=1) {
+    const g=grab('n3',index,0,'output');
+    const next=editCanvas(model.mix.racks[scope],'link',[],{from:'n2',to,port});
+    edit({...model.mix.racks,[scope]:next},g,to,port);
+  }
+  return {dom,board,viewport,workspace,layout,model,past,reads,mount,arc,knot,grab,key,points,edit,branch,
+    get wires(){return wires;},get graph(){return model.mix.racks[scope];},
+    bend:(x,port=0,to='n3')=>wires.bend(arc(to,port),event(x,200)),
+    undo:()=>travel(past,future),redo:()=>travel(future,past)};
+}
+
+function drag(el,x,y,end='pointerup') {
+  fire(el,'pointerdown',event(300,200));
+  fire(el,'pointermove',event(x,y));
+  fire(el,end,event(x,y));
+  assert.equal(el.hasPointerCapture(1),false);
+}
+
+test('only a committed branch shares its prefix, with per-arc sockets and one attached undo',t=>{
+  const s=scene(t);
+  s.bend(300);
+  s.bend(520);
+  s.bend(300,0,'n4'); // Legacy {x,y}, same source and same coordinates.
+  const before=structuredClone(s.workspace.bends);
+  s.branch();
+  const shared=structuredClone(s.workspace.bends);
+  assert.equal(s.past.length,4);
+  assert.equal(s.board.querySelectorAll('.fx-shared').length,2);
+  assert.equal(s.board.querySelectorAll('.fx-shared .fx-socket').length,4);
+  assert.equal(s.board.querySelectorAll('.fx-shared .fx-knot').length,2);
+  assert.match(s.knot('n3').textContent,/shared reroute.*2 links/);
+  assert.match(s.arc('n3',1).querySelector('[data-socket=input]').textContent,/all 2 links/);
+  assert.equal(s.grab('n4').members,undefined);
+  assert.equal(s.grab('n3',1).members,undefined);
+  assert.equal(s.wires.reroutes().length,3);
+  s.model.mix.inputs[0].mute=true;
+  s.undo();
+  assert.deepEqual(s.workspace.bends,before);
+  assert.equal(s.arc('n3',1),null);
+  assert.equal(s.board.querySelector('.fx-shared'),null);
+  s.redo();
+  assert.deepEqual(s.workspace.bends,shared);
+  assert.ok(s.model.mix.inputs[0].mute);
+  s.mount({zh:true});
+  assert.match(s.knot('n3').textContent,/共享转接点.*2 条连线/);
+  assert.match(s.arc('n3').querySelector('[data-socket=input]').textContent,/2 条连线更换来源/);
+  assert.match(s.arc('n3').querySelector('[data-socket=output]').textContent,/保留原有 2 条连线/);
+  const mix=structuredClone(s.model.mix),plan=rackPlan(s.model.mix);
+  const grabbed=s.grab('n3',0,1);
+  for (const end of ['lostpointercapture','pointercancel']) {
+    drag(s.knot('n3',0,1),330,252,end);
+    assert.deepEqual(s.workspace.bends,shared);
+    assert.equal(s.past.length,4);
+    assert.ok(s.wires.current(grabbed));
+  }
+  const el=s.knot('n3',0,1);
+  fire(el,'pointerdown',event(300,200));
+  s.dom.resetCounts();
+  s.reads.length=0;
+  fire(el,'pointermove',event(330,252));
+  assert.equal(s.dom.count.dWrites,6,'three paths per affected wire');
+  assert.equal(s.reads.length,3,'one source and two input ports');
+  fire(el,'pointerup',event(330,252));
+  assert.equal(s.wires.current(grabbed),false);
+  assert.deepEqual(position(s.points('n3')),[[330,252],[520,200]]);
+  assert.deepEqual(position(s.points('n3',1)),[[330,252]]);
+  assert.deepEqual(s.points('n4'),[{x:300,y:200}]);
+  assert.equal(s.past.length,5);
+  s.undo();
+  assert.deepEqual(s.workspace.bends,shared);
+  s.redo();
+  drag(s.knot('n4'),400,330);
+  assert.deepEqual(position(s.points('n3',1)),[[330,252]]);
+  assert.deepEqual(s.points('n4'),[{x:400,y:330}]);
+  assert.deepEqual(s.model.mix,mix);
+  assert.deepEqual(rackPlan(s.model.mix),plan);
+});
+
+test('nested splits derive exact members and migrate only the downstream subchain, including Mix B',t=>{
+  const s=scene(t);
+  for (const x of [220,420,660]) s.bend(x);
+  s.branch(1);
+  s.bend(710,1);
+  s.branch(0,'n5',0);
+  const first=s.grab('n3');
+  assert.deepEqual(first.members.map(m=>[m.to,m.port]),[['n3',0],['n3',1],['n5',0]]);
+  const g=s.grab('n3',1,1);
+  assert.equal(g.part,'input');
+  assert.equal(g.key,s.key('n3',1));
+  assert.deepEqual(g.members,[0,1].map(port=>({
+    key:s.key('n3',port),index:1,knots:s.points('n3',port),scope,from:'n2',to:'n3',port
+  })));
+  const before=structuredClone(s.workspace.bends);
+  let next=s.graph;
+  for (const m of g.members) next=editCanvas(next,'move-link',[],{
+    oldFrom:m.from,oldTo:m.to,oldPort:m.port,from:'n1',to:m.to,port:m.port
+  });
+  s.edit({[scope]:next},g);
+  for (const m of g.members) {
+    assert.equal(s.workspace.bends.has(m.key),false);
+    assert.deepEqual(s.points(m.to,m.port),m.knots.slice(m.index));
+  }
+  assert.deepEqual(position(s.points('n5')),[[220,200]]);
+  assert.equal(s.grab('n5').members,undefined);
+  assert.equal(s.graph.links.find(l=>l.to==='n4').from,'n2');
+  const after=structuredClone(s.workspace.bends);
+  s.undo();
+  assert.deepEqual(s.workspace.bends,before);
+  assert.equal(s.grab('n3').members.length,3);
+  s.redo();
+  assert.deepEqual(s.workspace.bends,after);
+  assert.equal(s.grab('n3').members.length,2);
+  drag(s.knot('n3'),456,238);
+  assert.deepEqual(position(s.points('n3',1)),[[456,238],[710,200]]);
+  assert.deepEqual(position(s.points('n3')),[[456,238],[660,200]]);
+});
+
+test('insertion on a shared segment propagates up to the split, respects the shortest capacity and undoes once',t=>{
+  const s=scene(t);
+  s.bend(420);
+  s.branch();
+  s.bend(240,1);
+  assert.deepEqual(s.points('n3'),s.points('n3',1));
+  assert.equal(s.grab('n3').members.length,2);
+  s.undo();
+  assert.deepEqual([0,1].map(p=>position(s.points('n3',p))),[[[420,200]],[[420,200]]]);
+  s.redo();
+  for (const x of [500,600,700,800]) s.bend(x);
+  const before=structuredClone(s.workspace.bends),count=s.past.length;
+  s.bend(330,1);
+  assert.deepEqual(s.workspace.bends,before);
+  assert.equal(s.past.length,count);
+  s.wires.bend(s.arc('n3',1),null,0);
+  assert.deepEqual(position(s.points('n3')),[[420,200],[500,200],[600,200],[700,200],[800,200]]);
+  assert.deepEqual(position(s.points('n3',1)),[[420,200]]);
+  s.undo();
+  assert.deepEqual(s.workspace.bends,before);
+  s.redo();
+  assert.equal(s.grab('n3').members.length,2);
+});
+
+test('Ctrl, marquee, nested frame drags and Delete treat two shared points as two items',t=>{
+  const s=scene(t);
+  for (const x of [240,420,680]) s.bend(x);
+  s.branch(1);
+  const before=structuredClone(s.workspace.bends),mix=structuredClone(s.model.mix);
+  s.layout.groups.set(1,{id:1,x:120,y:100,w:450,h:220,ids:[]});
+  s.layout.groups.set(2,{id:2,x:160,y:120,w:360,h:170,ids:[]});
+  s.mount();
+  const selected=()=>s.board.querySelectorAll('.fx-knot.canvas-selected').length;
+  const count=()=>s.dom.body.querySelector('.fx-toolbox-count').textContent;
+  const ctrl={ctrlKey:true};
+  fire(s.knot('n3',0,1),'pointerdown',event(240,200,ctrl));
+  assert.equal(selected(),2);
+  assert.equal(count(),'1');
+  fire(s.knot('n3'),'pointerdown',event(240,200,ctrl));
+  assert.equal(selected(),0);
+  const head=()=>s.board.querySelector('[data-frame-id="1"] .fx-frame-head');
+  const move=()=>{
+    fire(head(),'pointerdown',event(200,110));
+    s.dom.resetCounts();
+    fire(head(),'pointermove',event(230,130));
+    s.dom.pumpFrames();
+    assert.equal(s.dom.count.dWrites,6,'one path update per wire even with two shared points');
+    assert.deepEqual(position(s.points('n3')),[[270,220],[450,220],[680,200]]);
+    assert.deepEqual(position(s.points('n3',1)),[[270,220],[450,220]]);
+  };
+  move();
+  fire(s.viewport,'keydown',{key:'Escape'});
+  assert.deepEqual(s.workspace.bends,before);
+  assert.equal(s.past.length,4);
+  move();
+  fire(head(),'pointerup',event(230,130));
+  assert.equal(s.past.length,5);
+  const moved=structuredClone(s.workspace.bends);
+  s.undo();
+  assert.deepEqual(s.workspace.bends,before);
+  s.redo();
+  assert.deepEqual(s.workspace.bends,moved);
+  fire(s.board,'pointerdown',event(260,210));
+  fire(s.viewport,'pointerup',event(460,230));
+  assert.equal(selected(),4);
+  assert.equal(count(),'2');
+  fire(s.viewport,'keydown',{key:'Delete'});
+  assert.deepEqual(position(s.points('n3')),[[680,200]]);
+  assert.deepEqual(s.points('n3',1),[]);
+  assert.equal(selected(),0);
+  assert.equal(s.board.querySelectorAll('.knot-selected').length,0);
+  assert.equal(s.past.length,6);
+  s.undo();
+  assert.deepEqual(s.workspace.bends,moved);
+  assert.equal(s.grab('n3').members.length,2);
+  s.redo();
+  assert.equal(s.board.querySelector('.fx-shared'),null);
+  assert.deepEqual(s.model.mix,mix);
+});
+
+test('hidden links still participate, detached geometry does not, and stale captures cannot migrate a subset',t=>{
+  const s=scene(t);
+  s.bend(340);
+  s.branch(0,'out',0);
+  s.mount({omitOutput:true});
+  assert.equal(s.arc('out'),null);
+  assert.deepEqual(s.grab('n3').members.map(m=>m.to),['n3','out']);
+  drag(s.knot('n3'),356,221);
+  assert.deepEqual(s.points('out'),s.points('n3'));
+  const g=s.grab('n3');
+  const out=g.members.find(m=>m.to==='out');
+  out.knots[0].x++;
+  assert.equal(s.wires.current(g),false);
+  out.knots[0].x--;
+  assert.ok(s.wires.current(g));
+  s.workspace.bends.set(out.key,structuredClone(out.knots));
+  assert.equal(s.wires.current(g),false,'even an identical replacement is a different capture');
+  const fresh=s.grab('n3');
+  const link=s.graph.links.pop();
+  assert.equal(link.to,'out');
+  assert.equal(s.wires.current(fresh),false);
+  s.graph.links.push(link);
+  const before=structuredClone(s.workspace.bends),old=s.wires;
+  const partial=editCanvas(s.graph,'link',[],{from:'n1',to:'n3',port:0});
+  s.edit({[scope]:partial},fresh);
+  assert.equal(old.current(fresh),false);
+  assert.deepEqual(s.workspace.bends,before,'the affected ports must all have migrated');
+  assert.equal(s.grab('out').members,undefined,'only one live link still goes through this point');
+  assert.equal(s.board.querySelector('.fx-shared'),null);
+  s.undo();
+  assert.equal(s.grab('out').members.length,2);
+  s.arc('n3').style.display='none';
+  s.wires.redraw();
+  fire(s.knot('out'),'pointerdown',event(356,221,{ctrlKey:true}));
+  fire(s.viewport,'keydown',{key:'Delete'});
+  assert.equal(s.workspace.bends.size,0);
+  s.undo();
+  assert.deepEqual(s.workspace.bends,before);
+});
+
+test('a sibling send receives independent positions even when branching from a shared trunk',t=>{
+  const s=scene(t);
+  s.bend(300);
+  s.branch();
+  const g=s.grab('n3',0,0,'output');
+  const other=emptyGraph();
+  other.feed={scope,from:'n2'};
+  s.edit({[scope]:s.graph,[peer]:other},g,'out',0,peer);
+  const copy=s.arc('out',0,peer);
+  assert.deepEqual(s.points('out',0,peer),[{x:300,y:200}]);
+  assert.equal(copy.querySelector('.fx-shared'),null);
+  assert.equal(s.grab('n3').members.length,2);
+  drag(s.knot('out',0,0,peer),391,233);
+  assert.deepEqual(position(s.points('n3')),[[300,200]]);
+  drag(s.knot('n3'),522,241);
+  assert.deepEqual(position(s.points('n3',1)),[[522,241]]);
+  assert.deepEqual(s.points('out',0,peer),[{x:391,y:233}]);
+  s.undo();
+  s.undo();
+  s.undo();
+  assert.equal(s.arc('out',0,peer),null);
+  assert.equal(s.grab('n3').members.length,2);
+  s.redo();
+  assert.deepEqual(s.points('out',0,peer),[{x:300,y:200}]);
+});
+
+test('a full layout retires detached geometry before a live branch and restores it on undo',t=>{
+  const s=scene(t);
+  s.bend(300);
+  const bends=s.workspace.bends;
+  for (let i=1;i<512;i++) bends.set('retired-'+i,[{x:110,y:100}]);
+  const before=structuredClone(bends);
+  s.branch();
+  assert.equal(bends.size,512);
+  assert.equal(s.grab('n3').members.length,2);
+  assert.equal(bends.has('retired-1'),false);
+  s.undo();
+  assert.deepEqual(bends,before);
+  s.redo();
+  assert.equal(bends.size,512);
+  assert.equal(s.grab('n3').members.length,2);
+});

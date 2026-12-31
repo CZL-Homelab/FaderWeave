@@ -6,7 +6,7 @@
 
 **One audio canvas is the development priority.** Use the mixer for live controls and the graph to assemble and inspect audio paths. Every sound proposal below belongs on that canvas. See [milestones](architecture.md#next-milestones).
 
-Keep camera stability, resizing, equal-gap guides, the selection toolbar, Select/Hand, focus transitions, overlapping frames and two-sided reroutes in the [regression suite](canvas-verification.md). Next compare a shared reroute across several wires, its upstream replacement and compound undo with the pinned frontend. Studio currently copies the bends of a new branch. Sharing a signal must never silently change another send.
+The [regression suite](canvas-verification.md) covers camera stability, resizing, equal-gap guides, the selection toolbar, Select and Hand, focus transitions, overlapping frames and group pins. On one send or bus, a shared reroute keeps its branches together. Check the affected ports and outputs before changing the source. One undo restores the cables and their bends. Shared signal taps across sends still have independent layouts.
 
 | Priority | Scope | Acceptance |
 | --- | --- | --- |
