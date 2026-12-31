@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { tag } from '../console/ui.mjs';
-import { presets, processorId } from '../../packages/routes/workflow.mjs';
+import { canvasId, editGraph, presets, processorId } from '../../packages/routes/workflow.mjs';
 import { patchMenu } from './patch-menu.mjs';
 import { canvasModel } from './canvas-model.mjs';
 import { canvasFrames, canvasLayout } from './canvas-frames.mjs';
@@ -291,19 +291,22 @@ export function graphTools(options) {
     }
     function previewLinks(e,scope,args,grab) {
       const {from,replacement,targets}=args;
-      if (grab && !edits.change('preview-reroute',[scope],args)) return error();
+      const operation=grab?'reroute':'fan';
+      if (!edits.change('preview-'+operation,[scope],args)) return error();
       const text=replacement===null?tr('断开全部下游','Disconnect all outputs'):from+' → '+replacement;
       const list=targets.map(l=>l.to+' '+(l.port?'B':'A')).join(', ');
       const confirm=grab?tr('确认换源 · ','Confirm source change · '):tr('确认 ','Confirm ');
       menu.open(e,title(scope)+' · '+text,[
-        [grab?'confirm-reroute':'confirm-fan',confirm+targets.length+tr(' 条 · ',' links · ')+list,
-          ()=>command(grab?'reroute':'fan',[scope],args,grab),'cable'],
+        ['confirm-'+operation,confirm+targets.length+tr(' 条 · ',' links · ')+list,
+          ()=>command(operation,[scope],args,grab),'cable'],
         ['cancel',tr('取消','Cancel'),()=>{},'close']
       ]);
     }
     const cables=canvasCables({board,view,racks,edge,sibling,editable:canEdit,command,error,
       previewFan:(e,{scope,id:from},replacement,targets)=>{
-        previewLinks(e,scope,{from,replacement,targets});
+        const source=editGraph(racks.get(scope)), {feed}=source;
+        const feedId=feed && canvasId(racks.get(feed.scope)?.nodes.find(n=>n.id===feed.from));
+        previewLinks(e,scope,{scope,source,feedId,from,replacement,targets});
       },
       previewReroute:(e,args,grab)=>previewLinks(e,args.scope,args,grab),
       search:(e,scope,args,reroute)=>search(e,scope,{...args,drop:true},reroute)});

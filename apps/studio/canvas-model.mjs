@@ -39,15 +39,15 @@ export function canvasModel({model,apply,recorder,openCard}) {
     }
     const {mix}=model, racks={...mix.racks}, batches=byScope(keys);
     const added=[];
-    const preview=command==='preview-reroute';
-    if (preview) command='reroute';
+    const preview=command==='preview-reroute' || command==='preview-fan';
+    if (preview) command=command.slice('preview-'.length);
     // A reused node address cannot authorize either step of a cable change.
-    if (command==='reroute') {
+    if (command==='reroute' || command==='fan') {
       const graph=racks[args.scope];
       if (keys.length!==1 || keys[0]!==args.scope || keys[0].includes('/') || !graph ||
           !sameRack(args.source,graph) || recorder.status?.(args.scope)?.active) return false;
       const feed=graph.feed;
-      if (feed && args.from==='src') {
+      if (feed && (args.from==='src' || args.replacement==='src')) {
         const upstream=racks[feed.scope]?.nodes.find(n=>n.id===feed.from);
         if (!args.feedId || canvasId(upstream)!==args.feedId) return false;
       }

@@ -27,13 +27,13 @@ export async function gestureChecks(page) {
     await page.mouse.move(b.x,b.y,{steps:6});
     await page.mouse.up();
   };
-  const point=async locator=>locator.evaluate(line=>{
-    for (const t of [.5,.7,.3,.85,.15]) {
+  const point=async (locator,fractions=[.5,.7,.3,.85,.15])=>locator.evaluate((line,ratios)=>{
+    for (const t of ratios) {
       const p=line.getPointAtLength(line.getTotalLength()*t).matrixTransform(line.getScreenCTM());
       if (document.elementFromPoint(p.x,p.y)===line) return {x:p.x,y:p.y};
     }
     throw new Error('No visible wire segment');
-  });
+  },fractions);
   await action('graph');
   if (await get('#graph-link').getAttribute('aria-pressed')==='false') await get('#graph-link').click();
   const append=async kind=>{
@@ -125,6 +125,39 @@ export async function gestureChecks(page) {
   const input=port('n3','in');
   await input.click({modifiers:['Control','Alt']});
   assert.deepEqual(await arcs(),original);
+  // Pick the stroke on each side of a bend, away from both sockets.
+  // Only the downstream span shares the bend when Shift starts a branch.
+  const stroke=get('.fx-arc[data-from=n1][data-to=n2] .hit');
+  const insertion=await point(stroke);
+  await page.keyboard.down('Alt');
+  await page.mouse.click(insertion.x,insertion.y);
+  await page.keyboard.up('Alt');
+  const dot=get('.fx-knot');
+  const bendStart=await center(dot);
+  await drag(bendStart,{x:bendStart.x,y:bendStart.y+94});
+  for (const [ratios,shared] of [[[.25,.18,.31],false],[[.75,.81,.69],true]]) {
+    const hit=await point(stroke,ratios);
+    await page.keyboard.down('Shift');
+    await drag(hit,await center(input));
+    await page.keyboard.up('Shift');
+    assert.deepEqual(await arcs(),[...original,'n1>n3:0'].sort());
+    assert.equal(await get('.fx-shared').count(),shared?2:0);
+    assert.equal(await dot.count(),shared?2:1);
+    if (shared) {
+      await origin.click({modifiers:['Control','Alt']});
+      await option('confirm-fan');
+      assert.deepEqual(await arcs(),original.slice(1));
+      assert.equal(await dot.count(),0);
+      await key('Control+z');
+      assert.equal(await get('.fx-shared').count(),2);
+    }
+    await key('Control+z');
+    assert.deepEqual(await arcs(),original);
+    assert.equal(await dot.count(),1);
+  }
+  await key('Control+z');
+  await key('Control+z');
+  assert.equal(await dot.count(),0);
   // Move an entire fan-out with one preview. Cancelling leaves it untouched.
   await page.keyboard.down('Shift');
   await drag(await center(origin),await center(port('n3','out')));

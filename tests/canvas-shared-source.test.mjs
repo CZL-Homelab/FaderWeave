@@ -237,6 +237,24 @@ test('Shift on the original output still previews all four links as a fan',t=>{
   assert.deepEqual(s.state.bends,before);
 });
 
+test('a pending whole-output change rejects recycled processors and newly locked racks',t=>{
+  const s=scene(t), before=structuredClone(s.state.bends);
+  for (const change of [
+    ()=>{s.graph().nodes[2]=structuredClone(s.graph().nodes[2]);},
+    ()=>{s.locks.recording=true;}
+  ]) {
+    s.drag(s.port('n2'),s.port('n1'),true);
+    const confirm=s.button('confirm-fan');
+    assert.ok(confirm);
+    change();
+    fire(confirm,'click');
+    assert.deepEqual(s.log,[]);
+    assert.deepEqual(inputs(s.graph()),destinations('n1'));
+    assert.deepEqual(s.state.bends,before);
+    s.render();
+  }
+});
+
 test('disconnect retires only the detached bends and a fresh link cannot rejoin an old trunk',t=>{
   const s=scene(t);
   const before=structuredClone(s.state.bends), {key}=s.members[1];
