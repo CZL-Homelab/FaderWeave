@@ -104,7 +104,7 @@ export function graphTools(options) {
     }
     viewport.addEventListener('pointermove',e=>{cursor=pointer(e);});
     viewport.addEventListener('pointerleave',()=>{cursor=null;});
-    function command(op,keys,args={}) {
+    function command(op,keys,args={},reroute) {
       if (!canEdit()) return;
       const scope=keys[0]?.split('/')[0] || scopeFor();
       if (op==='mixer') return model.strips.showMixer(scope);
@@ -127,6 +127,7 @@ export function graphTools(options) {
       const capture=op==='copy' || op==='duplicate'?frames.copyLayout(keys):null;
       const meta=['paste','paste-inputs','duplicate','delete','preset'].includes(op)
         ?beginVisual(layout,[layout.styles,layout.labels,layout.groups,layout.sizes,layout.points,visual.bends],keys):null;
+      const previous=reroute && model.past.at(-1);
       const result=edits.change(op,keys,args);
       if (!result && op==='feed') return error(tr(
         '分流未应用。检查是否回接上游，或分流后超过每路 16 个效果、全局 8 个延时类效果的限制。',
@@ -139,6 +140,14 @@ export function graphTools(options) {
         mounted?.frames.removeExtras(args);
       }
       if (!mounted) return;
+      // The successful graph edit has already rebuilt the board. Attach
+      // the new cable geometry only to that edit, never a no-op or a lock.
+      if (reroute && model.past.at(-1)!==previous) {
+        const end=beginVisual(layout,[visual.bends]);
+        const to=op==='add'?result[0]?.split('/')[1]:args.to ?? 'out';
+        mounted.wires.inherit(reroute,scope,to,args.port ?? 0);
+        end(model.recordLayout,true);
+      }
       if (op==='preset') mounted?.frames.forget([...view.cards.keys()].filter(id=>id.startsWith(scope+'/')));
       const select=result.length?result:keys.filter(id=>id.includes('/'));
       const current=mounted?.frames;
@@ -245,7 +254,7 @@ export function graphTools(options) {
     }});
     // Choosing a send or bus on the background only decides where a draft
     // lives. Edits to a live path require a wire or an explicit channel action.
-    function addMenu(e,scope,rows,args,only=false) {
+    function addMenu(e,scope,rows,args,only=false,reroute) {
       if (!canEdit()) return;
       const draft=!!args.draft;
       const loose=draft || args.branchFrom!==undefined || args.drop;
@@ -263,10 +272,10 @@ export function graphTools(options) {
       menu.open(e,heading,rows,(kind,chosen)=>{
         const path=chosen || scope;
         if (!canEdit() || !path || !(bus(path)||shown(edge(path)))) return;
-        command('add',[path],{...args,kind,point});
+        command('add',[path],{...args,kind,point},reroute);
       },only,{scopes,addLabel,filter:kind=>kind!=='note' || draft});
     }
-    const search=(e,scope,args={})=>addMenu(e,scope,[],args,true);
+    const search=(e,scope,args={},reroute)=>addMenu(e,scope,[],args,true,reroute);
     function sibling(scope,destination) {
       const source=edge(scope)?.sourceNode;
       return source && bus(destination) && mix.edges.find(e=>e.sourceNode===source && e.destinationNode===destination);
@@ -281,7 +290,7 @@ export function graphTools(options) {
           ['cancel',tr('取消','Cancel'),()=>{},'close']
         ]);
       },
-      search:(e,scope,args)=>search(e,scope,{...args,drop:true})});
+      search:(e,scope,args,reroute)=>search(e,scope,{...args,drop:true},reroute)});
     function previewPaste(e,scope) {
       const links=edits.upstream(scope);
       if (!links.length) return error(tr('当前路径与复制时不一致，或没有外部输入。','Source path changed or there are no external inputs.'));
@@ -438,7 +447,7 @@ export function graphTools(options) {
     };
     board.addEventListener('click',e=>{
       const arc=e.target.closest('.fx-arc');
-      if (!arc || !canEdit() || e.shiftKey || e.target.closest('.fx-knot')) return;
+      if (!arc || !canEdit() || e.shiftKey || e.target.closest('.fx-reroute')) return;
       const {scope,to,port}=arc.dataset;
       if (e.altKey) {
         arcClick=null;
@@ -510,7 +519,7 @@ export function graphTools(options) {
       }
     });
     viewport.parentElement.querySelector('[data-action=arrange]')?.addEventListener('click',()=>frames.reset());
-    mounted={viewport,frames,layout,reveal,busy:()=>busy()||cables.busy()||frames.busy()||view.wires.busy(),scope:()=>scopeFor(),open:library};
+    mounted={viewport,frames,layout,wires:view.wires,reveal,busy:()=>busy()||cables.busy()||frames.busy()||view.wires.busy(),scope:()=>scopeFor(),open:library};
     function directDrop(source,destination) {
       const send=mix.edges.find(e=>e.sourceNode===source && e.destinationNode===destination);
       const graph=racks.get(send?.id);
