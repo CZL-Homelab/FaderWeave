@@ -299,13 +299,32 @@ async function benchBrute() {
   return { reads, expected, applied };
 }
 
-async function benchDragPrep({ key }) {
+async function benchDragPrep({ key, moves, stepX, stepY }) {
   const budget = window.__fwBudget;
   const instrument = window.__fwBudgetInstrument;
   const card = budget.view.cards.get(key);
-  const rect = card.getBoundingClientRect();
-  const startX = Math.round(rect.left + rect.width / 2);
-  const startY = Math.round(rect.top + 8);
+  const title = card.querySelector('.fx-title');
+  // The production board can place the first lane outside the 1280x800
+  // viewport, so scroll the real title into view exactly like the
+  // production follow gate before measuring anything.
+  title.scrollIntoView({ block: 'center', inline: 'center' });
+  const viewportRect = budget.viewport.getBoundingClientRect();
+  const titleRect = title.getBoundingClientRect();
+  const boardScale = budget.board.getBoundingClientRect().width / budget.board.offsetWidth;
+  // Safe title point: the title's own center; the hit test below proves it
+  // lands on the real card title and is not occluded.
+  const startX = Math.round(titleRect.left + titleRect.width / 2);
+  const startY = Math.round(titleRect.top + titleRect.height / 2);
+  const hit = document.elementFromPoint(startX, startY);
+  const plan = {
+    minX: startX, minY: startY,
+    maxX: startX + stepX * moves, maxY: startY + stepY * moves
+  };
+  // The drag clamps card motion to the board, so the card's logical margins
+  // must fit the whole planned trajectory while the board stays at scale 1.
+  const clampSafe = boardScale === 1 &&
+    card.offsetLeft + stepX * moves <= budget.payload.width &&
+    card.offsetTop + stepY * moves <= budget.payload.height;
   instrument.install();
   instrument.reset();
   document.addEventListener('pointerdown', event => {
@@ -324,7 +343,14 @@ async function benchDragPrep({ key }) {
     startX, startY, key,
     left0: card.style.left, top0: card.style.top,
     rafBaseline: instrument.rafPending.size,
-    before: budget.snapshot(), target
+    before: budget.snapshot(), target,
+    boardScale, clampSafe, plan,
+    viewportRect: { left: viewportRect.left, top: viewportRect.top,
+      right: viewportRect.right, bottom: viewportRect.bottom },
+    titleRect: { left: titleRect.left, top: titleRect.top,
+      right: titleRect.right, bottom: titleRect.bottom },
+    hit: hit ? { tag: hit.tagName, className: hit.getAttribute('class') || '',
+      inTitle: title.contains(hit), inCard: card.contains(hit) } : null
   };
 }
 
@@ -630,9 +656,24 @@ export async function canvasBudgetChecks(page) {
 
       assertBrute(await page.evaluate(benchBrute), size * 5);
 
-      const prep = await page.evaluate(benchDragPrep, { key: target.key });
-      assert.ok(prep.startX > 50 && prep.startX < 1230 && prep.startY > 50 && prep.startY < 750,
-        'the drag target stays away from the edge-pan zone');
+      const prep = await page.evaluate(benchDragPrep,
+        { key: target.key, moves: MOVES, stepX: STEP_X, stepY: STEP_Y });
+      // The prep scrolls the real title into view. The hit must be that
+      // card's title, the board must stay at scale 1, the card must have
+      // logical room for the drag, and the whole planned trajectory - not
+      // just its start - must stay 50px inside every actual viewport edge.
+      const diag = `point=${prep.startX},${prep.startY} title=${JSON.stringify(prep.titleRect)} ` +
+        `viewport=${JSON.stringify(prep.viewportRect)} hit=${JSON.stringify(prep.hit)} ` +
+        `plan=${JSON.stringify(prep.plan)} boardScale=${prep.boardScale} clampSafe=${prep.clampSafe}`;
+      assert.equal(prep.boardScale, 1, 'the board must stay at scale 1 - ' + diag);
+      assert.ok(prep.clampSafe, 'the card has logical room for the whole trajectory - ' + diag);
+      assert.ok(prep.hit && prep.hit.inTitle && prep.hit.inCard,
+        'the drag point hits the real card title - ' + diag);
+      assert.ok(prep.plan.minX >= prep.viewportRect.left + 50 &&
+        prep.plan.maxX <= prep.viewportRect.right - 50 &&
+        prep.plan.minY >= prep.viewportRect.top + 50 &&
+        prep.plan.maxY <= prep.viewportRect.bottom - 50,
+        'the whole 20-move trajectory stays away from the edge-pan zone - ' + diag);
       assert.equal(prep.target.length, 2, 'a mid-chain card owns two cables');
       await page.mouse.move(prep.startX, prep.startY);
       await page.mouse.down();
