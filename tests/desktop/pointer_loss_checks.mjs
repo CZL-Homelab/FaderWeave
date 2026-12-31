@@ -62,27 +62,35 @@ async function dragThenInterrupt(page, get, interrupt, context) {
   const sel = cardSel('n2');
   const rect = () => cardRect(page, sel);
   const undo = get('[data-action="undo"]');
-  const start = await center(page.locator(sel + ' .fx-title strong').first());
+  const title = get(sel + ' .fx-title strong').first();
+  const cursor = locator => locator.evaluate(el => getComputedStyle(el).cursor);
+  const start = await center(title);
   const r0 = await rect();
   const undoState = await undo.isDisabled();
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
+  assert.equal(await cursor(title), 'grab');
   await page.mouse.move(start.x + 40, start.y + 12, { steps: 4 });
   // The production toolbox retires during a running drag: this is the live
   // drag signal, independent of any snap the equal-gap guides may apply.
   assert.ok(await get('.fx-toolbox').isHidden(), context + ': the drag is live mid-gesture');
   assert.notDeepEqual(await rect(), r0, context + ': card has moved before interruption');
+  assert.equal(await cursor(title), 'grabbing');
   await interrupt(page, sel);
   await page.mouse.up();
+  assert.equal(await cursor(title), 'grab');
   assert.deepEqual(await rect(), r0, context + ': the card returns to its pre-gesture position');
   assert.equal(await undo.isDisabled(), undoState, context + ': the interruption records no history');
   await assertNoCanvasResidue(page, context);
-  // Continuity · 下一次仍可正常操作：the next real drag commits once and
-  // travels the journal back.
-  await page.mouse.move(start.x, start.y);
+  // Resume from the body label, clear of the port and control buttons.
+  const body = get(sel + ' .fx-inlet');
+  const next = await center(body);
+  await page.mouse.move(next.x, next.y);
   await page.mouse.down();
-  await page.mouse.move(start.x + 40, start.y + 20, { steps: 5 });
+  await page.mouse.move(next.x + 40, next.y + 20, { steps: 5 });
+  assert.equal(await cursor(body), 'grabbing');
   await page.mouse.up();
+  assert.notEqual(await cursor(body), 'grabbing');
   const moved = await rect();
   assert.ok(moved.x - r0.x > 10 && moved.y - r0.y > 5, context + ': the later move committed');
   assert.ok(await undo.isEnabled(), context + ': the commit is undoable');

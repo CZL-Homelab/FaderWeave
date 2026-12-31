@@ -80,9 +80,17 @@ export async function gestureChecks(page) {
   await key('Control+z');
   await view.focus();
   await key('Tab');
-  await menu.locator('input').fill('compressor');
+  const search=menu.locator('input');
+  await search.fill('compressor');
   await key('ArrowDown');
-  assert.equal(await page.evaluate(()=>document.activeElement.dataset.patch),'compressor');
+  assert.equal(await search.evaluate(el=>document.activeElement===el),true);
+  const current=menu.locator('[role=option][aria-selected=true]');
+  assert.equal(await current.getAttribute('data-patch'),'compressor');
+  assert.equal(await search.getAttribute('aria-activedescendant'),await current.getAttribute('id'));
+  await key('Backspace');
+  assert.equal(await search.inputValue(),'compresso');
+  assert.equal(await current.count(),0);
+  assert.equal(await search.getAttribute('aria-activedescendant'),null);
   await key('Escape');
   assert.equal(await menu.count(),0);
   await action('fit');
@@ -148,6 +156,7 @@ export async function gestureChecks(page) {
   const dot=get('.fx-knot');
   const bendStart=await center(dot);
   await drag(bendStart,{x:bendStart.x,y:bendStart.y+94});
+  assert.equal(await get('.fx-knot.canvas-selected').count(),1);
   for (const [ratios,shared] of [[[.25,.18,.31],false],[[.75,.81,.69],true]]) {
     const hit=await point(stroke,ratios);
     await page.keyboard.down('Shift');
@@ -157,6 +166,12 @@ export async function gestureChecks(page) {
     assert.equal(await get('.fx-shared').count(),shared?2:0);
     assert.equal(await dot.count(),shared?2:1);
     if (shared) {
+      // Both SVG handles represent one selectable point.
+      const sharedPoint=await center(dot.first());
+      await page.mouse.click(sharedPoint.x,sharedPoint.y);
+      assert.equal(await get('.fx-knot.canvas-selected').count(),2);
+      assert.equal(await get('.fx-toolbox-count').textContent(),'1');
+      assert.deepEqual(await arcs(),[...original,'n1>n3:0'].sort());
       await origin.click({modifiers:['Control','Alt']});
       await option('confirm-fan');
       assert.deepEqual(await arcs(),original.slice(1));
@@ -193,6 +208,11 @@ export async function gestureChecks(page) {
   assert.equal(await port('n1','in').evaluate(el=>el.classList.contains('fx-legal')),false);
   await key('Escape');
   assert.equal(await get('.fx-legal').count(),0);
+  // A modified second click must not complete a pending connection.
+  await origin.click();
+  await input.click({modifiers:['Shift']});
+  assert.deepEqual(await arcs(),original);
+  assert.equal(await get('.fx-armed,.fx-legal,.board.fx-wiring').count(),0);
   await origin.click();
   await input.click();
   assert.deepEqual(await arcs(),[...original,'n1>n3:0'].sort());

@@ -26,6 +26,9 @@
 .patch-menu button:is(:focus-visible,:hover), #workflow .patch-menu button:is(:focus-visible,:hover) {
   background:var(--selected); outline:1px solid var(--line); outline-offset:-1px;
 }
+.patch-menu button[aria-selected=true], #workflow .patch-menu button[aria-selected=true] {
+  background:var(--selected); outline:2px solid var(--a); outline-offset:-2px;
+}
 .patch-menu select,.patch-menu input[type=search] {
   width:calc(100% - 8px); margin:6px 4px; padding:8px; border:1px solid var(--line);
   background:var(--well); color:var(--ink); border-radius:6px;

@@ -193,6 +193,21 @@ export async function mixedSelectionChecks(page) {
   assert.equal(await row.getAttribute('aria-keyshortcuts'), 'Alt+F10');
   await title(n2sel).click({ modifiers: ['Control'] });
   assert.equal(await count.textContent(), '2');
+  // The context menu keeps a selected set, but targets only the new card
+  // when opened outside it. Dismiss each without editing the mix.
+  const copy = get('.patch-menu [data-patch=copy]');
+  await title(n1sel).click({ button: 'right' });
+  assert.match(await copy.textContent(), /· 2$/);
+  await key('Escape');
+  assert.equal(await count.textContent(), '2');
+  await title(cardSel('n3')).click({ button: 'right' });
+  assert.doesNotMatch(await copy.textContent(), /· 2$/);
+  await key('Escape');
+  assert.equal(await get('.fx-card.fx-selected').count(), 1);
+  assert.ok(await get(cardSel('n3')).evaluate(el => el.classList.contains('fx-selected')));
+  await title(n1sel).click();
+  await title(n2sel).click({ modifiers: ['Control'] });
+  assert.equal(await count.textContent(), '2');
   // Drag past the click threshold and return to the press before releasing.
   // Studio's host owns capture, while the selection belongs to the frame tools.
   const blank = await emptyPoint(page);
@@ -241,6 +256,17 @@ export async function mixedSelectionChecks(page) {
   // A running drag retires the toolbar and keeps focus on the canvas.
   const before = [await cardRect(page, n1sel), await cardRect(page, n2sel)];
   const start = await center(title(n1sel));
+  // A Shift press on an already selected card can still start a group drag.
+  // Releasing the modifier first must not remove the card from the selection.
+  await page.mouse.move(start.x, start.y);
+  await page.keyboard.down('Shift');
+  await page.mouse.down();
+  await page.keyboard.up('Shift');
+  await page.mouse.move(start.x + 28, start.y + 14, { steps: 4 });
+  await key('Escape');
+  await page.mouse.up();
+  assert.equal(await count.textContent(), '2');
+  assert.deepEqual([await cardRect(page, n1sel), await cardRect(page, n2sel)], before);
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   await page.mouse.move(start.x + 12, start.y + 8, { steps: 3 });
