@@ -183,7 +183,8 @@ export function graphTools(options) {
     const layout=state.canvasLayout??=canvasLayout(slot);
     layout.retarget(slot);
     const origin=canvasOrigins(state,mix,layout,model.positions);
-    const view=canvasBoard({origin,board,racks,layout,edge,zh,command,title,state,inspect,session,visual,canPanel:!!model.inUse,beginBend:()=>{
+    const view=canvasBoard({origin,board,racks,layout,edge,zh,command,title,state,inspect,session,visual,canPanel:!!model.inUse,
+      selectKnot:handle=>{ if (canEdit()) frames.select([handle]); },beginBend:()=>{
       const end=beginVisual(layout,[visual.bends]);
       return ()=>end(model.recordLayout);
     }});
