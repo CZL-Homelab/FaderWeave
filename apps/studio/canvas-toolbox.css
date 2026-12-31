@@ -93,6 +93,7 @@
   outline-offset: -2px;
 }
 .fx-toolbox button[aria-expanded=true],
+.fx-toolbox button[aria-pressed=true],
 .fx-toolbox button:enabled:active {
   border-color: var(--a-line);
   background: var(--a-bg);
