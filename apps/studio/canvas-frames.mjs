@@ -320,10 +320,14 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       box.classList.toggle('canvas-selected',explicit);
     }
   }
+  // The toolbar and marquee count one item. Keep its per-cable SVG
+  // handles highlighted together, whichever one received the press.
+  const handles=el=>el?.matches?.('.fx-knot') && reroutes.handles?.(el) || [el];
+  const canonical=el=>handles(el)[0] ?? el;
   function choose(ids,notify=true,frame) {
     selectedFrame=frame;
     selection=new Set(visible(ids));
-    const next=new Set(ids.filter(v=>typeof v!=='string' && (boxes.has(v) || v?.isConnected)));
+    const next=new Set(ids.filter(v=>typeof v!=='string' && (boxes.has(v) || v?.isConnected)).map(canonical));
     // Mark only wires whose reroutes changed. Avoid a descendant query
     // in style matching for every wire on every pointer move.
     const changed=new Set();
@@ -333,8 +337,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       el.classList.toggle('fx-selected',on);
       if (el.matches('.fx-knot')) changed.add(el.closest('.wire'));
     };
-    for (const el of extras) if (!next.has(el)) mark(el,false);
-    for (const el of next) if (!extras.has(el)) mark(el,true);
+    for (const el of extras) if (!next.has(el)) for (const hit of handles(el)) mark(hit,false);
+    for (const el of next) if (!extras.has(el)) for (const hit of handles(el)) mark(hit,true);
     for (const wire of changed) wire?.classList.toggle('knot-selected',!!wire.querySelector('.fx-knot.canvas-selected'));
     extras=next;
     highlight();
@@ -466,13 +470,15 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       }
     }
     function move(dx,dy,only=false) {
+      const updates=new Map();
       for (const item of objects) {
         const x=only && !primary.has(item)?0:dx,y=only && !primary.has(item)?0:dy;
         if (item.group) {
           item.group.x=clamp(item.boundingRect[0]+x,0,width-item.boundingRect[2]);
           item.group.y=clamp(item.boundingRect[1]+y,0,height-item.boundingRect[3]);
-        } else item.move(x,y);
+        } else item.move(x,y,updates);
       }
+      reroutes.flush?.(updates);
     }
     const selectionIds=selectedFrame?[selectedFrame.id]:[...selection,...children.filter(item=>primary.has(item)).map(item=>item.group.id)];
     return {move,moved:objects,primary,ids,direct,selectionIds};
@@ -495,14 +501,15 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
         links.push({scope,from,to,port:Number(port)});
       }
     }
-    for (const k of reroutes()) if (extras.has(k.el)) knots.push({key:k.key,index:k.index});
+    for (const k of reroutes()) if (extras.has(k.el)) knots.push(...(k.members ?? [{key:k.key,index:k.index}]));
     // Native devices and send switches have explicit controls. Marquee
     // deletion can remove inserts, their wires, bends and visual frames.
     if (links.length || ids.length) return action('delete',ids,{links,frames,knots});
     const end=startVisual([groups,visual.bends]);
+    // Retire selection on every arc before removing or reusing its handles.
+    clear();
     removeExtras({frames,knots});
     end(recordLayout);
-    clear();
   }
   function removeExtras({frames=[],knots=[]}) {
     if (!frames.length && !knots.length) return;
@@ -822,7 +829,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     const knot=target.closest('.fx-knot'),wire=target.closest('.wire');
     if ((knot || wire) && ctrl) {
       consume(e);
-      choose(toggleItem(previous,knot || wire,e),false);
+      choose(toggleItem(previous,canonical(knot || wire),e),false);
       suppressed=true;
       refocus();
       return;
@@ -940,7 +947,6 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       guides=null;
     }
     showGuides(guides);
-    d.carry?.move(x,y,explicitOnly);
     for (const [id,left,upper] of d.positions) {
       const c=cards.get(id);
       const move=!explicitOnly || d.carry.direct.has(id);
@@ -948,6 +954,9 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
       c.y=move?clamp(upper+y,0,height-c.h):upper;
       write(c,true);
     }
+    // A cable can have both its anchor card and its reroutes in this drag.
+    // Read the final card position when painting the shared geometry.
+    d.carry?.move(x,y,explicitOnly);
     if (d.carry) positionFrames();
     if (!outline.hidden) positionSelection();
     change(d.affected);
@@ -975,8 +984,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,grow,change,
     if (d.kind==='size') return sizeFinish(d,cancel);
     if (cancel) {
       restoreSelection(d);
-      if (d.moved) d.carry?.move(0,0);
       if (d.kind==='move' || d.kind==='duplicate') restorePositions(d);
+      if (d.moved) d.carry?.move(0,0);
       positionFrames();
       if (d.kind==='move' && d.moved) change(d.affected);
     } else if (d.kind==='box') {
