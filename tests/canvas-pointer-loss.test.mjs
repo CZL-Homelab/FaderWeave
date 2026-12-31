@@ -248,6 +248,32 @@ function withFixture(run, options) {
   finally { fx.frames.dispose(); fx.dom.uninstall(); }
 }
 
+test('the FX body shows a grabbing cursor only beyond click drift and until release', () => withFixture(fx => {
+  const card = fx.el('ptr/n2');
+  fx.down(card, 526, 144);
+  assert.equal(card.hasPointerCapture(1), true);
+  fx.move(card, 528, 144);
+  assert.notEqual(card.style.cursor, 'grabbing');
+  fx.move(card, 556, 164);
+  assert.equal(card.style.cursor, 'grabbing');
+  fx.up(card, 556, 164);
+  assert.notEqual(card.style.cursor, 'grabbing');
+  assert.equal(fx.history.length, 1);
+}));
+
+test('the FX title releases its grabbing cursor when capture is lost or the drag is cancelled', () => {
+  for (const stop of ['loseCapture', 'cancel', 'blurWindow']) withFixture(fx => {
+    const id = 'ptr/n2', title = fx.title(id);
+    fx.press(id);
+    assert.notEqual(title.style.cursor, 'grabbing');
+    fx.moveBy(id, 35, 15);
+    assert.equal(title.style.cursor, 'grabbing');
+    fx[stop](id);
+    assert.notEqual(title.style.cursor, 'grabbing');
+    assert.equal(fx.history.length, 0);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Gate 1 · capture loss mid-drag · 中途丢失 capture
 // ---------------------------------------------------------------------------
@@ -545,6 +571,83 @@ function foreignPointerNodeChecks() {
     assert.deepEqual(fx.positions()['ptr/n3'], BASE_POSITIONS['ptr/n3'], 'foreign: untouched cards stay home');
   });
 }
+
+test('Shift-drag on a selected FX card moves the original selection together', () => withFixture(fx => {
+  const ids = ['ptr/n1', 'ptr/n2'];
+  fx.frames.select(ids);
+  const down = fx.press('ptr/n2', { shiftKey: true });
+  const end = { clientX: down.clientX + 30, clientY: down.clientY + 15, shiftKey: true };
+  fire(fx.title('ptr/n2'), 'pointermove', end);
+  fx.dom.pumpFrames();
+  fire(fx.title('ptr/n2'), 'pointerup', { ...end, buttons: 0 });
+  assert.deepEqual(fx.selected(), ids);
+  const moved = {
+    'ptr/n1': { x: 128, y: 112 }, 'ptr/n2': { x: 448, y: 112 }, 'ptr/n3': BASE_POSITIONS['ptr/n3']
+  };
+  assert.deepEqual(fx.positions(), moved, 'Shift snaps the selection as a unit');
+  assert.equal(fx.history.length, 1);
+  const [[layout, before, after]] = fx.history;
+  layout.restore(before);
+  fx.frames.refresh();
+  assert.deepEqual(fx.positions(), BASE_POSITIONS);
+  layout.restore(after);
+  fx.frames.refresh();
+  assert.deepEqual(fx.positions(), moved);
+}, { mode: 'drag', guides: false }));
+
+test('modified FX clicks use the press modifiers and wait for release', () => withFixture(fx => {
+  const ids = ['ptr/n1', 'ptr/n2'];
+  fx.frames.select(ids);
+  for (const key of ['shiftKey', 'ctrlKey', 'metaKey']) {
+    fx.press('ptr/n2', { [key]: true });
+    assert.deepEqual(fx.selected(), ids);
+    fx.upBy('ptr/n2', 3, 2);
+    assert.deepEqual(fx.selected(), ['ptr/n1'], key + ' was released before pointerup');
+    fx.press('ptr/n2', { [key]: true });
+    assert.deepEqual(fx.selected(), ids, 'an unselected card still joins on press');
+    fx.upBy('ptr/n2', 0, 0);
+  }
+  const down = fx.press('ptr/n2');
+  fire(fx.title('ptr/n2'), 'pointerup', { clientX: down.clientX, clientY: down.clientY, buttons: 0, shiftKey: true });
+  assert.deepEqual(fx.selected(), ['ptr/n2'], 'late Shift leaves a plain click alone');
+  assertClean(fx, 'modified clicks');
+}));
+
+test('cancel, capture loss and a quick return cannot toggle a selected FX card', () => withFixture(fx => {
+  const ids = ['ptr/n1', 'ptr/n2'];
+  fx.frames.select(ids);
+  fx.press('ptr/n2', { shiftKey: true });
+  fx.cancel('ptr/n2');
+  fx.upBy('ptr/n2', 0, 0);
+  assert.deepEqual(fx.selected(), ids);
+  assertClean(fx, 'cancel before drag');
+
+  const down = fx.press('ptr/n2', { shiftKey: true });
+  fire(fx.title('ptr/n2'), 'pointermove', { clientX: down.clientX + 4, clientY: down.clientY });
+  fx.upBy('ptr/n2', 0, 0);
+  assert.deepEqual(fx.selected(), ids, 'the pointer crossed the threshold before the first paint');
+  assertClean(fx, 'quick return');
+
+  for (const key of ['shiftKey', 'ctrlKey', 'metaKey']) {
+    fx.press('ptr/n2', { [key]: true });
+    fx.moveBy('ptr/n2', 4, 0);
+    assert.deepEqual(fx.frames.positions(ids), [{ x: 104, y: 100 }, { x: 424, y: 100 }], key);
+    fx.loseCapture('ptr/n2');
+    fx.upBy('ptr/n2', 4, 0);
+    assert.deepEqual(fx.selected(), ids);
+    assertClean(fx, 'capture loss after ' + key);
+  }
+}, { guides: false }));
+
+test('Ctrl and Cmd in Drag navigation do not move selected FX cards', () => withFixture(fx => {
+  for (const key of ['ctrlKey', 'metaKey']) {
+    fx.frames.select(['ptr/n1', 'ptr/n2']);
+    fx.press('ptr/n2', { [key]: true });
+    fx.moveBy('ptr/n2', 60, 20);
+    fx.upBy('ptr/n2', 60, 20);
+    assertClean(fx, key + ' in Drag navigation');
+  }
+}, { mode: 'drag' }));
 
 test('Drag navigation leaves blank pans to the host and clears only on click release', () => withFixture(fx => {
   const initial = ['ptr/n2', 'ptr/n3'], view = fx.viewport;

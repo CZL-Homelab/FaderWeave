@@ -9,7 +9,9 @@ import { editCanvas } from '../apps/studio/canvas-edit.mjs';
 import { canvasFrames, canvasLayout } from '../apps/studio/canvas-frames.mjs';
 import { canvasHistory } from '../apps/studio/canvas-history.mjs';
 import { beginVisual } from '../apps/studio/canvas-journal.mjs';
+import { defaultWidth } from '../apps/studio/canvas-sizing.mjs';
 import { appearance, canvasWires } from '../apps/studio/canvas-wires.mjs';
+import { graphTools } from '../apps/studio/graph-tools.mjs';
 import { createDom, fire } from './canvas-dom-shim.mjs';
 
 const scope='in1:A1',peer='in1:A2';
@@ -23,9 +25,13 @@ function scene(t) {
   for (const kind of ['gain','highpass','mix','gain','gain']) graph.nodes.push(createNode(graph,kind,0,0));
   graph.links=[['src','n1'],['n1','n2'],['n2','n3'],['n2','n4'],['n3','out']].map(([from,to])=>({from,to,port:0}));
   assignRacks(model.mix,{[scope]:graph});
-  const create=dom.doc.createElement;
+  const create=dom.doc.createElement,svg=dom.doc.createElementNS;
   dom.doc.createElement=tag=>Object.assign(create(tag),{
     toggleAttribute(name,on) { if (on) this.setAttribute(name,''); else this.removeAttribute(name); }
+  });
+  // The selection toolbar also measures handles created after a branch.
+  dom.doc.createElementNS=(ns,tag)=>Object.assign(svg(ns,tag),{
+    getClientRects() { return [this.getBoundingClientRect()]; }
   });
   function add(parent,cls) {
     const el=dom.doc.createElement('div');
@@ -69,12 +75,11 @@ function scene(t) {
       reads.push([rack,id,out,port]);
       return {x:out?100:900,y:200};
     };
-    wires=canvasWires({board,layer,visual,links,zh,anchor,beginBend(){
+    wires=canvasWires({board,layer,visual,links,zh,anchor,selectKnot:handle=>frames.select([handle]),beginBend(){
       const end=beginVisual(layout,[visual.bends]);
       return ()=>end(record);
     }});
     wires.redraw();
-    for (const el of layer.querySelectorAll('.fx-knot')) el.getClientRects=()=>[el.getBoundingClientRect()];
     frames=canvasFrames({board,viewport,layout,visual,zh,recordLayout:record,
       reroutes:wires.reroutes,channelHandles:()=>[],channelPositions:new Map(),
       navigation:{mode:'standard',guides:false},editable:()=>true,change:wires.redraw,
@@ -126,6 +131,105 @@ function drag(el,x,y,end='pointerup') {
   fire(el,end,event(x,y));
   assert.equal(el.hasPointerCapture(1),false);
 }
+
+test('plain click selects one shared reroute on both wires',t=>{
+  const s=scene(t);
+  s.bend(300);
+  s.branch();
+  const el=s.knot('n3',0,1);
+  fire(el,'pointerdown',event(300,200));
+  assert.equal(s.board.querySelectorAll('.fx-knot.canvas-selected').length,0);
+  fire(el,'pointerup',event(300,200));
+  assert.equal(s.board.querySelectorAll('.fx-knot.canvas-selected').length,2);
+  assert.equal(s.board.querySelectorAll('.wire.knot-selected').length,2);
+  assert.equal(s.dom.body.querySelector('.fx-toolbox-count').textContent,'1');
+  assert.equal(s.past.length,2);
+  fire(s.viewport,'keydown',{key:'Delete'});
+  assert.equal(s.workspace.bends.size,0);
+  assert.equal(s.past.length,3);
+  s.undo();
+  assert.equal(s.grab('n3').members.length,2);
+});
+
+test('a completed Studio reroute drag replaces the selected card before Delete',t=>{
+  const dom=createDom(),mix=studioMix(1,1),state={};
+  let view,edits=0;
+  t.after(()=>{ view?.dispose(); dom.uninstall(); });
+  assignRacks(mix,{[scope]:editCanvas(emptyGraph(),'add',[],{kind:'gain'})});
+  const visual=appearance(state,new Map(Object.entries(mix.racks)));
+  const key=visual.wire(scope,mix.racks[scope].links[0]);
+  visual.bends.set(key,[{x:300,y:200}]);
+  const model={mix,positions:new Map(),past:[],lang:'en',recordLayout(){ edits++; }};
+  const tools=graphTools({model,apply:()=>assert.fail('Delete must leave the processor in place')});
+  dom.body.innerHTML='<button data-action="arrange"></button><div class="graph-hint"></div>'+
+    '<div class="viewport"><div><div class="board"><div class="nodes"></div></div></div></div>';
+  const viewport=dom.doc.querySelector('.viewport'),board=dom.doc.querySelector('.board');
+  Object.assign(board.style,{width:'1800px',height:'900px'});
+  view=tools.mount({viewport,state,busy:()=>false,channelHandles:()=>[],session:{nodes:[...mix.inputs,...mix.buses]}});
+  // The shim has no stylesheet. Frames skip zero-width cards during place().
+  const card=board.querySelector('.fx-card');
+  card.style.width=defaultWidth+'px';
+  view.place([],{in1:{x:20,y:200,w:100,h:70},'bus.A1':{x:1420,y:200,w:100,h:70}},1800,900,1800,900);
+  const el=board.querySelector('.fx-knot');
+  el.getClientRects=()=>[el.getBoundingClientRect()];
+  fire(card,'focusin');
+  assert.ok(card.classList.contains('fx-selected'));
+  model.live=true;
+  fire(el,'pointerdown',event(300,200));
+  fire(el,'pointerup',event(300,200));
+  assert.ok(card.classList.contains('fx-selected'));
+  model.live=false;
+  fire(el,'pointerdown',event(300,200));
+  fire(el,'pointermove',event(330,250));
+  fire(viewport,'keydown',{key:'Delete'});
+  fire(viewport,'keydown',{key:'Escape'});
+  fire(el,'pointerup',event(330,250));
+  assert.ok(card.classList.contains('fx-selected'));
+  assert.deepEqual(position(visual.bends.get(key)),[[300,200]]);
+  assert.equal(edits,0);
+  drag(el,330,250);
+  assert.equal(card.classList.contains('fx-selected'),false);
+  assert.ok(el.classList.contains('canvas-selected'));
+  assert.deepEqual(position(visual.bends.get(key)),[[330,250]]);
+  assert.equal(edits,1);
+  fire(viewport,'keydown',{key:'Delete'});
+  assert.equal(visual.bends.size,0);
+  assert.equal(edits,2);
+});
+
+test('modified and cancelled reroute gestures keep the previous selection',t=>{
+  const s=scene(t);
+  s.bend(300);
+  s.bend(520);
+  const win=new EventTarget();
+  s.dom.win.addEventListener=win.addEventListener.bind(win);
+  s.dom.win.removeEventListener=win.removeEventListener.bind(win);
+  s.mount();
+  const first=s.knot('n3'),next=s.knot('n3',1);
+  const selected=()=>s.board.querySelectorAll('.fx-knot.canvas-selected').map(el=>el.dataset.index);
+  for (const el of [first,next,next]) {
+    fire(el,'pointerdown',event(+el.getAttribute('cx'),200,{metaKey:true}));
+    fire(el,'pointerup',event(+el.getAttribute('cx'),200));
+  }
+  assert.deepEqual(selected(),['0']);
+  for (const el of [next,...s.arc('n3').querySelectorAll('.fx-socket')]) {
+    fire(el,'pointerdown',event(520,200,{shiftKey:el===next}));
+    assert.equal(s.wires.busy(),false);
+    fire(el,'pointerup',event(540,240));
+    assert.deepEqual(selected(),['0']);
+  }
+  for (const end of ['pointercancel','lostpointercapture','blur']) {
+    fire(next,'pointerdown',event(520,200));
+    fire(next,'pointermove',event(540,240));
+    assert.deepEqual(selected(),['0']);
+    if (end==='blur') win.dispatchEvent(new Event('blur'));
+    else fire(next,end,event(540,240));
+    fire(next,'pointerup',event(540,240));
+    assert.deepEqual(selected(),['0']);
+    assert.deepEqual(position(s.points('n3')),[[300,200],[520,200]]);
+  }
+  assert.equal(s.past.length,2);
+});
 
 test('off-center reroute clicks and small drift leave shared geometry untouched',t=>{
   const s=scene(t);

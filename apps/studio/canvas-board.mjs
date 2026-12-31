@@ -77,7 +77,7 @@ export function canvasOrigins(state,mix,layout,positions) {
   };
 }
 
-export function canvasBoard({origin=(_id,x,y)=>({x,y}),board,racks,edge,zh,command,title,state,inspect,session,canPanel,visual,layout,beginBend}) {
+export function canvasBoard({origin=(_id,x,y)=>({x,y}),board,racks,edge,zh,command,title,state,inspect,session,canPanel,visual,layout,beginBend,selectKnot}) {
   const layer=document.createElementNS('http://www.w3.org/2000/svg','svg');
   layer.classList.add('fx-links');
   board.querySelector('.nodes').before(layer);
@@ -191,7 +191,7 @@ export function canvasBoard({origin=(_id,x,y)=>({x,y}),board,racks,edge,zh,comma
     const card=cards.get(scope+'/'+id);
     return point(card.offsetLeft+(out?card.offsetWidth:0),card.offsetTop+(out && card.dataset.kind==='mix'?57:46)+port*22);
   }
-  const wires=canvasWires({board,layer,anchor,visual,links,beginBend,zh});
+  const wires=canvasWires({board,layer,anchor,visual,links,beginBend,selectKnot,zh});
   const terminals=new Map();
   const index=(id,key)=>{
     if (!terminals.has(id)) terminals.set(id,[]);

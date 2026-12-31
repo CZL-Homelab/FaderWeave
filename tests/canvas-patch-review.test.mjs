@@ -152,6 +152,72 @@ test('arrow navigation skips the review and Cancel only runs the cancel action',
   assert.ok(!boxOf(s) && s.dom.doc.activeElement===s.canvases[0]);
 });
 
+function openLibrary(t) {
+  const s=scene(t), log=[];
+  openMenu(s,0,log,{filter:kind=>['gain','pan','width'].includes(kind)},kind=>log.push(kind));
+  const menu=boxOf(s);
+  fire(menu.querySelector('[data-patch=add]'),'click');
+  const input=menu.querySelector('input');
+  // The shim has no native button activation.
+  for (const b of menu.querySelectorAll('.patch-results button')) b.click=()=>fire(b,'click');
+  const {doc}=s.dom;
+  const press=key=>fire(doc.activeElement,'keydown',{key});
+  const selected=()=>[...menu.querySelectorAll('[aria-selected=true]')].map(b=>b.dataset.patch);
+  return {doc,menu,input,log,press,selected};
+}
+
+test('library arrows keep search focused and Enter inserts the selected result',t=>{
+  const {doc,menu,input,log,press,selected}=openLibrary(t);
+  press('ArrowDown');
+  assert.equal(doc.activeElement.type,'search','typing must still reach search');
+  assert.deepEqual(selected(),['gain']);
+  press('ArrowDown');
+  assert.deepEqual(selected(),['pan']);
+  assert.equal(input.getAttribute('aria-controls'),menu.querySelector('.patch-results').id);
+  assert.equal(input.getAttribute('aria-activedescendant'),menu.querySelector('[data-patch=pan]').id);
+  press('Enter');
+  assert.deepEqual(log,['pan']);
+  assert.equal(menu.isConnected,false);
+});
+
+test('library arrows stop at visible bounds and typing clears the selection',t=>{
+  const {doc,input,log,press,selected}=openLibrary(t);
+  input.value='stereo';
+  fire(input,'input');
+  press('ArrowUp');
+  assert.equal(doc.activeElement.type,'search','Up must skip Back');
+  assert.deepEqual(selected(),['width']);
+  press('ArrowDown');
+  assert.deepEqual(selected(),['width']);
+  press('ArrowUp');
+  press('ArrowUp');
+  assert.deepEqual(selected(),['pan'],'skip hidden gain');
+  assert.equal(doc.activeElement.type,'search');
+  input.value='宽度';
+  fire(input,'input');
+  assert.deepEqual(selected(),[]);
+  assert.equal(input.getAttribute('aria-activedescendant'),null);
+  press('Enter');
+  assert.deepEqual(log,['width']);
+});
+
+test('empty library search keeps focus until Tab and Escape still goes back',t=>{
+  const {doc,input,log,press,selected}=openLibrary(t);
+  press('ArrowDown');
+  input.value='no-such-node';
+  fire(input,'input');
+  for (const key of ['ArrowUp','ArrowDown','Enter']) {
+    press(key);
+    assert.equal(doc.activeElement.type,'search');
+  }
+  assert.deepEqual(selected(),[]);
+  assert.deepEqual(log,[]);
+  press('Tab');
+  assert.equal(doc.activeElement.dataset.patch,'back');
+  press('Escape');
+  assert.equal(doc.activeElement.dataset.patch,'add');
+});
+
 test('confirming runs the action once and leaves nothing behind',t=>{
   const s=scene(t), log=[];
   openMenu(s,0,log,{review:REVIEW});
