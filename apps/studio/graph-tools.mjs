@@ -26,7 +26,7 @@ export function graphTools(options) {
   const {model,action,drawer,render}=options;
   const edits=canvasModel(options);
   const navigation=navigationSettings();
-  let lastClick, mounted, arcClick, copied;
+  let lastClick, mounted, arcClick, copied, hand=false;
   model.layoutBusy=()=>mounted?.busy();
   model.refreshLayout=(layout,rows)=>{
     if (mounted?.layout!==layout) return;
@@ -75,7 +75,8 @@ export function graphTools(options) {
     const title=id=>bus(id)?tr('总线 ','Bus ')+tag(node(id)):
       shown(edge(id))?tag(node(edge(id).sourceNode))+' → '+tag(node(edge(id).destinationNode)):
       tr('节点图','Routing graph');
-    const canEdit=()=>!busy() && !model.live && model.mix===mix && viewport.isConnected;
+    const available=()=>!busy() && !model.live && model.mix===mix && viewport.isConnected;
+    const canEdit=()=>!hand && available();
     const inspect=id=>{
       choose(id);
       drawer(true);
@@ -213,15 +214,29 @@ export function graphTools(options) {
         insert,selection,label,style});
     }
     function updateHint() {
-      const hint=navigation.mode==='standard'?
+      const hint=hand?tr('抓手 · 拖动画布 · 按 V 恢复选择','Hand · Drag to pan · V to select'):navigation.mode==='standard'?
         tr('左拖框选 · 滚轮平移 · Ctrl+滚轮缩放','Drag to select · Wheel pans · Ctrl+wheel zooms'):
         tr('右键添加节点 · 双击设置 · 滚轮缩放','Right-click to add · Double-click to edit · Wheel to zoom');
       viewport.title=hint;
       viewport.dataset.navigation=navigation.mode;
+      viewport.dataset.tool=hand?'hand':'select';
+      // Inert covers native controls and keyboard focus as well as pointer
+      // hits. Leave the viewport, minimap and mixer controls accessible.
+      board.parentElement.inert=hand;
+      viewport.parentElement.querySelector('[data-action=arrange]').disabled=hand;
+      const workflow=viewport.parentElement.querySelector('.graph-route [data-action=workflow]');
+      if (workflow) workflow.disabled=hand;
       viewport.parentElement.querySelector('.graph-hint').textContent=hint;
     }
     updateHint();
-    const nav=canvasNavigation({viewport,zh,preferences:navigation,onTemplates:()=>templates(),onChange:()=>{
+    const nav=canvasNavigation({viewport,zh,preferences:navigation,hand,onTool:next=>{
+      if (mounted?.busy() || board.querySelector('[data-dragging="true"]')) return false;
+      menu.close();
+      lastClick=arcClick=null;
+      hand=next;
+      updateHint();
+      frames.syncSelection();
+    },onTemplates:()=>templates(),onChange:()=>{
       updateHint();
       try { localStorage.setItem(preferenceKey,JSON.stringify(navigation)); }
       catch { error(tr('设置只在当前窗口有效。','Settings apply only to this window.')); }
@@ -289,6 +304,7 @@ export function graphTools(options) {
     function reveal(key,index) {
       const card=view.cards.get(key);
       if (!card || card.hidden) return false;
+      if (Number.isInteger(index)) nav.select();
       if (Number.isInteger(index) && visual.get(key).collapse) {
         command('collapse',[key]);
         return mounted?.viewport!==viewport && mounted?.reveal(key,index);
@@ -300,6 +316,7 @@ export function graphTools(options) {
       return true;
     }
     function library(scope,draft=false) {
+      nav.select();
       if (!scope && !draft) return model.strips.open();
       if (draft) return search(center(),scope,{draft:true});
       const r=viewport.getBoundingClientRect();
@@ -350,6 +367,7 @@ export function graphTools(options) {
       (el.querySelector('button.node-id') || el).focus({preventScroll:true});
     }
     function context(e) {
+      if (hand) return e.preventDefault();
       if (!canEdit() || cables.busy() || e.target.closest('textarea,input,.fx-frame')) return;
       lastClick=null;
       const card=e.target.closest('.fx-card'), arc=e.target.closest('.fx-arc');
@@ -466,7 +484,8 @@ export function graphTools(options) {
       if (e.defaultPrevented || e.isComposing || e.target.closest('input,textarea,select,button,[contenteditable],[role=slider],.fx-xy')) return;
       const mod=e.ctrlKey || e.metaKey, k=e.key.toLowerCase();
       if (view.wires.busy() && k==='escape') { e.preventDefault(); view.wires.cancel(); return; }
-      if (!canEdit() || cables.busy() || frames.busy() || view.wires.busy()) return;
+      if (!available() || cables.busy() || frames.busy() || view.wires.busy()) return;
+      if (hand && !((!e.altKey && ['.','f','0'].includes(k)) || (e.altKey && ['=','-'].includes(k)))) return;
       const ids=frames.selected();
       const path=ids[0]?.split('/')[0] || scopeFor();
       if (mod) {

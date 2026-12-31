@@ -557,7 +557,12 @@ export function mountGraph(context, choose) {
       viewport.classList.add('panning');
     };
     viewport.onpointermove = event => {
-      if (pan?.pointer === event.pointerId) viewport.scrollTo(pan.x-event.clientX,pan.y-event.clientY);
+      if (pan?.pointer !== event.pointerId) return;
+      if (pan.free) {
+        tools.camera.panBy(event.clientX-pan.x,event.clientY-pan.y);
+        pan.x=event.clientX;
+        pan.y=event.clientY;
+      } else viewport.scrollTo(pan.x-event.clientX,pan.y-event.clientY);
     };
     viewport.onlostpointercapture = event => {
       if (pan?.pointer !== event.pointerId) return;
@@ -615,7 +620,15 @@ export function mountGraph(context, choose) {
       place(id,x,y);
       drawConnections(true);
     };
-    window.addEventListener('blur',()=>{releaseSpace();cancelDrag();},{signal:navigation.signal});
+    function endPan() {
+      if (!pan) return;
+      const {pointer}=pan;
+      pan=null;
+      viewport.classList.remove('panning');
+      if (viewport.hasPointerCapture(pointer)) viewport.releasePointerCapture(pointer);
+    }
+    window.addEventListener('blur',()=>{releaseSpace();cancelDrag();endPan();},{signal:navigation.signal});
+    viewport.addEventListener('pointercancel',e=>{if (pan?.pointer===e.pointerId) endPan();},opt);
     nodes.addEventListener('pointercancel',e=>{if (drag?.pointer===e.pointerId) cancelDrag();},opt);
     document.addEventListener('keydown',e=>{if (e.key==='Escape') cancelDrag();},opt);
     viewport.addEventListener('pointerdown',event=>{
@@ -628,11 +641,14 @@ export function mountGraph(context, choose) {
         viewport.setPointerCapture(event.pointerId);
         return;
       }
-      if (!(space && event.button===0 || event.button===1) || drag || cable || pan ||
+      const hand=viewport.dataset.tool==='hand';
+      if (!((space || hand) && event.button===0 || event.button===1) || drag || cable || pan ||
           event.target.closest('input,textarea,select,[contenteditable]')) return;
       event.stopImmediatePropagation();
       event.preventDefault();
-      pan={pointer:event.pointerId,x:event.clientX+viewport.scrollLeft,y:event.clientY+viewport.scrollTop};
+      if (hand) viewport.focus({preventScroll:true});
+      pan=hand?{pointer:event.pointerId,x:event.clientX,y:event.clientY,free:true}:
+        {pointer:event.pointerId,x:event.clientX+viewport.scrollLeft,y:event.clientY+viewport.scrollTop};
       viewport.setPointerCapture(event.pointerId);
       viewport.classList.add('panning');
     },opt);

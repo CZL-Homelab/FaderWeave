@@ -57,11 +57,16 @@ export function canvasCamera({board,viewport,state,navigation,changed}) {
   function zoom(next,point) {
     apply(()=>ds.changeScale(next,point?[point.clientX,point.clientY]:undefined));
   }
+  function panBy(dx,dy) {
+    const [x,y]=origin();
+    project(x+dx,y+dy);
+    changed(ds.scale);
+  }
   function scroll(e) {
     if (navigation.mode==='standard' && !e.ctrlKey && !e.metaKey && e.target.closest('textarea,select,[contenteditable]')) return;
     apply(()=>wheel.processMouseWheel(e,navigation.mode==='standard'?'pan':'zoom'));
   }
-  return {present,grow,zoom,scroll,dispose:()=>wheel.dispose()};
+  return {present,grow,zoom,panBy,scroll,dispose:()=>wheel.dispose()};
 }
 
 // One outstanding frame only while a captured pointer is at a scrollable
