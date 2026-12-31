@@ -311,7 +311,8 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     try { handle.setPointerCapture?.(e.pointerId); } catch { /* Synthetic pointers. */ }
     drag={scope:origin.scope,origin,out:origin.out,id:origin.id,port:origin.port,
       mode,reroute,shared,oldFrom:link?.from,oldTo:link?.to,oldPort:link?.port,
-      pending,handle,pointer:e.pointerId,clientX:e.clientX,clientY:e.clientY,ghost:null,moved:false};
+      pending,handle,pointer:e.pointerId,clientX:e.clientX,clientY:e.clientY,ghost:null,moved:false,
+      modified:e.shiftKey || e.ctrlKey || e.metaKey};
     // Like LGraphCanvas, only Shift on a cable segment previews immediately.
     // Ports and reroutes keep their highlights while waiting for a drag.
     if (arc && !knot && !pending) drawGhost(drag,e);
@@ -336,6 +337,12 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     e.stopPropagation();
     const d=drag;
     const moved=d.moved || !withinClickDrift(d,e);
+    // Only plain taps start or complete click-to-connect. A modifier held
+    // on press still allows its drag even if the key comes up first.
+    if (!moved && d.modified) {
+      finishDrag();
+      return;
+    }
     if (d.pending && !moved) {
       const from=d.pending;
       const to=d.origin;
