@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { getAllNestedItems, orderGroups } from '../third_party/litegraph/groups.js';
+import { canvasFrames, canvasLayout } from '../apps/studio/canvas-frames.mjs';
+import { createDom, fire } from './canvas-dom-shim.mjs';
+
+test('enclosures paint behind their children, equal and crossing peers stay independent',()=>{
+  const box=(...boundingRect)=>({boundingRect});
+  const child=box(40,50,130,120),equal=box(40,50,130,120),cross=box(110,20,200,170);
+  const parent=box(40,40,200,160),outer=box(0,0,400,300);
+  const input=Object.freeze([child,cross,equal,parent,outer]);
+  assert.deepEqual(orderGroups(input),[outer,parent,child,cross,equal]);
+  const stack=Array.from({length:128},(_,i)=>box(0,0,200+i,200+i));
+  assert.deepEqual(orderGroups(stack),[...stack].reverse());
+});
+
+test('a shared item is visited once, even with a cycle and a pinned branch',()=>{
+  const leaf={},pin={pinned:true,children:new Set([{}])};
+  const inner={children:new Set([leaf,pin])};
+  const outer={children:new Set([leaf,inner])};
+  inner.children.add(outer);
+  assert.deepEqual(getAllNestedItems(new Set([leaf,inner,outer])),new Set([leaf,inner,outer]));
+});
+
+// Exercise the production pointer handlers and undo journal with synthetic
+// geometry. The right bend lies exactly on the outer frame's excluded edge.
+function mount(t,{guides=false}={}) {
+  const dom=createDom();
+  const create=dom.doc.createElement;
+  dom.doc.createElement=tag=>Object.assign(create(tag),{
+    toggleAttribute(key,on) { if (on) this.setAttribute(key,''); else this.removeAttribute(key); }
+  });
+  const layout=canvasLayout(),history=[],commands=[],channels=new Map();
+  const bends=new Map([['wire',[{x:355,y:205},{x:750,y:186}]]]);
+  let frames;
+  t.after(()=>{try { frames?.dispose(); } finally { dom.uninstall(); }});
+  function add(parent,cls,x=0,y=0,w=1200,h=700,tag='div') {
+    const el=dom.doc.createElement(tag);
+    el.className=cls;
+    Object.assign(el.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
+    parent.append(el);
+    return el;
+  }
+  const viewport=add(dom.body,'viewport'),board=add(viewport,'board');
+  const card=(key,x,y,kind='gain',pin=false)=>{
+    const el=add(board,'fx-card',x,y,100,60,'section');
+    Object.assign(el.dataset,{fxKey:'rack/'+key,kind,pinned:String(pin),collapsed:'true'});
+    return el;
+  };
+  const a=card('a',270,166),b=card('b',350,235,'gain',true);
+  const c=card('c',640,250,'note'),d=card('d',1040,601);
+  const channel=add(board,'node',400,210,80,48);
+  channel.dataset.node='in1';
+  const channelHandles=()=>{
+    const {x=400,y=210}=channels.get('in1') || {};
+    return [{id:'@in1',el:channel,width:80,height:48,boundingRect:[x,y,80,48],
+      update(nx,ny) {
+        if (nx===400 && ny===210) channels.delete('in1');
+        else channels.set('in1',{x:nx,y:ny});
+      }}];
+  };
+  const knots=[add(board,'fx-knot'),add(board,'fx-knot')],writes=[0,0];
+  const reroutes=()=>bends.get('wire').map(({x,y},i)=>({el:knots[i],pos:[x,y],
+    move(dx,dy) {
+      writes[i]++;
+      bends.get('wire')[i]={x:x+dx,y:y+dy};
+    }}));
+  const group=(id,x,y,w,h)=>layout.groups.set(id,{id,x,y,w,h,ids:[]});
+  group(1,300,100,300,230);
+  group(2,200,100,550,300);
+  group(3,510,140,300,310);
+  const head=id=>board.querySelector('[data-frame-id="'+id+'"] .fx-frame-head');
+  frames=canvasFrames({viewport,board,layout,channelHandles,channelPositions:channels,reroutes,
+    visual:{bends},navigation:{guides},editable:()=>true,change:()=>{},focus:()=>{},
+    action:(...args)=>commands.push(args),recordLayout:(...args)=>history.push(args)});
+  frames.refresh();
+  const send=(target,type,x=0,y=0,mods={})=>{
+    fire(target,type,{clientX:550+x,clientY:250+y,...mods});
+    dom.pumpFrames();
+  };
+  const positions=()=>[
+    ...[1,2,3].map(id=>layout.groups.get(id)),
+    ...frames.positions([a,b,c,d].map(el=>el.dataset.fxKey)),
+    channels.get('in1') || {x:400,y:210},...bends.get('wire')
+  ].map(({x,y})=>[x,y]);
+  const start=positions();
+  const delta=()=>positions().map(([x,y],i)=>[x-start[i][0],y-start[i][1]]);
+  return {frames,layout,history,commands,viewport,head,send,a,d,knots,writes,channels,delta};
+}
+
+const still=[0,0];
+test('dragging the outer frame carries nested members once and excludes a crossing frame and pin',t=>{
+  const {layout,history,commands,head,send,writes,delta,channels}=mount(t);
+  const step=[27,19];
+  send(head(2),'pointerdown');
+  send(head(2),'pointerup',...step);
+  assert.deepEqual(delta(),[step,step,still,step,still,step,still,step,step,still]);
+  assert.deepEqual(writes,[1,0]);
+  assert.deepEqual(commands,[]);
+  assert.equal(history.length,1);
+  const [[owner,before,after]]=history;
+  owner.restore(before);
+  assert.equal(layout.groups.get(1).x,300);
+  assert.equal(layout.points.size,0);
+  assert.equal(channels.size,0);
+  owner.restore(after);
+  assert.equal(layout.groups.get(1).x,327);
+  assert.deepEqual(channels.get('in1'),{x:427,y:229});
+  assert.equal(layout.points.size,2);
+});
+
+test('a pinned inner frame stays put under an outer drag and during cancellation',t=>{
+  const {layout,head,send,history,delta}=mount(t);
+  layout.groups.get(1).pinned=true;
+  const step=[31,21];
+  send(head(2),'pointerdown');
+  send(head(2),'pointermove',...step);
+  assert.deepEqual(delta(),[still,step,still,step,still,step,still,step,step,still]);
+  send(head(2),'lostpointercapture');
+  assert.deepEqual(delta(),Array(10).fill(still));
+  assert.equal(history.length,0);
+});
+
+for (const guides of [false,true]) test('mixed frames clamp at the furthest right and bottom edges, guides '+guides,t=>{
+  const {frames,head,send,d,a,knots,writes,history,delta}=mount(t,{guides});
+  frames.select([a.dataset.fxKey,d.dataset.fxKey]);
+  const shift={shiftKey:true};
+  send(head(1),'pointerdown',0,0,shift);
+  send(head(2),'pointerdown',0,0,shift);
+  send(knots[0],'pointerdown',0,0,{ctrlKey:true});
+  send(head(1),'pointerdown');
+  send(head(1),'pointermove',160,140);
+  const edge=[60,39];
+  assert.deepEqual(delta(),[edge,edge,still,edge,still,edge,edge,edge,edge,still]);
+  assert.deepEqual(writes,[1,0]);
+  send(head(1),'pointercancel');
+  assert.deepEqual(delta(),Array(10).fill(still));
+  assert.equal(history.length,0);
+  assert.deepEqual(frames.selected(),['rack/a','rack/d']);
+});
+
+test('Shift extends a header selection and Ctrl or Meta keeps only explicitly selected items moving',t=>{
+  const {head,send,d,knots,delta,history}=mount(t);
+  send(head(2),'pointerdown');
+  send(head(2),'pointerup');
+  send(d,'pointerdown',0,0,{shiftKey:true});
+  send(d,'pointerup',0,0,{shiftKey:true});
+  send(knots[0],'pointerdown',0,0,{ctrlKey:true});
+  const step=[26,17];
+  send(d,'pointerdown');
+  send(d,'pointermove',...step);
+  assert.deepEqual(delta(),[step,step,still,step,still,step,step,step,step,still]);
+  for (const mod of ['ctrlKey','metaKey']) {
+    send(d,'pointermove',...step,{[mod]:true});
+    assert.deepEqual(delta(),[still,step,still,still,still,still,step,still,step,still]);
+  }
+  send(d,'pointerup',...step);
+  assert.deepEqual(delta(),[step,step,still,step,still,step,step,step,step,still]);
+  assert.equal(history.length,1);
+});
+
+test('cancelling restores header identity and ungroup targets the exact frame with shared members',t=>{
+  const {head,send,layout,frames,viewport,history,commands}=mount(t);
+  layout.groups.get(2).w=410;
+  frames.refresh();
+  assert.deepEqual(layout.groups.get(2).ids,layout.groups.get(1).ids);
+  send(head(1),'pointerdown');
+  send(head(1),'pointerup');
+  send(head(2),'pointerdown');
+  send(head(2),'pointermove',40,30);
+  send(viewport,'keydown',0,0,{key:'Escape'});
+  assert.equal(history.length,0);
+  send(viewport,'keydown',0,0,{key:'g',ctrlKey:true,shiftKey:true});
+  assert.deepEqual([...layout.groups.keys()],[2,3]);
+  assert.deepEqual(commands,[]);
+  assert.equal(history.length,1);
+});

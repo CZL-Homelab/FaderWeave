@@ -3,15 +3,14 @@ import { canvasId } from '../../packages/routes/workflow.mjs';
 import { edgePan } from './canvas-camera.mjs';
 import { insertKnot, wirePath } from './canvas-knots.mjs';
 
-// The pinned upstream at f139c90 gives a reroute point two distinct grabs
-// (LGraphCanvas case 'reroute'): a plain button 0 drag moves the point, while
-// Shift turns the same grab into a branch drag (LinkConnector.dragFromReroute)
-// that canvas-cables resolves against the wire's source output. Any other
-// press leaves the point to its normal owners. One predicate keeps both
-// modules on the same contract.
+// ComfyUI_frontend f139c90, LGraphCanvas case 'reroute' and RerouteSlot.
+// The center moves, Shift on the center acts like the right socket, and
+// the left socket seeks a new output. Studio uses SVG and its audio editor.
 export function knotGesture(hit={}) {
-  const {button=0,shiftKey=false,knot=false}=hit||{};
+  const {button=0,shiftKey=false,knot=false,part='body'}=hit||{};
   if (button!==0 || !knot) return null;
+  if (part==='input') return 'source';
+  if (part==='output') return 'branch';
   return shiftKey ? 'branch' : 'move';
 }
 
@@ -51,9 +50,28 @@ export function appearance(state,racks) {
 
 // Bend handles are local layout only. Use the same paths for hit testing
 // and the minimap, and never send a layout change to the audio engine.
-export function canvasWires({board,layer,anchor,visual,links,beginBend}) {
+export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
   const {bends}=visual;
   const byArc=new Map(), byNode=new Map(), states=new WeakMap();
+  // A copied branch starts on top of its parent. Mark coincident handles
+  // without scanning other wires on every drag or changing the hit order.
+  const stacks=new Map();
+  function stack(dot,key) {
+    if (dot.at===key) return;
+    const old=stacks.get(dot.at);
+    if (old) {
+      old.delete(dot);
+      if (!old.size) stacks.delete(dot.at);
+      else if (old.size===1) old.values().next().value.wrap.classList.remove('fx-stacked');
+    }
+    dot.at=key;
+    if (!key) return;
+    let next=stacks.get(key);
+    if (!next) stacks.set(key,next=new Set());
+    if (next.size===1) next.values().next().value.wrap.classList.add('fx-stacked');
+    dot.wrap.classList.toggle('fx-stacked',next.size>0);
+    next.add(dot);
+  }
   const points=row=>bends.get(row.key) || [];
   const index=(key,row)=>{
     let rows=byNode.get(key);
@@ -91,14 +109,14 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend}) {
     const a=end(row,cache,true), b=end(row,cache,false);
     const knots=points(row);
     return {
-      row,
+      row,a,b,
       d:wirePath(a,b,knots),
       knots,
       hide:[link.from,link.to].some(id=>visual.get(scope+'/'+id).lines) ||
         !!(row.feed && visual.get(row.feed.scope+'/'+row.feed.from).lines)
     };
   }
-  function apply({row,d,knots,hide}) {
+  function apply({row,a,b,d,knots,hide}) {
     const {group}=row;
     const s=state(row);
     if (s.d!==d) {
@@ -111,23 +129,58 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend}) {
     }
     const {handles,dots}=s;
     while (handles.length>knots.length) {
-      dots.pop();
-      handles.pop().remove();
+      const dot=dots.pop();
+      stack(dot,null);
+      dot.wrap.remove();
+      handles.pop();
     }
     knots.forEach(({x,y},index)=>{
       let el=handles[index], dot=dots[index];
       if (!el) {
+        const wrap=document.createElementNS(layer.namespaceURI,'g');
+        wrap.classList.add('fx-reroute');
+        wrap.dataset.index=String(index);
+        const sockets=document.createElementNS(layer.namespaceURI,'g');
+        for (const input of [true,false]) {
+          const socket=document.createElementNS(layer.namespaceURI,'circle');
+          socket.classList.add('fx-socket');
+          socket.dataset.socket=input?'input':'output';
+          socket.setAttribute('cx',input?-16:16);
+          socket.setAttribute('r',5);
+          const title=document.createElementNS(layer.namespaceURI,'title');
+          title.textContent=input?(zh?'拖到输出端更换来源':'Drag to an output to change source'):
+            (zh?'拖到输入端新增分支':'Drag to an input to branch');
+          socket.append(title);
+          sockets.append(socket);
+        }
+        wrap.append(sockets);
         el=document.createElementNS(layer.namespaceURI,'circle');
         el.classList.add('fx-knot');
         el.dataset.index=String(index);
         el.setAttribute('r',6);
-        group.append(el);
+        const label=document.createElementNS(layer.namespaceURI,'title');
+        label.textContent=(zh?'移动此线转接点 · ':'Move this cable’s reroute · ')+row.link.from+' → '+
+          row.link.to+(row.link.port?' B':' A');
+        el.append(label);
+        wrap.append(el);
+        group.append(wrap);
         handles[index]=el;
-        dot=dots[index]={x:NaN,y:NaN};
+        dot=dots[index]={wrap,sockets,x:NaN,y:NaN};
+      }
+      stack(dot,hide || group.style.display==='none'?null:x+','+y);
+      // A standard card gap is only 44px wide, with a 10px port on each
+      // side. Move both sockets slightly up and in near a port so the card
+      // above this SVG cannot intercept a press. No DOM reads on hover.
+      const tight=(Math.abs(x-a.x)<31 && Math.abs(y-a.y)<20) ||
+        (Math.abs(x-b.x)<31 && Math.abs(y-b.y)<20);
+      if (dot.tight!==tight) {
+        dot.wrap.classList.toggle('fx-tight',tight);
+        dot.tight=tight;
       }
       if (dot.x!==x || dot.y!==y) {
         el.setAttribute('cx',x);
         el.setAttribute('cy',y);
+        dot.sockets.setAttribute('transform','translate('+x+' '+y+')');
         dot.x=x;
         dot.y=y;
       }
@@ -145,6 +198,24 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend}) {
     if (bends.size>512) bends.delete(bends.keys().next().value);
     refresh([row]);
     changed?.();
+  }
+  function grab(arc,el) {
+    const row=byArc.get(arc), wrap=el.closest('.fx-reroute');
+    if (!row || !wrap) return;
+    const index=Number(wrap.dataset.index), knots=points(row);
+    if (!knots[index] || state(row).dots[index]?.wrap!==wrap) return;
+    return {key:row.key,knots,index,part:el.dataset.socket};
+  }
+  // Called only on the remounted board after a validated edit. Resolve the
+  // new wire by its actual destination (including Mix B) and instance IDs.
+  // A new branch takes a copy of the upstream bends. A new source keeps the
+  // grabbed bend and everything downstream. The graph owns the undo entry.
+  function inherit({key,knots,index,part},scope,to,port) {
+    const row=links.find(r=>r.scope===scope && r.link.to===to && r.link.port===port);
+    if (!row || row.key===key || bends.get(key)!==knots) return;
+    const source=part==='input';
+    if (source) bends.delete(key);
+    set(row,source?knots.slice(index):knots.slice(0,index+1));
   }
   function bend(arc,e,index) {
     const row=byArc.get(arc);
@@ -172,7 +243,8 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend}) {
   const pan=edgePan(board.closest('.viewport'),e=>{ if (move) drag(e,true); });
   layer.addEventListener('pointerdown',e=>{
     const handle=e.target.closest('.fx-knot');
-    if (!handle || move || knotGesture({button:e.button,shiftKey:e.shiftKey,knot:true})!=='move') return;
+    if (!handle || move || board.classList.contains('fx-wiring') ||
+        knotGesture({button:e.button,shiftKey:e.shiftKey,knot:true})!=='move') return;
     e.stopPropagation();
     e.preventDefault();
     const row=byArc.get(handle.closest('.fx-arc'));
@@ -220,6 +292,6 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend}) {
     }
     return result;
   }
-  return {bend,redraw,reroutes,subscribe:fn=>{changed=fn;},
+  return {bend,redraw,reroutes,grab,inherit,subscribe:fn=>{changed=fn;},
     busy:()=>!!move,cancel,dispose(){window.removeEventListener('blur',cancel);changed=null;cancel();}};
 }

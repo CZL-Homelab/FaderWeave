@@ -161,7 +161,7 @@ export function startGuideDrag(cards, groups, bounds, movable, carry) {
   for (const group of groups) items.set(group,{...bounds(group),frame:true});
   const all = new Set(movable);
   const primary = new Set();
-  for (const item of carry?.primary ?? []) primary.add(item.group);
+  for (const item of carry?.primary ?? []) primary.add(item.group ?? item.id ?? item);
   for (const item of carry?.moved ?? []) {
     if (item.pos) {
       items.set(item,{x:item.pos[0],y:item.pos[1],w:0,h:0});
@@ -169,8 +169,8 @@ export function startGuideDrag(cards, groups, bounds, movable, carry) {
     } else all.add(item.group ?? item.id);
   }
   let scene;
-  return (frameOnly=false) => {
-    const moving = frameOnly ? primary : all;
+  return (explicitOnly=false) => {
+    const moving = explicitOnly ? primary : all;
     if (scene?.moving === moving) return scene;
     let x=Infinity, y=Infinity, right=-Infinity, bottom=-Infinity;
     const targets = [];
