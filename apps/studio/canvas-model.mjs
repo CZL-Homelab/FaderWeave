@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
-  assignRacks, detachMissingFeeds, canvasId, catalog, editGraph, emptyGraph, processorId, withRecorder, withoutRecorder, makePreset
+  assignRacks, detachMissingFeeds, canvasId, catalog, editGraph, emptyGraph, processorId, rackPlan, withRecorder, withoutRecorder, makePreset
 } from '../../packages/routes/workflow.mjs';
 import { editCanvas } from './canvas-edit.mjs';
 import { instantiateTemplate } from './canvas-templates.mjs';
@@ -39,6 +39,19 @@ export function canvasModel({model,apply,recorder,openCard}) {
     }
     const {mix}=model, racks={...mix.racks}, batches=byScope(keys);
     const added=[];
+    const preview=command==='preview-reroute';
+    if (preview) command='reroute';
+    // A reused node address cannot authorize either step of a cable change.
+    if (command==='reroute') {
+      const graph=racks[args.scope];
+      if (keys.length!==1 || keys[0]!==args.scope || keys[0].includes('/') || !graph ||
+          !sameRack(args.source,graph) || recorder.status?.(args.scope)?.active) return false;
+      const feed=graph.feed;
+      if (feed && args.from==='src') {
+        const upstream=racks[feed.scope]?.nodes.find(n=>n.id===feed.from);
+        if (!args.feedId || canvasId(upstream)!==args.feedId) return false;
+      }
+    }
     if (command==='delete' && args.links) {
       for (const {scope} of args.links) {
         if (!racks[scope]) return false;
@@ -154,6 +167,12 @@ export function canvasModel({model,apply,recorder,openCard}) {
         const direct=!next.feed && next.nodes.length===2 && next.links.length===1 && !next.bypass;
         if (direct) delete racks[scope];
         else racks[scope]=next;
+      }
+      // Check the same candidate against aggregate rack limits without
+      // entering apply(), changing the mix or creating an undo snapshot.
+      if (preview) {
+        rackPlan({...mix,racks:detachMissingFeeds(mix,racks)});
+        return true;
       }
       if ((!target || target.enabled) && [...batches.keys()].every(key=>sameRack(mix.racks?.[key],racks[key]))) return [];
       apply(()=>{

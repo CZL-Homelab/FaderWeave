@@ -23,7 +23,7 @@ function navigationSettings() {
 }
 
 export function graphTools(options) {
-  const {model,action,drawer,render}=options;
+  const {model,action,drawer,render,createBoard=canvasBoard}=options;
   const edits=canvasModel(options);
   const navigation=navigationSettings();
   let lastClick, mounted, arcClick, copied, hand=false;
@@ -106,6 +106,12 @@ export function graphTools(options) {
     viewport.addEventListener('pointerleave',()=>{cursor=null;});
     function command(op,keys,args={},reroute) {
       if (!canEdit()) return;
+      // Confirm against the original board. A successful change synchronously
+      // remounts the wires, and only that new board can inherit the bends.
+      if (reroute) {
+        const {wires}=view;
+        if (mounted?.wires!==wires || (wires.current ? !wires.current(reroute) : op==='reroute')) return error();
+      }
       const scope=keys[0]?.split('/')[0] || scopeFor();
       if (op==='mixer') return model.strips.showMixer(scope);
       if (['pin','collapse','lines'].includes(op)) {
@@ -176,7 +182,7 @@ export function graphTools(options) {
     const layout=state.canvasLayout??=canvasLayout(slot);
     layout.retarget(slot);
     const origin=canvasOrigins(state,mix,layout,model.positions);
-    const view=canvasBoard({origin,board,racks,layout,edge,zh,command,title,state,inspect,session,visual,canPanel:!!model.inUse,beginBend:()=>{
+    const view=createBoard({origin,board,racks,layout,edge,zh,command,title,state,inspect,session,visual,canPanel:!!model.inUse,beginBend:()=>{
       const end=beginVisual(layout,[visual.bends]);
       return ()=>end(model.recordLayout);
     }});
@@ -282,16 +288,23 @@ export function graphTools(options) {
       const source=edge(scope)?.sourceNode;
       return source && bus(destination) && mix.edges.find(e=>e.sourceNode===source && e.destinationNode===destination);
     }
+    function previewLinks(e,scope,args,grab) {
+      const {from,replacement,targets}=args;
+      if (grab && !edits.change('preview-reroute',[scope],args)) return error();
+      const text=replacement===null?tr('断开全部下游','Disconnect all outputs'):from+' → '+replacement;
+      const list=targets.map(l=>l.to+' '+(l.port?'B':'A')).join(', ');
+      const confirm=grab?tr('确认换源 · ','Confirm source change · '):tr('确认 ','Confirm ');
+      menu.open(e,title(scope)+' · '+text,[
+        [grab?'confirm-reroute':'confirm-fan',confirm+targets.length+tr(' 条 · ',' links · ')+list,
+          ()=>command(grab?'reroute':'fan',[scope],args,grab),'cable'],
+        ['cancel',tr('取消','Cancel'),()=>{},'close']
+      ]);
+    }
     const cables=canvasCables({board,view,racks,edge,sibling,editable:canEdit,command,error,
       previewFan:(e,{scope,id:from},replacement,targets)=>{
-        const text=replacement===null?tr('断开全部下游','Disconnect all outputs'):from+' → '+replacement;
-        const list=targets.map(l=>l.to+' '+(l.port?'B':'A')).join(', ');
-        menu.open(e,title(scope)+' · '+text,[
-          ['confirm-fan',tr('确认 ','Confirm ')+targets.length+tr(' 条 · ',' links · ')+list,
-            ()=>command('fan',[scope],{from,replacement,targets}),'cable'],
-          ['cancel',tr('取消','Cancel'),()=>{},'close']
-        ]);
+        previewLinks(e,scope,{from,replacement,targets});
       },
+      previewReroute:(e,args,grab)=>previewLinks(e,args.scope,args,grab),
       search:(e,scope,args,reroute)=>search(e,scope,{...args,drop:true},reroute)});
     function previewPaste(e,scope) {
       const links=edits.upstream(scope);

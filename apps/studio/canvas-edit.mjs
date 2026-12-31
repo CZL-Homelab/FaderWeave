@@ -82,6 +82,22 @@ function fan(graph,{from,replacement,targets}) {
   else for (const link of links) link.from=replacement;
 }
 
+// A shared reroute owns a subset of an output's cables. Resolve every
+// original input before changing any of them, including both arms of a mix.
+function reroute(graph,{scope,from,replacement,targets}) {
+  requireEdit(Array.isArray(targets) && targets.length>1 && targets.length<=graph.links.length &&
+    from!==replacement && from!=='out' && node(graph,replacement));
+  const links=new Set();
+  for (const target of targets) {
+    requireEdit(target.scope===scope && target.from===from && target.to!=='rec' &&
+      (target.port===0 || target.port===1));
+    const link=input(graph,target.to,target.port);
+    requireEdit(link && link.from===from && !links.has(link));
+    links.add(link);
+  }
+  for (const link of links) link.from=replacement;
+}
+
 function parallel(graph,n) {
   const dry=input(graph,n.id);
   const after=outputs(graph,n.id);
@@ -160,6 +176,7 @@ export function editCanvas(graph,cmd,ids=[],args={}) {
     }
     case 'move-link': moveLink(next,args); break;
     case 'fan': fan(next,args); break;
+    case 'reroute': reroute(next,args); break;
     case 'paste': paste(next,args); break;
     default: throw Error('Unknown canvas edit');
   }
@@ -168,6 +185,7 @@ export function editCanvas(graph,cmd,ids=[],args={}) {
   if (!next.guardBypass && (cmd==='link' || cmd==='unlink' || cmd==='move-link' ?
     onOutputPath(graph,cmd==='move-link' ? [args.oldTo,args.to] : [args.to]) :
     cmd==='fan' ? onOutputPath(graph,[args.from]) :
+    cmd==='reroute' ? onOutputPath(graph,args.targets.map(link=>link.to)) :
     ['mute','unmute','bypass','enable','delete'].includes(cmd) && onOutputPath(graph,ids)))
     next.guardBypass=true;
   validateGraph(next);
