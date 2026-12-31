@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { canvasId } from '../../packages/routes/workflow.mjs';
 import { edgePan } from './canvas-camera.mjs';
-import { insertKnot, wirePath } from './canvas-knots.mjs';
+import { insertKnot, wirePath, wireSegment } from './canvas-knots.mjs';
 
 // ComfyUI_frontend f139c90, LGraphCanvas case 'reroute' and RerouteSlot.
 // The center moves, Shift on the center acts like the right socket, and
@@ -217,6 +217,16 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
     if (source) bends.delete(key);
     set(row,source?knots.slice(index):knots.slice(0,index+1));
   }
+  // LinkConnector.dragFromLinkSegment starts the branch at the upstream
+  // end of this span. The first span has no reroute to inherit.
+  function grabSegment(arc,e) {
+    const row=byArc.get(arc);
+    if (!row || !points(row).length) return;
+    const {scope,link}=row;
+    const a=anchor(scope,link.from,true), b=anchor(scope,link.to,false,link.port);
+    const segment=wireSegment(a,b,points(row),boardPoint(board,e));
+    if (segment) return grab(arc,state(row).handles[segment-1]);
+  }
   function bend(arc,e,index) {
     const row=byArc.get(arc);
     if (!row) return;
@@ -292,6 +302,6 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,zh}) {
     }
     return result;
   }
-  return {bend,redraw,reroutes,grab,inherit,subscribe:fn=>{changed=fn;},
+  return {bend,redraw,reroutes,grab,grabSegment,inherit,subscribe:fn=>{changed=fn;},
     busy:()=>!!move,cancel,dispose(){window.removeEventListener('blur',cancel);changed=null;cancel();}};
 }

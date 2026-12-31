@@ -247,8 +247,9 @@ export function canvasCables({board,view,racks,edge,sibling,editable,command,sea
     const arc=(socket || e.shiftKey) && e.target.closest('.fx-arc');
     const handle=socket || arc || e.target.closest('.fx-port');
     if (!handle || e.button!==0) return;
-    const reroute=knot && arc && view.wires.grab(arc,knot);
-    if (knot && (!reroute || view.wires.busy())) return;
+    if (arc && view.wires.busy()) return;
+    const reroute=arc && (knot ? view.wires.grab(arc,knot) : view.wires.grabSegment(arc,e));
+    if (knot && !reroute) return;
     if (socket && (e.altKey || e.ctrlKey || e.metaKey)) return;
     const source=reroute && knotGesture({knot:true,part:reroute.part,shiftKey:e.shiftKey})==='source';
     const feed=arc && arc.dataset.from==='src' && racks.get(arc.dataset.scope)?.feed;

@@ -557,6 +557,25 @@ test('undo restores inserted and removed reroute points through the real journal
   assert.equal(s.restored.length, 0, 'beginVisual alone never restores; the host record does');
 });
 
+test('Shift-drag shares only the bends before the grabbed cable segment', () => {
+  for (const [x,count] of [[390,0],[440,1],[480,2],[530,3]]) {
+    const s=scene(), arc=s.row('n2');
+    for (const clientX of [410,460,510]) s.wires.bend(arc,{clientX,clientY:200});
+    const hit=arc.querySelector('.hit');
+    doc.pointTarget=s.ports.get('n4:b');
+    fire(hit,'pointerdown',{button:0,shiftKey:true,clientX:x,clientY:200});
+    fire(arc,'pointermove',{clientX:700,clientY:400});
+    fire(arc,'pointerup',{clientX:700,clientY:400});
+    const [{op,args}]=s.commands;
+    assert.equal(op,'link');
+    const graph=editCanvas(s.graph,op,[],args);
+    const current=scene({graph,workspace:s.workspace});
+    if (s.grabs[0]) current.wires.inherit(s.grabs[0],SCOPE,args.to,args.port);
+    const bends=current.visual.bends.get(current.visual.wire(SCOPE,args)) || [];
+    assert.deepEqual(bends.map(p=>p.x),[410,460,510].slice(0,count));
+  }
+});
+
 test('Shift+drag on a cable body still branches and a plain body press does nothing', () => {
   const s = scene();
   const group = s.row('n2');
