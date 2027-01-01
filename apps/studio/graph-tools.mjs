@@ -14,6 +14,7 @@ import { canvasCamera } from './canvas-camera.mjs';
 import { canvasNavigation } from './canvas-navigation.mjs';
 import { templateDialog } from './template-dialog.mjs';
 import { canvasDialog } from './canvas-style.mjs';
+import { canvasLibrary } from './canvas-library.mjs';
 
 const preferenceKey='fw.studio.navigation.v1';
 function navigationSettings() {
@@ -266,6 +267,15 @@ export function graphTools(options) {
       scaled(scale);
       frames.reproject();
       updateMap();
+    }});
+    // The persistent node library only ever adds detached drafts through
+    // the same command('add') path as the background search menu. A drop
+    // on a rack or card stays detached too: the draft scope mechanism
+    // decides only which rack owns the node, never a cable.
+    const libraryPanel=canvasLibrary({viewport,board,zh,editable:canEdit,add(kind,event){
+      const scope=scopeFor() || mix.edges.find(shown)?.id || mix.buses.find(b=>node(b.id))?.id;
+      if (!scope) return;
+      command('add',[scope],{draft:true,kind,point:event?boardPoint(board,event):undefined});
     }});
     // Choosing a send or bus on the background only decides where a draft
     // lives. Edits to a live path require a wire or an explicit channel action.
@@ -596,6 +606,7 @@ export function graphTools(options) {
         dialog.close();
         view.wires.dispose();
         cables.dispose();
+        libraryPanel.dispose();
         frames.dispose();
         cancelAnimationFrame(updateFrame);
         map.dispose();

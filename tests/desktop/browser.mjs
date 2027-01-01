@@ -32,6 +32,7 @@ import { sendPreviewChecks, previewPadMute } from './send_preview_checks.mjs';
 import { meterChecks } from './meter_checks.mjs';
 import { mediaChecks } from './media_checks.mjs';
 import { muteIdentityChecks } from './mute_identity_checks.mjs';
+import { libraryChecks } from './library_checks.mjs';
 import { swapChecks } from './swap_checks.mjs';
 
 const output = new URL('../../.private/desktop-review/', import.meta.url);
@@ -1394,7 +1395,8 @@ async function numericEntryChecks() {
     // XY pad: add a two-parameter node, focus the pad, Enter opens an editor.
     await page.locator('.graph-route [data-action=workflow]').click();
     await page.locator('[data-patch=voiceColor]').click();
-    const xyCard = page.locator('[data-kind=voiceColor]').first();
+    // Scope to the card: the node library's entry carries data-kind too.
+    const xyCard = page.locator('.fx-card[data-kind=voiceColor]').first();
     const xy = xyCard.locator('[data-fx-xy]');
     await xy.waitFor();
     await xy.focus();
@@ -1643,6 +1645,7 @@ async function run() {
   if (process.argv.includes('--patch-only')) return patchChecks(await create());
   if (process.argv.includes('--strips-only')) return stripChecks(await create(),dev);
   if (process.argv.includes('--view-mode-only')) return viewModeChecks(await create());
+  if (process.argv.includes('--library-only')) return libraryChecks(await create());
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
   if (process.argv.includes('--studio-tail-only')) return studioTail();
@@ -1689,6 +1692,9 @@ async function run() {
     console.log('PASS interrupted pointer gestures');
     await viewModeChecks(await create());
     console.log('PASS Select / Hand tools');
+    console.log('START node library checks');
+    await libraryChecks(await create());
+    console.log('PASS node library checks');
     console.log('START canvas tools checks');
     await canvasToolsChecks(await create());
     await frameMembersChecks(await create());
