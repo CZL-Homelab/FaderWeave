@@ -26,7 +26,14 @@ node --expose-gc tests/sparse-routing.bench.mjs
 
 ### Capacity and timings
 
-The synthetic roster has as many inputs as outputs. The first eight inputs connect to every output. Fan-in 8 is an experiment parameter. Each row shows the median of five builds and five summary sweeps, in milliseconds. The range is for batch builds. Snapshot size is UTF-8 JSON for the running batch plan.
+Both workloads use N inputs, N outputs and 8N sends. The benchmark identifies each row by `pattern`. It compares the sorted single-edit and batch edge tables in every pair.
+
+- `concentrated` connects the first eight inputs to every output. The table below records the original run with this pattern.
+- `rotating-eight` feeds output j from inputs (j + k) modulo N for k from 0 to 7. Each input feeds exactly eight outputs, including the wrap at zero. Muting the last input closes its sends to the last eight outputs. Each of these outputs retains seven open sends. Unmuting restores the original levels.
+
+四档轮转负载分别包含 128、256、512 和 1,024 条发送，所有输入参与。最后一个输入静音只关闭它自己的八条发送。测试比较配置和门控，计时包含主机调度等待，不能推断原生音频性能。
+
+Fan-in 8 is an experiment parameter. Each row shows the median of five builds and five summary sweeps, in milliseconds. The range is for batch builds. Snapshot size is UTF-8 JSON for the running batch plan.
 
 | Inputs × outputs | Sends | Undo depth | Single edits | One batch | Batch range | Sweep | Snapshot bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
