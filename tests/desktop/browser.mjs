@@ -1395,7 +1395,8 @@ async function numericEntryChecks() {
     // XY pad: add a two-parameter node, focus the pad, Enter opens an editor.
     await page.locator('.graph-route [data-action=workflow]').click();
     await page.locator('[data-patch=voiceColor]').click();
-    const xyCard = page.locator('[data-kind=voiceColor]').first();
+    // Scope to the card: the node library's entry carries data-kind too.
+    const xyCard = page.locator('.fx-card[data-kind=voiceColor]').first();
     const xy = xyCard.locator('[data-fx-xy]');
     await xy.waitFor();
     await xy.focus();

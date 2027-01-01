@@ -137,6 +137,7 @@ export async function libraryChecks(page) {
   await entry('gain').click();
   assert.equal(await get('.fx-card').count(), 1);
   assert.equal(await selected(), beforeLock);
+  await view.focus(); // The entry click leaves focus on the button.
   await key('v');
   assert.equal(await view.getAttribute('data-tool'), 'select');
 
