@@ -25,12 +25,12 @@ The [desktop bridge](../apps/native/audition_bridge.cpp) owns one cancellable jo
 
 ## Dual-mic gain sharing
 
-In **Interview**, open **Dual-mic gain sharing** to compare each mic’s RMS in dBFS with sharing off and on. Press again to collapse it. This silent example runs only on opening. It uses no rehearsal channels, guests, music or devices and leaves the loudness match intact.
+Stop the mix and start **Interview**. While it is running, open **Dual-mic gain sharing** to compare each mic’s RMS in dBFS with sharing off and on. Press again to collapse it. This silent example runs only on opening. It uses no rehearsal channels, guests, music or devices and leaves the loudness match intact.
 
 Six consecutive 10 ms blocks use synthetic 300 Hz and 500 Hz tones at 48 kHz. Each detector takes the larger of the current RMS and half its previous level. When both compete, squared gains follow the detected power ratio with a minimum share of 1/16 per mic. A single active mic keeps unity gain. A hard mute immediately clears that mic’s detector.
 
 - Equal talkers each drop about 3 dB. In the quiet example mic 2 keeps a quarter of its linear gain, a drop of about 12 dB.
-- Check the pause, mute and reopening rows. Silence reads −∞. Muting mic 1 stops it from attenuating mic 2. Changes use unrounded RMS ratios.
+- Check the pause, mute and reopening rows. Silence reads −∞. Muting mic 1 stops it from attenuating mic 2. Changes in dB use unrounded RMS ratios. The RMS values are levels in dBFS, independent of the LUFS match.
 - These measurements describe levels. Acoustic bleed, quiet speech intelligibility and listening quality still need room tests.
 
 ## Initial synthetic checks

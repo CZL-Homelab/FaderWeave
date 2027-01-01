@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { micSharingTrial } from '../apps/studio/mic-sharing.mjs';
+import { micSharingTrial, sharingTable } from '../apps/studio/mic-sharing.mjs';
 
 function close(actual,expected,label){
   assert.ok(Number.isFinite(actual) && Math.abs(actual-expected)<1e-7,
@@ -61,5 +61,18 @@ test('Each trial starts clean and owns its block and meter snapshots',()=>{
     assert.notEqual(block,second[i]);
     assert.notEqual(block.before,second[i].before);
     assert.notEqual(block.after,second[i].after);
+  }
+});
+
+test('Both languages show silence and dB changes computed before rounding',()=>{
+  for (const lang of ['zh','en']) {
+    const html=sharingTable(micSharingTrial(),lang);
+    const cells=id=>html.split(`data-mic-block="${id}">`)[1].split('</tr>')[0]
+      .split('<td>').slice(1).map(cell=>cell.replace(/<[^>]+>/g,'').trim());
+    assert.deepEqual(cells('overlap'),['−14.0 → −17.0 (−3.0)','−14.0 → −17.0 (−3.0)']);
+    assert.deepEqual(cells('quiet'),['−8.0 → −8.2 (−0.3)','−34.0 → −46.0 (−12.0)']);
+    assert.deepEqual(cells('pause'),['−∞ → −∞','−∞ → −∞']);
+    assert.deepEqual(cells('muted'),['−∞ → −∞','−21.9 → −21.9 (0.0)']);
+    assert.deepEqual(cells('reopen'),['−30.5 → −34.9 (−4.4)','−29.1 → −31.1 (−1.9)']);
   }
 });

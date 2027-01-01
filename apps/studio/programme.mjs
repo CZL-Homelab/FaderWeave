@@ -50,7 +50,10 @@ export function programmeMeter({model,state,post,flush}) {
     if (!eligible()) {
       audition.clear();
       sharing=null;
-      if (root.isConnected) root.remove();
+      if (root.isConnected) {
+        root.remove();
+        root.replaceChildren();
+      }
       enabled = stale = false;
       epoch = lastTick = 0;
       frame = layout = null;

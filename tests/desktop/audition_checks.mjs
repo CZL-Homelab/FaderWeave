@@ -490,6 +490,13 @@ export async function auditionChecks(page,screenshot) {
   await sharingButton.press('Enter');
   await sharing.waitFor();
   await steady('reopening mic sharing');
+  const example = await sharing.innerText();
+  await click('programme-toggle');
+  assert.equal(await sharing.innerText(),example);
+  assert.equal(await selected(),'2');
+  await click('lang');
+  assert.notEqual(await sharing.innerText(),example);
+  assert.equal(await sharing.locator('[data-mic-block]').count(),6);
   await click('stop-engine');
   await button('rehearse').waitFor();
   assert.equal(await sharingButton.count(),0,'stop removes mic sharing');
