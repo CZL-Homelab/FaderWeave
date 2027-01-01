@@ -48,6 +48,12 @@ add_executable(fw_latency_alignment_tests ../../tests/desktop/latency_alignment_
 target_include_directories(fw_latency_alignment_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME latency-alignment COMMAND fw_latency_alignment_tests)
 set_tests_properties(latency-alignment PROPERTIES TIMEOUT 30)
+# Header-only latency compensator executor: test-only entry, linked into
+# no library or host, like the two entries above.
+add_executable(fw_latency_compensator_tests ../../tests/desktop/latency_compensator_tests.cpp)
+target_include_directories(fw_latency_compensator_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME latency-compensator COMMAND fw_latency_compensator_tests)
+set_tests_properties(latency-compensator PROPERTIES TIMEOUT 30)
 add_executable(fw_ducking_tests ../../tests/desktop/ducking_tests.cpp)
 target_link_libraries(fw_ducking_tests PRIVATE fw_mix Threads::Threads)
 add_test(NAME ducking COMMAND fw_ducking_tests)
