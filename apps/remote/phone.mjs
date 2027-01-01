@@ -121,7 +121,8 @@ function closeGainEditor(commit) {
     if (row) readout.querySelector('span').textContent = db(row.gain);
     return;
   }
-  if (row) sendControl(session,row,'gain',value);
+  // Typed entry is an absolute set, not a ±1 dB step: 'gain-set'.
+  if (row) sendControl(session,row,'gain-set',value);
 }
 function card() {
   const el = $('#card').content.firstElementChild.cloneNode(true);

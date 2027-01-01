@@ -60,7 +60,11 @@ test('Enter validates [-60, 12] and rejects, never clamps, before any request', 
   assert.match(close, /!Number\.isFinite\(value\) \|\| value < -60 \|\| value > 12/);
   // The invalid branch restores the authoritative value and returns.
   assert.match(close, /readout\.querySelector\('span'\)\.textContent = db\(row\.gain\);/);
-  assert.ok(close.indexOf('value < -60') < close.indexOf('sendControl(session,row,\'gain\',value)'),
+  assert.match(close, /sendControl\(session,row,'gain-set',value\)/,
+    'typed commits send the absolute gain-set field');
+  assert.doesNotMatch(close, /sendControl\(session,row,'gain',value\)/,
+    'typed commits do not use the ±1 dB gain field');
+  assert.ok(close.indexOf('value < -60') < close.indexOf('sendControl(session,row,\'gain-set\',value)'),
     'range validation precedes the shared send');
   assert.doesNotMatch(close, /Math\.(min|max)\(/, 'typed values are never clamped');
   assert.doesNotMatch(close, /request\(/, 'typed commits never bypass sendControl');
@@ -91,6 +95,11 @@ test('typed commits and steppers share one guarded sendControl request', () => {
   const control = between(phone, '\nfunction control(', "$('form').addEventListener");
   assert.match(control, /sendControl\(peer,row,'mute',!row\.mute\)/);
   assert.match(control, /sendControl\(peer,row,'gain',Math\.min\(12,Math\.max\(-60,row\.gain\+\(action === 'up' \? 1 : -1\)\)\)\)/);
+  // Steppers keep the ±1 dB 'gain' field; only the typed editor uses 'gain-set'.
+  assert.equal(count(phone, "sendControl(session,row,'gain-set',value)"), 1,
+    'exactly one typed gain-set commit site');
+  assert.equal(count(phone, "sendControl(session,row,'gain',value)"), 0,
+    'no typed commit uses the gain stepper field');
 });
 
 test('editor keys commit on Enter, cancel on Escape/blur, and ignore IME composition', () => {

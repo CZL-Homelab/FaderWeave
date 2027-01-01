@@ -120,6 +120,39 @@ test('Pad rejects replay, old runs, actions while editing, hidden controls and i
   assert.equal(actions.length,2);
 });
 
+test('Pad applies typed gain-set jumps and rejects out-of-range, no-op and stale views',()=>{
+  const {model,link,send,actions} = setup();
+  const item = model.mix.inputs[1];
+  assert.equal(item.gain,-6);
+  // Step first with the ±1 'gain' path, then jump with 'gain-set'.
+  send({field:'gain',value:-5});
+  assert.equal(item.gain,-5);
+  assert.equal(actions.length,1);
+  send({field:'gain-set',value:2});
+  assert.equal(item.gain,2);
+  assert.equal(actions.length,2);
+  send({field:'gain-set',value:12});
+  assert.equal(item.gain,12);
+  assert.equal(actions.length,3);
+  // Out of range, no-op and non-numeric values change nothing.
+  for (const value of [13,-61,12,null]) send({field:'gain-set',value});
+  assert.equal(item.gain,12);
+  assert.equal(actions.length,3);
+  // A view whose published gain no longer matches the item is stale:
+  // mutate the item without a sync, then a typed jump must be refused.
+  item.gain = -5;
+  send({field:'gain-set',value:2});
+  assert.equal(item.gain,-5);
+  assert.equal(actions.length,3);
+  // The next accepted jump uses the refreshed view.
+  send({field:'gain-set',value:2});
+  assert.equal(item.gain,2);
+  assert.equal(actions.length,4);
+  link.receive('off');
+  send({field:'gain-set',value:0});
+  assert.equal(actions.length,4);
+});
+
 test('Pad reports only bounded peaks while attached, with a stale-frame reset',()=>{
   const {link,log} = setup();
   link.meters({in2:{l:-30,r:-18}});
