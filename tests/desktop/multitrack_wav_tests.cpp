@@ -485,18 +485,32 @@ void exclusiveCreateSealRoundTrip() {
 } // namespace
 
 int main() {
+    // DIAGNOSTIC ONLY: Windows crash localization, remove after fix.
+    std::cerr << "[wav-trace] main: start" << std::endl;
     happyPathThreeTracks();
+    std::cerr << "[wav-trace] main: happyPath done" << std::endl;
     shortWriteFallsBackToCommonPrefix();
+    std::cerr << "[wav-trace] main: shortWrite done" << std::endl;
     failedSealKeepsUnrecoveredFile();
+    std::cerr << "[wav-trace] main: failedSeal done" << std::endl;
     constructorGuards();
+    std::cerr << "[wav-trace] main: constructorGuards done" << std::endl;
     firstFrameConsistency();
+    std::cerr << "[wav-trace] main: firstFrame done" << std::endl;
     flushFailureIsNotRecovered();
+    std::cerr << "[wav-trace] main: flushFailure done" << std::endl;
     clockOriginHappyPathThreeTracks();
+    std::cerr << "[wav-trace] main: clockOrigin done" << std::endl;
     noOriginEndsAtData();
+    std::cerr << "[wav-trace] main: noOrigin done" << std::endl;
     originAfterFirstAppendIsIgnored();
+    std::cerr << "[wav-trace] main: lateOrigin done" << std::endl;
     originSetButSealFailsLeavesNoFwck();
+    std::cerr << "[wav-trace] main: failedFwck done" << std::endl;
     exclusiveCreateSealRoundTrip();
+    std::cerr << "[wav-trace] main: exclusive done" << std::endl;
     stereoSmoke();
+    std::cerr << "[wav-trace] main: stereo done" << std::endl;
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";
     return 0;
 }
