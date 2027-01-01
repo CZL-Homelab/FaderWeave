@@ -5,7 +5,10 @@
 #include "audio/latency_alignment.hpp"
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <iostream>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace fw;
@@ -66,16 +69,19 @@ static std::array<float, kBuf> branch(const LA::Plan& p, unsigned from, unsigned
 static void checkJoinAligned(const LA::Plan& p,
                              const std::vector<std::tuple<unsigned, unsigned, unsigned>>& branches) {
     CHECK(p.ok());
+    if (branches.empty()) { CHECK(!branches.empty()); return; } // No branch: fail, no peak to index.
     std::array<float, kBuf> sum{};
     long peak = -1;
     for (const auto& b : branches) {
         auto buf = branch(p, std::get<0>(b), std::get<2>(b), std::get<1>(b));
         const long pos = firstNonzero(buf);
         CHECK(pos >= 0);
+        if (pos < 0) continue; // Silent branch already counted as a failure.
         if (peak < 0) peak = pos;
         CHECK(pos >= peak - 1 && pos <= peak + 1);
         sum = addBuffers(sum, buf);
     }
+    if (peak < 0) { CHECK(peak >= 0); return; } // All silent: never index sum with size_t(-1).
     CHECK(firstNonzero(sum) == peak);
     CHECK(nonzeroCount(sum) == 1);
     CHECK(std::fabs(sum[static_cast<std::size_t>(peak)] - static_cast<float>(branches.size())) < 0.01f);
