@@ -108,6 +108,45 @@ void verifyWavHeader(const std::vector<std::uint8_t>& bytes, std::uint32_t chann
     check(readU32LE(bytes, 40) == dataFrames * channels * 4, "wav data size patched");
 }
 
+// Parsed payload of an fwck clock-origin chunk.
+struct FwckChunk {
+    std::uint32_t originFrame;
+    std::uint32_t sampleRate;
+    std::uint32_t bytesPerFrame;
+    std::uint32_t committedFrames;
+};
+
+FwckChunk parseFwckChunk(const std::vector<std::uint8_t>& bytes, std::size_t offset) {
+    check(offset + 24 <= bytes.size(), "fwck: chunk fits in file");
+    check(tagIs(bytes, offset, "fwck"), "fwck: tag");
+    check(readU32LE(bytes, offset + 4) == 16, "fwck: payload size is 16");
+    return {readU32LE(bytes, offset + 8), readU32LE(bytes, offset + 12),
+            readU32LE(bytes, offset + 16), readU32LE(bytes, offset + 20)};
+}
+
+void verifyWavHeaderWithOrigin(const std::vector<std::uint8_t>& bytes, std::uint32_t channels,
+                               std::uint32_t sampleRate, std::uint32_t dataFrames,
+                               std::uint32_t originFrame) {
+    const std::uint32_t dataBytes = dataFrames * channels * 4;
+    check(bytes.size() == 44 + dataBytes + 24, "fwck: file has header + data + fwck chunk");
+    check(tagIs(bytes, 0, "RIFF") && tagIs(bytes, 8, "WAVE"), "fwck: wav RIFF/WAVE tags");
+    check(readU32LE(bytes, 4) == 36 + dataBytes + 24, "fwck: RIFF size includes fwck chunk");
+    check(tagIs(bytes, 12, "fmt ") && readU32LE(bytes, 16) == 16, "fwck: wav fmt chunk");
+    check(readU16LE(bytes, 20) == 3, "fwck: wav format is IEEE float");
+    check(readU16LE(bytes, 22) == channels, "fwck: wav channel count");
+    check(readU32LE(bytes, 24) == sampleRate, "fwck: wav sample rate");
+    check(readU32LE(bytes, 28) == sampleRate * channels * 4, "fwck: wav byte rate");
+    check(readU16LE(bytes, 32) == channels * 4, "fwck: wav block align");
+    check(readU16LE(bytes, 34) == 32, "fwck: wav bits per sample");
+    check(tagIs(bytes, 36, "data"), "fwck: wav data tag");
+    check(readU32LE(bytes, 40) == dataBytes, "fwck: wav data size patched");
+    const FwckChunk fwck = parseFwckChunk(bytes, 44 + dataBytes);
+    check(fwck.originFrame == originFrame, "fwck: origin frame");
+    check(fwck.sampleRate == sampleRate, "fwck: sample rate");
+    check(fwck.bytesPerFrame == channels * 4, "fwck: bytes per frame");
+    check(fwck.committedFrames == dataFrames, "fwck: committed frames");
+}
+
 void happyPathThreeTracks() {
     TempDir dir;
     DisposableWavSink programme(dir.path, "programme.wav", 1, 48000);
@@ -314,10 +353,95 @@ void stereoSmoke() {
     verifyWavHeader(readFile(right.path()), 2, 44100, 2);
 }
 
+void clockOriginHappyPathThreeTracks() {
+    TempDir dir;
+    DisposableWavSink programme(dir.path, "programme.wav", 1, 48000);
+    DisposableWavSink host(dir.path, "host.wav", 1, 48000);
+    DisposableWavSink guest(dir.path, "guest.wav", 1, 48000);
+    check(programme.ok() && host.ok() && guest.ok(), "fwck: all three sinks constructed");
+    programme.setOriginFrame(100);
+    host.setOriginFrame(200);
+    guest.setOriginFrame(300);
+    MultiTrack tracks(4);
+    check(tracks.addTrack("programme", &programme), "fwck: add programme");
+    check(tracks.addTrack("host", &host), "fwck: add host");
+    check(tracks.addTrack("guest", &guest), "fwck: add guest");
+    check(tracks.begin(), "fwck: begin");
+    const auto p1 = sinePayload(0, 4, 440.0, 48000);
+    const auto h1 = sinePayload(0, 4, 550.0, 48000);
+    const auto g1 = sinePayload(0, 4, 660.0, 48000);
+    check(tracks.push(framesOf({&p1, &h1, &g1}), 4, 0), "fwck: push batch 1");
+    const auto p2 = sinePayload(4, 4, 440.0, 48000);
+    const auto h2 = sinePayload(4, 4, 550.0, 48000);
+    const auto g2 = sinePayload(4, 4, 660.0, 48000);
+    check(tracks.push(framesOf({&p2, &h2, &g2}), 4, 4), "fwck: push batch 2");
+    tracks.finish();
+    const MultiTrackStatus done = tracks.status();
+    check(done.phase == MultiTrackPhase::complete && done.accepted == 8,
+          "fwck: run completes with 8 frames");
+    verifyWavHeaderWithOrigin(readFile(programme.path()), 1, 48000, 8, 100);
+    verifyWavHeaderWithOrigin(readFile(host.path()), 1, 48000, 8, 200);
+    verifyWavHeaderWithOrigin(readFile(guest.path()), 1, 48000, 8, 300);
+    // Data before the fwck chunk is untouched by the extra chunk.
+    const auto pFile = readFile(programme.path());
+    std::vector<std::uint8_t> expectedProgramme(p1.begin(), p1.end());
+    expectedProgramme.insert(expectedProgramme.end(), p2.begin(), p2.end());
+    check(std::vector<std::uint8_t>(pFile.begin() + 44, pFile.begin() + 44 + expectedProgramme.size()) ==
+              expectedProgramme,
+          "fwck: programme data is its two batches before fwck");
+}
+
+void noOriginEndsAtData() {
+    TempDir dir;
+    DisposableWavSink sink(dir.path, "plain.wav", 1, 48000);
+    check(sink.ok(), "no-origin: sink ok");
+    check(sink.append(sinePayload(0, 4, 440.0, 48000), 0), "no-origin: append");
+    check(sink.seal(4), "no-origin: seal");
+    // verifyWavHeader asserts the exact size (44 + data) and RIFF size
+    // (36 + data): no fwck chunk follows the data.
+    verifyWavHeader(readFile(sink.path()), 1, 48000, 4);
+}
+
+void originAfterFirstAppendIsIgnored() {
+    TempDir dir;
+    DisposableWavSink sink(dir.path, "late.wav", 1, 48000);
+    check(sink.ok(), "late-origin: sink ok");
+    check(sink.append(sinePayload(0, 4, 440.0, 48000), 0), "late-origin: append");
+    sink.setOriginFrame(999); // Too late: a first append has happened.
+    check(sink.seal(4), "late-origin: seal");
+    verifyWavHeader(readFile(sink.path()), 1, 48000, 4);
+}
+
+void originSetButSealFailsLeavesNoFwck() {
+    TempDir dir;
+    DisposableWavSink sealFail(dir.path, "sealfail.wav", 1, 48000);
+    DisposableWavSink flushFail(dir.path, "flushfail.wav", 1, 48000);
+    sealFail.setOriginFrame(42);
+    flushFail.setOriginFrame(43);
+    sealFail.setFailSeal(true);
+    flushFail.setFailFlush(true);
+    check(sealFail.ok() && flushFail.ok(), "failed-fwck: sinks ok");
+    check(sealFail.append(sinePayload(0, 4, 440.0, 48000), 0), "failed-fwck: seal-fail append");
+    check(flushFail.append(sinePayload(0, 4, 440.0, 48000), 0), "failed-fwck: flush-fail append");
+    check(!sealFail.seal(4), "failed-fwck: failSeal seal refused");
+    check(!flushFail.seal(4), "failed-fwck: failFlush seal refused");
+    for (const auto* sink : {&sealFail, &flushFail}) {
+        const auto file = readFile(sink->path());
+        // Exact size: header + 4 frames, so no fwck chunk is present.
+        check(file.size() == 44 + 16, "failed-fwck: no fwck chunk after failed seal");
+        check(readU32LE(file, 40) == 0, "failed-fwck: data size never patched");
+        check(readU32LE(file, 4) == 36, "failed-fwck: RIFF size never patched");
+    }
+}
+
 } // namespace
 
 int main() {
     happyPathThreeTracks();
+    clockOriginHappyPathThreeTracks();
+    noOriginEndsAtData();
+    originAfterFirstAppendIsIgnored();
+    originSetButSealFailsLeavesNoFwck();
     shortWriteFallsBackToCommonPrefix();
     failedSealKeepsUnrecoveredFile();
     constructorGuards();
