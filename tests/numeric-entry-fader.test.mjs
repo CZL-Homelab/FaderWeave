@@ -210,20 +210,64 @@ test('source contract: ui.mjs marks the vertical fader as a fader entry', () => 
 test('source contract: numeric-entry handles fader with [-60,12] rejection, not clamp', () => {
   const src = readFileSync(new URL('../apps/console/numeric-entry.mjs', import.meta.url), 'utf8');
   assert.match(src, /fader:\s*\{[^}]*domain:\s*\[\s*-60,\s*12\s*\]/s);
-  assert.match(src, /valueOf:\s*input\s*=>\s*faderDb\(\(\+input\.valueAsNumber \|\| 0\) \/ 1000\)/);
   assert.match(src, /snap:\s*value\s*=>\s*Math\.round\(value \* 10\) \/ 10/);
-  assert.match(src, /toInput:\s*value\s*=>\s*Math\.round\(faderPosition\(value\) \* 1000\)/);
+  assert.match(src, /exact:\s*true/);
+  assert.match(src, /toPosition:\s*value\s*=>\s*Math\.round\(faderPosition\(value\) \* 1000\)/);
+  assert.match(src, /input\.dataset\.numericExact\s*=\s*String\(snapped\)/);
+  assert.match(src, /input\.dataset\.numericDb\s*!==\s*undefined/);
   // Domain check runs before any conversion and rejects instead of clamping.
   const domainCheck = src.indexOf('value < lo || value > hi');
-  const conversion = src.indexOf('format.toInput ?');
+  const conversion = src.indexOf('format.exact');
   assert.ok(domainCheck > 0 && conversion > domainCheck, 'domain rejection precedes conversion');
   assert.match(src, /event\.isComposing \|\| event\.keyCode === 229/);
+});
+
+test('typed near-floor dB commits exactly, even when the position rounds to 0', t => {
+  // The 0..1000 position is lossy near the floor: -59.9/-59.8 round to
+  // position 0 (i.e. -60/-inf). The model value must keep the typed dB.
+  assert.equal(pos(-59.9), 0);
+  assert.equal(pos(-59.8), 0);
+  assert.equal(faderDb(pos(-59.9) / 1000), -60);
+  const { body } = setup(t);
+  const input = fader(body, { dbValue: -6 });
+  bindNumericEntries(body);
+  const seen = [];
+  input.addEventListener('input', () => seen.push(input.dataset.numericExact));
+  const events = track(input);
+  for (const typed of ['-59.9', '-59.8', '-59.5', '-59', '-60', '12']) {
+    seen.length = 0;
+    events.length = 0;
+    const { editor } = openEditor(body);
+    editor.value = typed;
+    fire(editor, 'keydown', { key: 'Enter' });
+    assert.deepEqual(seen, [typed], `${typed} must commit exactly once with the typed dB`);
+    assert.deepEqual(events, ['input', 'change'], `${typed} dispatches input then change once`);
+    assert.equal(input.value, String(pos(Number(typed))), `${typed} slider shows only the nearest position`);
+    assert.equal(input.dataset.numericExact, typed, 'exact value stays readable until edit() consumes it');
+  }
+});
+
+test('retyping the displayed exact gain dispatches nothing', t => {
+  const { body } = setup(t);
+  const input = fader(body, { dbValue: -6 });
+  input.dataset.numericDb = '-6';
+  bindNumericEntries(body);
+  const events = track(input);
+  const { editor } = openEditor(body);
+  assert.equal(editor.value, '-6');
+  fire(editor, 'keydown', { key: 'Enter' });
+  assert.deepEqual(events, []);
 });
 
 test('source contract: app.mjs converts fader input and refreshes entries after syncValues writes', () => {
   const app = readFileSync(new URL('../apps/console/app.mjs', import.meta.url), 'utf8');
   assert.match(app, /field === 'fader' \? faderDb\(\+slider\.value \/ 1000\)/);
+  // Typed commits carry the exact dB in data-numeric-exact, consumed once;
+  // syncValues publishes the authoritative model gain for display.
+  assert.match(app, /slider\.dataset\.numericExact !== undefined/);
+  assert.match(app, /delete slider\.dataset\.numericExact/);
   const sync = app.slice(app.indexOf('function syncValues()'), app.indexOf('function focusKey()'));
+  assert.match(sync, /slider\.dataset\.numericDb = String\(item\.gain\)/);
   assert.match(sync, /slider\.value = Math\.round\(pos \* 1000\)/);
   assert.match(sync, /refreshNumericEntries\(document\)/);
   assert.ok(sync.indexOf('refreshNumericEntries(document)') > sync.indexOf('slider.value = Math.round(pos * 1000)'),

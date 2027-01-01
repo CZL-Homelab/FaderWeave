@@ -150,6 +150,7 @@ function syncValues() {
       const pos = faderPosition(item.gain);
       slider.closest('.fader').style.setProperty('--pos', (pos * 100) + '%');
       slider.setAttribute('aria-valuetext', db(item.gain) + ' dB');
+      slider.dataset.numericDb = String(item.gain);
       if (slider !== previewChange?.element) slider.value = Math.round(pos * 1000);
     }
   }
@@ -328,7 +329,14 @@ function edit(slider, reset = false) {
   const { mix } = model;
   const item = field === 'send' ? mix.edges.find(edge => edge.id === id) : channels(mix).find(channel => channel.id === id);
   const key = field === 'pan' ? 'pan' : 'gain';
-  const value = reset ? 0 : field === 'fader' ? faderDb(+slider.value / 1000) : +slider.value;
+  // A numeric entry carries the exact typed dB (the 0..1000 position is
+  // lossy near the floor); consume it once, drags use the position.
+  const exact = field === 'fader' && slider.dataset.numericExact !== undefined;
+  const exactDb = exact ? Number(slider.dataset.numericExact) : NaN;
+  if (exact) delete slider.dataset.numericExact;
+  const value = reset ? 0 : exact ? exactDb :
+    field === 'fader' ? faderDb(+slider.value / 1000) : +slider.value;
+  if (exact && !Number.isFinite(value)) return;
   if (reset) {
     apply(() => { item[key] = value; });
     return;

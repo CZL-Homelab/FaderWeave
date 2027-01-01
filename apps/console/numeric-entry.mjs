@@ -27,12 +27,19 @@ const formats = {
   // Vertical console fader: the range holds skewed position 0..1000, so
   // display and edit the dB value instead. Domain is the dB range, not the
   // position range; out-of-domain input is rejected, never clamped.
+  // The 0..1000 position cannot represent every 0.1 dB (e.g. -59.9 and
+  // -59.8 both round to position 0, i.e. -60/-inf), so an exact commit
+  // carries the snapped dB in data-numeric-exact for the edit handler;
+  // the slider only shows the nearest position. syncValues writes the
+  // authoritative model gain to data-numeric-db for display.
   fader: {
     text: value => (value <= -60 ? '−∞' : String(value)) + ' dB',
-    valueOf: input => faderDb((+input.valueAsNumber || 0) / 1000),
+    valueOf: input => input.dataset.numericDb !== undefined ?
+      Number(input.dataset.numericDb) : faderDb((+input.valueAsNumber || 0) / 1000),
     domain: [-60, 12],
     snap: value => Math.round(value * 10) / 10,
-    toInput: value => Math.round(faderPosition(value) * 1000)
+    exact: true,
+    toPosition: value => Math.round(faderPosition(value) * 1000)
   }
 };
 
@@ -117,11 +124,25 @@ function enhance(input) {
       input.focus({ preventScroll: true });
       return;
     }
-    const next = format.toInput ? format.toInput(format.snap ? format.snap(value) : value) : snap(value, input);
-    if (next !== input.valueAsNumber) {
-      input.value = String(next);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
+    const snapped = format.snap ? format.snap(value) : value;
+    if (format.exact) {
+      // Commit the exact 0.1 dB value; the slider position is only an
+      // approximation (see the fader format note). The edit handler
+      // consumes data-numeric-exact once, then syncValues refreshes the
+      // display from the model gain.
+      if (snapped !== currentValue()) {
+        input.value = String(format.toPosition(snapped));
+        input.dataset.numericExact = String(snapped);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    } else {
+      const next = format.toInput ? format.toInput(snapped) : snap(snapped, input);
+      if (next !== input.valueAsNumber) {
+        input.value = String(next);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }
     }
     refresh();
     input.focus({ preventScroll: true });
