@@ -178,6 +178,7 @@ class El {
     this._listeners = [];
     this._count = doc?._count ?? { styleWrites: 0, classWrites: 0, attrWrites: 0, dWrites: 0,
       styleWritesIgnore: 0, rectReads: 0, offsetReads: 0, childListOps: 0, created: 0 };
+    this.min = ''; this.max = ''; this.step = ''; this.disabled = false;
     this._doc = doc;
     this._pointerCaptures = new Set();
     this._rect = null;
@@ -257,11 +258,15 @@ class El {
     while (node && node.nodeType !== 1) node = node.parentNode;
     return node;
   }
+  get valueAsNumber() { const n = Number(this.value); return this.value === '' ? NaN : n; }
   setAttribute(name, value) {
     const next = String(value);
     const prior = this._attrs.get(name) ?? null;
     if (prior === next) return;
     this._attrs.set(name, next);
+    if (name === 'min' || name === 'max' || name === 'step') this[name] = next;
+    if (name.startsWith('data-')) this._dataset[name.slice(5).replace(/-([a-zA-Z])/g, (_, c) => c.toUpperCase())] = next;
+    if (name === 'disabled') this.disabled = true;
     if (name === 'class') this._classes = new Set(next.split(/\s+/).filter(Boolean));
     this._count.attrWrites++;
     // Only cable path data counts as a wire-path write; static icon markup
@@ -273,6 +278,9 @@ class El {
   removeAttribute(name) {
     if (!this._attrs.has(name)) return;
     this._attrs.delete(name);
+    if (name === 'min' || name === 'max' || name === 'step') this[name] = '';
+    if (name.startsWith('data-')) delete this._dataset[name.slice(5).replace(/-([a-zA-Z])/g, (_, c) => c.toUpperCase())];
+    if (name === 'disabled') this.disabled = false;
     if (name === 'class') this._classes.clear();
     this._mutate(name);
   }
@@ -316,6 +324,16 @@ class El {
       if (this._connected) this._mark(node, true);
     }
     if (nodes.length) this._mutateChildren();
+  }
+  after(node) {
+    const parent = this.parentNode;
+    if (!parent) return;
+    const index = parent.childNodes.indexOf(this);
+    node.parentNode?.childNodes.splice(node.parentNode.childNodes.indexOf(node), 1);
+    node.parentNode = parent;
+    parent.childNodes.splice(index + 1, 0, node);
+    if (parent._connected) this._mark(node, true);
+    parent._mutateChildren();
   }
   before(node) {
     const parent = this.parentNode;
@@ -379,6 +397,7 @@ class El {
   scrollTo(x, y) { this.scrollLeft = x; this.scrollTop = y; }
   scrollBy(x, y) { this.scrollLeft += x; this.scrollTop += y; }
   focus() { if (this._doc) this._doc.activeElement = this; }
+  select() {}
   blur() { if (this._doc && this._doc.activeElement === this) this._doc.activeElement = this._doc.body; }
   setPointerCapture(id) { this._pointerCaptures.add(id); }
   releasePointerCapture(id) { this._pointerCaptures.delete(id); }
@@ -434,7 +453,7 @@ class El {
     if (index >= 0) this._listeners.splice(index, 1);
   }
   dispatchEvent(event) {
-    event.target ??= this;
+    if (!event.target) { try { Object.defineProperty(event, 'target', { value: this, configurable: true }); } catch {} }
     event.preventDefault ??= function () { this.defaultPrevented = true; };
     event.stopPropagation ??= function () { this._stopPropagation = true; };
     event.stopImmediatePropagation ??= function () { this._stopImmediate = true; };
