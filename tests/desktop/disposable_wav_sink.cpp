@@ -97,6 +97,14 @@ std::FILE* openExclusive(const std::filesystem::path& path) {
 #endif
 }
 
+std::FILE* openReadWrite(const std::filesystem::path& path) {
+#ifdef _WIN32
+    return ::_wfopen(path.c_str(), L"r+b");
+#else
+    return std::fopen(path.c_str(), "r+b");
+#endif
+}
+
 } // namespace
 
 DisposableWavSink::DisposableWavSink(std::filesystem::path directory, std::string_view basename,
@@ -150,22 +158,19 @@ bool DisposableWavSink::writeHeader() {
 }
 
 bool DisposableWavSink::patchHeader(std::uint64_t dataBytes) {
-    std::fstream stream(path_, std::ios::binary | std::ios::in | std::ios::out);
+    std::FILE* stream = openReadWrite(path_);
     if (!stream) return false;
     const std::uint32_t riffSize = 36U + static_cast<std::uint32_t>(dataBytes);
     std::uint8_t field[4];
     putU32LE(field, riffSize);
-    stream.seekp(4, std::ios::beg);
-    stream.write(reinterpret_cast<const char*>(field), 4);
-    const bool riff = stream.good();
+    const bool riff = std::fseek(stream, 4, SEEK_SET) == 0 &&
+                      std::fwrite(field, 1, 4, stream) == 4;
     putU32LE(field, static_cast<std::uint32_t>(dataBytes));
-    stream.seekp(40, std::ios::beg);
-    stream.write(reinterpret_cast<const char*>(field), 4);
-    const bool data = stream.good();
-    stream.flush();
-    const bool flushed = stream.good();
-    stream.close();
-    return riff && data && flushed && !stream.fail();
+    const bool data = std::fseek(stream, 40, SEEK_SET) == 0 &&
+                      std::fwrite(field, 1, 4, stream) == 4;
+    const bool flushed = std::fflush(stream) == 0;
+    const bool closed = std::fclose(stream) == 0;
+    return riff && data && flushed && closed;
 }
 
 bool DisposableWavSink::append(std::span<const std::uint8_t> bytes, std::uint32_t firstFrame) noexcept {
