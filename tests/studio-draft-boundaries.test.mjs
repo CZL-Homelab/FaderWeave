@@ -1,23 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Offline proposals evaluated against existing Studio codecs and editors.
+// Exercise Studio entry points without opening a device, file or audio stream.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isDeepStrictEqual } from 'node:util';
+import { describePlayer } from '../packages/routes/media-source.mjs';
 import { projection } from '../apps/studio/control.mjs';
 import { reviewedDevice, sanitizeCatalog } from '../apps/studio/devices.mjs';
-import { captureTemplate, instantiateTemplate, validateTemplate } from '../apps/studio/canvas-templates.mjs';
+import { captureTemplate, instantiateTemplate } from '../apps/studio/canvas-templates.mjs';
+import { compareRevisions } from '../apps/studio/template-revisions.mjs';
 import { loadScene, plan, saveScene, studioMix } from '../packages/routes/studio.mjs';
 import { compileGraph, makePreset } from '../packages/routes/workflow.mjs';
 
 // Both sources occupy the same reviewed player slot. A capability indicates
 // what the local host can offer, never a URL, transport action or consent.
 function playerEntry(descriptor,source) {
-  if (!descriptor || Object.getPrototypeOf(descriptor)!==Object.prototype ||
-      !isDeepStrictEqual(Object.keys(descriptor).sort(),['file','https','id','kind']) ||
-      descriptor.kind!=='player' || descriptor.id!=='m:player' ||
-      typeof descriptor.file!=='boolean' || typeof descriptor.https!=='boolean' ||
-      !['file','https'].includes(source) || !descriptor[source]) return null;
-  return sanitizeCatalog([{key:descriptor.id,title:'Player'}])[0];
+  const player=describePlayer(descriptor);
+  if (!player || !['file','https'].includes(source) || !player[source]) return null;
+  return sanitizeCatalog([{key:player.id,title:'Player'}])[0];
 }
 
 test('file and HTTPS capabilities stay outside saved scenes, plans and control views',()=>{
@@ -57,26 +55,9 @@ test('file and HTTPS capabilities stay outside saved scenes, plans and control v
   assert.deepEqual(compare('file'),compare('https'));
 });
 
-// Compare two revisions of a v1 template by local node ID. A format version
-// is distinct from an edit revision. No upgrade is written to the library.
-function previewRevision(current,candidate) {
-  const before=validateTemplate(current).graph, after=validateTemplate(candidate).graph;
-  const index=graph=>new Map(graph.nodes.map(node=>[node.id,node]));
-  const a=index(before), b=index(after);
-  const wires=graph=>graph.links.map(({from,to,port})=>[from,to,port]).sort();
-  const changed=[];
-  for (const id of new Set([...a.keys(),...b.keys()])) {
-    const diff=changedFields(a.get(id),b.get(id));
-    if (diff.length) changed.push({id,fields:diff});
-  }
-  return {changed,rewired:!isDeepStrictEqual(wires(before),wires(after))};
-}
-
-function changedFields(a,b) {
-  if (!a || !b) return [a?'removed':'added'];
-  return [...new Set([...Object.keys(a),...Object.keys(b)])]
-    .filter(key=>!isDeepStrictEqual(a[key],b[key])).sort();
-}
+// Lift a single captured rack into the same envelope as the local library.
+const revision=({name,version,graph})=>({name,version,
+  parts:[{graph,x:0,y:0,styles:graph.nodes.map(()=>({}))}]});
 
 test('a v1 revision preview distinguishes wiring, settings and layout before detached placement',()=>{
   const graph=makePreset('voice'), target=makePreset('headphones');
@@ -85,13 +66,17 @@ test('a v1 revision preview distinguishes wiring, settings and layout before det
   const candidate=structuredClone(current);
   candidate.graph.nodes.reverse();
   candidate.graph.links.reverse();
-  assert.deepEqual(previewRevision(current,candidate),{changed:[],rewired:false});
+  const preview=()=>compareRevisions(revision(current),revision(candidate));
+  assert.deepEqual(preview(),{fields:[],wires:[]});
   Object.assign(candidate.graph.nodes[0],{values:[-6],x:240});
-  candidate.graph.links.pop();
-  assert.deepEqual(previewRevision(current,candidate),{
-    changed:[{id:'n3',fields:['values','x']}],rewired:true
-  });
-  assert.throws(()=>previewRevision(current,{...candidate,version:2}));
+  const removed=candidate.graph.links.pop();
+  const {fields,wires}=preview();
+  assert.deepEqual(fields.map(({id,field,before,after})=>[id,field,before,after]),[
+    ['n3','values',[-2],[-6]],['n3','x',160,240]
+  ]);
+  assert.deepEqual(wires,[{part:1,change:'removed',...removed}]);
+  assert.throws(()=>compareRevisions(revision(current),revision({...candidate,version:2})));
+  const candidateBefore=structuredClone(candidate);
   const first=instantiateTemplate(target,candidate);
   const second=instantiateTemplate(target,candidate);
   first.nodes[target.nodes.length].values[0]=-12;
@@ -99,4 +84,5 @@ test('a v1 revision preview distinguishes wiring, settings and layout before det
   assert.deepEqual(compileGraph(second),compileGraph(target));
   assert.deepEqual(target,original);
   assert.deepEqual(current,before);
+  assert.deepEqual(candidate,candidateBefore);
 });

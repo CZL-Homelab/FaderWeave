@@ -1,37 +1,96 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { catalog } from '../../packages/routes/workflow.mjs';
-import { captureTemplate, validateTemplate } from './canvas-templates.mjs';
+import { captureTemplate } from './canvas-templates.mjs';
 import { templateLibrary } from './template-library.mjs';
-import { validSizePair } from './canvas-sizing.mjs';
+import { validateGroup, compareRevisions } from './template-revisions.mjs';
 import { cleanStyle } from './canvas-style.mjs';
 
-const min=(list,k)=>Math.min(...list.map(p=>p[k]));
-const guard=ok=>{ if (!ok) throw Error('Invalid group'); };
-const fields=(obj,allowed)=>obj && typeof obj==='object' && !Array.isArray(obj) &&
-  Object.keys(obj).every(k=>allowed.includes(k));
-const coordinate=n=>Number.isFinite(n) && n>=0 && n<=100000;
+export { validateGroup };
 
-// Parts encode independent racks without storing which send, device or bus
-// they came from. A new destination is chosen explicitly for each part.
-export function validateGroup(data) {
-  guard(fields(data,['version','name','parts','style']) && data.version===1 &&
-    Array.isArray(data.parts) && data.parts.length>0 && data.parts.length<=16);
-  const {name}=data;
-  const parts=data.parts.map(part=>{
-    guard(fields(part,['graph','x','y','styles','sizes']) && coordinate(part.x) && coordinate(part.y));
-    const {graph}=validateTemplate({version:1,name,graph:part.graph});
-    guard(Array.isArray(part.styles) && part.styles.length===graph.nodes.length);
-    const value={graph,x:part.x,y:part.y,styles:part.styles.map(cleanStyle)};
-    if (Object.hasOwn(part,'sizes')) {
-      guard(Array.isArray(part.sizes) && part.sizes.length===graph.nodes.length &&
-        part.sizes.every(s=>s===null || validSizePair(s)));
-      value.sizes=part.sizes.map(s=>s && s.slice());
+// This view only receives decoded library snapshots. It has no storage,
+// graph transaction, destination picker or placement callback.
+function revisionPreview(body,base,entries,zh,tr) {
+  const saved=[...body.childNodes];
+  const get=s=>body.querySelector(s);
+  body.innerHTML=`<div class="template-preview">
+    <div class="canvas-list"><h3>${tr('V1 修订对比','Compare V1 revisions')}</h3>
+      <button type="button" data-template-back>${tr('返回模板库','Back to templates')}</button></div>
+    <p>${tr('基准','Original')} · <strong data-template-base></strong></p>
+    <label>${tr('对比版本','Compare with')}<select data-template-candidate></select></label>
+    <p>${tr('只读预览。按分段顺序和段内节点 ID 对比。保存顺序变更可能导致错配。',
+      'Read only. Matches section order and local node IDs. Saving in a different order can change the matches.')}</p>
+    <p role="status"></p>
+    <h4>${tr('字段变化','Field changes')}</h4><ul data-template-fields></ul>
+    <h4>${tr('内部连线','Internal wires')}</h4><ul data-template-wires></ul>
+  </div>`;
+  get('[data-template-base]').textContent=base.data.name;
+  const picker=get('[data-template-candidate]');
+  for (const entry of entries) if (entry.id!==base.id) picker.add(new Option(entry.data.name,entry.id));
+  const language=zh?0:1;
+  const label=kind=>catalog[kind].label[language];
+  const section=n=>n?tr('分段 ','Section ')+n:tr('分组','Group');
+  const action=added=>added?tr('新增','Added'):tr('移除','Removed');
+  const titles={style:tr('样式','Style'),size:tr('尺寸','Size'),x:'X',y:'Y',
+    muted:tr('静音','Mute'),bypass:tr('旁路','Bypass'),text:tr('便签','Note'),color:tr('颜色','Color')};
+  const shapes={round:tr('圆角','Round'),box:tr('方形','Box'),card:tr('卡片','Card')};
+  const colors={amber:tr('琥珀','Amber'),mint:tr('薄荷','Mint'),rose:tr('玫瑰','Rose'),blue:tr('蓝色','Blue')};
+  function value(field,v) {
+    const fallback=tr('默认','Default');
+    if (v==null) return fallback;
+    if (field==='style') return [shapes[v.shape],v.color].filter(Boolean).join(' ') || fallback;
+    if (field==='size') return v.join(' × ');
+    if (field==='text') return JSON.stringify(v);
+    if (field==='color') return colors[v];
+    if (typeof v==='boolean') return v?tr('开','On'):tr('关','Off');
+    return String(v);
+  }
+  function describe({id,field,kind,before,after}) {
+    if (field==='section') return action(after);
+    if (field==='node') return action(!!after)+' '+id+' · '+label(after || before);
+    if (field==='kind') return id+' · '+tr('类型变化','Type changed')+' · '+label(before)+' → '+label(after);
+    const prefix=id?id+' · '+label(kind)+' · ':'';
+    if (field==='values') return prefix+catalog[kind].params.flatMap(({label,unit},i)=>
+      before[i]===after[i]?[]:[label[language]+' '+before[i]+' → '+after[i]+(unit?' '+unit:'')]).join(' · ');
+    return prefix+titles[field]+' · '+value(field,before)+' → '+value(field,after);
+  }
+  function render(list,rows,format) {
+    list.replaceChildren();
+    // One text block per section keeps even a full library view small.
+    const groups=new Map();
+    for (const row of rows) {
+      if (!groups.has(row.part)) groups.set(row.part,[]);
+      groups.get(row.part).push(format(row));
     }
-    return value;
-  });
-  return {version:1,name,parts,style:cleanStyle(data.style)};
+    for (const [part,lines] of groups) {
+      const item=document.createElement('li'),heading=document.createElement('strong');
+      heading.textContent=section(part);
+      item.append(heading,lines.join('\n'));
+      list.append(item);
+    }
+    if (!rows.length) {
+      const item=document.createElement('li');
+      item.textContent=tr('无变化','No changes');
+      list.append(item);
+    }
+  }
+  picker.onchange=()=>{
+    const candidate=entries.find(e=>e.id===picker.value);
+    const {fields,wires}=compareRevisions(base.data,candidate.data);
+    render(get('[data-template-fields]'),fields,describe);
+    render(get('[data-template-wires]'),wires,w=>action(w.change==='added')+' '+
+      w.from+' → '+w.to+' · '+tr('输入 ','Input ')+(w.port?'B':'A'));
+    get('[role=status]').textContent=tr(`字段 ${fields.length} 项 · 连线 ${wires.length} 项`,
+      `Field changes ${fields.length} · Wire changes ${wires.length}`);
+  };
+  get('[data-template-back]').onclick=()=>{
+    body.replaceChildren(...saved);
+    get('[data-template-compare]').focus();
+  };
+  picker.onchange();
+  picker.focus();
 }
 
+const min=(list,k)=>Math.min(...list.map(p=>p[k]));
 export function captureGroup(racks,frames,keys,name,style) {
   const byScope=new Map(), points=frames.positions(keys);
   const x=min(points,'x'),y=min(points,'y');
@@ -106,7 +165,11 @@ export function templateDialog({dialog,zh,frames,racks,scopes,active,point,inser
       <p>${tr('每部分选择一条不同的发送或总线。放置后仅保留内部连线，手动接入才会影响声音。',
         'Choose a different send or bus per section. Only internal links are copied. Connect the draft to use it.')}</p>
       <output role="alert"></output>
-      <footer><button class="canvas-primary" data-template-insert>${tr('放置到画布','Place on canvas')}</button></footer>`;
+      ${entries.length<2?'<p>'+tr('保存第二份模板后可对比修订。','Save a second template to compare revisions.')+'</p>':''}
+      <footer class="template-actions"><button type="button" data-template-compare>${tr('对比修订','Compare revisions')}</button>
+        <button class="canvas-primary" data-template-insert>${tr('放置到画布','Place on canvas')}</button></footer>`;
+    const compare=get('[data-template-compare]');
+    compare.disabled=entries.length<2;
     const list=get('[data-template-list]'),remove=get('[data-template-delete]'),place=get('[data-template-insert]');
     for (const {id,data} of entries) list.add(new Option(data.name,id));
     if (selected) list.value=selected;
@@ -151,6 +214,11 @@ export function templateDialog({dialog,zh,frames,racks,scopes,active,point,inser
         catch {get('output').textContent=unavailable;}
       };
       get('[data-template-rename]').onclick=()=>edit(entry);
+      compare.onclick=()=>{
+        confirm=false;
+        remove.textContent=tr('删除','Delete');
+        revisionPreview(body,entry,entries,zh,tr);
+      };
       place.onclick=()=>{
         check();
         if (place.disabled) return;

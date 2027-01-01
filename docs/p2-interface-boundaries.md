@@ -2,16 +2,16 @@
 
 [Roadmap](sound-and-routing.md) · [中文路线图](sound-and-routing.zh-CN.md) · [Architecture](architecture.md) · [Multi-device controls](multi-device.md) · [Canvas](node-studio.md)
 
-Studio still starts stopped, uses [8 inputs and 8 outputs](../packages/routes/studio.mjs), and records one post-limiter bus after local confirmation. The experiments below run under [tests](../tests/). They use public functions from Studio and synthetic data. Production does not import the models. No scene format, device authority, remote operation or audio program changes.
+Studio still starts stopped, uses [8 inputs and 8 outputs](../packages/routes/studio.mjs), and records one post-limiter bus after local confirmation. The V1 preview and Windows player hints run in Studio. The offline experiments run under [tests](../tests/). They use public functions from Studio and synthetic data. Production does not import the models. No scene format, device authority, remote operation or audio program changes.
 
-生产仍为 8 入 8 出，本地确认后一次只录一条限幅后总线。以下实验用合成数据检查来源、控制权限、路由和帧号。它们不会打开设备、访问媒体、写录音或启动监听服务。场景载入后仍须复核设备再启动。
+生产仍为 8 入 8 出，本地确认后一次只录一条限幅后总线。V1 修订对比与 Windows 媒体入口说明已接入 Studio。离线实验用合成数据检查来源、控制权限、路由和帧号。它们不会打开设备、访问媒体、写录音或启动监听服务。场景载入后仍须复核设备再启动。
 
 ## Reproduce · 复现
 
 Use Node 24 from the checkout. The first command checks the existing interfaces together with the proposed constraints. The second measures only synthetic configuration work.
 
 ```sh
-node --test --test-concurrency=1 tests/media.test.mjs tests/canvas-templates.test.mjs tests/template-library.test.mjs tests/studio-draft-boundaries.test.mjs tests/listeners.test.mjs tests/listener-paths.test.mjs tests/stem-clock.test.mjs tests/sparse-routing-capacity.test.mjs tests/sparse-routing-studio.test.mjs
+node --test --test-concurrency=1 tests/media.test.mjs tests/canvas-templates.test.mjs tests/template-library.test.mjs tests/template-revisions.test.mjs tests/studio-draft-boundaries.test.mjs tests/listeners.test.mjs tests/listener-paths.test.mjs tests/stem-clock.test.mjs tests/sparse-routing-capacity.test.mjs tests/sparse-routing-studio.test.mjs
 node --expose-gc tests/sparse-routing.bench.mjs
 ```
 
@@ -20,16 +20,16 @@ node --expose-gc tests/sparse-routing.bench.mjs
 | Area | Production baseline | Test boundary and next decision |
 | --- | --- | --- |
 | Identity and capacity | [Studio](../packages/routes/studio.mjs) compiles an ordered matrix. Rebinding clears affected routes. | [Sparse drafts](sparse-routing-prototype.md) separate display order and IDs. One proposal must fit the whole tier. A changed roster blocks route undo. Native admission limits and migration of existing scenes remain open. |
-| Media | [One Windows player](media.md) accepts local files or direct HTTPS after review. Its worker owns decoding and a 16,384-frame queue. | [A test descriptor](../tests/studio-draft-boundaries.test.mjs) allows only the player ID, kind and two capability flags. Both modes share one assignment. Host source details and playback state must leave the saved scene, mix plan and [control view](../apps/studio/control.mjs) unchanged. Other hosts still need adapters. |
-| Reusable effects | [Template v1](../apps/studio/canvas-templates.mjs) validates up to 28 nodes and 34 links. The [library](../apps/studio/template-library.mjs) caps storage at 24 templates and 512 KiB. | [Compare two drafts](../tests/studio-draft-boundaries.test.mjs) with the same local node IDs. Report field changes separately from wiring. Inserting a copy must leave the original and its compiled program alone. Unknown formats fail. Matching independently renumbered revisions and an upgrade UI remain open. |
+| Media | [One Windows player](media.md) accepts local files or direct HTTPS after review. Its worker owns decoding and a 16,384-frame queue. | The [read-only descriptor](../packages/routes/media-source.mjs) carries only the fixed player ID, kind and two capability flags. Both modes share one assignment. Local input checks precede approval. [Snapshots](../tests/studio-draft-boundaries.test.mjs) exclude source details and playback state from scenes, mix plans and the control view. Other hosts still need adapters. |
+| Reusable effects | [Templates → Compare revisions](../apps/studio/template-dialog.mjs) reads two V1 snapshots from the [local library](../apps/studio/template-library.mjs). Limits remain 24 templates, 512 KiB total and 28 nodes and 34 links per section. | [Comparison](../apps/studio/template-revisions.mjs) matches sections by position and nodes by local ID. Names identify the chosen snapshots. It reports field changes and internal wires separately. Unknown formats fail. Independently renumbered nodes have no persistent correspondence. Placement is a separate action. |
 | Monitoring and mix-minus | [Interview policy](../apps/studio/interview.mjs) recognizes five probe sources and four outputs. Each guest excludes self and the entire unverified OBS return. [Preview](listener-submix.md) is silent. | [Trace synthetic origins](../tests/listener-paths.test.mjs) through a private sum, delay and shared return. Rebuild the private branch after exclusions. Close a premixed return that cannot be separated. A new native renderer must also clear stale history and verify listener isolation before delivery. |
 | Sidechains | [Music ducking](music-ducking.md) and [dynamic EQ](dynamic-eq.md) operate in the rehearsal B copy. | [The graph fixture](../tests/research/listener-paths.mjs) checks at most 16 nodes. Keys participate in dependency checks and never enter the audio sum. Meters have no output. Cycles anywhere, including through a detector, invalidate the proposal. Live ports, clock domains and detector resets need separate native tests. |
 | Synchronized stems | [Recorder](../apps/native/audio/recorder.cpp) has one generation ticket, one writer and a [65,536-frame queue](../apps/native/audio/recorder.hpp). The WAV header carries no clock origin. | [A frame-count model](../tests/stem-clock.test.mjs) reserves the same interval for programme, host and guest. A muted stem keeps its length. The slowest acknowledgement limits space. A stale ticket cannot advance the next take. No audio, file handles, actual writer threads or permission UI are involved. |
 
 ## Failure cases · 失败与恢复
 
-- **改线与回退**　16、32、64、128 档均测试最后一条发送无效时整批拒绝。撤销不覆盖后来执行的静音和停止。实际 8×8 方案逐发送核对左右增益与阻断原因。更大档位仍需测原生音频块耗时、内存上界和过载恢复。
-- **媒体与效果**　场景只带既有播放器分配和可保存的调音设置。播放位置、链接和本地路径留在本机。版本 1 模板用局部 ID 对照两次修订，先验证再展开独立副本。没有改写模板库或自动升级。
+- **改线与回退**　16、32、64、128 档均测试集中与轮转发送。每档检查最后一条发送无效时整批拒绝。撤销不覆盖后来执行的静音和停止。实际 8×8 方案逐发送核对左右增益与阻断原因。更大档位仍需测原生音频块耗时、内存上界和过载恢复。
+- **媒体与效果**　场景只带既有播放器分配和可保存的调音设置。播放位置、链接和本地路径留在本机。将两份分组另存为不同名称，在「模板」选中基准，点击「对比修订」后选另一份。V1 只按分段顺序和段内 ID 对照，另行编号的节点可能错配。对比不写回、不升级、不放置，返回时保留目标选择。
 - **监听与触发**　先确认可信的演练通道，再排除本人和来源不明的回传。含有这些来源的共享返回无法拆分时整路关闭。遍历四位听众与 32 种输入静音组合，对照现有触发掩码。结果只表示依赖关系，未验证真实收听。
 - **分轨**　节目、主持和嘉宾共用从零开始的帧序号。第 480 帧关闭主持话筒，第 960 帧关闭节目总线，三个计数均可写至 1,024 帧。若一轨停留在零，已接收 65,536 帧后再来一帧，整批拒绝并标记失败。跳帧、重复、探针失效、写入失败和迟到回执均有回归。此处只模拟帧号和确认进度，不写 WAV。
 

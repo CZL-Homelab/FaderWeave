@@ -207,6 +207,11 @@ footer { padding-block: 17px; }
   #bar .tool[data-action=media-player] { font-size:0; gap:0; }
 }
 .media-transport,.media-link { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.media-sources { display:grid; gap:10px; }
+.media-sources div { background:var(--well); padding:12px 14px; border-radius:10px; }
+.media-sources dt { font-weight:600; }
+.media-sources dd { margin:5px 0 0; font-size:13px; line-height:1.55; color:var(--sub); }
+.media-link [aria-invalid=true] { border-color:var(--warn); }
 .media-transport { padding:14px; min-height:66px; border-radius:10px; background:var(--well); }
 .media-transport strong { font:600 19px var(--mono); color:var(--a); }
 .media-transport span { flex:1 0 100px; }
