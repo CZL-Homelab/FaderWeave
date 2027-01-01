@@ -17,8 +17,10 @@ import { icon } from '../console/ui.mjs';
 export const LIBRARY_DRAG_TYPE = 'application/x-faderweave-node';
 const collapsedKey = 'fw.canvas.library.collapsed.v1';
 
+// Collapsed by default: an expanded list would cover canvas controls
+// on load. A stored 'false' restores an expanded panel.
 function readCollapsed() {
-  try { return localStorage.getItem(collapsedKey) === 'true'; } catch { return false; }
+  try { return localStorage.getItem(collapsedKey) !== 'false'; } catch { return true; }
 }
 function writeCollapsed(value) {
   try { localStorage.setItem(collapsedKey, String(value)); } catch { /* Private browsing. */ }

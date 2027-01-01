@@ -25,7 +25,12 @@ export async function libraryChecks(page) {
   if (await get('#graph-link').getAttribute('aria-pressed') === 'false') await get('#graph-link').click();
   await panel.waitFor();
   assert.equal(await get('.fx-card').count(), 0);
+  // Collapsed by default so the list never covers canvas controls on load.
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.ok(await panel.locator('.fx-library-body').isHidden());
+  await toggle.click();
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+  assert.ok(await panel.locator('.fx-library-body').isVisible());
   assert.equal(await visibleEntries().count(), 28);
 
   // Collapse hides only the panel body; the board and its state stay put.
