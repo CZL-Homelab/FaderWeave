@@ -9,6 +9,7 @@ export const fields = {
   peak:    {code:'p', scope:'channel', meter:true, name:['峰值','Peak'], unit:'dBFS', range:[-60,6]},
   stereo:  {code:'s', scope:'channel', meter:true, name:['双声道','Stereo'], unit:'dBFS', range:[-60,6]},
   clip:    {code:'c', scope:'channel', meter:true, name:['削波风险','Clip risk']},
+  reduction:{code:'R', scope:'input', meter:true, name:['增益衰减','Gain reduction'], unit:'dB', range:[-60,0]},
   paths:   {code:'a', scope:'channel', name:['路径','Paths']},
   send:    {code:'t', scope:'send', name:['发送状态','Send'], unit:'dB', range:[-60,12]},
   effects: {code:'f', scope:'rack', name:['效果链','Effects']},
@@ -34,6 +35,7 @@ export function accepts(field,id) {
   if (typeof field !== 'string' || !Object.hasOwn(fields,field)) return false;
   switch (fields[field].scope) {
     case 'channel': return slot(id);
+    case 'input': return /^in[1-8]$/.test(id);
     case 'studio': return id==='studio';
     case 'send': return send(id);
     case 'rack': return send(id) || (slot(id) && id.startsWith('bus.'));

@@ -262,6 +262,21 @@ Value levels(const Meters& meter, unsigned n, unsigned m, unsigned id) {
         capture.set(L"processed",level(peak.processed));
         result.set(L"capture",std::move(capture));
     }
+    // Read-only compressor gain reduction per input: [reduction dB, live].
+    // live is false when the compressor is off, reset, or has not processed
+    // audio since the previous read. The dB value is the compressor's
+    // actual gain, never a peak estimate.
+    Value::Array compressor;
+    for (unsigned i = 0; i < n; ++i) {
+        const bool live = meter.compressorLive[i];
+        const float gain = meter.compressorGain[i];
+        double reduction = 0.0;
+        if (live) reduction = gain > 0.001f
+            ? std::max(-60.0, std::round(200.0 * std::log10(gain)) / 10.0)
+            : -60.0;
+        compressor.push_back(Value::Array{reduction, live});
+    }
+    result.set(L"compressor", std::move(compressor));
     result.set(L"values", std::move(values));
     result.set(L"fullScale", fullScale);
     return result;

@@ -623,6 +623,97 @@ void clocks(unsigned blocks) {
     for (int i = 0; i < 6; ++i) line.read(slow, samples, b, {1,1}, resyncs);
     check(!slow.primed && b.l == 0, "no replay on underflow");
 }
+void compressorReductionReading() {
+    constexpr float threshold = 0.12589254f; // The channel compressor's -18 dBFS knee.
+    const auto steady = [threshold](float level) {
+        return level <= threshold ? 1.0f : std::pow(threshold / level, 2.0f / 3.0f);
+    };
+    auto mixer = std::make_unique<Mixer>();
+    Matrix s;
+    s.inputs = 2;
+    s.outputs = 2;
+    s.sends[0][0] = {1, 1};
+    s.sends[1][1] = {1, 1}; // Separate buses: output 0 carries the compressed input only.
+    s.processing[0].compressor = true; // Input 1 compresses; input 2 stays off.
+    mixer->apply(s);
+
+    // Before any audio, every reading is unavailable.
+    auto meters = mixer->readMeters();
+    check(!meters.compressorLive[0] && !meters.compressorLive[1],
+          "compressor reading unavailable before audio");
+
+    Block quiet, hot, out;
+    quiet.fill({0.05f, 0.05f});
+    hot.fill({0.5f, 0.5f});
+    // A sub-threshold block is live but applies no reduction; a disabled
+    // compressor on another input stays unavailable.
+    mixer->capture(0, quiet);
+    mixer->capture(1, quiet);
+    meters = mixer->readMeters();
+    check(meters.compressorLive[0], "enabled compressor reports live");
+    check(!meters.compressorLive[1], "disabled compressor stays unavailable");
+    check(meters.compressorGain[0] == 1.0f, "sub-threshold block has no reduction");
+
+    // A sustained hot block converges to the 3:1 curve. The reading is the
+    // gain actually applied, and the rendered output confirms it.
+    float previous = 1.0f;
+    for (int i = 0; i < 40; ++i) {
+        mixer->capture(0, hot);
+        mixer->capture(1, hot);
+        const auto reading = mixer->readMeters();
+        check(reading.compressorLive[0], "hot block stays live");
+        check(reading.compressorGain[0] <= previous + 1e-6f, "reduction never increases while hot");
+        previous = reading.compressorGain[0];
+    }
+    const float expected = steady(0.5f);
+    check(std::abs(previous - expected) < 1e-4f, "reading converges to the applied 3:1 gain");
+    mixer->capture(0, hot);
+    mixer->render(0, out);
+    check(std::abs(out.back().l - 0.5f * expected) < 1e-4f,
+          "output equals input times the reported gain");
+
+    // Bypassing mid-run clears the state: unavailable, never a stale number.
+    s.processing[0].compressor = false;
+    mixer->apply(s);
+    mixer->capture(0, hot);
+    meters = mixer->readMeters();
+    check(!meters.compressorLive[0], "bypassed compressor reports unavailable");
+    check(meters.compressorGain[0] == 1.0f, "bypassed reading carries no stale reduction");
+
+    // Re-enabling starts from no reduction, without old history.
+    s.processing[0].compressor = true;
+    mixer->apply(s);
+    mixer->capture(0, quiet);
+    meters = mixer->readMeters();
+    check(meters.compressorLive[0] && meters.compressorGain[0] == 1.0f,
+          "re-enable clears prior history");
+
+    // A hard mute keeps the audio path silent; the reading stays input-side
+    // like the existing pre-mute peaks.
+    s.sends[0][0] = {};
+    mixer->apply(s);
+    for (int i = 0; i < 40; ++i) {
+        mixer->capture(0, hot);
+        mixer->render(0, out);
+    }
+    check(out.back().l == 0 && out.back().r == 0, "muted bus stays silent");
+    meters = mixer->readMeters();
+    check(meters.compressorLive[0], "mute leaves the input-side reading live");
+
+    // A reset clears the reading with the channel history.
+    s.sends[0][0] = {1, 1};
+    mixer->apply(s);
+    mixer->finishInput(0);
+    meters = mixer->readMeters();
+    check(!meters.compressorLive[0] && meters.compressorGain[0] == 0.0f,
+          "reset clears the compressor reading");
+    mixer->capture(0, hot);
+    meters = mixer->readMeters();
+    check(meters.compressorLive[0] && meters.compressorGain[0] > 0.0f &&
+              meters.compressorGain[0] < 1.0f,
+          "fresh audio reports live again");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -631,6 +722,7 @@ int main(int argc, char** argv) {
     replacementHistory();
     channelModes();
     gateSettings();
+    compressorReductionReading();
     protection();
     midBlockPeak();
     captureDiagnostics();
@@ -641,5 +733,5 @@ int main(int argc, char** argv) {
     longPeriods();
     // The optional accelerated run passes the 32-bit sample counter boundary.
     clocks(argc == 2 && std::string_view(argv[1]) == "--extended" ? 26 * 3600 * 100 : 30000);
-    std::cout << "Mixer passed. Stereo, mono, swap, mute flush, 8 x 8, gate, filters, limiter and clock drift.\n";
+    std::cout << "Mixer passed. Stereo, mono, swap, mute flush, 8 x 8, gate, compressor gain reduction, filters, limiter and clock drift.\n";
 }

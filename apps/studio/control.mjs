@@ -167,6 +167,7 @@ export function controlLink({model,state,post,apply,editing,panel,nextRevision,s
       if (field==='load') return levels && Number.isFinite(load) && load>=0 && load<=100 ? load : null;
       if (field==='clip') return warnings[warning++].value;
       const pair = levels?.[id];
+      if (field==='reduction') return Number.isFinite(pair?.reduction) ? pair.reduction : null;
       if (!Number.isFinite(pair?.l) || !Number.isFinite(pair?.r)) return null;
       return field==='stereo' ? [pair.l,pair.r] : Math.max(pair.l,pair.r);
     });

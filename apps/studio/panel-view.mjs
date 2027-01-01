@@ -95,6 +95,9 @@ export function quickCards({panel,rows},t) {
       value = `<div class="take"><strong></strong><time></time></div>`;
     } else if (field === 'load') {
       value = `<div class="peak"><span></span><div class="level" aria-hidden="true"><i></i></div></div>`;
+    } else if (field === 'reduction') {
+      // Input-side compressor reading; the deck fills the bar and text.
+      value = `<div class="peak"><span></span><div class="level" aria-hidden="true"><i></i></div></div>`;
     } else {
       hint = row.input ? t('静音前','Pre-mute') : t('输出','Output');
       if (field==='clip') value = `<div class="reading risk"></div>`;
