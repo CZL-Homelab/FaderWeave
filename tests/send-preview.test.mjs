@@ -140,3 +140,26 @@ test('reject unknown selections, forged slots, reordered cells and invalid or st
     assert.equal(sendPreview(bad,'in1'),null);
   }
 });
+
+test('a tapped send has its own switch but still follows an upstream node mute',()=>{
+  const mix=studioMix(1,2,true);
+  mix.edges.forEach(edge=>{edge.enabled=true;});
+  assignRacks(mix,{
+    'in1:A1':makePreset('voice'),
+    'in1:A2':{...emptyGraph(),feed:{scope:'in1:A1',from:'n3'}}
+  });
+  const saved=structuredClone(mix), flips=new Set(['bus.A1']);
+  const {rows}=sendPreview(mix,'in1',flips);
+  assert.deepEqual(rows.map(r=>[r.before.reason,r.after.reason]),[
+    ['open','disconnected'],['open','open']
+  ]);
+  assert.deepEqual(rows[1].after,rows[1].before);
+  assert.ok(rows[1].after.levels.every(value=>value>0));
+  assert.deepEqual(mix,saved);
+
+  const closed=structuredClone(mix);
+  closed.racks['in1:A1'].nodes.find(n=>n.id==='n3').muted=true;
+  assignRacks(closed,closed.racks);
+  assert.deepEqual(plan(closed).sends,[[0,0],[0,0]]);
+  assert.deepEqual(sendPreview(closed,'in1',flips).rows.map(r=>r.after.reason),['disconnected','fxClosed']);
+});

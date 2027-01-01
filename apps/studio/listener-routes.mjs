@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { trace } from '../../packages/routes/mix.mjs';
-import { limits, plan } from '../../packages/routes/studio.mjs';
+import { visitRoutes } from '../../packages/routes/mix.mjs';
+import { limits, plan, studioMix } from '../../packages/routes/studio.mjs';
 import { db, esc, name, secondaryLabel, tag } from '../console/ui.mjs';
 import { listenerPolicy } from './interview.mjs';
 
@@ -27,7 +27,7 @@ const slotOk=row=>gainOk(row) && row.local===true && typeof row.mute==='boolean'
 
 // The configured matrix and the private Interview mask answer different questions.
 // Neither a device key nor a role, alias or output number identifies a real guest.
-export function validListenerMatrix(mix) {
+function validListenerMatrix(mix) {
   const {inputs,buses,edges}=mix;
   if (!Array.isArray(inputs) || !inputs.length || inputs.length>limits.inputs ||
       !Array.isArray(buses) || !buses.length || buses.length>limits.outputs ||
@@ -52,21 +52,59 @@ export function listenerIsolation(input,i,policy) {
   return i===3 ? (excluded?'listenerReturn':'listenerRisk') : (excluded?'listenerSelf':'listenerKeep');
 }
 
+// Check the layout too. Swapping whole columns can leave every edge consistent
+// with its new neighbours while changing the meaning of an output slot.
+function matchesLayout({inputs,buses,probe,layout}) {
+  const expected=studioMix(inputs.length,buses.length,probe,layout);
+  const matches=(row,slot)=>row.kind===slot.kind && row.id===slot.id &&
+    (!probe || !row.target || row.target===slot.target);
+  return expected.inputs.every((slot,i)=>matches(inputs[i],slot)) &&
+    expected.buses.every((slot,j)=>matches(buses[j],slot) && buses[j].code===slot.code);
+}
+
+// plan validates every rack, even on disconnected sends. Reject a stale
+// derived gate instead of previewing a dry path through a silent insert.
+function gatesMatch({buses,edges},racks=[]) {
+  const closed=new Set();
+  for (const [i,j,ops] of racks) {
+    if (ops[0][0]==='silence') closed.add(i<0?buses[j]:edges[i*buses.length+j]);
+  }
+  return [...buses,...edges].every(item=>Boolean(item.rackClosed)===closed.has(item));
+}
+
+// Both inspections need the same validated matrix, including currently
+// disconnected racks. Visit only route fields, never arbitrary edge metadata.
+export function previewMatrix(mix) {
+  try {
+    if (typeof mix?.probe!=='boolean' ||
+        (mix.rehearsal!==undefined && typeof mix.rehearsal!=='boolean') ||
+        !validListenerMatrix(mix) || !matchesLayout(mix)) return null;
+    const {inputs,buses,edges,racks:graphs}=mix;
+    const policies=mix.rehearsal ? buses.map((_,j)=>listenerPolicy(mix,j+1)) : null;
+    if (policies?.includes(null)) return null;
+    if (graphs!==undefined && (!graphs || ![null,Object.prototype].includes(Object.getPrototypeOf(graphs)))) return null;
+    const {sends,racks}=plan({inputs,buses,edges,racks:graphs});
+    if (!gatesMatch(mix,racks)) return null;
+    const reasons=[];
+    visitRoutes(mix,(_edge,_input,_bus,reason)=>reasons.push(reason));
+    return {sends,reasons,policies};
+  } catch {
+    return null;
+  }
+}
+
 export function listenerRoutes(mix,busId) {
-  if (!validListenerMatrix(mix)) return null;
-  const {inputs,buses}=mix;
+  const matrix=previewMatrix(mix);
+  if (!matrix) return null;
+  const {inputs,buses,edges}=mix;
   const j=buses.findIndex(bus=>bus.id===busId);
   if (j<0) return null;
-  const policy=listenerPolicy(mix,j+1);
-  if (mix.rehearsal && !policy) return null;
-  let sends;
-  try { sends=plan(mix).sends; } catch { return null; }
-  const paths=trace(mix);
+  const policy=matrix.policies?.[j];
   const rows=inputs.map((input,i)=>{
     const k=i*buses.length+j;
-    const {enabled,gain,reason}=paths[k];
+    const {enabled,gain}=edges[k];
     const isolation=listenerIsolation(input,i,policy);
-    return {id:input.id,send:enabled?gain:null,reason,levels:sends[k],isolation};
+    return {id:input.id,send:enabled?gain:null,reason:matrix.reasons[k],levels:matrix.sends[k],isolation};
   });
   return {trial:Boolean(policy),rows};
 }

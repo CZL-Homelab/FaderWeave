@@ -59,6 +59,8 @@ Borrow the separate **speech, background noise and overall quality** ratings fro
 
 ## 3. Route by listener
 
+Right-click a canvas input and choose [Preview sends](listener-submix.md#preview-sends-from-one-input). Check several outputs to compare stereo gains and blocking reasons before and after each change. The preview uses a temporary copy and discards it on exit. Check actual sound at the receiving end separately.
+
 **Select the listener, then adjust what they hear.** Drawing on [RØDE's custom submixes](https://help.rode.com/hc/en-us/articles/9011992585743-Why-Custom-Routing-in-Submixes-is-Essential-for-R%C3%98DECaster-Pro-II-and-R%C3%98DECaster-Duo), select headphones, call, program or a guest to show the levels sent to that destination. Offer linked levels, relative offsets and independent faders. Trace a source through direct paths, effect returns and sidechain triggers. Preview who gains or loses a feed. Keep the last valid mix until approval.
 
 ```mermaid

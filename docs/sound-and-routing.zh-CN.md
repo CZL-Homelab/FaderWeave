@@ -59,6 +59,8 @@ Studio 可按分段和段内节点 ID 对比[两份 V1 分组模板](node-studio
 
 ## 三　按听众设计路由
 
+现在可以在画布上右键输入，选择[预演发送](listener-submix.zh-CN.md#从一个输入预演发送)。勾选多个输出，对比每条发送变更前后的左右增益和阻断原因。预演只在副本中进行，离开即丢弃，接收端是否有声仍需另行核实。
+
 **先选「谁在听」，再调他听到什么。** 参考 [RØDE 的独立子混音](https://help.rode.com/hc/en-us/articles/9011992585743-Why-Custom-Routing-in-Submixes-is-Essential-for-R%C3%98DECaster-Pro-II-and-R%C3%98DECaster-Duo)，选中耳机、通话、节目或某位嘉宾，推子即显示送往该目的地的电平。支持跟随主推子、相对偏移和独立控制。点任意音源就能看见直达路径、效果返回和触发侧链。路由预览列出新增或移除的听众，确认前保持上一个有效方案。
 
 ```mermaid

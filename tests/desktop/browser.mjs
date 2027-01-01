@@ -28,7 +28,7 @@ import { signalPreviews } from './signal_previews.mjs';
 import { stripChecks } from './strip_checks.mjs';
 import { viewModeChecks } from './view_mode_checks.mjs';
 import { signalChecks } from './signal_checks.mjs';
-import { sendPreviewChecks } from './send_preview_checks.mjs';
+import { sendPreviewChecks, previewPadMute } from './send_preview_checks.mjs';
 import { meterChecks } from './meter_checks.mjs';
 import { mediaChecks } from './media_checks.mjs';
 import { muteIdentityChecks } from './mute_identity_checks.mjs';
@@ -1158,7 +1158,7 @@ async function interview() {
   await pad.locator('#lock').click();
   await pad.waitForSelector('main[inert]');
   await pad.locator('#lock').click();
-  await mute.click();
+  await previewPadMute(page,mute);
   await page.locator('[data-node=in2] .node-flag').waitFor();
   await mic.locator('[aria-pressed=true]').waitFor();
   assert.deepEqual(await page.evaluate(()=>window.traffic.filter(m=>m.action==='mix').at(-1).plan.sends),
