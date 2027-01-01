@@ -9,7 +9,10 @@ import { mountFollow, followMessages } from './follow.mjs';
 import { platform } from './host.mjs';
 import { listenerMessages, listenerTable } from './listener-routes.mjs';
 
+import { previewMessages, previewPage } from './send-preview-panel.mjs';
+
 export const signalMessages = {
+  ...previewMessages,
   ...followMessages,...holdMessages,...snapshotMessages,...alignmentMessages,...listenerMessages,
   signals:['信号链','Signal path'], pathTitle:['声音断在哪','Trace a signal'],
   pathRaw:['采集原始峰值','Capture peak'], pathBefore:['噪声门前','Before gate'],
@@ -69,7 +72,10 @@ export function mountSignals(context) {
     post({action:'inspectInput',run:state.run,selection});
   }
   const follow = mountFollow(context), holds = mountHolds(context);
-  const sections = {pathTitle:{open:diagnose},byListener:{open:audience}};
+  let preview;
+  const sections = {pathTitle:{open:diagnose},byListener:{open:audience},sendPreview:{
+    open(sourceId) { preview=previewPage(model,state,el('.signal-page'),sourceId); }
+  }};
   if (platform.name==='windows') sections.appTitle=follow;
   sections.holdTitle=holds;
   sections.snapshots=mountSnapshots(context);
@@ -79,9 +85,10 @@ export function mountSignals(context) {
     inspect(0);
     clearTimeout(timeout);
     reading = null;
+    preview=undefined;
     opened = '';
   }
-  function open(key='pathTitle') {
+  function open(key='pathTitle',sourceId) {
     if (model.live || !Object.hasOwn(sections,key)) return;
     clear();
     opened = key;
@@ -94,7 +101,7 @@ export function mountSignals(context) {
     const nav = tabs.length < 2 ? '' : `<nav class="signal-tabs">${tabs.map(id=>
       `<button data-action="signal-tab" data-id="${id}" aria-pressed="${id===key}">${t(id)}</button>`).join('')}</nav>`;
     show('signals',frame(t('signals'),t,nav+'<div class="signal-page"></div>'));
-    sections[key].open();
+    sections[key].open(sourceId);
     el('[aria-pressed="true"]')?.focus({preventScroll:true});
   }
   const visible = ()=>active() && opened==='pathTitle' && !document.hidden;
@@ -107,7 +114,9 @@ export function mountSignals(context) {
     refresh();
   }
   function refreshAudience() {
-    if (!active() || opened!=='byListener' || document.hidden) return;
+    if (!active() || document.hidden) return;
+    if (opened==='sendPreview') return preview?.refresh();
+    if (opened!=='byListener') return;
     // Keep the picker and keyboard focus intact when a host control changes.
     const report=el('[data-listener-report]');
     report.innerHTML=listenerTable(model,state,el('[data-listener-bus]').value);
@@ -123,7 +132,7 @@ export function mountSignals(context) {
     refresh();
   }
   function refresh() {
-    if (opened==='byListener') return refreshAudience();
+    if (opened==='byListener' || opened==='sendPreview') return refreshAudience();
     if (!visible()) return;
     const {mix,t,inUse} = model;
     const {input,bus,edge,source,send,output,others} = pathEvidence(mix,i,j);
@@ -241,6 +250,7 @@ export function mountSignals(context) {
   });
   function handle(key,id,button) {
     if (key==='signals') open();
+    else if (key==='send-preview') open('sendPreview',id);
     else if (key==='listener-routes') {
       j=model.mix.buses.findIndex(bus=>bus.id===id);
       if (j>=0) open('byListener');
@@ -249,6 +259,7 @@ export function mountSignals(context) {
     else if (key==='app-waiting') open('appTitle');
     else if (!active()) return false;
     else if (key==='signal-tab') open(id);
+    else if (key==='preview-reset' && opened==='sendPreview') preview?.reset();
     else if (sections[opened]?.handle?.(key,id,button)) return true;
     else if (key==='signal-read') read();
     else if (key==='signal-input') read(true);

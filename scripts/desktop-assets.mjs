@@ -30,6 +30,7 @@ const files = [
   'apps/studio/studio.css', 'apps/studio/view.mjs', 'apps/studio/messages.mjs',
   'apps/studio/alignment.mjs', 'apps/studio/snapshots.mjs', 'packages/routes/snapshots.mjs',
   'apps/studio/holds.mjs', 'apps/studio/follow.mjs', 'apps/studio/signals.mjs', 'apps/studio/signals.css',
+  'apps/studio/send-preview.mjs', 'apps/studio/send-preview-panel.mjs',
   'apps/studio/macros.mjs', 'apps/studio/macros.css', 'apps/studio/import.mjs',
   'apps/studio/devices.mjs', 'apps/studio/devices.css', 'apps/studio/media.mjs',
   'packages/routes/media-source.mjs',

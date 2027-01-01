@@ -28,6 +28,7 @@ import { signalPreviews } from './signal_previews.mjs';
 import { stripChecks } from './strip_checks.mjs';
 import { viewModeChecks } from './view_mode_checks.mjs';
 import { signalChecks } from './signal_checks.mjs';
+import { sendPreviewChecks } from './send_preview_checks.mjs';
 import { meterChecks } from './meter_checks.mjs';
 import { mediaChecks } from './media_checks.mjs';
 import { muteIdentityChecks } from './mute_identity_checks.mjs';
@@ -1528,6 +1529,9 @@ async function run() {
   console.log('START signal checks');
   await signalChecks(await create());
   console.log('PASS signal checks');
+  console.log('START send preview checks');
+  await sendPreviewChecks(await create());
+  console.log('PASS send preview checks');
   if (process.argv.includes('--signals-only')) return;
   if (!process.argv.includes('--record-only')) {
     console.log('START workflow');
