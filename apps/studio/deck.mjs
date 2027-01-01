@@ -356,6 +356,40 @@ $('main').addEventListener('change',event=>{
   }
   if (event.target.dataset.edit || event.target.id==='flow') change(event.target);
 });
+// Direct gain entry: same clamp and request path as the ±1 dB buttons.
+// Never write audio state locally; an unparsable or cancelled edit just
+// restores the displayed value for the row's current gain.
+const gainText = gain => gain <= -60 ? '-60' : db(gain).replace('−', '-');
+function restoreGain(input) {
+  const row = view?.rows?.find(entry => entry.id === input.closest('article')?.dataset.id);
+  if (row) input.value = gainText(row.gain);
+}
+function commitGain(input) {
+  if (input.dataset.gainSettled) return;
+  input.dataset.gainSettled = '1';
+  if (input.disabled || editor || waiting || view.mode === 'idle' || view.panel?.locked) return restoreGain(input);
+  const id = input.closest('article')?.dataset.id;
+  const row = view.rows.find(entry => entry.id === id);
+  if (!row) return restoreGain(input);
+  const parsed = String(input.value).trim().replace(',', '.').replace(/[−–]/g, '-')
+    .replace(/\s*(dB|db)$/, '');
+  const value = /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(parsed) ? Number(parsed) : NaN;
+  if (!Number.isFinite(value)) return restoreGain(input);
+  request({id, field: 'gain', value: Math.min(12, Math.max(-60, value))});
+}
+function cancelGain(input) {
+  if (input.dataset.gainSettled) return;
+  input.dataset.gainSettled = '1';
+  restoreGain(input);
+}
+$('main').addEventListener('keydown', event => {
+  if (!event.target.matches?.('[data-gain-entry]')) return;
+  if (event.key === 'Enter') { event.preventDefault(); commitGain(event.target); event.target.blur(); }
+  else if (event.key === 'Escape') { event.preventDefault(); cancelGain(event.target); event.target.blur(); }
+});
+$('main').addEventListener('focusout', event => {
+  if (event.target.matches?.('[data-gain-entry]')) commitGain(event.target);
+});
 $('main').addEventListener('click',event=>{
   const button = event.target.closest('button');
   if (!button || button.disabled || view.panel?.locked || waiting || view.mode === 'idle') return;
