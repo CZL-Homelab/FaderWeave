@@ -2,7 +2,7 @@
 import { catalog } from '../../packages/routes/workflow.mjs';
 import { captureTemplate } from './canvas-templates.mjs';
 import { templateLibrary } from './template-library.mjs';
-import { validateGroup, compareRevisions, filterRevision } from './template-revisions.mjs';
+import { validateGroup, compareRevisions, compareRevisionsStructural, filterRevision } from './template-revisions.mjs';
 import { cleanStyle } from './canvas-style.mjs';
 
 export { validateGroup };
@@ -17,15 +17,21 @@ function revisionPreview(body,base,entries,zh,tr) {
       <button type="button" data-template-back>${tr('返回模板库','Back to templates')}</button></div>
     <p>${tr('基准','Original')} · <strong data-template-base></strong></p>
     <label>${tr('对比版本','Compare with')}<select data-template-candidate></select></label>
-    <p>${tr('只读预览。按分段顺序和段内节点 ID 对比。保存顺序变更可能导致错配。',
-      'Read only. Matches section order and local node IDs. Saving in a different order can change the matches.')}</p>
+    <p data-template-hint></p>
     <div class="revision-controls">
+      <label>${tr('对应方式','Matching')}<select data-template-match>
+        <option value="structural">${tr('结构对应','Structural')}</option>
+        <option value="id">${tr('按本地 ID','By local ID')}</option></select></label>
+      <div data-template-same-capture-box><label><input type="checkbox" data-template-same-capture>
+        ${tr('假设同次捕获','Assume same capture')}</label></div>
       <label>${tr('查看范围','Show changes in')}<select data-template-part></select></label>
       <label><input type="checkbox" data-template-hide-layout>${tr('隐藏布局和样式','Hide layout and style')}</label>
     </div>
     <p role="status"></p>
     <h4>${tr('字段变化','Field changes')}</h4><ul data-template-fields></ul>
     <h4>${tr('内部连线','Internal wires')}</h4><ul data-template-wires></ul>
+    <div data-template-ambiguous-box><h4>${tr('对应不确定','Uncertain correspondences')}</h4>
+      <ul data-template-ambiguous></ul></div>
   </div>`;
   get('[data-template-base]').textContent=base.data.name;
   const picker=get('[data-template-candidate]');
@@ -48,7 +54,13 @@ function revisionPreview(body,base,entries,zh,tr) {
     if (typeof v==='boolean') return v?tr('开','On'):tr('关','Off');
     return String(v);
   }
-  function describe({id,field,kind,before,after}) {
+  const hintFor=mode=>mode==='id'
+    ? tr('只读预览。按分段顺序和段内节点 ID 对比。保存顺序变更可能导致错配。',
+      'Read only. Matches section order and local node IDs. Saving in a different order can change the matches.')
+    : tr('只读预览。按节点类型和有向端口拓扑做保守结构对应；无法唯一对应时标记为需人工确认，不按名称或坐标猜测。',
+      'Read only. Matches nodes conservatively by kind and directed port topology. Uncertain correspondences are flagged for manual confirmation instead of being guessed from names or coordinates.');
+  function describe({id,matchedId,field,kind,before,after}) {
+    if (matchedId && matchedId!==id) id=id+' → '+matchedId;
     if (field==='section') return action(after);
     if (field==='node') return action(!!after)+' '+id+' · '+label(after || before);
     if (field==='kind') return id+' · '+tr('类型变化','Type changed')+' · '+label(before)+' → '+label(after);
@@ -57,7 +69,7 @@ function revisionPreview(body,base,entries,zh,tr) {
       before[i]===after[i]?[]:[label[language]+' '+before[i]+' → '+after[i]+(unit?' '+unit:'')]).join(' · ');
     return prefix+titles[field]+' · '+value(field,before)+' → '+value(field,after);
   }
-  function render(list,rows,total,format) {
+  function render(list,rows,total,format,emptyText) {
     list.replaceChildren();
     // One text block per section keeps even a full library view small.
     const groups=new Map();
@@ -73,28 +85,49 @@ function revisionPreview(body,base,entries,zh,tr) {
     }
     if (!rows.length) {
       const item=document.createElement('li');
-      item.textContent=total?tr('当前筛选下无结果','No matching changes'):tr('无变化','No changes');
+      item.textContent=emptyText ?? (total?tr('当前筛选下无结果','No matching changes'):tr('无变化','No changes'));
       list.append(item);
     }
   }
-  const part=get('[data-template-part]'),hide=get('[data-template-hide-layout]');
+  const part=get('[data-template-part]'),hide=get('[data-template-hide-layout]'),
+    modeSelect=get('[data-template-match]'),hint=get('[data-template-hint]'),
+    sameCapture=get('[data-template-same-capture]');
   let diff;
+  const compute=()=>{
+    const candidate=entries.find(e=>e.id===picker.value);
+    diff=modeSelect.value==='id'
+      ? compareRevisions(base.data,candidate.data)
+      : compareRevisionsStructural(base.data,candidate.data,
+          {assumeSameCapture:sameCapture.checked});
+    hint.textContent=hintFor(modeSelect.value);
+  };
   function update() {
     const scope=part.value===''?null:Number(part.value);
-    const {fields,wires}=filterRevision(diff,scope,hide.checked);
+    const filtered=filterRevision(diff,scope,hide.checked);
+    const {fields,wires}=filtered;
+    const ambiguous=filtered.ambiguous ?? [];
     render(get('[data-template-fields]'),fields,diff.fields.length,describe);
     render(get('[data-template-wires]'),wires,diff.wires.length,w=>action(w.change==='added')+' '+
       w.from+' → '+w.to+' · '+tr('输入 ','Input ')+(w.port?'B':'A'));
+    get('[data-template-ambiguous-box]').style.display=Array.isArray(diff.ambiguous)?'':'none';
+    get('[data-template-same-capture-box]').style.display=modeSelect.value==='structural'?'':'none';
+    render(get('[data-template-ambiguous]'),ambiguous,diff.ambiguous?.length ?? 0,
+      row=>label(row.kind)+' · '+row.before.join(', ')+' ↔ '+row.after.join(', ')+' · '+
+        tr('需人工确认','Needs manual confirmation'),
+      tr('无不确定对应','No uncertain correspondences'));
     const count=(shown,total)=>scope===null && !hide.checked?shown:shown+' / '+total;
     const f=count(fields.length,diff.fields.length),w=count(wires.length,diff.wires.length);
-    get('[role=status]').textContent=tr(`字段 ${f} 项 · 连线 ${w} 项`,`Field changes ${f} · Wire changes ${w}`);
+    get('[role=status]').textContent=tr(`字段 ${f} 项 · 连线 ${w} 项`,`Field changes ${f} · Wire changes ${w}`)+
+      (Array.isArray(diff.ambiguous)?tr(` · 对应不确定 ${count(ambiguous.length,diff.ambiguous.length)} 项`,
+        ` · Uncertain ${count(ambiguous.length,diff.ambiguous.length)}`):'');
   }
   // Local comparisons must not commit an unfinished fader edit in the document.
   get('.template-preview').onchange=event=>event.stopPropagation();
   part.onchange=hide.onchange=update;
+  modeSelect.onchange=sameCapture.onchange=()=>{ compute(); update(); };
   picker.onchange=()=>{
     const candidate=entries.find(e=>e.id===picker.value);
-    diff=compareRevisions(base.data,candidate.data);
+    compute();
     part.replaceChildren(new Option(tr('全部','All'),''),new Option(section(0),'0'));
     const sections=Math.max(base.data.parts.length,candidate.data.parts.length);
     for (let i=1;i<=sections;i++) part.add(new Option(section(i),String(i)));
