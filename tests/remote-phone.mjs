@@ -227,9 +227,16 @@ try {
   await page.keyboard.press('Control+a');
   await page.keyboard.type('7.5');
   assert.equal(await gainEditor.inputValue(), '7.5');
-  await busA3.locator('[data-gain-sign]').tap();
+  const sign = busA3.locator('[data-gain-sign]');
+  await sign.waitFor({state:'visible'});
+  const signBox = await sign.boundingBox();
+  assert.ok(signBox && Math.min(signBox.width, signBox.height) >= 44, 'sign toggle is touch-operable');
+  await sign.tap();
   assert.equal(await gainEditor.inputValue(), '-7.5');
-  assert.equal(await busA3.locator('[data-gain-sign]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await sign.getAttribute('aria-pressed'), 'true');
+  // The toggle is local text editing only: no request may leave before Enter.
+  assert.equal(await page.evaluate(()=>fixture.requests.length), before.count,
+    'no control request before Enter');
   await page.keyboard.press('Enter');
   await gainEditor.waitFor({state:'hidden'});
   await busA3.locator('[data-gain-sign]').waitFor({state:'hidden'});

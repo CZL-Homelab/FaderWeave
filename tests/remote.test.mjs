@@ -159,6 +159,28 @@ test('one invite, explicit grant, read-only peer, minimal payload and acknowledg
   assert.equal(events.at(-1).type,'stopped');
 });
 
+test('gain-set passes through the real handler as an absolute edit, old gain stays +/-1',async t=>{
+  const {handle,phone,events}=await rig(t);
+  const a=await phone(['in2']);
+  await a.read(); // approved view, in2 writable at gain -6
+  // Out-of-range, no-op (current gain) and non-finite values never reach host.
+  for (const packet of [{field:'gain-set',value:13},{field:'gain-set',value:-61},
+      {field:'gain-set',value:-6},{field:'gain-set',value:'-7.5'}]) {
+    assert.equal((await a.control(packet)).status,400,JSON.stringify(packet));
+  }
+  // The old relative protocol still rejects anything but a 1 dB step.
+  assert.equal((await a.control({field:'gain',value:-7.5})).status,400);
+  assert.equal(events.filter(m=>m.type==='edit').length,0);
+  const response=a.control({field:'gain-set',value:-7.5});
+  for (let i=0;i<200 && !events.some(m=>m.type==='edit');i++) await new Promise(resolve=>setTimeout(resolve,5));
+  const editEvent=events.findLast(m=>m.type==='edit');
+  assert.deepEqual({device:editEvent.device,seq:editEvent.seq,run:editEvent.run,revision:editEvent.revision,
+    id:editEvent.id,field:editEvent.field,value:editEvent.value},
+    {device:a.device,seq:1,run,revision:3,id:'in2',field:'gain-set',value:-7.5});
+  handle({type:'ack',device:a.device,seq:1,ok:true});
+  assert.equal((await response).status,200);
+});
+
 test('two native-style clients keep separate grants and acknowledgements during guest preview',async t=>{
   // No browser Origin, no cookies. All requests stay on the disposable IPv4 listener.
   const {handle,events,phone,last}=await rig(t);
