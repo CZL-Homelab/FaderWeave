@@ -406,6 +406,10 @@ unsigned Mixer::tailFrames(unsigned input) const noexcept {
 
 void Mixer::resetInput(unsigned input, bool clearBus) noexcept {
     meters.inputs[input] = {};
+    // A reset clears the compressor reading with the rest of the channel
+    // history, so a rebind or scene switch never reports a stale value.
+    meters.compressorGain[input] = {};
+    meters.compressorLive[input] = false;
     if ((meters.capture.selection & 15u)==input+1) meters.capture={meters.capture.selection};
     filters[input] = {};
     filters[input].configure(mix.processing[input]);
@@ -454,6 +458,14 @@ void Mixer::capture(unsigned input, std::span<const Frame> frames) noexcept {
 #endif
     } else {
         for (auto frame : frames) push(filter.process(frame));
+    }
+    if (!frames.empty()) {
+        // Record the read-only gain reduction of the block just processed:
+        // the compressor's actual gain, never a peak estimate. An off or
+        // silent input reports unavailable instead of a number.
+        const bool on = filter.compressorEnabled();
+        meters.compressorGain[input] = on ? filter.compressorGain() : 1.0f;
+        meters.compressorLive[input] = on;
     }
     if (activeBranches[input]) captureBranches(input,frames);
 }
