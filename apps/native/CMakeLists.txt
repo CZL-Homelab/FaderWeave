@@ -73,6 +73,14 @@ add_executable(fw_multitrack_tests ../../tests/desktop/multitrack_tests.cpp audi
 target_include_directories(fw_multitrack_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME multitrack COMMAND fw_multitrack_tests)
 set_tests_properties(multitrack PROPERTIES TIMEOUT 30)
+# Disposable synthetic WAV sinks: test-target only, never linked into
+# fw_mix, Recorder or any host. Writes only caller-created temp dirs.
+add_executable(fw_multitrack_wav_tests ../../tests/desktop/multitrack_wav_tests.cpp
+    ../../tests/desktop/disposable_wav_sink.cpp audio/multitrack.cpp)
+target_include_directories(fw_multitrack_wav_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/desktop")
+add_test(NAME multitrack-wav COMMAND fw_multitrack_wav_tests)
+set_tests_properties(multitrack-wav PROPERTIES TIMEOUT 30)
 add_executable(fw_programme_bench EXCLUDE_FROM_ALL ../../tests/desktop/programme_bench.cpp)
 target_link_libraries(fw_programme_bench PRIVATE fw_mix)
 add_executable(fw_effects_tests ../../tests/desktop/effects_tests.cpp)
