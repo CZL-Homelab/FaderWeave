@@ -64,23 +64,34 @@ public:
     // Never returns a partial plan.
     static Plan compute(const std::vector<Node>& nodes, const std::vector<Edge>& edges) {
         Plan plan;
-        const auto reject = [&](Problem p) { plan.compensations.clear(); plan.problem = p; return plan; };
+        const auto reject = [&](Problem p) { plan.compensations.clear(); plan.maxArrival = 0; plan.problem = p; return plan; };
         if (nodes.empty()) return reject(Problem::empty);
         if (nodes.size() > maxNodes || edges.size() > maxEdges) return reject(Problem::tooLarge);
 
         Clock clock{};
         for (std::size_t i = 0; i < nodes.size(); ++i) {
             const auto& n = nodes[i];
+            // Reject unknown enum values cast into the field, not just the
+            // explicit unknown enumerator.
+            if (static_cast<std::uint8_t>(n.kind) > static_cast<std::uint8_t>(NodeClass::unknown))
+                return reject(Problem::unknownNode);
             if (n.kind == NodeClass::unknown) return reject(Problem::unknownNode);
             if (i && std::any_of(nodes.begin(), nodes.begin() + static_cast<std::ptrdiff_t>(i),
                                  [&](const Node& o) { return o.id == n.id; }))
                 return reject(Problem::duplicateNode);
-            if (n.clock.sampleRate < minSampleRate || n.clock.sampleRate > maxSampleRate)
-                return reject(Problem::badClock);
+            if (n.clock.sampleRate < minSampleRate || n.clock.sampleRate > maxSampleRate || n.clock.domain == 0)
+                return reject(Problem::badClock); // No contract makes domain 0 a valid clock identity.
             if (i == 0) clock = n.clock;
             else if (n.clock.sampleRate != clock.sampleRate || n.clock.domain != clock.domain)
                 return reject(Problem::clockMismatch);
             if (n.processingLatency > maxProcessingLatency || n.creativeDelay > maxCreativeDelay)
+                return reject(Problem::invalidLatency);
+            // Field separation: a creative node may carry both a hard
+            // processing latency (aligned) and a creative delay (excluded).
+            // Passthrough declares neither; a hard-processing node declares
+            // no creative delay. Contradictory fields reject, never silently drop.
+            if ((n.kind == NodeClass::passthrough && (n.processingLatency || n.creativeDelay)) ||
+                (n.kind == NodeClass::processing && n.creativeDelay))
                 return reject(Problem::invalidLatency);
         }
         const auto indexOf = [&](unsigned id) -> std::size_t {
@@ -121,7 +132,9 @@ public:
                 const unsigned branch = arrival[indexOf(e.from)];
                 if (branch > best) best = branch;
             }
-            const auto own = (nodes[v].bypassed || nodes[v].kind != NodeClass::processing)
+            // Hard latency counts for processing and creative nodes alike;
+            // creativeDelay is never added. Passthrough declares no hard latency.
+            const auto own = (nodes[v].bypassed || nodes[v].kind == NodeClass::passthrough)
                                  ? 0u : nodes[v].processingLatency;
             if (own > maxProcessingLatency - best) return reject(Problem::invalidLatency); // Overflow / bound.
             arrival[v] = best + own;
