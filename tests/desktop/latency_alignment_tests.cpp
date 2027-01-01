@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Synthetic, device-free checks for fw::LatencyAlignment.
 // Real bounded float buffers: an impulse is shifted sample-by-sample and
 // branch buffers are accumulated at the join. CHECK (not assert) so the
