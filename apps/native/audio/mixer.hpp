@@ -74,6 +74,19 @@ struct Meters {
     std::array<Frame, maxInputs> inputs{};
     std::array<Frame, maxOutputs> outputs{};
     std::array<bool, maxOutputs> limited{};
+    // Read-only compressor gain reduction per input, recorded by the audio
+    // thread from the last processed block. `live` marks an enabled
+    // compressor that has processed audio since the previous read; `gain`
+    // is the linear factor actually applied to that block (1 = none). The
+    // reading is never derived from input or output peaks: an off, reset
+    // or not-yet-rendered input stays unavailable instead.
+    std::array<float, maxInputs> compressorGain{};
+    std::array<bool, maxInputs> compressorLive{};
+    // Read-only FX compressor gain reduction by stable DSP slot (see
+    // fx::Engine::compressorReading). Recorded by the audio thread from the
+    // last block each rack processed; unavailable until then, and after a
+    // plan change, reset or clear of the owning rack.
+    std::array<fx::CompressorReading, fx::maxNodes> fxCompressor{};
     unsigned resyncs = 0;
 };
 
@@ -98,6 +111,11 @@ public:
         return detector == 0 && !switches.highPass && !switches.gate &&
             !switches.compressor && !switches.mono && !switches.invert;
     }
+    // Read-only compressor metering state. The gain is the linear factor
+    // actually applied to the last processed block; it is meaningful only
+    // while the compressor switch is on, and 1 means no reduction.
+    bool compressorEnabled() const noexcept { return switches.compressor; }
+    float compressorGain() const noexcept { return gain; }
     Frame process(Frame sample, CapturePeaks* peaks = nullptr) noexcept;
 };
 
@@ -166,6 +184,10 @@ class Mixer {
     void resetInput(unsigned input, bool clearBus) noexcept;
     void separate(unsigned input, const Matrix& next, unsigned fresh) noexcept;
     void captureBranches(unsigned input, std::span<const Frame> frames) noexcept;
+    // Copy the just-processed rack's compressor readings into meters, and
+    // drop the readings of a cleared rack. Audio thread only.
+    void recordFxCompressor(fx::Rack rack) noexcept;
+    void clearFxCompressor(fx::Rack rack) noexcept;
     struct Preview {
         audition::MusicDuck* controller;
         std::span<audition::Ambience* const> returns;

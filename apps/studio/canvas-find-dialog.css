@@ -1,0 +1,109 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Find-existing-nodes panel in normal flow after the canvas toolbar:
+   position is static, never an overlay over the board, so it cannot
+   cover the assign or marquee controls. The panel and its list are
+   bounded and scroll internally. Loaded by canvas-find-dialog.mjs
+   through the module's own URL (see the asset table), so this file
+   needs no @import in studio.css. */
+.fx-find-button {
+  height: 30px;
+  padding: 0 8px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.fx-find-dialog {
+  position: static;
+  box-sizing: border-box;
+  width: min(560px, calc(100% - 24px));
+  margin: 8px 12px 0;
+  padding: 8px;
+  border: 1px solid var(--line, var(--border, #3a3f47));
+  border-radius: 10px;
+  background: var(--raised, var(--surface, #1f232a));
+  color: var(--ink, #e6e6e6);
+  font: 13px/1.35 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  max-height: min(360px, calc(100dvh - 160px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fx-find-dialog[hidden] { display: none !important; }
+.fx-find-dialog * { box-sizing: border-box; }
+.fx-find-head { display: flex; align-items: stretch; gap: 6px; }
+.fx-find-head .fx-find-input { flex: 1 1 auto; min-width: 0; }
+.fx-find-close {
+  flex: none;
+  width: 34px;
+  padding: 0;
+  border: 1px solid var(--line, var(--border, #3a3f47));
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink, #e6e6e6);
+  font: inherit;
+  cursor: pointer;
+}
+.fx-find-input {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line, var(--border, #3a3f47));
+  background: var(--well, #171a1f);
+  color: var(--ink, #e6e6e6);
+  border-radius: 6px;
+  font: inherit;
+}
+.fx-find-list {
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fx-find-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ink, #e6e6e6);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.fx-find-option strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-find-option small { color: var(--sub, var(--muted, #a0a6b0)); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-find-option[aria-selected="true"] {
+  background: var(--selected, var(--a-bg, #2a3a4d));
+  outline: 2px solid var(--a, var(--accent, #5aa7ff));
+  outline-offset: -2px;
+}
+.fx-find-option:hover { background: var(--hover, color-mix(in srgb, var(--ink, #e6e6e6) 7%, transparent)); }
+.fx-find-locked {
+  margin-left: auto;
+  flex: none;
+  padding: 2px 6px;
+  border: 1px solid var(--warn, var(--line, #3a3f47));
+  border-radius: 999px;
+  color: var(--warn, var(--sub, #a0a6b0));
+  font-size: 11px;
+  font-weight: 600;
+}
+.fx-find-empty { padding: 10px; color: var(--sub, var(--muted, #a0a6b0)); }
+.fx-find-status { padding: 2px 10px; color: var(--sub, var(--muted, #a0a6b0)); font-size: 12px; }
+.fx-find-status:empty { display: none; }
+@media (max-width: 719px) {
+  .fx-find-dialog { width: calc(100% - 16px); margin: 8px; max-height: min(320px, calc(100dvh - 120px)); }
+  .fx-find-button { padding-inline: 6px; font-size: 11px; }
+}
+@media (forced-colors: active) {
+  .fx-find-option[aria-selected="true"] { outline-color: Highlight; }
+  .fx-find-locked { border-color: CanvasText; color: CanvasText; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fx-find-dialog * { animation: none !important; transition: none !important; }
+}

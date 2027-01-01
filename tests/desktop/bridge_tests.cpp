@@ -2,6 +2,7 @@
 #include "studio_bridge.hpp"
 #include "panel_meters.hpp"
 #include "panel_request.hpp"
+#include <cmath>
 #include <iostream>
 
 static_assert([] {
@@ -75,8 +76,42 @@ static bool programmeControl() {
     return true;
 }
 
+static bool compressorLevels() {
+    using fw::json::Value;
+    unsigned seen = 0;
+    bool invalid = false;
+    fw::StudioBridge bridge([&](std::wstring_view text) {
+        if (text.find(L"levels") == text.npos) return;
+        const auto data = Value::parse(text);
+        const auto* comp = data.find(L"compressor");
+        if (!comp) { invalid = true; return; }
+        const auto& entries = comp->array();
+        if (entries.size() != 2) { invalid = true; return; }
+        const auto checkEntry = [&](const Value& entry, bool live) {
+            const auto& pair = entry.array();
+            if (pair.size() != 2) { invalid = true; return; }
+            const auto db = pair.at(0).number();
+            if (!std::isfinite(db) || db > 0.0 || db < -60.0 || pair.at(1).boolean() != live ||
+                (!live && db != 0.0)) invalid = true;
+        };
+        // Input x compresses and reports its actual reduction; input y is
+        // off and reports unavailable.
+        checkEntry(entries.at(0), true);
+        checkEntry(entries.at(1), false);
+        ++seen;
+    }, {}, true);
+    bridge.request(LR"({"action":"start","run":1,"probe":true,"inputs":["x","y"],"outputs":["z"],
+        "plan":{"sends":[[1,1],[1,1]],"processing":[[false,false,true],[false,false,false]]}})");
+    if (!bridge.active()) return false;
+    for (int tick = 0; tick < 400 && seen < 3; ++tick) { pause(5); bridge.poll(); }
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return seen >= 3 && !invalid && !bridge.active();
+}
+
 int main() {
     if (!programmeControl()) return 20;
+    if (!compressorLevels()) return 22;
     int rejected = 0, levels = 0, events = 0;
     int measured = 0, inspected = 0;
     if (!fw::panelRequest(std::wstring(256,L'{')) || fw::panelRequest(std::wstring(257,L'{'))) return 90;
@@ -210,5 +245,5 @@ int main() {
     if (bridge.active()) return 11;
     bridge.trayToggle();
     if (bridge.muted()!=-1 || events!=1 || bridge.timer(true) || bridge.timer(false) || bridge.conflicts()) return 19;
-    std::cout << "Bridge isolation, bounds, stale updates, channel modes, gate parameters and meters passed.\n";
+    std::cout << "Bridge isolation, bounds, stale updates, channel modes, gate parameters, compressor readings and meters passed.\n";
 }

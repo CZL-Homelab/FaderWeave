@@ -35,6 +35,13 @@ add_executable(fw_listener_tests ../../tests/desktop/listener_tests.cpp)
 target_link_libraries(fw_listener_tests PRIVATE fw_mix Threads::Threads)
 add_test(NAME listener COMMAND fw_listener_tests)
 set_tests_properties(listener PROPERTIES TIMEOUT 30)
+# Header-only provenance model: test-only entry, linked into no library
+# or host. Kept next to listener so every platform's native build
+# compiles and runs it (the standalone g++ check alone is not enough).
+add_executable(fw_listener_provenance_tests ../../tests/desktop/listener_provenance_tests.cpp)
+target_include_directories(fw_listener_provenance_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME listener-provenance COMMAND fw_listener_provenance_tests)
+set_tests_properties(listener-provenance PROPERTIES TIMEOUT 30)
 add_executable(fw_ducking_tests ../../tests/desktop/ducking_tests.cpp)
 target_link_libraries(fw_ducking_tests PRIVATE fw_mix Threads::Threads)
 add_test(NAME ducking COMMAND fw_ducking_tests)
@@ -59,6 +66,21 @@ add_executable(fw_true_peak_tests ../../tests/desktop/true_peak_tests.cpp)
 target_link_libraries(fw_true_peak_tests PRIVATE fw_mix)
 add_test(NAME true_peak COMMAND fw_true_peak_tests)
 set_tests_properties(true_peak PROPERTIES TIMEOUT 30)
+# R&D isolation: the multitrack core is not part of fw_mix or any host
+# library. Its test target compiles the core directly, so nothing in
+# production links it until a separate, reviewed integration lands.
+add_executable(fw_multitrack_tests ../../tests/desktop/multitrack_tests.cpp audio/multitrack.cpp)
+target_include_directories(fw_multitrack_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME multitrack COMMAND fw_multitrack_tests)
+set_tests_properties(multitrack PROPERTIES TIMEOUT 30)
+# Disposable synthetic WAV sinks: test-target only, never linked into
+# fw_mix, Recorder or any host. Writes only caller-created temp dirs.
+add_executable(fw_multitrack_wav_tests ../../tests/desktop/multitrack_wav_tests.cpp
+    ../../tests/desktop/disposable_wav_sink.cpp audio/multitrack.cpp)
+target_include_directories(fw_multitrack_wav_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/desktop")
+add_test(NAME multitrack-wav COMMAND fw_multitrack_wav_tests)
+set_tests_properties(multitrack-wav PROPERTIES TIMEOUT 30)
 add_executable(fw_programme_bench EXCLUDE_FROM_ALL ../../tests/desktop/programme_bench.cpp)
 target_link_libraries(fw_programme_bench PRIVATE fw_mix)
 add_executable(fw_effects_tests ../../tests/desktop/effects_tests.cpp)

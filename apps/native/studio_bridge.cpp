@@ -262,6 +262,21 @@ Value levels(const Meters& meter, unsigned n, unsigned m, unsigned id) {
         capture.set(L"processed",level(peak.processed));
         result.set(L"capture",std::move(capture));
     }
+    // Read-only compressor gain reduction per input: [reduction dB, live].
+    // live is false when the compressor is off, reset, or has not processed
+    // audio since the previous read. The dB value is the compressor's
+    // actual gain, never a peak estimate.
+    Value::Array compressor;
+    for (unsigned i = 0; i < n; ++i) {
+        const bool live = meter.compressorLive[i];
+        const float gain = meter.compressorGain[i];
+        double reduction = 0.0;
+        if (live) reduction = gain > 0.001f
+            ? std::max(-60.0, std::round(200.0 * std::log10(gain)) / 10.0)
+            : -60.0;
+        compressor.push_back(Value::Array{reduction, live});
+    }
+    result.set(L"compressor", std::move(compressor));
     result.set(L"values", std::move(values));
     result.set(L"fullScale", fullScale);
     return result;
@@ -271,6 +286,40 @@ Value levels(const SessionMeters& meter, unsigned n, unsigned m, unsigned id) {
     auto result = levels(static_cast<const Meters&>(meter), n, m, id);
     const auto load = meter.load.percent();
     if (load >= 0) result.set(L"workerLoad", std::round(load * 10) / 10);
+    return result;
+}
+
+// Read-only FX compressor gain reduction, addressed by rack and node
+// position in the effective plan: fxCompressor[source][output] lists one
+// [reduction dB, live, nodeIndex] per compressor in rack order. live is
+// false when the node has not processed audio since the last plan change
+// or clear. The dB value is the compressor's actual gain, never a peak
+// estimate. The plan must be the Session's effective plan, whose DSP
+// slots match the meters.
+Value levels(const SessionMeters& meter, unsigned n, unsigned m, unsigned id, const fx::Plan& plan) {
+    auto result = levels(meter, n, m, id);
+    Value::Array sources;
+    for (unsigned i = 0; i <= n; ++i) {
+        Value::Array outputs;
+        for (unsigned j = 0; j < m; ++j) {
+            Value::Array rack;
+            const auto nodes = plan.rack(i == n ? fx::bus : i, j);
+            for (unsigned k = 0; k < nodes.size(); ++k) {
+                const auto& node = nodes[k];
+                if (node.kind != fx::Kind::compressor || node.slot >= fx::maxNodes) continue;
+                const auto reading = meter.fxCompressor[node.slot];
+                double reduction = 0.0;
+                if (reading.live)
+                    reduction = reading.gain > 0.001f
+                        ? std::max(-60.0, std::round(200.0 * std::log10(reading.gain)) / 10.0)
+                        : -60.0;
+                rack.push_back(Value::Array{reduction, reading.live, static_cast<unsigned>(k)});
+            }
+            outputs.push_back(std::move(rack));
+        }
+        sources.push_back(std::move(outputs));
+    }
+    result.set(L"fxCompressor", std::move(sources));
     return result;
 }
 } // namespace
@@ -949,7 +998,7 @@ void StudioBridge::poll(bool background) {
             }
         }
         if (!background && running() && status.updated) {
-            auto packet=levels(status.meters, inputs, outputs, runId);
+            auto packet=levels(status.meters, inputs, outputs, runId, audio.effectivePlan().effects);
             if (binding) packet.set(L"binding",binding);
             publish(packet.text().c_str());
         }

@@ -4,7 +4,7 @@ import { icon } from '../console/ui.mjs';
 
 // Search aliases per node kind. Terms stay lowercase and never reach a note,
 // a graph value or a remote message; they only widen the local find string.
-const ALIASES={
+export const ALIASES={
   voiceColor:['音色','染色','timbre','tone','color'],
   gain:['增益','音量','电平','trim','level','volume','fader'],
   pan:['声像','平衡','左右','balance','stereo','l/r','LR'],
@@ -35,7 +35,7 @@ const ALIASES={
   note:['便签','文本','note','text','memo']
 };
 // Category names are searchable and rendered as section headers.
-const GROUPS={
+export const GROUPS={
   tone:['音色','Tone'], level:['电平','Level'], space:['空间','Space'],
   dynamics:['动态','Dynamics'], mix:['混音','Mix'], utility:['实用','Utility']
 };

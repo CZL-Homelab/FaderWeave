@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assignRacks, catalog, compileGraph, createNode, emptyGraph, makePreset, presets, validateGraph, withRecorder, withoutRecorder, arrange } from '../packages/routes/workflow.mjs';
+import { assignRacks, catalog, compileGraph, createNode, emptyGraph, makePreset, presets, rackPositions, validateGraph, withRecorder, withoutRecorder, arrange } from '../packages/routes/workflow.mjs';
 import { configure, loadScene, plan, readScenes, saveScene, studioMix, testMix } from '../packages/routes/studio.mjs';
 import { trace } from '../packages/routes/mix.mjs';
 
@@ -33,6 +33,28 @@ test('serial, split, dry, mute, partial mixer and layout preserve signal order',
   assert.deepEqual(compileGraph(g),[['silence',0,0]]);
   g.bypass=true;
   assert.deepEqual(compileGraph(g),[]);
+});
+
+test('rackPositions attributes each emitted node to its compiled rack index',()=>{
+  const g=emptyGraph();
+  const first=insert(g,'gain'), comp=insert(g,'compressor'), second=insert(g,'compressor');
+  const positions=rackPositions(g);
+  assert.equal(positions.get(first.id),0);
+  assert.equal(positions.get(comp.id),1);
+  assert.equal(positions.get(second.id),2);
+  assert.deepEqual([...positions.values()],compileGraph(g).map((_,i)=>i));
+  // A bypassed compressor leaves the rack and every later index shifts.
+  comp.bypass=true;
+  assert.equal(rackPositions(g).has(comp.id),false);
+  assert.equal(rackPositions(g).get(second.id),1);
+  comp.bypass=false;
+  // A muted node and a graph-wide bypass emit nothing at all.
+  comp.muted=true;
+  assert.equal(rackPositions(g).has(comp.id),false);
+  comp.muted=false;
+  g.bypass=true;
+  assert.equal(rackPositions(g).size,0);
+  assert.equal(compileGraph(g).length,0);
 });
 test('every palette effect validates bounded parameters and compiles without presentation data',()=>{
   for (const [kind,spec] of Object.entries(catalog)) {

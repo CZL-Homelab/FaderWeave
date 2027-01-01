@@ -110,9 +110,10 @@ export async function patchChecks(page) {
   await right('.node.sink .node-id');
   await command('add');
   await command('voiceColor');
-  assert.ok(await page.locator('[data-kind=voiceColor] [data-fx-xy]').isVisible());
-  assert.match(await page.locator('[data-kind=voiceColor]').getAttribute('data-scope'),/^bus\./);
-  const xy=page.locator('[data-kind=voiceColor] [data-fx-xy]');
+  // Scope to the card: the node library's entry carries data-kind too.
+  assert.ok(await page.locator('.fx-card[data-kind=voiceColor] [data-fx-xy]').isVisible());
+  assert.match(await page.locator('.fx-card[data-kind=voiceColor]').getAttribute('data-scope'),/^bus\./);
+  const xy=page.locator('.fx-card[data-kind=voiceColor] [data-fx-xy]');
   await xy.click({position:{x:28,y:21}});
   assert.equal(await page.locator('#workflow[open]').count(),0);
   await action('fit');
