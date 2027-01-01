@@ -82,6 +82,11 @@ struct Meters {
     // or not-yet-rendered input stays unavailable instead.
     std::array<float, maxInputs> compressorGain{};
     std::array<bool, maxInputs> compressorLive{};
+    // Read-only FX compressor gain reduction by stable DSP slot (see
+    // fx::Engine::compressorReading). Recorded by the audio thread from the
+    // last block each rack processed; unavailable until then, and after a
+    // plan change, reset or clear of the owning rack.
+    std::array<fx::CompressorReading, fx::maxNodes> fxCompressor{};
     unsigned resyncs = 0;
 };
 
@@ -179,6 +184,10 @@ class Mixer {
     void resetInput(unsigned input, bool clearBus) noexcept;
     void separate(unsigned input, const Matrix& next, unsigned fresh) noexcept;
     void captureBranches(unsigned input, std::span<const Frame> frames) noexcept;
+    // Copy the just-processed rack's compressor readings into meters, and
+    // drop the readings of a cleared rack. Audio thread only.
+    void recordFxCompressor(fx::Rack rack) noexcept;
+    void clearFxCompressor(fx::Rack rack) noexcept;
     struct Preview {
         audition::MusicDuck* controller;
         std::span<audition::Ambience* const> returns;

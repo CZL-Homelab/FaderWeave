@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { tag } from '../console/ui.mjs';
-import { emptyGraph, assignRacks, detachMissingFeeds, withoutRecorder, editGraph, processorId, sameGraph } from '../../packages/routes/workflow.mjs';
+import { emptyGraph, assignRacks, detachMissingFeeds, withoutRecorder, editGraph, processorId, rackPositions, sameGraph } from '../../packages/routes/workflow.mjs';
 import { mountWorkflow, positionRecorder } from './workflow.mjs';
 
 export function workflowHost({model,apply,render,recorder,openCard}) {
@@ -113,18 +113,43 @@ export function workflowHost({model,apply,render,recorder,openCard}) {
     recorder.mount(root);
   }
   // Actual post-limiter bus peak, including all other sends on that bus.
-  function levels(data) {
+  function levels(data, fx) {
     if (!meter || !root.open || document.hidden) return;
     const now=performance.now(), pair=data?.[busId];
     if (pair && now-frameTime<80) return;
     frameTime=now;
     const peak=pair?Math.max(pair.l,pair.r):null;
     const label=peak===null?'—':(peak<=-60?'≤−60':peak.toFixed(1))+' dB';
-    if (meter.nextSibling.textContent===label) return;
-    if (peak===null) meter.removeAttribute('value');
-    else meter.value=peak;
-    meter.nextSibling.textContent=label;
+    if (meter.nextSibling.textContent!==label) {
+      if (peak===null) meter.removeAttribute('value');
+      else meter.value=peak;
+      meter.nextSibling.textContent=label;
+    }
+    updateReduction(fx);
   }
+  // Read-only per-node gain reduction from real DSP state. Bypassed,
+  // muted, disconnected or not-yet-processed compressors show No data.
+  function updateReduction(fx) {
+    const slots=[...root.querySelectorAll('[data-gr]')];
+    if (data_null(fx)) { for (const el of slots) el.textContent=''; return; }
+    const edge=model.mix.edges.find(row=>row.id===scope);
+    const source=edge ? model.mix.inputs.indexOf(model.mix.inputs.find(i=>i.id===edge.sourceNode)) : model.mix.inputs.length;
+    const output=edge ? model.mix.buses.indexOf(model.mix.buses.find(b=>b.id===edge.destinationNode))
+                      : model.mix.buses.indexOf(model.mix.buses.find(b=>b.id===scope));
+    if (source<0 || output<0) return;
+    let positions;
+    try { positions=rackPositions(current()); } catch { return; }
+    for (const node of current().nodes) {
+      if (node.kind!=='compressor') continue;
+      const el=root.querySelector(`.wf-card[data-wf-node="${node.id}"] [data-gr]`);
+      if (!el) continue;
+      const pos=positions.get(node.id);
+      const entry=pos===undefined ? undefined : fx?.[source]?.[output]?.find(item=>item[2]===pos);
+      el.textContent=entry?.[1]===true && Number.isFinite(entry[0]) ? entry[0].toFixed(1)+' dB'
+        : model.lang==='zh' ? '无数据' : 'No data';
+    }
+  }
+  function data_null(fx) { return fx===undefined; }
   function open(id,intent) {
     if (root.open || !model.mix || model.live) return;
     const choices=scopes(), own=model.mix.edges.filter(e=>e.sourceNode===model.selected);
