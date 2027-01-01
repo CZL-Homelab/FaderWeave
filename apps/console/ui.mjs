@@ -128,12 +128,11 @@ function strip(item, context, paths) {
     <div class="rack">
       <div class="fader">
         <div class="rail"><div class="fill"></div><div class="thumb"><i></i></div></div>
-        <!-- No data-numeric: this range encodes fader position 0..1000
-             (faderPosition/faderDb), not a dB value, so the generic
-             numeric-entry helper would show and accept raw positions. A
-             dB entry needs that conversion hook instead. -->
+        <!-- The range encodes fader position 0..1000 (faderPosition/faderDb);
+             data-numeric-format="fader" edits the dB value instead of the raw
+             position. Locked (live) faders are disabled and get no editor. -->
         <input type="range" class="vertical" min="0" max="1000" step="1" value="${Math.round(faderPosition(item.gain) * 1000)}"
-          data-field="fader" data-id="${key}" aria-label="${title} · ${t('gain')}" aria-valuetext="${db(item.gain)} dB" aria-orientation="vertical" ${locked}>
+          data-numeric data-numeric-format="fader" data-field="fader" data-id="${key}" aria-label="${title} · ${t('gain')}" aria-valuetext="${db(item.gain)} dB" aria-orientation="vertical" ${locked}>
       </div>
       <div class="scale" aria-hidden="true">${[12,6,0,-6,-12,-18,-24,-36,-48,-60].map(n =>
         `<span data-db="${n}">${n === -60 ? '−∞' : n > 0 ? '+' + n : n}</span>`).join('')}</div>

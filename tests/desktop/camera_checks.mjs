@@ -92,7 +92,9 @@ export async function cameraChecks(page,frames=12) {
   });
   assert.ok(drift<0.1,'pointer drift in graph pixels: '+drift);
   assert.deepEqual(await layout(),before);
-  await get('#zoom').click();
+  // The '0' key resets the camera scale in place (a #zoom click now opens
+  // the percent editor), which redraws the map as a click used to.
+  await key('0');
   await get('.canvas-map').waitFor();
   // A native scrollbar alone cannot centre a point five pixels from the
   // minimap edge. Include a drag across both axes and one wheel event.
