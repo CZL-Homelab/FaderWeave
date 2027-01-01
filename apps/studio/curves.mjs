@@ -57,7 +57,8 @@ export function padMarkup(graph,node,tr) {
   const {params,group} = catalog[node.kind];
   const list = eq ? bands(graph,node) : [node];
   const axes = params.slice(0,2).map(p=>esc(tr(...p.label)));
-  const hint = tr('拖动或用方向键调整，Shift 加速','Drag or use arrow keys. Shift for larger steps.');
+  const hint = tr('拖动或用方向键调整，Shift 加速；Enter 输入数值，Shift+Enter 输入纵轴',
+    'Drag or use arrow keys. Shift for larger steps. Press Enter to type a value, Shift+Enter for the vertical axis.');
   const title = list.some(n=>n.muted) ? tr('节点静音','Node muted') :
     eq ? tr('串联频响','EQ response') : tr('双轴控制','XY pad');
   const keys = list.length>1 ? `<div class="wf-bands">${list.map((item,i)=>
