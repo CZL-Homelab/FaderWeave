@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { faderDb, faderPosition } from '../../packages/routes/mix.mjs';
+
 // Direct numeric entry for native range inputs. The slider stays; the
-// displayed value becomes editable. Commit reuses the range's own
+// displayed value becomes editable. The "fader" format edits dB while the
+// range itself encodes skewed fader position 0..1000 (faderDb/faderPosition).
+// Commit reuses the range's own
 // 'input' + 'change' events, so existing preview/undo handling applies
 // exactly once and half-typed values never reach the mix.
 //
 // Usage: mark a range with data-numeric and data-numeric-format
-// ("db" | "plain" | "pan"), then call bindNumericEntries(root) after
+// ("db" | "plain" | "pan" | "fader"), then call bindNumericEntries(root) after
 // the markup is in the document. An optional data-numeric-hint gives the
 // full aria-label suffix (e.g. " · 编辑数值"); the default is
 // " · edit value". Disabled ranges get no entry. Rebinding
@@ -19,6 +23,16 @@ const formats = {
   // -100..100 pan, shown as L/C/R like console side().
   pan: {
     text: value => value === 0 ? 'C' : value < 0 ? 'L' + Math.abs(value) : 'R' + value
+  },
+  // Vertical console fader: the range holds skewed position 0..1000, so
+  // display and edit the dB value instead. Domain is the dB range, not the
+  // position range; out-of-domain input is rejected, never clamped.
+  fader: {
+    text: value => (value <= -60 ? '−∞' : String(value)) + ' dB',
+    valueOf: input => faderDb((+input.valueAsNumber || 0) / 1000),
+    domain: [-60, 12],
+    snap: value => Math.round(value * 10) / 10,
+    toInput: value => Math.round(faderPosition(value) * 1000)
   }
 };
 
@@ -71,10 +85,12 @@ function enhance(input) {
   entry.setAttribute('aria-label', (input.getAttribute('aria-label') ?? '') + hint());
   input.after(entry);
 
+  // Own-property check: every object inherits Object.prototype.valueOf.
+  const currentValue = () => Object.hasOwn(format, 'valueOf') ? format.valueOf(input) : input.valueAsNumber;
   const refresh = () => {
     if (input.disabled) { entry.hidden = true; return; }
     entry.hidden = false;
-    entry.textContent = format.text(input.valueAsNumber);
+    entry.textContent = format.text(currentValue());
     entry.setAttribute('aria-label', (input.getAttribute('aria-label') ?? '') +
       ' · ' + entry.textContent + hint());
   };
@@ -91,22 +107,24 @@ function enhance(input) {
     editor = null;
     field.remove();
     entry.hidden = false;
-    if (!save) { refresh(); return; }
+    if (!save) { refresh(); input.focus({ preventScroll: true }); return; }
     const value = parse(field.value);
-    if (!Number.isFinite(value) || value < Number(input.min) || value > Number(input.max)) {
+    const [lo, hi] = format.domain ?? [Number(input.min), Number(input.max)];
+    if (!Number.isFinite(value) || value < lo || value > hi) {
       // Out of range or unparsable: restore the slider's value, never clamp
       // a typo silently. The range keeps its previous state.
       refresh();
       input.focus({ preventScroll: true });
       return;
     }
-    const next = snap(value, input);
+    const next = format.toInput ? format.toInput(format.snap ? format.snap(value) : value) : snap(value, input);
     if (next !== input.valueAsNumber) {
       input.value = String(next);
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
     }
     refresh();
+    input.focus({ preventScroll: true });
   }
   entry.addEventListener('click', () => {
     if (input.disabled || editor) return;
@@ -118,11 +136,13 @@ function enhance(input) {
     editor.autocomplete = 'off';
     editor.spellcheck = false;
     editor.setAttribute('aria-label', input.getAttribute('aria-label') ?? '');
-    editor.value = String(input.valueAsNumber);
+    editor.value = String(currentValue());
     entry.after(editor);
     editor.focus({ preventScroll: true });
     editor.select();
     editor.addEventListener('keydown', event => {
+      // Never commit mid-IME-composition: the candidate is not yet text.
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Enter' || event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
