@@ -797,8 +797,15 @@ export async function zoomGeometryChecks(page) {
   const zoomText = () => get('#zoom').evaluate(el => parseInt(el.textContent, 10));
   const actualSize = () => page.waitForFunction(() =>
     document.querySelector('#zoom').textContent === '100%', undefined, { timeout: 5000 });
-  await get('#zoom').click();
-  await actualSize();
+  // A click now opens the percent editor; Enter on the unchanged value
+  // resets to 100% (see graph.mjs), replacing the old click-to-reset.
+  const resetViaEditor = async () => {
+    await get('#zoom').click();
+    await get('.zoom-editor').waitFor({ state: 'visible' });
+    await page.keyboard.press('Enter');
+    await actualSize();
+  };
+  await resetViaEditor();
   // Real Ctrl+wheel zoom stays anchored under the pointed world pixel. Anchor
   // inside the viewport client area; at actual size the board may overflow it.
   const view = await get('.viewport').boundingBox();
@@ -832,8 +839,7 @@ export async function zoomGeometryChecks(page) {
   await get('[data-action="out"]').first().click();
   await page.waitForFunction(n => parseInt(document.querySelector('#zoom').textContent, 10) <= n - 9,
     stepped, { timeout: 5000 });
-  await get('#zoom').click();
-  await actualSize();
+  await resetViaEditor();
   // Fit and real viewport resizes keep the whole board inside the client area.
   const fits = async () => {
     await get('[data-action="fit"]').first().click();

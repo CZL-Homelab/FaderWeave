@@ -552,7 +552,11 @@ export function graphTools(options) {
       if (e.altKey) return;
       if (['.','f','0'].includes(k)) {
         e.preventDefault();
-        if (k==='0') viewport.parentElement.querySelector('#zoom').click();
+        // A click on #zoom now opens the percent editor, and committing
+        // remounts the view (dropping multi-card selection). The '0' key
+        // is the direct reset, so set the camera scale in place, as
+        // zoomAt(1) used to do.
+        if (k==='0') camera.zoom(1);
         else if (!e.repeat) frames.fitSelection();
       }
       if (k==='tab' && e.target===viewport) {

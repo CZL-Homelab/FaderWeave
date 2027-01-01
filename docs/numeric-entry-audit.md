@@ -169,3 +169,28 @@ apps` to confirm §2 is actually marked, and re-check that the
 console `edit()` path (`apps/console/app.mjs:322`) is not bypassed
 by the new entries (the helper dispatches `input` + `change`, which
 `edit()` already consumes).
+
+## Follow-up resolution (2026-07-02)
+
+All §2 in-flight areas and the §3 missed controls landed in PR #81
+(`develop` `b9679cc`) and the follow-up integration `feat/numeric-entry-followup`
+(head `fd2e864`, PR #86). The §3.1 phone entry needed a trusted
+absolute-gain command because the old ±1 protocol cannot carry typed
+jumps.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| §3.1 Phone gain | **Implemented** — tap-to-type readout + sign toggle; typed commits use a new `gain-set` command in [-60, 12] through server → Studio host → client; steppers keep the ±1 `gain` path | `bf08575` (editor), `d68b230` (host + client), `48e6660` (server), `5cbc9b4` (sign toggle); tests `tests/numeric-entry-phone.test.mjs`, `tests/remote.test.mjs` (real handler, -7.5), `tests/control.test.mjs` (real host, -7.5 exact write, mute/other rows unchanged), `tests/remote-phone.mjs` (real pointer/keyboard events + sign tap; the returned view is a local fixture, so the browser leg is layered evidence, not a live service+host chain) |
+| §3.2 Workflow `.wf-pad` | **Implemented** — Enter / Shift+Enter focus the paired inspector number input (existing `parameterEdit()` path) | `29d7bb2` |
+| §3.3 Console graph zoom | **Implemented** — click/Enter opens a percent editor [25, 200]; unchanged Enter resets to 100%, dblclick resets directly; keyboard `0` sets the camera scale in place (no remount, selection preserved) | `0a827b0`; regression fixes `comfy_next_checks` / `camera_checks` / `fit_motion_checks` |
+| §3.4 Workflow zoom | **Implemented** — `.wf-zoom` reset readout opens a percent editor [3, 220] | `0a827b0` |
+| §3.5 Theme bypass opacity | **Implemented** — click/Enter on the readout edits 10–60; Enter previews through the same `input` path as a drag; Esc/blur restore; draft still requires Apply | `627ed93` |
+| Console vertical fader (§2) | **Implemented** — typed 0.1 dB commits the exact model value via a transient exact marker; the 0–1000 slider position is only an approximation; -60 keeps close semantics | `baade8c`, `f078911` (browser round-trip -59.9/-60/undo) |
+
+Reset behaviour after the follow-up: zoom step buttons (±10 %) and
+fit are unchanged; only the former click-to-reset became
+editor-open, with Enter-on-unchanged and dblclick as the two reset
+paths, and keyboard `0` resetting the camera directly. Focus returns
+to the readout after commit/cancel; Esc/blur never write; undo
+routing is unchanged because commits still go through the existing
+model/render paths.

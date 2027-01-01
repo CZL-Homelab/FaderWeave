@@ -153,6 +153,23 @@ test('Pad applies typed gain-set jumps and rejects out-of-range, no-op and stale
   assert.equal(actions.length,4);
 });
 
+test('Typed gain-set -7.5 writes exactly once and leaves mute and other rows untouched',()=>{
+  const {model,link,send,actions} = setup();
+  const target = model.mix.inputs[1]; // in2, starts at -6
+  const others = model.mix.inputs.filter(item=>item !== target);
+  const before = others.map(item=>({gain:item.gain,mute:item.mute}));
+  const busBefore = model.mix.buses.map(bus=>({gain:bus.gain,mute:bus.mute}));
+  send({field:'gain-set',value:-7.5});
+  assert.equal(target.gain,-7.5);
+  assert.equal(target.mute,false);
+  assert.equal(actions.length,1);
+  assert.deepEqual(others.map(item=>({gain:item.gain,mute:item.mute})),before);
+  assert.deepEqual(model.mix.buses.map(bus=>({gain:bus.gain,mute:bus.mute})),busBefore);
+  // Re-sending the same absolute value is a no-op, not a second edit.
+  send({field:'gain-set',value:-7.5});
+  assert.equal(actions.length,1);
+});
+
 test('Pad reports only bounded peaks while attached, with a stale-frame reset',()=>{
   const {link,log} = setup();
   link.meters({in2:{l:-30,r:-18}});
