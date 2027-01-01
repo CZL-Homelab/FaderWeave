@@ -242,6 +242,48 @@ export function compileGraph(graph,exit='out') {
   return plan;
 }
 
+// Rack position of every node the compiler actually emits, by node id.
+// Mirrors compileGraph's signal, visit and emission rules exactly, so a
+// live reading keyed by (rack, node index) can be attributed to the node
+// that produced it. Bypassed, muted or disconnected nodes have no entry.
+export function rackPositions(graph,exit='out') {
+  const {ids,incoming,ordered}=check(graph);
+  requireValue(exit==='out' || (ids.has(exit) && !terminal(ids.get(exit).kind) && ids.get(exit).kind!=='note'));
+  if (exit==='out' && graph.bypass && !graph.guardBypass &&
+      !onOutputPath(graph,graph.nodes.filter(n=>n.muted).map(n=>n.id))) return new Map();
+  const active=new Set(), signals=new Map([['src',true]]);
+  const parents=id=>incoming.get(id);
+  for (const id of ordered) {
+    if (id==='src') continue;
+    const {kind,values,bypass,muted}=ids.get(id);
+    if (muted) { signals.set(id,false); continue; }
+    const [a]=parents(id);
+    let live=signals.get(a);
+    if (!bypass && kind==='gain') live=live && values[0]>-60;
+    if (!bypass && kind==='mix') live=(live && values[0]>-60) || (signals.get(parents(id)[1]) && values[1]>-60);
+    signals.set(id,Boolean(live));
+  }
+  if (!signals.get(exit) || graph.bypass) return new Map();
+  const visit=id=>{
+    if (!signals.get(id) || active.has(id)) return;
+    active.add(id);
+    const [a,b]=parents(id);
+    const n=ids.get(id);
+    if (n.bypass || n.kind!=='mix' || n.values[0]>-60) visit(a);
+    if (n.kind==='mix' && !n.bypass && n.values[1]>-60) visit(b);
+  };
+  visit(exit);
+  const positions=new Map();
+  let index=0;
+  for (const id of ordered) {
+    if (!active.has(id) || id==='src' || id==='out') continue;
+    const {kind,bypass,values}=ids.get(id);
+    if (bypass || ((kind==='dualEcho' || kind==='shortIR') && values.at(-1)===0)) continue;
+    positions.set(id,index++);
+  }
+  return positions;
+}
+
 // A cable to a second send shares the editable upstream cards. The engine
 // evaluates each destination on its own clock, before its own fader. Remap
 // slot zero to the tapped output, including both arms of downstream mixes.

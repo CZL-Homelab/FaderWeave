@@ -92,6 +92,12 @@ public:
 
 bool rewired(Rack before, Rack after) noexcept;
 
+// Read-only gain reduction for one DSP slot. `live` marks a compressor
+// that has processed audio since the last clear; `gain` is the linear
+// factor actually applied (1 = no reduction). Never derived from input or
+// output peaks.
+struct CompressorReading { float gain = 1; bool live = false; };
+
 class Engine {
     struct Band {
         float window = 0, quietest = 1, gain = 1, envelope = 0;
@@ -115,6 +121,8 @@ class Engine {
     };
     std::array<History, maxDelays> histories{};
     std::array<State, maxNodes> memory{};
+    // Read-only gain reduction by stable DSP slot (see CompressorReading).
+    std::array<CompressorReading, maxNodes> compressor{};
     static Frame denoise(const Node& node, State& state, Frame s) noexcept;
     static Frame dualEcho(const Node::DualEcho& echo, History& history, Frame s) noexcept;
     static Frame earlyRoom(History& history, Frame s) noexcept;
@@ -123,6 +131,9 @@ class Engine {
 public:
     void clear(Rack rack) noexcept;
     void process(Rack rack, std::span<Frame> frames) noexcept;
+    CompressorReading compressorReading(unsigned slot) const noexcept {
+        return slot < maxNodes ? compressor[slot] : CompressorReading{};
+    }
 };
 } // namespace fx
 } // namespace fw

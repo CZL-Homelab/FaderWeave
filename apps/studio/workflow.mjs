@@ -351,7 +351,10 @@ export function mountWorkflow(root,api) {
     const band = isBand(node) && (display(catalog[node.kind].params[1],node.values[1]) +
       (node.kind==='eq' ? ' · Q '+node.values[2] : ''));
     const caption = node.bypass ? bypass : band || (param ? local(param.label) : tr('已启用','Enabled'));
-    return `<strong>${esc(summary)}</strong><small>${esc(caption)}</small>`;
+    // Live gain reduction is filled in by the host from real DSP state;
+    // empty until a reading arrives, and No data while unavailable.
+    const reading = node.kind==='compressor' ? '<small class="wf-gr" data-gr></small>' : '';
+    return `<strong>${esc(summary)}</strong><small>${esc(caption)}</small>${reading}`;
   }
   function port(node,id) {
     const sending = id==='out';
