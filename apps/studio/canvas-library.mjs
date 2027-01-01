@@ -124,6 +124,7 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
     const header = doc.createElement('div');
     header.className = 'fx-library-group';
     header.textContent = libraryGroupLabel(group, zh);
+    list.append(header); // Header first, then its entries: no insertBefore needed.
     const buttons = [];
     for (const { kind, def } of entries) {
       const el = doc.createElement('button');
@@ -149,9 +150,6 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
       buttons.push(el);
     }
     sections.push({ header, buttons });
-    // Headers sit before their entries in the flattened list, so insert the
-    // header ahead of the first entry of the group.
-    list.insertBefore(header, sections.at(-1).buttons[0]);
   }
 
   const visible = [];
