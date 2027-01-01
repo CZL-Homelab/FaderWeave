@@ -349,13 +349,56 @@
         </div>`;
       dialog.querySelector('#theme-hint').after(panel);
       const color=panel.querySelector('#bypass-color'), opacity=panel.querySelector('#bypass-opacity');
+      const readout=panel.querySelector('output');
       const draft=()=>({color:color.value,opacity:Number(opacity.value)});
       function preview(value) {
         color.value=value.color;
         opacity.value=value.opacity;
-        panel.querySelector('output').textContent=opacity.value+'%';
+        readout.textContent=opacity.value+'%';
         showBypass(value);
       }
+      // Direct percent entry next to the slider: click the readout to edit
+      // the opacity. Enter commits through the same preview path as a drag;
+      // Esc/blur restore, and out-of-range or unparsable input is rejected,
+      // never clamped. The dialog stays a draft until Apply.
+      readout.title=text('点击输入百分比','Click to enter a percent');
+      readout.tabIndex=0;
+      readout.setAttribute('role','button');
+      readout.setAttribute('aria-label',text('不透明度','Opacity')+' · '+text('点击输入','click to edit'));
+      function openOpacityEditor() {
+        if (panel.querySelector('.bypass-opacity-editor')) return;
+        const editor=document.createElement('input');
+        editor.type='text'; editor.className='bypass-opacity-editor';
+        editor.inputMode='numeric'; editor.autocomplete='off'; editor.spellcheck=false;
+        editor.value=String(opacity.value);
+        editor.setAttribute('aria-label',readout.getAttribute('aria-label'));
+        readout.replaceWith(editor);
+        const close=save=>{
+          if (!editor.isConnected) return;
+          editor.replaceWith(readout);
+          if (save) {
+            const value=Number(editor.value.trim());
+            if (Number.isInteger(value) && value>=10 && value<=60) {
+              opacity.value=String(value);
+              // Same bubbling input as a drag: panel.oninput previews it.
+              opacity.dispatchEvent(new Event('input',{bubbles:true}));
+            }
+          }
+          readout.focus({preventScroll:true});
+        };
+        editor.addEventListener('keydown',event=>{
+          if (event.isComposing || event.keyCode===229) return;
+          if (event.key==='Enter') { event.preventDefault(); close(true); }
+          else if (event.key==='Escape') { event.preventDefault(); close(false); }
+        });
+        editor.addEventListener('blur',()=>close(false));
+        editor.focus({preventScroll:true});
+        editor.select?.();
+      }
+      readout.onclick=openOpacityEditor;
+      readout.onkeydown=event=>{
+        if (event.key==='Enter' || event.key===' ') { event.preventDefault(); openOpacityEditor(); }
+      };
       panel.oninput=()=>preview(draft());
       panel.querySelector('[data-bypass-reset]').onclick=()=>preview(initialBypass);
       panel.querySelector('[data-bypass-apply]').onclick=()=>{

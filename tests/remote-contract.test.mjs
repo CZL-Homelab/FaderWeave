@@ -73,7 +73,7 @@ test('the v1 API exposes only four operations and keeps credentials out of URLs'
 });
 
 test('each control edits one granted id, with no writable routes, grants or arbitrary commands',()=>{
-  variants(request('control'),'field',['mute','gain']);
+  variants(request('control'),'field',['mute','gain','gain-set']);
   for (const schema of request('control').oneOf.map(resolve)) {
     closed(schema,['seq','run','revision','id','field','value']);
     for (const key of ['seq','run','revision']) assert.equal(resolve(schema.properties[key]),schemas.Counter);
@@ -83,6 +83,8 @@ test('each control edits one granted id, with no writable routes, grants or arbi
   assert.equal(schemas.Counter.maximum,Number.MAX_SAFE_INTEGER);
   assert.equal(schemas.SetMute.properties.value.type,'boolean');
   assert.equal(resolve(schemas.SetGain.properties.value),schemas.GainDb);
+  assert.equal(resolve(schemas.SetGainSet.properties.value),schemas.GainDb);
+  assert.equal(schemas.SetGainSet.properties.field.const,'gain-set');
   assert.equal(schemas.GainDb.type,'number');
   assert.deepEqual([schemas.GainDb.minimum,schemas.GainDb.maximum],[-60,12]);
   for (const status of [200,409]) {
@@ -119,6 +121,7 @@ test('NDJSON discloses only the approved view and revision-indexed peak values',
 // pairing data in memory and out of assertion diagnostics.
 test('wire records match the contract for a reader and a single-channel controller',async t=>{
   let route,invite,device;
+  const edits=[];
   t.mock.method(Server.prototype,'listen',function(_options,ready) {
     route=this.listeners('request')[0];
     Object.defineProperty(this,'listening',{value:true});
@@ -129,7 +132,7 @@ test('wire records match the contract for a reader and a single-channel controll
   const service=createCompanion({bind,port:8765},msg=>{
     if (msg.type==='invitation') invite=new URL(msg.url).hash.slice(1);
     if (msg.type==='pending') device=msg.device;
-    if (msg.type==='edit') send({type:'ack',device:msg.device,seq:msg.seq,ok:true});
+    if (msg.type==='edit') { edits.push(msg); send({type:'ack',device:msg.device,seq:msg.seq,ok:true}); }
   },()=>100);
   t.after(service.stop);
   const send=msg=>service.handle({epoch:1,run:1,...msg});
@@ -201,6 +204,16 @@ test('wire records match the contract for a reader and a single-channel controll
       assert.deepEqual(await call('control',200,pair.token,edit),{ok:true,seq:1});
       assert.deepEqual(await call('control',409,pair.token,edit),{ok:false,seq:1});
       await call('control',200,pair.token,{...edit,seq:2,field:'gain',value:-4});
+      // An absolute gain-set is independent of the ±1 step: any finite value in
+      // [-60, 12] that differs from the current gain, still one request at a time.
+      const gainSet={...edit,seq:3,field:'gain-set'};
+      for (const value of [13,-61,-5,'2',null]) {
+        await call('control',400,pair.token,{...gainSet,value});
+      }
+      assert.deepEqual(await call('control',200,pair.token,{...gainSet,value:2}),{ok:true,seq:3});
+      assert.deepEqual(await call('control',200,pair.token,{...gainSet,seq:4,value:12}),{ok:true,seq:4});
+      assert.deepEqual(await call('control',409,pair.token,{...gainSet,seq:4,value:2}),{ok:false,seq:4});
+      assert.deepEqual(edits.at(-1),{type:'edit',device,seq:4,run:1,revision:1,id:input.id,field:'gain-set',value:12,time:100,epoch:1});
       // Simulate Node backpressure without ever filling a socket. Drop
       // old meter frames, but never silently lose a permission-bearing view.
       stream.writableNeedDrain=true;

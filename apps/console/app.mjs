@@ -150,6 +150,7 @@ function syncValues() {
       const pos = faderPosition(item.gain);
       slider.closest('.fader').style.setProperty('--pos', (pos * 100) + '%');
       slider.setAttribute('aria-valuetext', db(item.gain) + ' dB');
+      slider.dataset.numericDb = String(item.gain);
       if (slider !== previewChange?.element) slider.value = Math.round(pos * 1000);
     }
   }
@@ -227,7 +228,7 @@ function render() {
     workspace.innerHTML = (view === 'mixer' ? consoleMarkup(model) : graphMarkup(model)) +
       `<aside id="channel-drawer"><h2>${t('inspect')}${live ? icon('lock',15) : icon('mixer',15)}
         ${studio ? btn('hide-details','close',t('close')) : ''}</h2><div class="inspector">${inspector(model)}</div></aside>`;
-    if (view === 'graph') unmount = mountGraph(model, select);
+    if (view === 'graph') unmount = mountGraph(model, select, commitZoomPercent);
     else {
       $('.desk').scrollLeft = scrollLeft;
       for (const tick of document.querySelectorAll('[data-db]')) {
@@ -328,7 +329,14 @@ function edit(slider, reset = false) {
   const { mix } = model;
   const item = field === 'send' ? mix.edges.find(edge => edge.id === id) : channels(mix).find(channel => channel.id === id);
   const key = field === 'pan' ? 'pan' : 'gain';
-  const value = reset ? 0 : field === 'fader' ? faderDb(+slider.value / 1000) : +slider.value;
+  // A numeric entry carries the exact typed dB (the 0..1000 position is
+  // lossy near the floor); consume it once, drags use the position.
+  const exact = field === 'fader' && slider.dataset.numericExact !== undefined;
+  const exactDb = exact ? Number(slider.dataset.numericExact) : NaN;
+  if (exact) delete slider.dataset.numericExact;
+  const value = reset ? 0 : exact ? exactDb :
+    field === 'fader' ? faderDb(+slider.value / 1000) : +slider.value;
+  if (exact && !Number.isFinite(value)) return;
   if (reset) {
     apply(() => { item[key] = value; });
     return;
@@ -357,6 +365,17 @@ document.addEventListener('change', event => {
 document.addEventListener('dblclick', event => {
   if (event.target.matches('input[data-field]')) edit(event.target, true);
 });
+
+// Direct #zoom percent entry commits here, after graph.mjs has validated
+// the integer percent (25..200, reject never clamp) and, for Enter with the
+// unchanged value, mapped it to 100. This is the same model.zoom + render()
+// path zoom('in')/zoom('out') take after computing their step; the steps
+// themselves are unchanged. One accepted entry is one render.
+function commitZoomPercent(percent) {
+  model.zoom = percent / 100;
+  render();
+  $('#zoom')?.focus({ preventScroll: true });
+}
 
 function zoom(action) {
   if (action === 'arrange') model.positions.clear();
