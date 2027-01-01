@@ -285,6 +285,24 @@ test('Single mute, edit and off stop panel meters. Only resolved peaks are sent 
   assert.equal(messages.length,before);
 });
 
+test('Compressor gain reduction cards carry the live reading or unavailable',t=>{
+  let now = 1000;
+  t.mock.method(performance,'now',()=>now);
+  const {link,messages,save} = setup();
+  const levels = {in1:{l:-12,r:-2,reduction:-6.5},in2:{l:-10,r:-8},in3:{l:-1,r:-3}};
+  link.receive('ready');
+  save([['in1','R'],['in2','R'],['in3','p']]);
+  now += 100;
+  link.meters(levels);
+  assert.deepEqual(messages.at(-1).peaks,[-6.5,null,-1]);
+  now += 100;
+  link.meters({in1:{l:-12,r:-2},in2:{l:-10,r:-8,reduction:0},in3:{l:-1,r:-3}});
+  assert.deepEqual(messages.at(-1).peaks,[null,0,-1]);
+  now += 1200;
+  link.meters(null);
+  assert.deepEqual(messages.at(-1).peaks,[null,null,null]);
+});
+
 test('Phone-style links keep the original wire schema and ignore injected panel operations',()=>{
   const {model,state,link,request,view,messages,storage,actions} = setup(false);
   link.receive('ready');
