@@ -11,6 +11,7 @@ import { fitMotionChecks } from './fit_motion_checks.mjs';
 import { sizingChecks } from './sizing_checks.mjs';
 import { interactionChecks } from './interaction_checks.mjs';
 import { canvasToolsChecks } from './canvas_tools_checks.mjs';
+import { templateRevisionChecks } from './template_revision_checks.mjs';
 import { frameMembersChecks } from './frame_members_checks.mjs';
 import { canvasBudgetChecks } from './canvas_budget_checks.mjs';
 import { comfyNextChecks } from './comfy_next_checks.mjs';
@@ -1704,6 +1705,9 @@ async function run() {
     await canvasToolsChecks(await create());
     await frameMembersChecks(await create());
     console.log('PASS canvas tools checks');
+    console.log('START template revision checks');
+    await templateRevisionChecks(await create());
+    console.log('PASS template revision checks');
     console.log('START comfy next checks');
     await comfyNextChecks(create);
     console.log('PASS comfy next checks');
