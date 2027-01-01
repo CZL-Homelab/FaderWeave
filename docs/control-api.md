@@ -41,7 +41,15 @@ For a writable second input at −6 dB, make one step down. The revision is glob
 
 For mute, send `"field":"mute","value":true`. Never send a toggle. A gain step must be exactly ±1 dB from the current value, clamped to [−60, +12]. A no-op is invalid. Increment the positive sequence for every attempt. Only one request per device may be in flight. Acknowledgement confirms a local control change. Verify delivery at the speaker separately.
 
-- 400 means malformed input or an invalid step. 415 means wrong framing, content type or size.
+For an absolute target, send `"field":"gain-set"` with the finished dB value instead of a step:
+
+```json
+{"seq":2,"run":54,"revision":3,"id":"in2","field":"gain-set","value":-12}
+```
+
+The absolute value must be a finite number within [−60, +12]; a value equal to the current gain is invalid, as is any value outside the range. This is the same channel gain control as the step: it adds no routing, recording or capture capability and keeps the same sequence, run, revision, single-in-flight and edit-lock rules. Each submission is one request.
+
+- 400 means malformed input, an invalid step or an invalid absolute gain. 415 means wrong framing, content type or size.
 - 401 or 403 means missing or invalid authority, invalid invitation, or insufficient permission. Stop editing. No permission upgrades are available from the phone.
 - 409 means a stale, duplicate, busy or unconfirmed edit. Wait for the refreshed view. Never infer success from a timeout or automatically retry an edit.
 - 429 means rate limited. Limit each address to 100 requests per ten seconds, including up to eight pairing attempts per minute. Pairing also has a shared limit of 40 attempts per minute.

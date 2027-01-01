@@ -208,6 +208,56 @@ try {
   await action('favorite','bus.A1').tap();
   await $('[data-bank=favorites]').tap();
   assert.equal(await $('article').count(),2);
+  // Typed negative decimal via real pointer/keyboard events: bus.A2 starts
+  // at +12. Open the editor, type 7.5 on the keyboard, flip the sign with
+  // the on-screen toggle (numeric keyboards may lack '-'), then Enter must
+  // send exactly one gain-set request; mute and other rows stay untouched.
+  await $('[data-bank=outputs]').tap();
+  const busA3 = $('[data-row="bus.A2"]');
+  await busA3.locator('[data-gain]').waitFor();
+  assert.match(await busA3.locator('[data-gain] span').textContent(), /\+12\.0/);
+  const before = await page.evaluate(()=>({count:fixture.requests.length,
+    revision:fixture.view.revision,
+    rows:fixture.view.rows.map(r=>({id:r.id,gain:r.gain,mute:r.mute}))}));
+  await busA3.locator('[data-gain]').tap();
+  const gainEditor = busA3.locator('[data-gain-editor]');
+  await gainEditor.waitFor({state:'visible'});
+  assert.equal(await gainEditor.inputValue(), '12');
+  assert.equal(await busA3.locator('[data-gain-sign]').getAttribute('aria-pressed'), 'false');
+  await page.keyboard.press('Control+a');
+  await page.keyboard.type('7.5');
+  assert.equal(await gainEditor.inputValue(), '7.5');
+  const sign = busA3.locator('[data-gain-sign]');
+  await sign.waitFor({state:'visible'});
+  const signBox = await sign.boundingBox();
+  assert.ok(signBox && Math.min(signBox.width, signBox.height) >= 44, 'sign toggle is touch-operable');
+  await sign.tap();
+  assert.equal(await gainEditor.inputValue(), '-7.5');
+  assert.equal(await sign.getAttribute('aria-pressed'), 'true');
+  // The toggle is local text editing only: no request may leave before Enter.
+  assert.equal(await page.evaluate(()=>fixture.requests.length), before.count,
+    'no control request before Enter');
+  await page.keyboard.press('Enter');
+  await gainEditor.waitFor({state:'hidden'});
+  await busA3.locator('[data-gain-sign]').waitFor({state:'hidden'});
+  const sent = await page.evaluate(()=>fixture.requests.slice());
+  assert.equal(sent.length, before.count + 1, 'exactly one control request');
+  assert.deepEqual(sent.at(-1), {seq: before.count + 1, run: 8,
+    revision: before.revision, id: 'bus.A2', field: 'gain-set', value: -7.5});
+  // confirm() writes by field name; a gain-set lands on row.gain, so apply
+  // the authoritative view the same way the Studio host would.
+  await page.evaluate(()=>{
+    const last = fixture.requests.at(-1);
+    fixture.view.revision++;
+    fixture.view.rows.find(r=>r.id===last.id).gain = last.value;
+    fixture.send(fixture.view);
+  });
+  await busA3.waitForFunction(()=>document.querySelector('[data-row="bus.A2"] [data-gain] span')?.textContent.includes('−7.5'));
+  await ack();
+  const after = await page.evaluate(()=>fixture.view.rows.map(r=>({id:r.id,gain:r.gain,mute:r.mute})));
+  assert.deepEqual(after, before.rows.map(row=>row.id==='bus.A2' ? {...row, gain:-7.5} : row),
+    'only bus.A2 gain changes; every mute and other gain is untouched');
+  await $('[data-bank=favorites]').tap();
   await $('#lock').tap();
   assert.ok(await action('mute').isDisabled());
   await checkPhoneTheme(page);

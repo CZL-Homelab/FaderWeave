@@ -127,8 +127,15 @@ for (const lang of ['zh','en']) test('Studio navigation names and current scale 
   assert.match(label('#zoom'),zh?/125%.*重置.*100%/:/125%.*Reset.*100%/);
   camera.zoom(1.5);
   assert.match(label('#zoom'),/150%/);
+  // A single click now opens a percent editor pre-filled with the current
+  // value; Enter on the unchanged value resets to 100% (see graph.mjs).
   fire(get('#zoom'),'click');
+  const editor=get('.zoom-editor');
+  assert.ok(editor, 'zoom editor should open');
+  assert.equal(editor.value,'150');
+  fire(editor,'keydown',{key:'Enter'});
   assert.equal(get('#zoom').textContent,'100%');
+  assert.equal(get('.zoom-editor'),null);
   assert.match(label('#zoom'),zh?/重置.*100%/:/Reset.*100%/);
   assert.match(label('.canvas-map-toggle'),zh?/折叠小地图/:/Collapse minimap/);
   assert.match(label('.canvas-map-board'),zh?/小地图/:/Minimap/);

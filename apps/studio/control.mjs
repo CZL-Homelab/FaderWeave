@@ -134,7 +134,14 @@ export function controlLink({model,state,post,apply,editing,panel,nextRevision,s
     const mute = field === 'mute' && typeof value === 'boolean' && value !== item.mute;
     const gain = field === 'gain' && Number.isFinite(value) && value >= -60 && value <= 12 &&
       (value === Math.max(-60,item.gain-1) || value === Math.min(12,item.gain+1)) && value !== item.gain;
-    if ((!mute && !gain) || (panel && !panel.allows(model.mix,item.id,field))) return sync(true);
+    // 'gain-set' is the phone's typed absolute entry, distinct from the
+    // ±1 dB 'gain' stepper. It passes the same range, staleness and
+    // closed-row guards above. panel.allows only knows stored card
+    // fields ('gain'), so authorize gain-set with the same 'gain'
+    // permission; this adds no new permission.
+    const gainSet = field === 'gain-set' && Number.isFinite(value) && value >= -60 && value <= 12 &&
+      value !== item.gain;
+    if ((!mute && !gain && !gainSet) || (panel && !panel.allows(model.mix,item.id,gainSet ? 'gain' : field))) return sync(true);
     apply(()=>{ if (mute) item.mute = value; else item.gain = value; });
     sync();
     return true;

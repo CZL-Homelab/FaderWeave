@@ -177,11 +177,12 @@
       "Edit": {
         "oneOf": [
           { "$ref": "#/components/schemas/SetMute" },
-          { "$ref": "#/components/schemas/SetGain" }
+          { "$ref": "#/components/schemas/SetGain" },
+          { "$ref": "#/components/schemas/SetGainSet" }
         ],
         "discriminator": {
           "propertyName": "field",
-          "mapping": { "mute": "#/components/schemas/SetMute", "gain": "#/components/schemas/SetGain" }
+          "mapping": { "mute": "#/components/schemas/SetMute", "gain": "#/components/schemas/SetGain", "gain-set": "#/components/schemas/SetGainSet" }
         }
       },
       "SetMute": {
@@ -208,6 +209,20 @@
           "revision": { "$ref": "#/components/schemas/Counter" },
           "id": { "$ref": "#/components/schemas/ChannelId" },
           "field": { "type": "string", "const": "gain" },
+          "value": { "$ref": "#/components/schemas/GainDb" }
+        }
+      },
+      "SetGainSet": {
+        "description": "Absolute gain-set: send the desired target in dB directly. The value must be finite, within [-60, 12], and differ from the current gain. Same seq/run/revision and single-in-flight rules as SetGain; no routing, recording or capture capability.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["seq", "run", "revision", "id", "field", "value"],
+        "properties": {
+          "seq": { "$ref": "#/components/schemas/Counter" },
+          "run": { "$ref": "#/components/schemas/Counter" },
+          "revision": { "$ref": "#/components/schemas/Counter" },
+          "id": { "$ref": "#/components/schemas/ChannelId" },
+          "field": { "type": "string", "const": "gain-set" },
           "value": { "$ref": "#/components/schemas/GainDb" }
         }
       },
