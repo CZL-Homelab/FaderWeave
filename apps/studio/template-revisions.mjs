@@ -107,33 +107,76 @@ function diffPair(part,before,after,identity,fields) {
     if (JSON.stringify(before[field])!==JSON.stringify(after[field]))
       fields.push({part,field,before:before[field],after:after[field],...identity});
 }
-function structuralSignatures(part) {
-  const incoming=new Map(), outgoing=new Map();
-  for (const node of part.graph.nodes) { incoming.set(node.id,[]); outgoing.set(node.id,[]); }
-  for (const link of part.graph.links) {
-    incoming.get(link.to).push({port:link.port,from:link.from});
-    outgoing.get(link.from).push({port:link.port,to:link.to});
-  }
-  let sigs=new Map(part.graph.nodes.map(node=>[node.id,JSON.stringify([
-    node.kind,
-    incoming.get(node.id).map(e=>e.port).sort(),
-    outgoing.get(node.id).map(e=>e.port).sort()
-  ])]));
-  // Refine by neighbour signatures, directed and port-aware, until stable.
-  // Bounded by the node count, as in Weisfeiler-Lehman refinement.
-  for (let round=0; round<part.graph.nodes.length; round++) {
-    const next=new Map();
-    for (const node of part.graph.nodes) {
-      next.set(node.id,JSON.stringify([sigs.get(node.id),
-        incoming.get(node.id).map(e=>e.port+':'+sigs.get(e.from)).sort(),
-        outgoing.get(node.id).map(e=>e.port+':'+sigs.get(e.to)).sort()]));
+// Joint colour refinement over BOTH sides with one shared dictionary.
+// Initial colours come from kind plus the incoming/outgoing port sets.
+// Each round maps (old colour, directed port-aware neighbour colours) to a
+// fresh small integer through the same dictionary for both sides, so an
+// extra node on one side can never shift the other's colours. Colours are
+// integers, never nested strings, so memory stays O(V+E) per round and the
+// loop is capped at the total node count, stopping when the partition
+// (the grouping by colour) stops changing.
+function refineColors(left,right) {
+  const build=part=>{
+    const incoming=new Map(), outgoing=new Map();
+    for (const node of part.graph.nodes) { incoming.set(node.id,[]); outgoing.set(node.id,[]); }
+    for (const link of part.graph.links) {
+      incoming.get(link.to).push({port:link.port,from:link.from});
+      outgoing.get(link.from).push({port:link.port,to:link.to});
     }
-    if (part.graph.nodes.every(node=>next.get(node.id)===sigs.get(node.id))) break;
-    sigs=next;
+    return {incoming,outgoing};
+  };
+  const sides=[{part:left,adj:build(left),prefix:'L:'},
+    {part:right,adj:build(right),prefix:'R:'}];
+  // Initial colours use port *presence*, not fan-out counts: losing one
+  // parallel branch must not recolour the whole graph. Multiplicity is
+  // captured by the neighbour tuples in later rounds.
+  const portSet=edges=>[...new Set(edges.map(e=>e.port))].sort((a,b)=>a-b);
+  const initialKey=(si,node)=>JSON.stringify([node.kind,
+    portSet(sides[si].adj.incoming.get(node.id)),
+    portSet(sides[si].adj.outgoing.get(node.id))]);
+  // Neighbour tuples are sets, not multisets: an extra identical branch
+  // on one side must not recolour every node upstream of it.
+  const neighbourSet=(edges,colourOf)=>[...new Set(
+    edges.map(e=>e.port+':'+colourOf(e)) )].sort().map(k=>k.split(':').map(Number));
+  const refinedKey=(si,node,old)=>JSON.stringify([old[si].get(node.id),
+    neighbourSet(sides[si].adj.incoming.get(node.id),e=>old[si].get(e.from)),
+    neighbourSet(sides[si].adj.outgoing.get(node.id),e=>old[si].get(e.to))]);
+  function assign(keyFn) {
+    const dictionary=new Map();
+    return sides.map(({part},si)=>{
+      const map=new Map();
+      for (const node of part.graph.nodes) {
+        const key=keyFn(si,node);
+        if (!dictionary.has(key)) dictionary.set(key,dictionary.size);
+        map.set(node.id,dictionary.get(key));
+      }
+      return map;
+    });
   }
-  return sigs;
+  const partitionOf=colours=>{
+    const groups=new Map();
+    sides.forEach(({prefix},si)=>{
+      for (const [id,colour] of colours[si]) {
+        if (!groups.has(colour)) groups.set(colour,[]);
+        groups.get(colour).push(prefix+id);
+      }
+    });
+    return JSON.stringify([...groups.values()].map(m=>m.sort())
+      .sort((a,b)=>a[0]<b[0]?-1:1));
+  };
+  let colours=assign((si,node)=>initialKey(si,node));
+  let previous=partitionOf(colours);
+  const maxRounds=left.graph.nodes.length+right.graph.nodes.length;
+  for (let round=1; round<=maxRounds; round++) {
+    const next=assign((si,node)=>refinedKey(si,node,colours));
+    const partition=partitionOf(next);
+    colours=next;
+    if (partition===previous) break;
+    previous=partition;
+  }
+  return {left:colours[0],right:colours[1]};
 }
-function matchPart(part,left,right) {
+function matchPart(part,left,right,{assumeSameCapture=false}={}) {
   const from=byId(left), to=byId(right);
   const matches=[], matchedFrom=new Set(), matchedTo=new Set();
   const claim=(before,after,by)=>{
@@ -149,47 +192,42 @@ function matchPart(part,left,right) {
   for (const node of left.graph.nodes)
     if (leftKinds.get(node.kind)===1 && rightKinds.get(node.kind)===1)
       claim(node.id, right.graph.nodes.find(n=>n.kind===node.kind).id);
-  // Stage 2: duplicated kinds need a refined directed, port-aware
-  // signature that is unique among the still-unmatched nodes on both sides.
-  const leftSig=structuralSignatures(left), rightSig=structuralSignatures(right);
-  const group=(sigs,matched)=>{ const m=new Map();
-    for (const [id,sig] of sigs) if (!matched.has(id)) {
-      if (!m.has(sig)) m.set(sig,[]); m.get(sig).push(id); } return m; };
-  const leftGroups=group(leftSig,matchedFrom), rightGroups=group(rightSig,matchedTo);
-  for (const [sig,before] of leftGroups) {
-    const after=rightGroups.get(sig);
+  // Stage 2: duplicated kinds match only when the jointly refined colour
+  // is unique among the still-unmatched nodes on both sides.
+  const {left:leftColour,right:rightColour}=refineColors(left,right);
+  const group=(colours,matched)=>{ const m=new Map();
+    for (const [id,colour] of colours) if (!matched.has(id)) {
+      if (!m.has(colour)) m.set(colour,[]); m.get(colour).push(id); } return m; };
+  const leftGroups=group(leftColour,matchedFrom), rightGroups=group(rightColour,matchedTo);
+  for (const [colour,before] of leftGroups) {
+    const after=rightGroups.get(colour);
     if (before.length===1 && after?.length===1) claim(before[0],after[0]);
   }
-  // Stage 3 (last resort): same local ID and same kind, only when the
-  // structural evidence above left both sides unmatched. This covers edits
-  // of one capture, whose IDs are stable; it is marked so callers can tell
-  // it apart from a structural match, and it never fires for renumbered
-  // nodes whose IDs do not coincide.
-  for (const node of left.graph.nodes) {
+  // Stage 3 is opt-in only: V1 records no ancestry, so a reused local ID
+  // plus kind is not evidence by default. Callers that explicitly assume
+  // both snapshots came from one capture may claim same-ID pairs here.
+  if (assumeSameCapture) for (const node of left.graph.nodes) {
     if (matchedFrom.has(node.id)) continue;
     const other=right.graph.nodes.find(n=>n.id===node.id && n.kind===node.kind);
     if (other && !matchedTo.has(other.id)) claim(node.id,other.id,'id');
   }
   matches.sort((x,y)=>idOrder(x.before,y.before) || idOrder(x.after,y.after));
-  // Ambiguity is only claimed when the same refined signature survives on
-  // both sides with candidates left over; a lone unmatched node is an
-  // addition or removal, not a correspondence we failed to guess.
+  // Unmatched nodes of a kind that survives on both sides are ambiguous:
+  // the topology changed or duplicates are indistinguishable, and neither
+  // addition nor removal may be guessed. A kind left on one side only is
+  // a genuine addition or removal.
   const ambiguous=[];
-  for (const [sig,before] of leftGroups) {
-    const after=rightGroups.get(sig);
-    if (!after) continue;
-    const restBefore=before.filter(id=>!matchedFrom.has(id));
-    const restAfter=after.filter(id=>!matchedTo.has(id));
-    if (restBefore.length && restAfter.length)
-      ambiguous.push({kind:left.graph.nodes.find(node=>node.id===restBefore[0])?.kind,
-        before:restBefore.sort(idOrder),after:restAfter.sort(idOrder)});
+  for (const kind of [...new Set([...leftKinds.keys(),...rightKinds.keys()])].sort()) {
+    const before=[...from.keys()].filter(id=>!matchedFrom.has(id) && from.get(id).kind===kind).sort(idOrder);
+    const after=[...to.keys()].filter(id=>!matchedTo.has(id) && to.get(id).kind===kind).sort(idOrder);
+    if (before.length && after.length) ambiguous.push({kind,before,after});
   }
   ambiguous.sort((x,y)=>idOrder(x.before[0],y.before[0]));
   return {from,to,matches,matchedFrom,matchedTo,ambiguous,
     ambiguousFrom:new Set(ambiguous.flatMap(e=>e.before)),
     ambiguousTo:new Set(ambiguous.flatMap(e=>e.after))};
 }
-function comparePartStructural(part,left,right,fields,wires,matchesOut,ambiguousOut) {
+function comparePartStructural(part,left,right,fields,wires,matchesOut,ambiguousOut,options) {
   if (!left || !right) {
     if (left) for (const id of [...left.graph.nodes.map(n=>n.id)].sort(idOrder))
       fields.push({part,field:'node',before:byId(left).get(id)?.kind,after:undefined,id});
@@ -199,7 +237,7 @@ function comparePartStructural(part,left,right,fields,wires,matchesOut,ambiguous
     if (right) for (const link of right.graph.links) wires.push({part,change:'added',...link});
     return;
   }
-  const {from,to,matches,matchedFrom,matchedTo,ambiguous,ambiguousFrom,ambiguousTo}=matchPart(part,left,right);
+  const {from,to,matches,matchedFrom,matchedTo,ambiguous,ambiguousFrom,ambiguousTo}=matchPart(part,left,right,options);
   for (const match of matches) {
     const {before,after}=match;
     matchesOut.push({part,before,after,kind:from.get(before).kind,...(match.by?{by:match.by}:{})});
@@ -241,7 +279,10 @@ function comparePartStructural(part,left,right,fields,wires,matchesOut,ambiguous
     for (const key of [...source.keys()].sort())
       if (!other.has(key)) wires.push({part,change,...source.get(key)});
 }
-export function compareRevisionsStructural(current,candidate) {
+export function compareRevisionsStructural(current,candidate,options) {
+  guard(options===undefined || (options && typeof options==='object' && !Array.isArray(options) &&
+    Object.keys(options).every(k=>k==='assumeSameCapture') &&
+    (!Object.hasOwn(options,'assumeSameCapture') || typeof options.assumeSameCapture==='boolean')));
   const a=validateGroup(current),b=validateGroup(candidate);
   const fields=[],wires=[],matches=[],ambiguous=[];
   const frame=(before,after)=>{
@@ -258,7 +299,7 @@ export function compareRevisionsStructural(current,candidate) {
     } else if (left || right) {
       fields.push({part,field:'section',before:!!left,after:!!right});
     }
-    comparePartStructural(part,left,right,fields,wires,matches,ambiguous);
+    comparePartStructural(part,left,right,fields,wires,matches,ambiguous,options);
   }
   return {fields,wires,matches,ambiguous};
 }
