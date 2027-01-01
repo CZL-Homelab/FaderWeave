@@ -10,9 +10,9 @@
   min-height: 0;
   flex: 1;
   min-width: 0;
-  /* In the workspace grid, size to the host's own height instead of
-     stretching to a taller sibling row, so the panel matches the host. */
-  align-self: start;
+  /* Stretch to the host's grid cell: the host fills the dock, so the
+     board keeps the height it had before the dock existed. */
+  align-self: stretch;
   align-items: stretch;
 }
 .fx-library-dock .canvas-map-host {
