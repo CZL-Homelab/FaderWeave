@@ -19,6 +19,19 @@
 .canvas-dialog label { font-size:13px; color:var(--sub); }
 .canvas-dialog form label,.canvas-parts label { display:grid; gap:8px; margin-block:12px; overflow-wrap:anywhere; }
 .canvas-dialog .canvas-list select { flex:1; }
+.canvas-dialog .template-actions { flex-wrap:wrap; justify-content:space-between; }
+.template-preview { overflow-wrap:anywhere; }
+.template-preview h3 { margin:0; font-size:15px; }
+.template-preview label { display:grid; gap:6px; grid-template-columns:minmax(0,1fr); }
+.template-preview p { color:var(--sub); }
+.template-preview [role=status] { color:var(--a); font-weight:600; }
+.template-preview h4 { margin:16px 0 6px; font-size:13px; }
+.template-preview ul { margin:0; padding:0; list-style:none; }
+.template-preview li {
+  white-space:pre-wrap; font-size:13px; line-height:1.65; font-variant-numeric:tabular-nums;
+  margin-block:6px; padding:8px 12px; border-radius:8px; background:var(--well);
+}
+.template-preview li strong { display:block; color:var(--sub); }
 .canvas-dialog output,.canvas-dialog [aria-invalid=true] { color:var(--danger); }
 .canvas-dialog output:empty { display:none; }
 .canvas-dialog p { margin-top:14px; font-size:13px; }

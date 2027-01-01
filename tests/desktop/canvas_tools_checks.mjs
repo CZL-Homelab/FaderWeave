@@ -132,6 +132,7 @@ export async function canvasToolsChecks(page) {
   assert.equal(stored[0].data.parts[0].graph.links.length,2);
   assert.equal(stored[0].data.parts[0].graph.nodes.length,3);
   await get('[data-canvas-templates]').click();
+  assert.ok(await get('[data-template-compare]').isDisabled());
   await get('[data-template-rename]').click();
   await get('[data-template-name]').fill('Library FX');
   await get('[data-template-save]').click();
@@ -153,6 +154,46 @@ export async function canvasToolsChecks(page) {
   await get('[data-template-delete]').click();
   await get('[data-template-delete]').click();
   assert.equal(await get('[data-template-list]').count(),0);
+  await key('Escape');
+
+  // Compare two edits of the actual capture without inserting another group.
+  const revised=structuredClone(stored[0].data);
+  revised.name='Revised';
+  const graph=revised.parts[0].graph;
+  graph.nodes[0].values[0]=-6;
+  const wire=graph.links.pop();
+  const library=JSON.stringify([...stored,{id:'new',data:revised},
+    {id:'copy',data:{...stored[0].data,name:'<b>Same settings</b>'}}]);
+  await page.evaluate(text=>localStorage.setItem('fw.studio.templates.v1',text),library);
+  const saved=()=>page.evaluate(()=>localStorage.getItem('fw.studio.templates.v1'));
+  await get('[data-canvas-templates]').click();
+  const target=get('[data-template-target]').first(),destination=await target.inputValue();
+  const compare=get('[data-template-compare]'),picker=get('[data-template-candidate]');
+  await compare.focus();
+  await key('Enter');
+  assert.ok(await picker.evaluate(el=>el===document.activeElement));
+  assert.equal(await get('[data-template-base]').textContent(),'Test group');
+  assert.match(await get('[data-template-fields]').textContent(),/n1.*-6 dB/);
+  assert.ok((await get('[data-template-wires]').textContent()).includes(wire.from+' → '+wire.to));
+  assert.equal(await get('[data-template-insert],[data-template-delete],[data-template-save]').count(),0);
+  await picker.selectOption('copy');
+  assert.equal(await get('.template-preview b').count(),0);
+  assert.match(await get('.template-preview [role=status]').textContent(),/0.*0/);
+  await get('[data-template-back]').click();
+  assert.ok(await compare.evaluate(el=>el===document.activeElement));
+  assert.equal(await target.inputValue(),destination);
+  await compare.click();
+  await key('Escape');
+  assert.equal(await saved(),library);
+  assert.equal(await get('.fx-card').count(),6);
+  assert.equal(await get('.fx-arc').count(),6);
+
+  const unknown=JSON.stringify([...stored,{id:'future',data:{...revised,version:2}}]);
+  await page.evaluate(text=>localStorage.setItem('fw.studio.templates.v1',text),unknown);
+  await get('[data-canvas-templates]').click();
+  assert.equal(await get('[data-template-compare],[data-template-insert]').count(),0);
+  assert.match(await get('.canvas-body').textContent(),/已保留|preserved/);
+  assert.equal(await saved(),unknown);
   await key('Escape');
   await page.setViewportSize({width:820,height:680});
   await nav.click();
