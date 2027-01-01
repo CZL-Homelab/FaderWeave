@@ -331,6 +331,10 @@ footer { padding-block: 17px; }
 #workflow .rack-transfer button { font-size:12px; padding-inline:8px }
 #workflow .rack-level { display:flex; align-items:center; gap:9px; white-space:nowrap; color:var(--ink) }
 #workflow .rack-level output { width:66px; text-align:right; font:12px var(--mono) }
+/* Numeric entry (numeric-entry.mjs) in Studio contexts: match the adjacent
+   output in the workflow rack-level row; base rules live in console/style.css. */
+#workflow .rack-level .numeric-entry { width:66px; min-width:66px; justify-content:flex-end; }
+#workflow .rack-level .numeric-editor { width:66px; min-width:66px; height:20px; }
 #workflow .rack-level meter { width:100px; height:12px }
 #workflow .rack-level meter::-webkit-meter-bar { background:var(--well); border:0 }
 #workflow .rack-level meter::-webkit-meter-optimum-value { background:var(--meter-low) }
