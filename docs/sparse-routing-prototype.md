@@ -1,151 +1,42 @@
-# Sparse routing and stable identities — P2 research prototype
+# Sparse routing in memory · 稀疏路由离线试验
 
-Capacity milestone: [sound-and-routing.md](sound-and-routing.md). The regression file added alongside this prototype is `tests/sparse-routing-capacity.test.mjs`.
+[Roadmap](sound-and-routing.md) · [中文路线图](sound-and-routing.zh-CN.md) · [Model](../tests/research/sparse-router.mjs) · [Capacity tests](../tests/sparse-routing-capacity.test.mjs) · [Studio comparison](../tests/sparse-routing-studio.test.mjs)
 
-**Status: isolated research prototype.** `packages/routes/sparse-prototype.mjs` is pure, synthetic and deliberately **not imported by any production module**. The live fixed 8×8 matrix in [studio.mjs](../packages/routes/studio.mjs) (`limits = { inputs: 8, outputs: 8, scenes: 24 }`), the DSP in [apps/native](../apps/native/), device mapping and scene formats are untouched by this work. Nothing here opens a device, renders audio, touches a session file or reaches the network. There is **no claim of 128 real audio channels** anywhere in this document.
+**Test fixtures only.** Production Studio retains [8 inputs, 8 outputs and 24 scenes](../packages/routes/studio.mjs). These fixtures configure synthetic sends in memory. They open no endpoints, render no samples and grant no access to media or recording. They do not estimate how many hardware channels a machine can mix.
 
-## Why this exists
+**边界**　生产仍为 8 入 8 出。模型在测试目录中，仅比较合成路由、门控和回退。没有改变场景、设备绑定、效果或录音格式。下表中的数字不代表音频通道实测、端到端延迟或听感。
 
-The P2 row of [sound-and-routing.md](sound-and-routing.md) asks to separate stable channel identities and sparse routing from the fixed matrix, measure synthetic 16, 32, 64 and 128 channel scenarios, bound resource use and preserve mute, stop and rollback under load. This prototype isolates exactly that question so the answers can be read, challenged and measured before anything approaches the live mixer.
+## Reproduce
 
-## Design
+Run from the checkout with Node 24. The [benchmark](../tests/sparse-routing.bench.mjs) is optional. CI checks the results of operations independently of machine speed.
 
-- **Stable identities.** Every channel gets an id (`c1`, `c2`, …) from a monotonic serial that never restarts and never reuses an id. Display order (`reorderChannels`), labels (`renameChannel`) and synthetic bindings (`reassignChannel`) are orthogonal to identity: none of them changes an id, and a removed channel's id is retired forever.
-- **Sparse edges.** A route is one configured edge per `input → output` pair, stored in a map keyed `from>to`. Adding an edge inspects exactly its own key slot and one incremental fan-in counter — it never scans the edge list and never materialises an `inputs × outputs` matrix.
-- **Explicit budgets.** Each tier fixes channel counts, an edge budget, a per-output fan-in cap and a rollback depth. Every over-budget request is refused with a `RouteError` code before anything is copied; the caller's state stays byte-for-byte intact.
-- **Deterministic snapshots.** `snapshot` returns the canonical whole state (channels sorted by id, edges sorted by key, deep frozen). The same operation sequence always serializes to the same bytes. `restore` rebuilds a state only from a fully validated record — one bad field rejects the record whole, including dangling endpoints, duplicate keys, out-of-range gains and fan-in mismatches.
-- **Bounded rollback.** `createRollback` keeps a stack whose depth is the tier's `history` budget; pushing past it and popping an empty stack are both refused.
-- **Synthetic gates.** Routers start **stopped**, mirroring the live rule that Studio opens with no running mix. `levels` and `summarize` report gate reasons using the same vocabulary as [mix.mjs](../packages/routes/mix.mjs) (`stopped`, `disconnected`, `muted`, `sendOff`, `busMuted`, `open`). A `level` value is a configured send multiplier (`10^(gain/20)`), never a measurement and never proof of sound at a destination. Configured and open counts are always reported separately.
-
-## Budget table
-
-| Tier | Inputs | Outputs | Fan-in per output | Edge budget | Dense cells (`I×O`) | Budget vs dense | Rollback depth |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 16 | 16 | 16 | 8 | 128 | 256 | ½ | 4 |
-| 32 | 32 | 32 | 8 | 256 | 1024 | ¼ | 6 |
-| 64 | 64 | 64 | 8 | 512 | 4096 | ⅛ | 8 |
-| 128 | 128 | 128 | 8 | 1024 | 16384 | 1/16 | 10 |
-
-The edge budget equals `outputs × fanIn`, so it stays strictly below the dense cell count at every tier and the gap widens with scale. The fan-in cap of 8 sources per destination is a heuristic constant, not a user setting.
-
-## API overview
-
-`createRouter(tier)` · `addChannel` · `removeChannel` · `renameChannel` · `reassignChannel` · `reorderChannels` · `connect` · `disconnect` · `setEdge` · `setMuted` · `stop` · `start` · `levels` · `summarize` · `snapshot` · `restore` · `createRollback` · `edgeKey` · `tiers` · `RouteError`.
-
-Every mutator returns a new frozen-free plain state and leaves the input state untouched; rejections throw before any copy happens.
-
-## Verification
-
-Regressions live in `tests/sparse-routing-capacity.test.mjs` (7 sequential tests, no timing assertions, no devices):
-
-1. Budget table shape; unknown tiers refused.
-2. Stable ids across reorder, relabel, reassign; retired ids never reused; reassignment cannot smuggle device-like targets.
-3. Duplicate, dangling, reversed, self, gain and order rejections leave the state byte-for-byte intact; a disconnected pair may be reconfigured.
-4. Fan-in and channel budgets at every tier; removal frees exactly its edges; a fresh id refills; rollback depth is bounded and enforced.
-5. Identical sequences serialize identically; JSON round trip; step-by-step rollback to the exact baseline; nine tampered records rejected whole.
-6. Started-stopped behaviour; mute, send-off, disable, bus-mute and stop gates; stop never removes configuration; start restores exactly the previous gates.
-7. Operation growth: build edge work equals the budget exactly (one key-slot inspection per edge), sweeps touch each configured edge once, the filled 128 snapshot stays under 200 KB, and a deterministic edit cycle at tier 128 rolls back exactly.
-
-## Benchmark method
-
-- **Host:** Linux 7.3.9 (Fedora 44) x86_64, Node v24.22.3, single sequential process, no audio stack, no browser, no GPU work. About 5 GiB RAM was available; every scenario below stays far below that.
-- **Scenario per tier:** full roster (tier inputs + tier outputs), then connect the first 8 inputs to every output — exactly the edge budget — then one `summarize` sweep over all edges.
-- **Timing:** `process.hrtime.bigint()` around build and sweep, `global.gc()` before each of 5 iterations (`node --expose-gc`), median reported. Heap delta is `heapUsed` after the iteration minus before it, so it includes copy-on-write garbage from intermediate states.
-- **Regression command:** `node --test tests/sparse-routing-capacity.test.mjs` (about 0.3 s). The full suite `node --test tests/*.test.mjs` stays under 0.6 s.
-
-## Results (median of 5 runs)
-
-| Tier | Build ms | Sweep ms | Applied ops (`rev`) | Build `edgeScans` | Build `channelScans` | Sweep scans | Full snapshot | Peak heap Δ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 16 | 2.49 | 0.083 | 160 | 128 | 4 592 | 128 edges, 16 ch | 10 986 B | 430 KB |
-| 32 | 3.67 | 0.052 | 320 | 256 | 18 400 | 256 edges, 32 ch | 21 771 B | 1 365 KB |
-| 64 | 23.68 | 0.162 | 640 | 512 | 73 664 | 512 edges, 64 ch | 43 891 B | 6 442 KB |
-| 128 | 102.7 | 0.304 | 1280 | 1024 | 294 784 | 1024 edges, 128 ch | 89 031 B | 30 955 KB |
-
-Readings:
-
-- **Edge work is linear in configured edges.** Build `edgeScans` equals the budget exactly (256 → 512 → 1024 → … doubling with the tier), and one sweep touches each edge once. The dense cell count would quadruple per tier (256 → 1024 → 4096 → 16 384); the prototype never touches cells, only configured edges.
-- **Channel validation is the honest cost.** Every mutator validates against a channel index, so build `channelScans` grows roughly fourfold per doubling (≈ O(C²) overall). At tier 128 that is still about 295 k scans inside ~103 ms.
-- **Memory stays bounded.** The full canonical state at tier 128 serializes to 87 KB; peak heap delta including intermediate garbage is ~30 MB, an order of magnitude below the available RAM. No dense matrix is ever allocated.
-- **Stop costs nothing and removes nothing.** A stop flips one gate; configured edges, ids and rollback anchors survive it untouched (asserted in test 6 and in the tier-128 edit cycle of test 7).
-
-Reproduce with the throwaway script below (run from a checkout with `node --expose-gc`):
-
-```js
-import { addChannel, connect, createRouter, snapshot, start, summarize, tiers }
-  from './packages/routes/sparse-prototype.mjs';
-const ITER = 5;
-const median = runs => runs.slice().sort((a, b) => a - b)[Math.floor(runs.length / 2)];
-for (const tier of [16, 32, 64, 128]) {
-  const fills = [], sweeps = [];
-  let note = null;
-  for (let i = 0; i < ITER; i++) {
-    global.gc?.();
-    const heap0 = process.memoryUsage().heapUsed;
-    const t0 = process.hrtime.bigint();
-    let state = createRouter(tier);
-    const inputs = [], outputs = [];
-    for (let k = 0; k < tier; k++) { state = addChannel(state, 'input', 'in' + k); inputs.push(state.channels.at(-1).id); }
-    for (let k = 0; k < tier; k++) { state = addChannel(state, 'output', 'out' + k); outputs.push(state.channels.at(-1).id); }
-    for (const output of outputs) for (let k = 0; k < tiers[tier].fanIn; k++) state = connect(state, inputs[k], output);
-    const t1 = process.hrtime.bigint();
-    const report = summarize(start(state));
-    const t2 = process.hrtime.bigint();
-    fills.push(Number(t1 - t0) / 1e6);
-    sweeps.push(Number(t2 - t1) / 1e6);
-    note = { rev: state.rev, edgeScans: state.metrics.edgeScans,
-      bytes: JSON.stringify(snapshot(state)).length,
-      heapKB: Math.round((process.memoryUsage().heapUsed - heap0) / 1024) };
-  }
-  console.log(tier, median(fills).toFixed(2), 'ms build,', median(sweeps).toFixed(3), 'ms sweep,', JSON.stringify(note));
-}
+```sh
+node --test --test-concurrency=1 tests/sparse-routing-capacity.test.mjs tests/sparse-routing-studio.test.mjs
+node --expose-gc tests/sparse-routing.bench.mjs
 ```
 
-### Constrained host run · 受限宿主复测（2027-01-01）
+### Limits and recovery
 
-The original measurements above ran on an unconstrained host. This follow-up
-re-ran the same synthetic scenario from an SN580 worktree under the kernel
-cgroup limits used for routine verification on this machine:
+- Channel IDs increase within a draft and survive display changes. A bounded log retains the most recent removals up to one full roster. The next serial prevents reuse even after the log fills. Synthetic binding text conveys no device identity or authorization.
+- Each input can have one send to a given output. A batch checks direction, duplicates, gain and fan-in on a private copy. The whole proposal becomes one revision. If the final connection fails, the old plan still accepts mute, stop and a smaller valid batch. Nothing silently trims the mix.
+- The initial state is stopped. Route undo restores only sends. It preserves newer mute, stop, names, ordering and the next ID. Changed endpoints or bindings block undo without consuming history. Complete frozen snapshots serve as offline comparison data only. Restore validates both missing and surplus fan-in entries against the edge list.
+- The 8 × 8 comparison assigns synthetic probes, unity input and bus gains, centered pan and no inserts or solo. It compares all 64 send multipliers on both sides and the reasons from Studio's own route traversal. Studio stops outside its plan, so the model's stop gate is checked separately. No test maps Hydra solo behavior to Studio.
 
-- **Runner:** `systemd-run --user --scope -p MemoryMax=384M -p MemorySwapMax=0 -p TasksMax=48`,
-  `NODE_OPTIONS=--max-old-space-size=192`, `timeout 29`, Node v24.22.3,
-  Linux 7.3.9 (Fedora 44) x86_64, one sequential process, no browser, audio
-  stack, GPU or npm install.
-- **Kernel limits confirmed inside the scope:** `memory.max = 402653184`
-  (384 MiB), `memory.swap.max = 0`, `pids.max = 48`.
+批量改线遇到重复、方向错误、悬空端点或超出预算时整批拒绝。旧方案可继续静音和停止，缩小提案后可重试。撤销仅恢复接线，不会恢复之后已关闭的输入或输出。通道被替换或重新绑定时拒绝撤销，保留历史记录。
 
-| Tier | Build ms (median of 5) | Sweep ms (median of 5) | Peak heap Δ | Full snapshot | Open edges |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 16 | 1.58 | 0.060 | 414 KB | 10 986 B | 128 |
-| 32 | 3.10 | 0.044 | 797 KB | 21 771 B | 256 |
-| 64 | 20.64 | 0.209 | 642 KB | 43 891 B | 512 |
-| 128 | 143.04 | 0.338 | 12 622 KB | 89 031 B | 1024 |
+### Capacity and timings
 
-The whole 16/32/64/128 benchmark process finished in 0.95 s with **75.8 MiB
-RSS** and 12.4 MiB `heapUsed` reported inside the 384 MiB scope — it completed
-without OOM, swap or task-limit pressure. The sparse regression file passed
-7 / 0 in 0.51 s, the rebased full Node suite (`tests/*.test.mjs`) passed
-515 / 0 in 6.6 s, and `node scripts/check.mjs` reviewed 490 files clean.
-Build `edgeScans` still equals the budget exactly (128 / 256 / 512 / 1024)
-and a sweep still touches each configured edge once. These remain synthetic
-state measurements, not a real-channel audio, DSP or device claim.
+The synthetic roster has as many inputs as outputs. The first eight inputs connect to every output. Fan-in 8 is an experiment parameter. Each row shows the median of five builds and five summary sweeps, in milliseconds. The range is for batch builds. Snapshot size is UTF-8 JSON for the running batch plan.
 
-## Before / after evidence
+| Inputs × outputs | Sends | Undo depth | Single edits | One batch | Batch range | Sweep | Snapshot bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 × 16 | 128 | 4 | 1.103 | 0.155 | 0.139–0.161 | 0.033 | 11,081 |
+| 32 × 32 | 256 | 6 | 4.566 | 0.220 | 0.199–0.733 | 0.048 | 21,962 |
+| 64 × 64 | 512 | 8 | 16.311 | 0.427 | 0.356–0.477 | 0.085 | 44,275 |
+| 128 × 128 | 1,024 | 10 | 86.907 | 2.080 | 1.151–3.105 | 0.180 | 89,798 |
 
-| | Before (base `f9c4270`) | After (this branch) |
-| --- | --- | --- |
-| `node --test tests/*.test.mjs` | 246 pass / 0 fail, ~0.56 s (clean worktree at the base commit) | 253 pass / 0 fail, ~0.52 s (246 unchanged + 7 new) |
-| Rebased on `9c35e2d` (2027-01-01) | 508 pass / 0 fail (without the 7 new tests) | 515 pass / 0 fail, 6.6 s under the 384 MiB / 48 PID / 29 s scope |
-| Production modules changed | — | none; `git diff --stat f9c4270..HEAD` shows three added files only |
-| Live 8×8 limits | `{ inputs: 8, outputs: 8, scenes: 24 }` | identical; `studio.mjs` untouched |
-| Prototype imports | — | none; only the new test file imports `sparse-prototype.mjs` |
+Fedora, 2027-01-01, Node 24.22.3, one CPU, 384 MiB cgroup, zero swap and 48 tasks maximum. The paired runs alternate order and request GC before each build. Whole-process peak RSS was 71,624 KiB. The 128-tier sweep ranged from 0.157 to 2.422 ms. Wall time depends on host contention.
 
-## Known gaps
+Each build includes channel creation and request generation. Each single edit copies its table and rebuilds the channel index. A batch does so once. Both paths validate each requested send and must produce identical sorted edges. The edge counter counts explicit lookups, excluding copies. A summary visits the configured sends once. It does not sort or render a display. No dense or real-time DSP benchmark was run.
 
-- **No audio anywhere.** Levels are configured send multipliers. Mute, stop and rollback behaviour here is state behaviour, not verified delivery at a receiver; the live layer keeps that distinction too.
-- **No integration.** Nothing renders the prototype in the console or Studio canvas, no scene persistence, no migration between tiers, no Hydra interaction and no recording taps. Those are follow-up decisions, not omissions by accident.
-- **Heuristic budgets.** Fan-in 8 and the edge budget are constants in one table. Real workloads may want per-output weights, bus chains or effect returns, which this prototype does not model.
-- **Validation cost.** Per-operation channel indexing makes build cost O(C) per operation (≈ O(C²) overall). Structural sharing or an incremental index would fix it; that is an optimisation decision to make with measurements, not now.
-- **Copy-on-write state.** Each mutation copies the whole record, so heap deltas include intermediate garbage. Fine at 128 channels; unmeasured beyond that.
-- **Single process, sequential.** No concurrency, endurance, frame-pressure or multi-process stress was run — deliberately, per the task scope and host limits.
-- **Dense column is arithmetic.** The `I×O` figures are cell counts, not a measured dense matrix; the live product remains a fixed 8×8 and this prototype does not widen it.
+The model adapts research checkpoint `6182d0a` under tests. The original seven checks did not catch edits mutating a prior plan, output removal leaving an invalid snapshot, missing fan-in entries, inherited keys, unbounded removal history or truncation at whitespace. The expanded suite includes these cases. Production admission still requires native resource budgets, independent device review, mute and stop under load, and measured recovery on each host.

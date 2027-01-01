@@ -3,10 +3,10 @@
 // 稀疏路由原型的纯合成容量回归：无设备、无音频、无计时压力、无网络。
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addChannel, connect, createRollback, createRouter, disconnect, edgeKey, levels,
+import { addChannel, connect, connectBatch, createRollback, createRouter, disconnect, edgeKey, levels,
          removeChannel, reorderChannels, renameChannel, reassignChannel, restore, RouteError,
          setEdge, setMuted, snapshot, start, stop, summarize, tiers }
-  from '../packages/routes/sparse-prototype.mjs';
+  from './research/sparse-router.mjs';
 
 const reject = (code, run) => assert.throws(run, error => error instanceof RouteError && error.code === code);
 
@@ -145,7 +145,7 @@ test('fan-in and tier budgets refuse the next edge at every scale / 扇入与层
     for (let i = 0; i < budget.history; i++) history.push(filled);
     reject('budgetHistory', () => history.push(filled));
     assert.equal(history.depth, budget.history);
-    assert.deepEqual(snapshot(history.rollback()), intact);
+    assert.deepEqual(snapshot(restore(history.popSnapshot())), intact);
     assert.equal(history.depth, budget.history - 1);
   }
 });
@@ -178,10 +178,10 @@ test('snapshots are deterministic and rollback restores the exact state / 确定
   assert.notDeepEqual(edited, baseline);
   assert.equal(edited.stopped, true);
   history.push(state);
-  assert.deepEqual(snapshot(history.rollback()), edited, 'the first step back lands on the edited state');
-  assert.deepEqual(snapshot(history.rollback()), baseline, 'the second step back lands on the baseline');
+  assert.deepEqual(snapshot(restore(history.popSnapshot())), edited, 'the first step back lands on the edited state');
+  assert.deepEqual(snapshot(restore(history.popSnapshot())), baseline, 'the second step back lands on the baseline');
   assert.equal(history.depth, 0);
-  reject('emptyHistory', () => history.rollback());
+  reject('emptyHistory', () => history.popSnapshot());
 
   // A tampered record is rejected whole; nothing partial is ever applied.
   const tamper = change => {
@@ -249,15 +249,14 @@ test('stopped and muted gates stay synthetic and keep configured routes / 合成
   assert.deepEqual(levels(state).map(row => row.reason), ['open', 'open', 'open']);
 });
 
-test('operation counts grow with configured edges, never with the dense square / 操作数随配置边线性增长', () => {
+test('one summary sweep visits each configured send / 单次汇总逐条扫描已配发送', () => {
   const scanned = [], dense = [];
   let largest = null, largestInputs = null, largestOutputs = null;
   for (const tier of [16, 32, 64, 128]) {
     const { state, inputs, outputs } = fullRoster(tier);
     const budget = tiers[tier];
     const filled = fillEdges(state, inputs, outputs, budget);
-    // Build cost touches each configured edge exactly once: the duplicate
-    // check inspects its own key slot, never the whole edge list.
+    // Count duplicate checks only. Each single edit also copies the table.
     assert.equal(filled.metrics.edgeScans, budget.edges);
     assert.equal(filled.rev, tier * 2 + budget.edges);
     if (tier === 128) { largest = filled; largestInputs = inputs; largestOutputs = outputs; }
@@ -285,5 +284,117 @@ test('operation counts grow with configured edges, never with the dense square /
   assert.equal(cycle.rev, anchor.rev + 16);
   assert.equal(cycle.metrics.edgeScans - anchor.metrics.edgeScans, 16,
     'one key-slot inspection per disconnect and per connect');
-  assert.deepEqual(snapshot(history.rollback()), anchor);
+  assert.deepEqual(snapshot(restore(history.popSnapshot())), anchor);
+});
+
+test('editing one send leaves the reference plan and earlier drafts untouched', () => {
+  const {state,inputs,outputs}=fullRoster(16);
+  const a=start(connect(state,inputs[0],outputs[0],-6));
+  const key=edgeKey(inputs[0],outputs[0]);
+  const b=setEdge(a,key,{enabled:false,gain:-60});
+  assert.equal(levels(b)[0].level,0);
+  assert.equal(levels(a)[0].level,10 ** (-6/20));
+  assert.equal(a.edges[key].enabled,true);
+});
+
+test('a connected output can be removed, saved and restored', () => {
+  const {state,inputs,outputs}=fullRoster(16);
+  const kept=connect(state,inputs[0],outputs[1]);
+  const next=removeChannel(connect(kept,inputs[0],outputs[0]),outputs[0]);
+  const file=snapshot(next);
+  assert.equal(restore(file).edgeCount,1);
+  assert.deepEqual(levels(start(restore(file))),levels(start(kept)));
+});
+
+test('a missing fan-in counter cannot admit a ninth send after restore', () => {
+  const {state,inputs,outputs}=fullRoster(16);
+  const full=fillEdges(state,inputs,[outputs[0]],tiers[16]);
+  const record=structuredClone(snapshot(full));
+  delete record.fanIn[outputs[0]];
+  reject('snapshot',()=>restore(record));
+  reject('budgetEdges',()=>connect(full,inputs[8],outputs[0]));
+});
+
+test('foreign keys and out-of-range serials fail before editing a route', () => {
+  const state=createRouter(16);
+  for (const key of ['toString','constructor','__proto__']) {
+    reject('unknownEdge',()=>disconnect(state,key));
+  }
+  for (const serial of [0,2**53]) reject('snapshot',()=>restore({...snapshot(state),serial}));
+  reject('tier',()=>createRouter('16'));
+});
+
+test('repeated removal bounds both the retired-id log and fan-in table', () => {
+  let state=addChannel(createRouter(16),'input');
+  for (let i=0;i<128;i++) {
+    state=addChannel(state,'output');
+    const id=state.channels.at(-1).id;
+    assert.equal(id,'c'+(i+2));
+    state=removeChannel(connect(state,'c1',id),id);
+  }
+  assert.ok(state.retired.length<=state.budget.inputs+state.budget.outputs);
+  assert.equal(Object.keys(state.fanIn).length,0);
+  assert.equal(addChannel(restore(snapshot(state)),'output').channels.at(-1).id,'c130');
+});
+
+test('a proposal is one revision or none, including a late failure at each tier', () => {
+  for (const tier of [16,32,64,128]) {
+    const {state,inputs,outputs}=fullRoster(tier);
+    const running=start(state);
+    const proposal=outputs.flatMap(to=>inputs.slice(0,8).map(from=>({from,to})));
+    const max=connectBatch(running,proposal);
+    assert.equal(max.rev,running.rev+1);
+    assert.equal(summarize(max).open,tiers[tier].edges);
+    assert.equal(max.metrics.channelScans-running.metrics.channelScans,2*tier);
+
+    const base=connectBatch(running,proposal.slice(0,8));
+    const before=snapshot(base);
+    const valid={from:inputs[0],to:outputs[1]};
+    const ninth={from:inputs[8],to:outputs[0]};
+    reject('budgetEdges',()=>connectBatch(base,[valid,ninth]));
+    reject('duplicateEdge',()=>connectBatch(base,[valid,valid]));
+    reject('unknownChannel',()=>connectBatch(base,[valid,{...valid,from:'c999'}]));
+    assert.deepEqual(snapshot(base),before);
+    assert.equal(summarize(base).open,8);
+    assert.equal(summarize(stop(base)).open,0);
+    assert.equal(summarize(setMuted(base,inputs[1],true)).open,7);
+    assert.equal(summarize(connectBatch(base,[valid])).open,9);
+  }
+});
+
+test('routing undo keeps later stop and mutes, and refuses a replaced endpoint', () => {
+  const {state,inputs,outputs}=fullRoster(16);
+  const initial=start(connectBatch(removeChannel(state,inputs[15]),[
+    {from:inputs[0],to:outputs[0]}, {from:inputs[1],to:outputs[1]}, {from:inputs[2],to:outputs[2]}
+  ]));
+  const history=createRollback(initial);
+  history.push(initial);
+  const edited=disconnect(initial,edgeKey(inputs[0],outputs[0]));
+  const guarded=stop(setMuted(setMuted(edited,inputs[0],true),outputs[1],true));
+  const rebound=reassignChannel(guarded,inputs[1],{binding:'synthetic:other'});
+  reject('stale',()=>history.undoRoutes(rebound));
+  const replaced=addChannel(removeChannel(guarded,inputs[2]),'input');
+  reject('stale',()=>history.undoRoutes(replaced));
+  assert.equal(history.depth,1);
+
+  // A transient channel must not become eligible for ID reuse after undo.
+  const added=addChannel(guarded,'input');
+  const transient=added.channels.at(-1).id;
+  const current=removeChannel(added,transient);
+  const undone=history.undoRoutes(current);
+  assert.notEqual(addChannel(undone,'input').channels.at(-1).id,transient);
+  assert.equal(undone.rev,current.rev+1);
+  assert.equal(summarize(undone).open,0);
+  assert.equal(undone.edgeCount,3);
+  assert.deepEqual(levels(start(undone)).map(row=>row.reason),['muted','busMuted','open']);
+  assert.equal(history.depth,0);
+});
+
+test('truncated labels and reordered fan-in entries round-trip through JSON', () => {
+  const label='a'.repeat(39)+' end';
+  let state=addChannel(createRouter(),'input',label);
+  state=addChannel(addChannel(state,'output'),'output');
+  state=connect(connect(state,'c1','c3'),'c1','c2');
+  const file=snapshot(state);
+  assert.equal(JSON.stringify(snapshot(restore(JSON.parse(JSON.stringify(file))))), JSON.stringify(file));
 });
