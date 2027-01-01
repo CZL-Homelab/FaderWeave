@@ -4,6 +4,7 @@
 #include "latency_alignment.hpp"
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <span>
 
 namespace fw {
@@ -36,23 +37,15 @@ public:
     static_assert(storageBytes == 384008);
 
     // Build (or rebuild) the delay from a compute()-produced plan for one
-    // legal edge. The edge must appear in the plan's validated edge
-    // registry: a legal edge with no compensation entry means zero
-    // delay, while a non-existent edge is rejected (never silently zero).
-    // Any duplicate or non-legal compensation entry anywhere in the plan
-    // is inconsistent and rejects the whole configuration. Returns false
-    // and preserves the previous configuration and history on rejection.
+    // legal edge. Plan state is private and only compute() constructs it,
+    // so this is a single compensationFor() lookup: a legal edge with no
+    // entry means zero delay, an unknown edge or an invalid plan rejects.
+    // Returns false and preserves the previous configuration and history
+    // on rejection.
     bool configure(const LatencyAlignment::Plan& plan, unsigned from, unsigned to) noexcept {
-        if (!plan.ok() || !plan.hasLegalEdge(from, to)) return false;
         unsigned frames = 0;
-        for (std::size_t i = 0; i < plan.compensations.size(); ++i) {
-            const auto& c = plan.compensations[i];
-            if (!plan.hasLegalEdge(c.from, c.to)) return false;
-            for (std::size_t j = i + 1; j < plan.compensations.size(); ++j)
-                if (plan.compensations[j].from == c.from && plan.compensations[j].to == c.to)
-                    return false; // Duplicate entry: never pick one arbitrarily.
-            if (c.from == from && c.to == to) frames = c.frames;
-        }
+        if (plan.compensationFor(from, to, frames) != LatencyAlignment::Plan::Lookup::legal)
+            return false;
         if (frames > maxDelayFrames) return false;
         delay_ = frames;
         configured_ = true;
@@ -74,10 +67,15 @@ public:
     // its output slot is written.
     bool process(std::span<const Frame> input, std::span<Frame> output) noexcept {
         if (!configured_ || input.size() != output.size()) return false;
-        if (!input.empty() && input.data() != output.data()) {
+        // Partial overlap is rejected. Pointer ranges from unrelated
+        // arrays have no defined relational order, so compare with
+        // std::less (a strict total order). Identical spans (same
+        // address, equal size) are the only overlap allowed: in-place.
+        if (!input.empty() && !output.empty() && input.data() != output.data()) {
+            const auto less = std::less<const Frame*>{};
             const auto inEnd = input.data() + input.size();
             const auto outEnd = output.data() + output.size();
-            if (input.data() < outEnd && output.data() < inEnd) return false;
+            if (less(input.data(), outEnd) && less(output.data(), inEnd)) return false;
         }
         if (delay_ == 0) { // Transparent: never touch the rings.
             for (std::size_t i = 0; i < input.size(); ++i) output[i] = input[i];
