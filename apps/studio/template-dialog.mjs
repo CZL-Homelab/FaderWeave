@@ -22,6 +22,8 @@ function revisionPreview(body,base,entries,zh,tr) {
       <label>${tr('对应方式','Matching')}<select data-template-match>
         <option value="structural">${tr('结构对应','Structural')}</option>
         <option value="id">${tr('按本地 ID','By local ID')}</option></select></label>
+      <div data-template-same-capture-box><label><input type="checkbox" data-template-same-capture>
+        ${tr('假设同次捕获','Assume same capture')}</label></div>
       <label>${tr('查看范围','Show changes in')}<select data-template-part></select></label>
       <label><input type="checkbox" data-template-hide-layout>${tr('隐藏布局和样式','Hide layout and style')}</label>
     </div>
@@ -88,13 +90,15 @@ function revisionPreview(body,base,entries,zh,tr) {
     }
   }
   const part=get('[data-template-part]'),hide=get('[data-template-hide-layout]'),
-    modeSelect=get('[data-template-match]'),hint=get('[data-template-hint]');
+    modeSelect=get('[data-template-match]'),hint=get('[data-template-hint]'),
+    sameCapture=get('[data-template-same-capture]');
   let diff;
   const compute=()=>{
     const candidate=entries.find(e=>e.id===picker.value);
     diff=modeSelect.value==='id'
       ? compareRevisions(base.data,candidate.data)
-      : compareRevisionsStructural(base.data,candidate.data);
+      : compareRevisionsStructural(base.data,candidate.data,
+          {assumeSameCapture:sameCapture.checked});
     hint.textContent=hintFor(modeSelect.value);
   };
   function update() {
@@ -106,6 +110,7 @@ function revisionPreview(body,base,entries,zh,tr) {
     render(get('[data-template-wires]'),wires,diff.wires.length,w=>action(w.change==='added')+' '+
       w.from+' → '+w.to+' · '+tr('输入 ','Input ')+(w.port?'B':'A'));
     get('[data-template-ambiguous-box]').style.display=Array.isArray(diff.ambiguous)?'':'none';
+    get('[data-template-same-capture-box]').style.display=modeSelect.value==='structural'?'':'none';
     render(get('[data-template-ambiguous]'),ambiguous,diff.ambiguous?.length ?? 0,
       row=>label(row.kind)+' · '+row.before.join(', ')+' ↔ '+row.after.join(', ')+' · '+
         tr('需人工确认','Needs manual confirmation'),
@@ -119,7 +124,7 @@ function revisionPreview(body,base,entries,zh,tr) {
   // Local comparisons must not commit an unfinished fader edit in the document.
   get('.template-preview').onchange=event=>event.stopPropagation();
   part.onchange=hide.onchange=update;
-  modeSelect.onchange=()=>{ compute(); update(); };
+  modeSelect.onchange=sameCapture.onchange=()=>{ compute(); update(); };
   picker.onchange=()=>{
     const candidate=entries.find(e=>e.id===picker.value);
     compute();
