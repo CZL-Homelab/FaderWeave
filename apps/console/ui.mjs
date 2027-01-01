@@ -128,6 +128,10 @@ function strip(item, context, paths) {
     <div class="rack">
       <div class="fader">
         <div class="rail"><div class="fill"></div><div class="thumb"><i></i></div></div>
+        <!-- No data-numeric: this range encodes fader position 0..1000
+             (faderPosition/faderDb), not a dB value, so the generic
+             numeric-entry helper would show and accept raw positions. A
+             dB entry needs that conversion hook instead. -->
         <input type="range" class="vertical" min="0" max="1000" step="1" value="${Math.round(faderPosition(item.gain) * 1000)}"
           data-field="fader" data-id="${key}" aria-label="${title} · ${t('gain')}" aria-valuetext="${db(item.gain)} dB" aria-orientation="vertical" ${locked}>
       </div>
@@ -172,7 +176,7 @@ function sendRow(path, input, t, live, strips) {
       <button class="toggle" data-action="route" data-id="${path.id}" aria-label="${desc}" aria-pressed="${path.enabled}" ${live ? 'disabled' : ''}><i></i></button>
     </div>
     <div class="level-line">
-      <input type="range" min="-60" max="12" step="0.5" value="${path.gain}" data-field="send" data-id="${path.id}" aria-label="${desc} · ${t('adjust')}" ${live || !path.enabled ? 'disabled' : ''}>
+      <input type="range" data-numeric data-numeric-format="db" min="-60" max="12" step="0.5" value="${path.gain}" data-field="send" data-id="${path.id}" aria-label="${desc} · ${t('adjust')}" ${live || !path.enabled ? 'disabled' : ''}>
       <output data-send="${path.id}">${path.enabled ? db(path.gain) + ' dB' : t('disconnected')}</output>
     </div>
     ${strips?.summary(path.id) ?? ''}
@@ -204,7 +208,7 @@ export function inspector({ mix, selected, t, live, processing, strips }) {
     </div>
     ${input ? `<div class="pan">
       <label for="balance">${t('pan')} <output data-pan="${item.id}">${side(item.pan,t)}</output></label>
-      <div><span>L</span><input id="balance" data-field="pan" data-id="${item.id}" type="range" min="-100" max="100" step="1" value="${item.pan}" ${live ? 'disabled' : ''}><span>R</span></div>
+      <div><span>L</span><input id="balance" data-field="pan" data-id="${item.id}" type="range" data-numeric data-numeric-format="pan" min="-100" max="100" step="1" value="${item.pan}" ${live ? 'disabled' : ''}><span>R</span></div>
     </div>` : ''}
     ${item.local && processing ? processing(item, t) : ''}
     ${strips?.summary(item.id) ?? ''}

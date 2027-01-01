@@ -609,6 +609,9 @@ export function mountWorkflow(root,api) {
     paintPad($('.wf-pad'),graph,preview);
     if (save) editNode(selected,n=>{ n.values[i]=value; },true);
   }
+  // Single sync point for pad drags and arrow keys: range, number input,
+  // aria-valuetext, fill and the pad readout all update together, so the
+  // inspector never shows a stale value for the two pad params.
   function padPreview(values,save) {
     const node = byId(selected);
     for (let i=0;i<2;i++) {
@@ -977,6 +980,13 @@ export function mountWorkflow(root,api) {
     else if (key==='0') zoom(1);
     else if (key==='delete') remove();
     else if (key==='b' && !e.repeat) command('bypass');
+    else if (key==='enter' && e.target.matches('.wf-pad')) {
+      // Enter-to-type: hand off to the inspector number input for the
+      // focused axis (Shift+Enter = second param), so typing reuses
+      // parameterEdit's validity rules via the input/change handlers.
+      const input = inspector.querySelector(`[data-wf-number="${e.shiftKey ? 1 : 0}"]`);
+      if (input) { input.focus({preventScroll:true}); input.select(); }
+    }
     else if (key.startsWith('arrow') && e.target.matches('.wf-pad')) {
       const node = byId(selected), values = node.values.slice();
       const i = key==='arrowleft' || key==='arrowright' ? 0 : 1;

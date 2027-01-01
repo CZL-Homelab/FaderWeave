@@ -5,6 +5,7 @@ import { translator } from './i18n.mjs';
 import { btn, consoleMarkup, db, esc, icon, inspector, links, modalContent, name, navigation, side, toolbar } from './ui.mjs';
 import { carryCanvas, graphMarkup, mountGraph } from './graph.mjs';
 import { listen } from './live.mjs';
+import { bindNumericEntries, refreshNumericEntries } from './numeric-entry.mjs';
 
 const $ = selector => document.querySelector(selector);
 const embedded = document.documentElement.dataset.mode === 'studio';
@@ -174,6 +175,7 @@ function syncValues() {
       if (text.textContent !== value) text.textContent = value;
     }
   }
+  refreshNumericEntries(document);
 }
 
 function focusKey() {
@@ -254,6 +256,7 @@ function render() {
     modal.innerHTML = modalContent(model,modalKind);
     $('.table-scroll')?.scrollTo(...tableOffset);
   }
+  bindNumericEntries(document);
   if (restore) $(restore)?.focus({ preventScroll: true });
 }
 

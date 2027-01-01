@@ -131,6 +131,70 @@ async function desktop() {
   console.log('Demo: drag, selection, sends, mute, Solo, scenes, history, graph, matrix and language passed');
 }
 
+async function numericEntry() {
+  const page = await createPage(1440, 900, 'no-preference');
+  await page.goto(offline.url);
+  await page.waitForSelector('.strip');
+  // in2 is selected by default, so its inspector shows pan and sends.
+  const send = 'input[data-field="send"][data-id="in2:B1"]';
+  const pan = 'input[data-field="pan"][data-id="in2"]';
+  const entryFor = selector => page.locator(selector + ' + .numeric-entry');
+  const editor = () => page.locator('.numeric-editor');
+  const openEditor = async selector => {
+    await entryFor(selector).click();
+    await editor().waitFor({ state: 'visible' });
+    return editor();
+  };
+  const commit = async (field, value) => {
+    await field.fill(value);
+    await page.keyboard.press('Enter');
+    await field.waitFor({ state: 'detached' });
+  };
+  const assertSend = async (id, value, output) => {
+    await page.waitForFunction(([selector, wanted]) =>
+      document.querySelector(selector)?.value === wanted,
+      [`input[data-field="send"][data-id="${id}"]`, value]);
+    assert.equal(await page.locator(`[data-send="${id}"]`).textContent(), output);
+    assert.match(await entryFor(`input[data-field="send"][data-id="${id}"]`).textContent(), /dB/);
+  };
+  // (1) Inspector send: type a dB value, Enter commits to slider + <output>.
+  assert.equal(await page.locator(send).inputValue(), '0');
+  assert.equal(await page.locator('[data-send="in2:B1"]').textContent(), '0.0 dB');
+  await commit(await openEditor(send), '-3.5');
+  await assertSend('in2:B1', '-3.5', '−3.5 dB');
+  // (2) Esc cancels a typed value without touching the slider or <output>.
+  {
+    const field = await openEditor(send);
+    await field.fill('5');
+    await page.keyboard.press('Escape');
+    await field.waitFor({ state: 'detached' });
+  }
+  assert.equal(await page.locator(send).inputValue(), '-3.5');
+  assert.equal(await page.locator('[data-send="in2:B1"]').textContent(), '−3.5 dB');
+  // (3) Unparsable and out-of-range input is rejected, never clamped.
+  for (const bad of ['abc', '99', '-61']) {
+    await commit(await openEditor(send), bad);
+    assert.equal(await page.locator(send).inputValue(), '-3.5', bad);
+    assert.equal(await page.locator('[data-send="in2:B1"]').textContent(), '−3.5 dB', bad);
+  }
+  // (4) Pan takes plain numbers: negative is left, positive is right.
+  assert.equal(await page.locator(pan).inputValue(), '0');
+  await commit(await openEditor(pan), '-25');
+  await page.waitForFunction(selector => document.querySelector(selector)?.value === '-25', pan);
+  assert.equal(await page.locator('[data-pan="in2"]').textContent(), '左 25');
+  await commit(await openEditor(pan), '30');
+  await page.waitForFunction(selector => document.querySelector(selector)?.value === '30', pan);
+  assert.equal(await page.locator('[data-pan="in2"]').textContent(), '右 30');
+  // (5) Undo after a numeric commit restores the previous mix value.
+  // (#graph-send's route editor only exists in the Studio host's local mix,
+  // so its numeric entry is covered by tests/desktop/browser.mjs.)
+  await action(page, 'undo').click();
+  await page.waitForFunction(selector => document.querySelector(selector)?.value === '-25', pan);
+  assert.equal(await page.locator('[data-pan="in2"]').textContent(), '左 25');
+  await page.close();
+  console.log('Numeric entry: inspector send, Esc, invalid input, pan and undo passed');
+}
+
 async function sizes() {
   const page = await createPage(1280,720);
   await page.goto(offline.url);
@@ -282,6 +346,7 @@ async function standalone() {
 
 try {
   await desktop();
+  await numericEntry();
   await sizes();
   await readOnly();
   await standalone();

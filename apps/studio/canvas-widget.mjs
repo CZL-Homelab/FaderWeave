@@ -190,7 +190,7 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
   </div>
   ${mixer?port('a',tr('输入 A','Input A'))+port('b',tr('输入 B','Input B')):port('in',tr('输入','Input'))}
   ${port('out',tr('输出','Output'))}`;
-  const xyHint=tr('拖动或用方向键调整音色，Shift 加速','Drag or use arrow keys for tone. Shift for larger steps.');
+  const xyHint=tr('拖动或用方向键调整，Enter 输入数值（Shift 加速，Shift+Enter 输入第二轴）','Drag or use arrow keys. Enter to type a value. (Shift for larger steps; Shift+Enter edits the second axis)');
   const pad=xy?`<div class="fx-xy" data-fx-xy tabindex="0" role="group" title="${xyHint}" aria-label="${xyHint}">
     <div class="fx-grid" aria-hidden="true">
       <span>${tr('厚重','Warm')}</span><span>${tr('清亮','Bright')}</span>
@@ -232,6 +232,7 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
       surface.setAttribute('aria-label',xyHint+' · X '+values[0]+' · Y '+values[1]);
     }
   }
+  const openEditors=[];
   if (surface) {
     const grid=by('.fx-grid');
     const preview=pair=>pair.forEach((v,i)=>paint(i,v));
@@ -243,7 +244,17 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
       if (rect.width && rect.height)
         preview(padPoint(node,(e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height));
     },()=>preview(node.values),submit);
+    surface.addEventListener('dblclick',e=>{
+      e.stopPropagation();
+      openEditors[0]?.();
+    });
     surface.addEventListener('keydown',e=>{
+      if (e.key==='Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        openEditors[e.shiftKey?1:0]?.();
+        return;
+      }
       if (!['ArrowLeft','ArrowRight','ArrowDown','ArrowUp'].includes(e.key)) return;
       e.preventDefault();
       e.stopPropagation();
@@ -264,8 +275,10 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
       paint(i,value);
       if (value!==initial) edit(()=>change(i,value),focus);
     }
-    function enter() {
+    let returnToPad=false;
+    function enter(fromPad=false) {
       if (!input.hidden) return;
+      returnToPad=fromPad;
       field.hidden=true;
       input.hidden=false;
       input.value=String(values[i]);
@@ -273,6 +286,7 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
       input.focus({preventScroll:true});
       input.select();
     }
+    openEditors[i]=()=>enter(true);
     function leave(save,focus) {
       if (input.hidden) return;
       const raw=input.value.trim().replace(',','.');
@@ -283,10 +297,12 @@ export function canvasWidget({scope,node,zh,muted,bypassed,blocked,canPanel=true
         input.select();
         return;
       }
+      const padReturn=returnToPad;
+      returnToPad=false;
       input.hidden=true;
       field.hidden=false;
-      if (focus) field.focus({preventScroll:true});
-      if (save && valid && number!==initial) submit(stepped(number,p),focus?target:null);
+      if (focus) (padReturn?surface:field).focus({preventScroll:true});
+      if (save && valid && number!==initial) submit(stepped(number,p),focus?(padReturn?'.fx-xy':target):null);
       else reset();
     }
     input.addEventListener('input',()=>input.removeAttribute('aria-invalid'));

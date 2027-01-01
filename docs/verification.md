@@ -47,6 +47,10 @@ Run `node tests/desktop/browser.mjs --mute-identity-only` to follow a saved mute
 
 The browser suite covers both views at 320, 390, 768, 1024, 1280 and 1440 pixels wide and checks reduced motion. Run `node tests/browser.mjs --previews` for the browser demo images or `node tests/desktop/browser.mjs --previews` for the desktop Silent test images. Inspect every image before committing.
 
+### Numeric entry
+
+Slider-equivalent controls support direct numeric entry per [the numeric-entry rule](numeric-entry.md). Browser checks use synthetic data only: Enter commit, Esc cancel, rejection of out-of-range or unparsable values, disabled inputs, and re-sync after direct value writes. Real-device listening is deferred.
+
 ## Desktop checks
 
 Run `node --test tests/build-info.test.mjs tests/inspection.test.mjs` and `npm run test:studio -- --version-only` to check manifest consistency, build channels, archive provenance, the MCP version and bilingual Help. To check incremental builds, reuse the same build directory for two commits with identical Studio sources. Rebuild and compare the commit in `resources/101.bin` to `git rev-parse HEAD`. On Windows also read the executable’s `VersionInfo.Comments`. A second build of the same revision should leave identical resources untouched.
