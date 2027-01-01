@@ -1,0 +1,158 @@
+// Synthetic, device-free execution checks for fw::LatencyCompensator.
+// Real Frame samples through bounded blocks; CHECK (not assert) so the
+// tests still run and fail under -DNDEBUG / Release.
+#include "audio/latency_compensator.hpp"
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <iostream>
+#include <algorithm>
+#include <vector>
+
+using namespace fw;
+using LA = LatencyAlignment;
+using Node = LA::Node;
+using NodeClass = LA::NodeClass;
+
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { ++failures; \
+    std::cerr << __FILE__ << ':' << __LINE__ << ": CHECK failed: " #cond "\n"; } } while (0)
+
+static Node nd(unsigned id, NodeClass k, unsigned proc = 0) {
+    return Node{id, k, LA::Clock{48000, 1}, proc, 0, false};
+}
+// Plan: dry node 1 vs hard-processing node 2 (proc frames), join at 3.
+static LA::Plan joinPlan(unsigned proc) {
+    return LA::compute({nd(1, NodeClass::passthrough), nd(2, NodeClass::processing, proc),
+                        nd(3, NodeClass::passthrough)}, {{1, 3}, {2, 3}});
+}
+static std::vector<Frame> impulseBlock(std::size_t n, std::size_t at, float l = 1.0f, float r = 0.0f) {
+    std::vector<Frame> v(n);
+    if (at < n) v[at] = Frame{l, r};
+    return v;
+}
+static long firstNonzero(const std::vector<Frame>& v) {
+    for (std::size_t i = 0; i < v.size(); ++i)
+        if (std::fabs(v[i].l) > 0.5f || std::fabs(v[i].r) > 0.5f) return static_cast<long>(i);
+    return -1;
+}
+static long firstNonzeroL(const std::vector<Frame>& v) {
+    for (std::size_t i = 0; i < v.size(); ++i) if (std::fabs(v[i].l) > 0.5f) return static_cast<long>(i);
+    return -1;
+}
+static long firstNonzeroR(const std::vector<Frame>& v) {
+    for (std::size_t i = 0; i < v.size(); ++i) if (std::fabs(v[i].r) > 0.5f) return static_cast<long>(i);
+    return -1;
+}
+static bool framesEqual(const std::vector<Frame>& a, const std::vector<Frame>& b) {
+    return a.size() == b.size() &&
+           std::equal(a.begin(), a.end(), b.begin(),
+                      [](Frame x, Frame y) { return x.l == y.l && x.r == y.r; });
+}
+static std::vector<Frame> run(LatencyCompensator& c, const std::vector<Frame>& in) {
+    std::vector<Frame> out(in.size());
+    c.process(in, out);
+    return out;
+}
+
+int main() {
+    // Zero compensation is transparent, sample for sample, across blocks.
+    {
+        LatencyCompensator c;
+        CHECK(c.configure(joinPlan(37), 2, 3)); // Latest branch: no entry.
+        CHECK(c.delayFrames() == 0 && c.configured());
+        auto in = impulseBlock(128, 5, 0.75f, -0.5f);
+        auto out = run(c, in);
+        CHECK(framesEqual(out, in));
+        CHECK(framesEqual(run(c, impulseBlock(64, 0, 1.0f, 1.0f)), impulseBlock(64, 0, 1.0f, 1.0f)));
+    }
+    // Delay 37 from the plan, impulse at 0 -> peak at 37; second block
+    // keeps continuity (impulse at 128 -> peak at 165).
+    {
+        LatencyCompensator c;
+        CHECK(c.configure(joinPlan(37), 1, 3));
+        CHECK(c.delayFrames() == 37);
+        auto out1 = run(c, impulseBlock(128, 0));
+        CHECK(firstNonzeroL(out1) == 37 && std::fabs(out1[37].l - 1.0f) < 1e-6f);
+        auto out2 = run(c, impulseBlock(128, 0));
+        CHECK(firstNonzeroL(out2) == 37); // Global peak 165, block-local 37.
+    }
+    // Cross-block straddle: impulse in a 20-frame block, delay 37 lands
+    // at index 17 of the next block; nothing leaks early.
+    {
+        LatencyCompensator c;
+        CHECK(c.configure(joinPlan(37), 1, 3));
+        auto out1 = run(c, impulseBlock(20, 0));
+        CHECK(firstNonzero(out1) == -1);
+        auto out2 = run(c, impulseBlock(50, 999));
+        CHECK(firstNonzeroL(out2) == 17);
+    }
+    // Delay 1 (minimum legal non-zero).
+    {
+        LatencyCompensator c;
+        CHECK(c.configure(joinPlan(1), 1, 3));
+        CHECK(firstNonzeroL(run(c, impulseBlock(16, 0))) == 1);
+    }
+    // Stereo isolation: L impulse at 0, R impulse at 2, delay 3.
+    {
+        LatencyCompensator c;
+        CHECK(c.configure(joinPlan(3), 1, 3));
+        auto in = impulseBlock(32, 0, 1.0f, 0.0f);
+        in[2].r = 0.8f;
+        auto out = run(c, in);
+        CHECK(firstNonzeroL(out) == 3 && firstNonzeroR(out) == 5);
+        CHECK(std::fabs(out[3].r) < 1e-6f && std::fabs(out[5].l) < 1e-6f);
+    }
+    // Maximum legal delay 48000, fed in 480-frame blocks.
+    {
+        LatencyCompensator c;
+        CHECK(c.configure(joinPlan(48000), 1, 3));
+        CHECK(c.delayFrames() == 48000);
+        long peak = -1;
+        for (unsigned block = 0; block < 101 && peak < 0; ++block) {
+            auto out = run(c, impulseBlock(480, block == 0 ? 0 : 999));
+            const long local = firstNonzeroL(out);
+            if (local >= 0) peak = static_cast<long>(block * 480) + local;
+            else CHECK(std::all_of(out.begin(), out.end(), [](Frame f) { return f.l == 0.0f && f.r == 0.0f; }));
+        }
+        CHECK(peak == 48000);
+    }
+    // Reset clears history but keeps the delay.
+    {
+        LatencyCompensator c;
+        CHECK(c.configure(joinPlan(37), 1, 3));
+        CHECK(firstNonzeroL(run(c, impulseBlock(64, 0))) == 37);
+        c.reset();
+        CHECK(c.delayFrames() == 37);
+        auto out = run(c, impulseBlock(64, 0));
+        CHECK(firstNonzeroL(out) == 37); // Not 37+64 from stale history.
+    }
+    // Rejections preserve the previous configuration and history.
+    {
+        LatencyCompensator c;
+        CHECK(c.configure(joinPlan(37), 1, 3));
+        CHECK(firstNonzeroL(run(c, impulseBlock(20, 0))) == -1); // Warming up.
+        auto bad = LA::compute({nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)}, {{1, 2}, {2, 1}});
+        CHECK(!c.configure(bad, 1, 3));
+        CHECK(c.delayFrames() == 37);
+        auto out = run(c, impulseBlock(50, 999));
+        CHECK(firstNonzeroL(out) == 17); // History survived the failed configure.
+        LA::Plan empty = LA::compute({}, {});
+        CHECK(!c.configure(empty, 1, 3));
+        LA::Plan forged; // Syntactically valid flag but over the cap.
+        forged.compensations.push_back({1, 3, 48001});
+        CHECK(!c.configure(forged, 1, 3));
+        CHECK(c.delayFrames() == 37);
+    }
+    // Size mismatch leaves output untouched.
+    {
+        LatencyCompensator c;
+        CHECK(c.configure(joinPlan(37), 1, 3));
+        std::vector<Frame> out(4, Frame{9.0f, 9.0f});
+        c.process(impulseBlock(8, 0), out);
+        CHECK(out.size() == 4 && out[0].l == 9.0f && out[3].r == 9.0f);
+    }
+    if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
+    std::cout << "latency_compensator_tests: ok\n";
+    return 0;
+}
