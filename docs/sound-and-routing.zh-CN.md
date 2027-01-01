@@ -37,7 +37,7 @@ Studio 可按分段和段内节点 ID 对比[两份 V1 分组模板](node-studio
 - **分开看电平和听感。** 同屏显示采样峰值、真峰值（dBTP）、瞬时、短时和综合响度（LUFS），标出压缩量和每条路径的附加延迟。按 [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en) 和 [EBU Tech 3341](https://tech.ebu.ch/docs/tech/tech3341.pdf) 设计，用 [EBU 测试集](https://tech.ebu.ch/publications/ebu_loudness_test_set)逐项检查规定的容差，记录版次。可用 [libebur128](https://github.com/jiixyj/libebur128/blob/master/README.md) 作独立交叉检查。目标响度由目的地决定。
 - 「采访演练」已有 [A2 只读计量](programme-meter.zh-CN.md)和[独立内存总线上的同响度 A/B](audition.zh-CN.md)。可在 3 秒合成片段上对比原声、当前链与 11 套候选预设。只显示测量结果和包络，实际监听、完整标准测试集和长时间稳定性仍待验证。
 - [独立子混音与前瞻真峰值保护](programme-submix.zh-CN.md)已在无声 B 路验证。可跟随、偏移或独立调整输入电平，前瞻默认关闭。开启仅为 A2 的 B 路增加 5 ms。
-- [按听众预览子混音](listener-submix.zh-CN.md)支持合成演练的四路输出。手机和平板返听在原声、A、B 三路先排除本人和来源未核实的 OBS 回传，再重算效果。未知总线连接会被拒绝。跨路径共享处理和实际远端返听仍待实现。
+- **信号链 → 按听众** 可查看每路输出的发送、左右矩阵增益及阻断原因。仅采访演练能按固定槽位判断嘉宾隔离。[按听众预览子混音](listener-submix.zh-CN.md)支持合成演练的四路输出。手机和平板返听在原声、A、B 三路先排除本人和来源未核实的 OBS 回传，再重算效果。未知总线连接会被拒绝。跨路径共享处理和实际远端返听仍待实现。
 - [人声压低伴奏](music-ducking.zh-CN.md)已在独立的合成 B 路验证，默认关闭。各听众的触发信号、衰减和释放历史相互独立。
 - [500 Hz 动态均衡](dynamic-eq.zh-CN.md)已与旁路、全频压低进行合成对照，记录了电平、相位、谐波和闭麦恢复。真实听感待盲测。
 - [人声共享混响](voice-room.zh-CN.md)在无声 B 预览中为每位听众独立计算人声发送与纯湿返回，已用脉冲核对预延迟、衰减、立体声方向和静音，嘉宾排除测试覆盖湿声路径。
