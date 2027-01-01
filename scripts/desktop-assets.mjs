@@ -48,7 +48,7 @@ const files = [
   'apps/studio/canvas-map.mjs', 'apps/studio/canvas-map.css',
   'apps/studio/canvas-guides.mjs', 'apps/studio/canvas-navigation.mjs', 'apps/studio/canvas-navigation.css',
   'apps/studio/canvas-templates.mjs', 'apps/studio/template-library.mjs', 'apps/studio/template-dialog.mjs',
-  'apps/studio/canvas-style.mjs', 'apps/studio/canvas-style.css',
+  'apps/studio/template-revisions.mjs', 'apps/studio/canvas-style.mjs', 'apps/studio/canvas-style.css',
   'apps/studio/patch-menu.mjs', 'apps/studio/patch-menu.css', 'apps/studio/graph-tools.mjs',
   'apps/studio/workflow.mjs', 'apps/studio/workflow.css', 'apps/studio/workflow-host.mjs', 'apps/studio/curves.mjs', 'apps/studio/recorder.mjs',
   'apps/studio/programme.mjs', 'apps/studio/programme.css',
