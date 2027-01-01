@@ -3,6 +3,7 @@
 // 稀疏路由原型的纯合成容量回归：无设备、无音频、无计时压力、无网络。
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fullFanIn } from './research/sparse-patterns.mjs';
 import { addChannel, connect, connectBatch, createRollback, createRouter, disconnect, edgeKey, levels,
          removeChannel, reorderChannels, renameChannel, reassignChannel, restore, RouteError,
          setEdge, setMuted, snapshot, start, stop, summarize, tiers }
@@ -28,7 +29,7 @@ function fullRoster(tier) {
 // Connect the first `fanIn` inputs to every output: exactly the tier budget.
 function fillEdges(state, inputs, outputs, budget) {
   let next = state;
-  for (const output of outputs) for (let k = 0; k < budget.fanIn; k++) next = connect(next, inputs[k], output);
+  for (const {from,to} of fullFanIn(inputs,outputs,budget,'concentrated')) next=connect(next,from,to);
   return next;
 }
 
@@ -45,6 +46,36 @@ test('budgets are explicit at 16/32/64/128 and stay below the dense square / 显
   }
   reject('tier', () => createRouter(8));
   reject('tier', () => createRouter(256));
+});
+
+test('rotating eight reaches every input, and muting the last one closes just its eight sends', () => {
+  for (const tier of [16,32,64,128]) {
+    const {state,inputs,outputs}=fullRoster(tier);
+    const requests=fullFanIn(inputs,outputs,tiers[tier],'rotating-eight');
+    const batch=connectBatch(state,requests);
+    let single=state;
+    for (const {from,to} of requests) single=connect(single,from,to);
+    const edges=snapshot(batch).edges;
+    assert.equal(edges.length,8*tier);
+    assert.deepEqual(edges,snapshot(single).edges);
+    const destinations=new Map(inputs.map(id=>[id,new Set()]));
+    for (const {from,to} of edges) destinations.get(from).add(to);
+    for (const [i,id] of inputs.entries()) {
+      // Invert the output-based construction, including wraparound at zero.
+      const expected=new Set(Array.from({length:8},(_,k)=>outputs[(i+tier-k)%tier]));
+      assert.deepEqual(destinations.get(id),expected);
+    }
+    assert.deepEqual(batch.fanIn,Object.fromEntries(outputs.map(id=>[id,8])));
+
+    const running=start(batch), last=inputs.at(-1);
+    const muted=setMuted(running,last,true);
+    const closed=levels(muted).filter(row=>!row.open);
+    assert.equal(summarize(muted).open,8*tier-8);
+    assert.deepEqual(new Set(closed.map(row=>row.to)),new Set(outputs.slice(-8)));
+    assert.ok(closed.every(row=>row.from===last && row.reason==='muted' && row.level===0));
+    assert.deepEqual(snapshot(muted).edges,edges);
+    assert.deepEqual(levels(setMuted(muted,last,false)),levels(running));
+  }
 });
 
 test('stable ids survive display order, relabel and reassignment / 稳定身份不受顺序、改名与重新指派影响', () => {

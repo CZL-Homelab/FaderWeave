@@ -21,6 +21,8 @@ The [regression suite](canvas-verification.md) covers camera stability, resizing
 | Joining a call | Quiet speech stays intelligible, fan noise recedes and word endings sound natural. | Check soft speech, sibilants, sudden laughter and both sides speaking at once for missing syllables, clipping and echo. |
 | Interviewing several guests | Set headphones, program and each guest return independently. Keep separate tracks for editing. | A guest must never hear their own voice via reverb, delay or a parallel branch. Keep them in the program. |
 
+Studio now compares two [saved V1 groups](node-studio.md) by section and local node ID, and the [Windows player](media.md) explains source limits before the mix starts. Both previews are read-only. Capacity tests use concentrated and rotating eight-input patterns. Live capacity stays at 8×8.
+
 ## Where we start
 
 The [0.9 canvas](node-studio.md) has 24 processors, 11 templates, stereo graphs on individual sends and buses, dry/wet comparison and one post-limiter recording. The [final limiter](../apps/native/audio/mixer.cpp) controls sample peaks at −1 dBFS. True peaks between samples need a separate measurement. The two-input mixer combines branches within one graph. Freely routable sidechain ports and shared auxiliary returns are future work.

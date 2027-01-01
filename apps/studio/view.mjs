@@ -32,7 +32,7 @@ export function toolbar({ t, mix, inUse, past, future, dirty, switching, strips 
       ${btn('redo','redo',t('redo'),'',!switching && future.length ? '' : 'disabled')}
       ${strips?.button() ?? ''}</div>
     <div class="actions">
-      ${platform.name==='windows' && !mix.probe && mix.inputs.some(item=>item.target==='m:player')
+      ${platform.player && !mix.probe && mix.inputs.some(item=>item.target===platform.player.id)
         ? btn('media-player','music',t('mediaTitle'),t('mediaTitle')) : ''}
       ${btn('signals','pulse',t('signals')+' · '+t('pathTitle'),t('signals'))}
       ${strips?.classic ? btn('workflow','graph',t('workflowTitle'),t('workflows')) :
@@ -52,7 +52,7 @@ export function processing(item, t, pick) {
   return `<div class="fx" role="group" aria-label="${t('effects')}">${keys.map(key =>
     `<button data-action="fx" data-id="${item.id}" data-fx="${key}" title="${key === 'gate' && item.gateParams ? item.gateParams.threshold + ' dB' : t(key + 'Tip')}" aria-pressed="${item[key]}">
       <i></i>${t(key)}</button>`).join('')}</div>` +
-    (platform.name==='windows' && item.target==='m:player'
+    (platform.player && item.target===platform.player.id
       ? command('media-player','music',t('mediaTitle'),'class="pick-panel"') : '') +
     (pick ? command('panel-pick','deck',t('pickPanel'),`data-id="${item.id}" class="pick-panel"`) : '');
 }
