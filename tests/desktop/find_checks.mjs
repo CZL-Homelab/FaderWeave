@@ -121,6 +121,8 @@ export async function findChecks(page) {
 
   // No match shows the empty state, and Escape still restores focus.
   await findButton.click();
+  await panel.waitFor();
+  await input.waitFor({ state: 'visible' });
   await input.fill('no-such-node-xyz');
   assert.equal(await options().count(), 0);
   assert.ok(await get('.fx-find-empty').isVisible());
@@ -133,6 +135,8 @@ export async function findChecks(page) {
     document.querySelector('.fx-card[data-kind="reverb"]').hidden = true;
   });
   await findButton.click();
+  await panel.waitFor();
+  await input.waitFor({ state: 'visible' });
   await input.fill('reverb');
   assert.equal(await options().count(), 0);
   assert.ok(await get('.fx-find-empty').isVisible());
