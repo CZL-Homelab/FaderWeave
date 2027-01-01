@@ -54,6 +54,12 @@ add_executable(fw_latency_compensator_tests ../../tests/desktop/latency_compensa
 target_include_directories(fw_latency_compensator_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME latency-compensator COMMAND fw_latency_compensator_tests)
 set_tests_properties(latency-compensator PROPERTIES TIMEOUT 30)
+# Header-only latency compensator bank: test-only entry, linked into
+# no library or host, like the entries above.
+add_executable(fw_latency_bank_tests ../../tests/desktop/latency_bank_tests.cpp)
+target_include_directories(fw_latency_bank_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME latency-bank COMMAND fw_latency_bank_tests)
+set_tests_properties(latency-bank PROPERTIES TIMEOUT 30)
 add_executable(fw_ducking_tests ../../tests/desktop/ducking_tests.cpp)
 target_link_libraries(fw_ducking_tests PRIVATE fw_mix Threads::Threads)
 add_test(NAME ducking COMMAND fw_ducking_tests)
