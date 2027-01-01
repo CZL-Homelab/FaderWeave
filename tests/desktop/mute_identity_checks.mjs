@@ -71,6 +71,9 @@ export async function muteIdentityChecks(create) {
   await get('[data-template-list]').selectOption('First');
   await get('[data-template-compare]').click();
   assert.match(await get('[data-template-fields]').innerText(),/-3 → -9 dB/);
+  await get('[data-template-part]').selectOption('1');
+  await get('[data-template-hide-layout]').check();
+  assert.match(await get('[data-template-fields]').innerText(),/-3 → -9 dB/);
   await get('[data-template-back]').click();
   await get('[data-template-list]').selectOption('Second');
   await get('[data-template-compare]').click();
