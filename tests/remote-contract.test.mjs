@@ -73,7 +73,7 @@ test('the v1 API exposes only four operations and keeps credentials out of URLs'
 });
 
 test('each control edits one granted id, with no writable routes, grants or arbitrary commands',()=>{
-  variants(request('control'),'field',['mute','gain']);
+  variants(request('control'),'field',['mute','gain','gain-set']);
   for (const schema of request('control').oneOf.map(resolve)) {
     closed(schema,['seq','run','revision','id','field','value']);
     for (const key of ['seq','run','revision']) assert.equal(resolve(schema.properties[key]),schemas.Counter);
@@ -83,6 +83,8 @@ test('each control edits one granted id, with no writable routes, grants or arbi
   assert.equal(schemas.Counter.maximum,Number.MAX_SAFE_INTEGER);
   assert.equal(schemas.SetMute.properties.value.type,'boolean');
   assert.equal(resolve(schemas.SetGain.properties.value),schemas.GainDb);
+  assert.equal(resolve(schemas.SetGainSet.properties.value),schemas.GainDb);
+  assert.equal(schemas.SetGainSet.properties.field.const,'gain-set');
   assert.equal(schemas.GainDb.type,'number');
   assert.deepEqual([schemas.GainDb.minimum,schemas.GainDb.maximum],[-60,12]);
   for (const status of [200,409]) {
