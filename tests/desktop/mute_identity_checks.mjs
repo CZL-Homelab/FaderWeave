@@ -64,7 +64,7 @@ export async function muteIdentityChecks(create) {
 
   await click('graph');
   await click('fit');
-  await wire.waitFor();
+  await wire.waitFor({state:'attached'});
   const layout=await graph();
   assert.ok(layout.some(id=>id.includes('in1:A1/')));
   await get('[data-canvas-templates]').click();
