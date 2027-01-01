@@ -268,6 +268,32 @@ aside > h2 svg, .details h3 svg { color: var(--muted); }
 .toggle[aria-pressed="true"] i { background: var(--on-accent); transform: translateX(6px); }
 .level-line { margin-top: 7px; }
 .level-line output { color: var(--sub); min-width: 61px; text-align: right; font-size: 12px; }
+/* Direct numeric entry (numeric-entry.mjs): inserted after a marked range,
+   in place of reading the adjacent <output> by eye. Sized to match that
+   output; tokens only, so every theme keeps its own palette. */
+.numeric-entry {
+  flex: none; min-width: 61px; padding: 2px 6px; justify-content: flex-end;
+  font: 12px var(--mono); font-variant-numeric: tabular-nums;
+  color: var(--sub); background: transparent; border: 1px solid transparent; border-radius: 7px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.numeric-entry:hover:not(:disabled) { color: var(--ink); background: var(--hover); border-color: var(--line); }
+.numeric-entry:focus-visible, .numeric-editor:focus-visible { outline: 2px solid var(--a); outline-offset: 1px; }
+.numeric-entry:disabled { color: var(--muted); cursor: default; opacity: .58; }
+.numeric-entry[hidden], .numeric-editor[hidden] { display: none !important; }
+.numeric-editor {
+  flex: none; min-width: 61px; height: 20px; padding: 2px 6px;
+  font: 12px var(--mono); font-variant-numeric: tabular-nums; text-align: right;
+  color: var(--ink); background: var(--well); border: 1px solid var(--line); border-radius: 7px;
+}
+.numeric-editor:focus { border-color: var(--a); }
+.numeric-editor[aria-invalid="true"] { color: var(--danger); background: var(--danger-bg); border-color: var(--danger); }
+.numeric-editor[aria-invalid="true"]:focus-visible { outline-color: var(--danger); }
+/* In the inspector the entry sits beside the range it edits, so it takes
+   the reading's own size rather than the generic one. */
+.details .numeric-entry { min-width: 61px; }
+.pan > div .numeric-entry { min-width: 52px; }
+.pan > div .numeric-editor { min-width: 52px; }
 .send-row:has([aria-pressed="false"]) .level-line { --accent: var(--muted); }
 .reason { color: var(--warn); }
 .preview { display: grid; gap: 15px; }

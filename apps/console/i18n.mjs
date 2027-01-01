@@ -65,7 +65,9 @@ const messages = {
   transport: ['信号来自本机 Hydra Mixer', 'Local Hydra Mixer'],
   outputPreview: ['总线输入', 'Bus inputs'], through: ['路接通', 'open'],
   matrixEdit: ['点按单元格可切换发送。', 'Click a cell to toggle its send.'],
-  choose: ['选择', 'Select'], helpShortcuts: ['切换视图', 'Switch view']
+  choose: ['选择', 'Select'], helpShortcuts: ['切换视图', 'Switch view'],
+  numericEdit: ['直接输入数值', 'Type a value'],
+  numericHint: ['点击数值直接输入，Enter 确认，Esc 取消', 'Click the value to type it. Enter confirms, Esc cancels']
 };
 
 export function translator(language, extra) {

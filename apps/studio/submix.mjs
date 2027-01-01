@@ -3,6 +3,7 @@ import { trace } from '../../packages/routes/mix.mjs';
 import { name } from '../console/ui.mjs';
 import { listenerPolicy, listenerVoices, musicDuckKeys } from './interview.mjs';
 import { returns, newRoom, newEcho, newEarly, wetSettings, wetControls, refreshWet, editWet, validWet, wetResult } from './ambience.mjs';
+import { bindNumericEntries, refreshNumericEntries } from '../console/numeric-entry.mjs';
 
 const copy = {
   zh:{
@@ -116,6 +117,7 @@ export function programmeDraft(model,onEdit) {
     summary.textContent = !bank.duck ? '' : keys ? t.keys+' · '+voiceNames(keys) : t.none;
     const allowed = returns.some(kind=>bank[kind].enabled) ? listenerVoices(model.mix,listener,levels) : 0;
     for (const kind of returns) refreshWet(root,kind,bank[kind],allowed,model.lang);
+    refreshNumericEntries(root);
   }
   function mount(anchor) {
     if (!bank || bank.slots.length!==model.mix.inputs.length) reset();
@@ -129,7 +131,7 @@ export function programmeDraft(model,onEdit) {
         return `<div data-fader="${i}"><strong>${title}</strong>
           <select aria-label="${title} · ${t.title}">${modes.map((mode,j)=>
             `<option value="${mode}">${t.modes[j]}</option>`).join('')}</select>
-          <input type="range" min="-60" max="12" step="0.1" aria-label="${title} · dB">
+          <input type="range" min="-60" max="12" step="0.1" data-numeric data-numeric-format="db" aria-label="${title} · dB">
           <output></output><small></small></div>`;
       }).join('')}</div>
       <div class="submix-guard"><label><input type="checkbox" data-duck> ${t.duck}</label>
@@ -140,6 +142,7 @@ export function programmeDraft(model,onEdit) {
       ${returns.map(kind=>wetControls(model,kind)).join('')}
       <div class="submix-guard"><label><input type="checkbox" data-protect> ${t.protect}</label>
         <strong data-delay></strong><small>${t.meter}</small></div>`;
+    bindNumericEntries(root);
     anchor.after(root);
     refresh();
   }

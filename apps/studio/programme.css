@@ -77,6 +77,12 @@
 .programme-draft input { accent-color:var(--b) }
 .submix-faders :disabled { opacity:.55; cursor:default }
 .submix-faders output, .submix-faders small { font:12px var(--mono) }
+/* Numeric entry (numeric-entry.mjs) after a programme range: the fader
+   cells are stacked grids, so the entry takes its own full row, right-
+   aligned like the <output> it replaces; base rules live in console/style.css. */
+.submix-faders :is(.numeric-entry, .numeric-editor), .wet-levels :is(.numeric-entry, .numeric-editor) {
+  grid-column: 1 / -1; justify-self: end; width: auto; min-width: 61px;
+}
 .submix-guard strong, .submix-results b, [data-duck-result] b { color:var(--b); font-variant-numeric:tabular-nums }
 .submix-guard + .submix-guard { margin-top:8px }
 .submix-guard :disabled { opacity:.55 }

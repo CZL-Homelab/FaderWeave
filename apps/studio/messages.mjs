@@ -147,7 +147,9 @@ export const messages = {
   buildUnknown:['未知','Unknown'],
   aboutStudio: ['本机混音使用独立的 WASAPI 引擎。Hydra Mixer 可独立运行并只读接入。节点图使用 AudioRouter 的布局、关联和动画算法。', 'Studio uses an independent WASAPI engine. Hydra Mixer runs separately with optional read-only monitoring. Graph algorithms are adapted from AudioRouter.'],
   wiring: ['拖动输入端口到输出节点以切换发送，也可用矩阵操作。', 'Drag an input port to an output to toggle a send, or use the matrix.'],
-  wire: ['切换发送', 'Toggle send'], unavailableText: ['无法读取内置文本。', 'Could not read this embedded document.']
+  wire: ['切换发送', 'Toggle send'], unavailableText: ['无法读取内置文本。', 'Could not read this embedded document.'],
+  numericEdit: ['直接输入数值', 'Type a value'],
+  numericHint: ['点击数值直接输入，Enter 确认，Esc 取消', 'Click the value to type it. Enter confirms, Esc cancels']
 };
 for (let n = 1; n <= 8; ++n) messages['signal' + n] = ['合成信号 ' + n, 'Test signal ' + n];
 for (let n = 1; n <= 4; ++n) messages['input' + n] = ['输入 ' + n, 'Input ' + n];
