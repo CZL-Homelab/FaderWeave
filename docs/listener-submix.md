@@ -23,6 +23,12 @@ Open **Signal path → By listener** or select an output and choose **By listene
 
 Read **Isolation** separately. For example, enable the phone’s own send to A3 in Interview. The matrix can show a gain while the private A/B trial still excludes the phone. The trial also excludes the entire OBS return on both guest outputs. A1 and A2 have no such filter. A normal device, an alias and a Silent test slot cannot establish who is listening. Studio cannot remove one person from a mixed application or loopback source. Check the receiving end separately.
 
+## Preview sends from one input
+
+Right-click an input on the canvas and choose **Preview sends**, or open **Signal path → Preview sends**. Check an output to reverse that send in a temporary copy. Select several to compare different destinations. The counts cover added and removed sends, including ones blocked by mute, another solo, an effect or an unassigned slot.
+
+The table shows left and right matrix gains in dB or the first closed gate. In Interview, try the phone input and A3. The warning flags a possible return to the same guest. The private A/B exclusion still applies only to the comparison. Reset, change input or leave to discard the choices. The preview never applies them or starts audio. Verify delivery at the receiving end.
+
 ## Preventing self-return
 
 1. The [Interview model](../apps/studio/interview.mjs) checks five fixed sources, four destinations and 20 input-major sends. The native generator assigns independent signals by slot. Display names play no part in identification. The UI cannot override the exclusions.

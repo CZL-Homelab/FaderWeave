@@ -27,7 +27,7 @@ const slotOk=row=>gainOk(row) && row.local===true && typeof row.mute==='boolean'
 
 // The configured matrix and the private Interview mask answer different questions.
 // Neither a device key nor a role, alias or output number identifies a real guest.
-export function listenerRoutes(mix,busId) {
+export function validListenerMatrix(mix) {
   const {inputs,buses,edges}=mix;
   if (!Array.isArray(inputs) || !inputs.length || inputs.length>limits.inputs ||
       !Array.isArray(buses) || !buses.length || buses.length>limits.outputs ||
@@ -35,29 +35,37 @@ export function listenerRoutes(mix,busId) {
       !inputs.every((row,i)=>slotOk(row) && row.id==='in'+(i+1) && typeof row.solo==='boolean' &&
         Number.isFinite(row.pan) && Math.abs(row.pan)<=100) ||
       !buses.every(row=>slotOk(row) && row.id==='bus.'+row.code) ||
-      new Set(buses.map(row=>row.id)).size!==buses.length) return null;
-  const j=buses.findIndex(bus=>bus.id===busId);
-  if (j<0) return null;
-  const policy=listenerPolicy(mix,j+1);
-  if (mix.rehearsal && !policy) return null;
+      new Set(buses.map(row=>row.id)).size!==buses.length) return false;
   // plan.sends is input-major. Reject malformed or reordered cells before
   // attaching either channel of a multiplier to an input.
   for (const [k,edge] of edges.entries()) {
     const input=inputs[Math.floor(k/buses.length)], bus=buses[k%buses.length];
     if (!gainOk(edge) || typeof edge.enabled!=='boolean' || edge.id!==input.id+':'+bus.code ||
-        edge.sourceNode!==input.id || edge.destinationNode!==bus.id) return null;
+        edge.sourceNode!==input.id || edge.destinationNode!==bus.id) return false;
   }
+  return true;
+}
+
+export function listenerIsolation(input,i,policy) {
+  if (!policy) return /^[al]:/.test(input.target)?'listenerWhole':'listenerUnknown';
+  const excluded=policy.excluded & (1<<i);
+  return i===3 ? (excluded?'listenerReturn':'listenerRisk') : (excluded?'listenerSelf':'listenerKeep');
+}
+
+export function listenerRoutes(mix,busId) {
+  if (!validListenerMatrix(mix)) return null;
+  const {inputs,buses}=mix;
+  const j=buses.findIndex(bus=>bus.id===busId);
+  if (j<0) return null;
+  const policy=listenerPolicy(mix,j+1);
+  if (mix.rehearsal && !policy) return null;
   let sends;
   try { sends=plan(mix).sends; } catch { return null; }
   const paths=trace(mix);
   const rows=inputs.map((input,i)=>{
     const k=i*buses.length+j;
     const {enabled,gain,reason}=paths[k];
-    let isolation=/^[al]:/.test(input.target)?'listenerWhole':'listenerUnknown';
-    if (policy) {
-      const excluded=policy.excluded & (1<<i);
-      isolation=i===3 ? (excluded?'listenerReturn':'listenerRisk') : (excluded?'listenerSelf':'listenerKeep');
-    }
+    const isolation=listenerIsolation(input,i,policy);
     return {id:input.id,send:enabled?gain:null,reason,levels:sends[k],isolation};
   });
   return {trial:Boolean(policy),rows};
@@ -66,18 +74,24 @@ export function listenerRoutes(mix,busId) {
 // A sum below -60 dB need not be a closed fader. Only a zero multiplier is off.
 const level=value=>value===0?'−∞':(20*Math.log10(value)).toFixed(1).replace('-','−');
 
+export const matrixLabel=({reason,levels},t)=>reason==='open'?levels.map(level).join(' / ')+' dB':t(reason);
+
+export function routeWarning({mix,unavailable,switching},state,i,bus) {
+  const fault=item=>unavailable?.has(item.id)?'pathLost':switching===item.id?'pathChanging':'';
+  return fault(bus) || fault(mix.inputs[i]) || (state.apps?.[i]?.waiting && 'appPaused') ||
+    (state.hold?.slot===i+1 && state.hold.closed && state.hold.label);
+}
+
 export function listenerTable(model,state,busId) {
-  const {mix,t,unavailable,switching}=model;
+  const {mix,t}=model;
   const result=listenerRoutes(mix,busId);
   if (!result) return `<p class="blocked" role="status">${t('listenerInvalid')}</p>`;
   const bus=mix.buses.find(row=>row.id===busId);
-  const fault=item=>unavailable?.has(item.id)?'pathLost':switching===item.id?'pathChanging':'';
   const note=result.trial?'listenerTrial':'listenerUnverified';
   const rows=result.rows.map(({id,send,reason,levels,isolation},i)=>{
     const input=mix.inputs[i];
-    const warning=fault(bus) || fault(input) || (state.apps?.[i]?.waiting && 'appPaused') ||
-      (state.hold?.slot===i+1 && state.hold.closed && state.hold.label);
-    const matrix=reason==='open'?levels.map(level).join(' / ')+' dB':t(reason);
+    const warning=routeWarning(model,state,i,bus);
+    const matrix=matrixLabel({reason,levels},t);
     return `<tr data-listener-input="${id}">
       <th scope="row"><small>${esc(tag(input))}</small> <bdi>${name(input,t)}</bdi>
         ${mix.probe?'':`<small dir="auto">${secondaryLabel(input,t)}</small>`}</th>

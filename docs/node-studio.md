@@ -38,6 +38,8 @@ Wheel zoom holds the point under the pointer. Changing scale or opening channel 
 
 See the [gesture checklist](canvas-verification.md). Pinning a group or moving a bend changes only the layout. Reconnecting a cable changes the mix. Channel mute and recording remain separate controls.
 
+Right-click an input and choose **[Preview sends](listener-submix.md#preview-sends-from-one-input)**. Check outputs to compare the current and proposed routes without making a patch. Space toggles the focused checkbox. Esc discards the preview.
+
 With the canvas focused, Ctrl+Z also undoes a direct send changed by dragging a patch jack or choosing **Disconnect send**. A microphone muted after the cable edit stays muted. Use the mixer undo button for a send changed with the toolbar or matrix.
 
 ### Send one effect output to two destinations
