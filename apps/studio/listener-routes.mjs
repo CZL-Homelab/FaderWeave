@@ -6,6 +6,12 @@ import { listenerPolicy } from './interview.mjs';
 
 export const listenerMessages={
   byListener:['按听众','By listener'],
+  listenerCompare:['对比输出','Compare with'],
+  listenerSingle:['仅看单路','Single output'],
+  listenerDiff:['仅看差异和警告','Differences and warnings only'],
+  listenerChanged:['配置差异','Routing differences'],
+  listenerWarnings:['有警告','With warnings'],
+  listenerChange:['有差异','Different'],
   listenerBus:['听众输出','Listener output'],
   listenerMatrix:['矩阵 L / R','Matrix L / R'],
   listenerCheck:['隔离检查','Isolation'],
@@ -93,8 +99,7 @@ export function previewMatrix(mix) {
   }
 }
 
-export function listenerRoutes(mix,busId) {
-  const matrix=previewMatrix(mix);
+function column(mix,busId,matrix) {
   if (!matrix) return null;
   const {inputs,buses,edges}=mix;
   const j=buses.findIndex(bus=>bus.id===busId);
@@ -109,6 +114,25 @@ export function listenerRoutes(mix,busId) {
   return {trial:Boolean(policy),rows};
 }
 
+export function listenerRoutes(mix,busId) {
+  return column(mix,busId,previewMatrix(mix));
+}
+
+export function compareListeners(mix,leftId,rightId) {
+  if (leftId===rightId) return null;
+  // Both columns must use the same validated projection, even with shared taps.
+  const matrix=previewMatrix(mix);
+  const a=column(mix,leftId,matrix), b=column(mix,rightId,matrix);
+  if (!a || !b) return null;
+  const rows=a.rows.map((left,i)=>{
+    const right=b.rows[i];
+    const changed=left.send!==right.send || left.reason!==right.reason ||
+      left.isolation!==right.isolation || left.levels.some((v,k)=>v!==right.levels[k]);
+    return {id:left.id,left,right,changed};
+  });
+  return {trial:a.trial,rows};
+}
+
 // A sum below -60 dB need not be a closed fader. Only a zero multiplier is off.
 const level=value=>value===0?'−∞':(20*Math.log10(value)).toFixed(1).replace('-','−');
 
@@ -118,6 +142,37 @@ export function routeWarning({mix,unavailable,switching},state,i,bus) {
   const fault=item=>unavailable?.has(item.id)?'pathLost':switching===item.id?'pathChanging':'';
   return fault(bus) || fault(mix.inputs[i]) || (state.apps?.[i]?.waiting && 'appPaused') ||
     (state.hold?.slot===i+1 && state.hold.closed && state.hold.label);
+}
+
+export function listenerComparison(model,state,leftId,rightId,filter) {
+  const {mix,t}=model, result=compareListeners(mix,leftId,rightId);
+  if (!result) return {summary:t('listenerInvalid'),html:''};
+  const pair=[leftId,rightId].map(id=>mix.buses.find(bus=>bus.id===id));
+  const header=pair.map(bus=>`<th scope="col">${esc(bus.code)} · <bdi>${name(bus,t)}</bdi>
+    ${mix.probe?'':`<small dir="auto">${secondaryLabel(bus,t)}</small>`}</th>`).join('');
+  const missing=state.error==='missingDevice';
+  let differences=0, warnings=0;
+  const rows=result.rows.map(({id,left,right,changed},i)=>{
+    const alerts=pair.map(bus=>routeWarning(model,state,i,bus));
+    const warn=missing || alerts.some(Boolean) || left.isolation==='listenerRisk' || right.isolation==='listenerRisk';
+    if (changed) differences++;
+    if (warn) warnings++;
+    if (filter && !changed && !warn) return '';
+    const input=mix.inputs[i];
+    const cells=[left,right].map((route,j)=>`<td>
+      <small>${t('pathSend')} · ${route.send===null?'—':db(route.send)+' dB'}</small>
+      <span class="${route.reason==='open'?'':'blocked'}">${matrixLabel(route,t)}</span>
+      <small>${t(route.isolation)}</small>
+      ${alerts[j]?`<small class="blocked">${t(alerts[j])}</small>`:''}</td>`).join('');
+    return `<tr data-listener-pair="${id}"><th scope="row"><small>${esc(tag(input))}</small>
+      <bdi>${name(input,t)}</bdi>${changed?`<small class="difference">${t('listenerChange')}</small>`:''}</th>${cells}</tr>`;
+  }).join('');
+  const summary=`${t('listenerChanged')} ${differences} / ${result.rows.length} · ${t('listenerWarnings')} ${warnings}`;
+  const html=`<p>${t('listenerNote')}</p>${missing?`<p class="blocked">${t('missingDevice')}</p>`:''}
+    <table class="listener-table listener-pair" aria-label="${t('byListener')}">
+    <thead><tr><th scope="col">${t('input')}</th>${header}</tr></thead>
+    <tbody>${rows}</tbody></table><p>${t(result.trial?'listenerTrial':'listenerUnverified')}</p>`;
+  return {summary,html};
 }
 
 export function listenerTable(model,state,busId) {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
+import { listenerCompareChecks } from './listener_compare_checks.mjs';
 
 export async function signalChecks(page) {
   const click = key=>page.locator('[data-action="'+key+'"]').first().click();
@@ -129,6 +130,7 @@ export async function signalChecks(page) {
   assert.match(await row('in2').innerText(),/Original routing/);
   assert.match(await row('in3').innerText(),/Exclude self/);
   assert.ok(await picker.evaluate(el=>el===document.activeElement));
+  await listenerCompareChecks(page);
   assert.equal(await sent(),before);
   await page.keyboard.press('Escape');
   await page.keyboard.press('F8');

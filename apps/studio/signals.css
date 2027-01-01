@@ -30,7 +30,13 @@
 }
 .send-preview :is(th,td):nth-child(2) { text-align:center; }
 #studio-panel .send-preview input[type=checkbox] { width:19px; height:19px; padding:0; min-height:0; accent-color:var(--a); }
-.listener-table td:not(.blocked):nth-child(3) { color:var(--a); }
+.listener-table:not(.listener-pair) td:not(.blocked):nth-child(3), .listener-table .difference { color:var(--a); }
+.listener-pair thead th:is(:nth-child(2),:nth-child(3)) { width:36%; }
+.listener-pair td { vertical-align:top; }
+.listener-pair small.blocked { color:var(--warn); }
+@media(min-width:620px) {
+  .signal-fields.listener-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
 @media(max-width:510px) {
   .listener-table th, .listener-table td { padding:7px 3px; font-size:12px; }
 }
