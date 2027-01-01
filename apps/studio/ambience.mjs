@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { refreshNumericEntries } from '../console/numeric-entry.mjs';
 const labels = {
   zh:{
     early:'短卷积 · 早期反射', fixed:'内置合成响应', points:'个反射点',
@@ -47,9 +48,10 @@ export function validWet(kind,proof,settings) {
 
 export function wetControls(model,kind) {
   const t = labels[model.lang];
-  const slider = (key,min,max,title=t[key],unit=key.endsWith('Ms') ? 'ms' : '%')=>`<label>
+  const slider = (key,min,max,title=t[key],unit=key.endsWith('Ms') ? 'ms' : '%',format='plain')=>`<label>
     <span>${title}</span><output></output>
     <input type="range" min="${min}" max="${max}" step="1" data-${kind}-level="${key}"
+      data-numeric data-numeric-format="${format}"
       aria-label="${t[kind]} · ${title} · ${unit}"></label>`;
   const controls = kind==='early' ? `<div>${t.fixed}<b>${ir.hz/1000} kHz · 2 × 2</b></div>
     <div>${ir.taps} ${t.points}<b>${duration}</b></div>` :
@@ -62,7 +64,7 @@ export function wetControls(model,kind) {
       <option value="post">${t.post}</option><option value="pre">${t.pre}</option>
     </select><small>${t.hint}</small>
     <div class="wet-levels ${kind}-levels" hidden>
-      ${['hostMic','phoneMic','tabletMic'].map((key,i)=>slider(String(i),-60,0,model.t(key),t.send+' dB')).join('')}
+      ${['hostMic','phoneMic','tabletMic'].map((key,i)=>slider(String(i),-60,0,model.t(key),t.send+' dB','db')).join('')}
       ${controls}
     </div><small data-${kind}-note hidden>${t.before}</small></div>`;
 }
@@ -76,7 +78,7 @@ export function refreshWet(root,kind,draft,allowed,lang) {
   tap.disabled = !draft.enabled;
   root.querySelector('.'+kind+'-levels').hidden = !draft.enabled;
   root.querySelector('[data-'+kind+'-note]').hidden = !draft.enabled || !draft.pre;
-  if (!draft.enabled) return;
+  if (!draft.enabled) { refreshNumericEntries(root); return; }
   for (const input of root.querySelectorAll('[data-'+kind+'-level]')) {
     const key = input.dataset[kind+'Level'];
     const send = isSend(key);
@@ -87,6 +89,7 @@ export function refreshWet(root,kind,draft,allowed,lang) {
     input.setAttribute('aria-valuetext',value);
     input.previousElementSibling.textContent = value;
   }
+  refreshNumericEntries(root);
 }
 
 export function editWet(target,kind,draft) {
