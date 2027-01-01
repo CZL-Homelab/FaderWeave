@@ -52,6 +52,8 @@ export function processing(item, t, pick) {
   return `<div class="fx" role="group" aria-label="${t('effects')}">${keys.map(key =>
     `<button data-action="fx" data-id="${item.id}" data-fx="${key}" title="${key === 'gate' && item.gateParams ? item.gateParams.threshold + ' dB' : t(key + 'Tip')}" aria-pressed="${item[key]}">
       <i></i>${t(key)}</button>`).join('')}</div>` +
+    (item.kind==='physicalOutput'
+      ? command('listener-routes','pulse',t('byListener'),`data-id="${item.id}" class="pick-panel"`) : '') +
     (platform.player && item.target===platform.player.id
       ? command('media-player','music',t('mediaTitle'),'class="pick-panel"') : '') +
     (pick ? command('panel-pick','deck',t('pickPanel'),`data-id="${item.id}" class="pick-panel"`) : '');

@@ -81,3 +81,16 @@ export function compareRevisions(current,candidate) {
   }
   return {fields,wires};
 }
+
+// Filter only the result of a complete comparison. Part zero is the frame,
+// so an unrestricted view must have its own value. Keep note text visible.
+const layoutFields=new Set(['x','y','style','color','size']);
+export function filterRevision(diff,part=null,hideLayout=false) {
+  guard(part===null || (Number.isInteger(part) && part>=0 && part<=16));
+  guard(typeof hideLayout==='boolean');
+  const matches=row=>part===null || row.part===part;
+  return {
+    fields:diff.fields.filter(row=>matches(row) && !(hideLayout && layoutFields.has(row.field))),
+    wires:diff.wires.filter(matches)
+  };
+}

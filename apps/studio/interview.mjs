@@ -71,6 +71,8 @@ export function interviewMix() {
   return mix;
 }
 
+export const returnRisk = edgeId=>risks.includes(edgeId);
+
 export function returnsToSelf(mix) {
-  return mix?.rehearsal ? mix.edges.filter(edge=>edge.enabled && risks.includes(edge.id)) : [];
+  return mix?.rehearsal ? mix.edges.filter(edge=>edge.enabled && returnRisk(edge.id)) : [];
 }

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Desktop only. No route edits, scene state, remote commands or raw samples.
 import { auditionPanel } from './audition.mjs';
+import { sharingExample } from './mic-sharing.mjs';
 const copy = {
   zh: {
-    title:'A2 节目总线', start:'测量响度', end:'关闭计量', reset:'复位', compare:'子混音 · 同响度 A/B',
+    title:'A2 节目总线', sharing:'双麦增益共享', start:'测量响度', end:'关闭计量', reset:'复位', compare:'子混音 · 同响度 A/B',
     note:'限幅后 · 峰值自复位起保持', gap:'计量不完整，请复位', stale:'读数中断，等待更新',
     wait:'等待采样', gate:'未过门限', seconds:'秒',
     labels:['采样峰值','真峰值估计','瞬时 · 400 ms','短时 · 3 s','综合']
   },
   en: {
-    title:'A2 Programme', start:'Measure loudness', end:'Close meter', reset:'Reset', compare:'Submix · Compare A/B',
+    title:'A2 Programme', sharing:'Dual-mic gain sharing', start:'Measure loudness', end:'Close meter', reset:'Reset', compare:'Submix · Compare A/B',
     note:'Post-limiter · peaks held since reset', gap:'Incomplete. Reset the meter.', stale:'Readings interrupted',
     wait:'Waiting for samples', gate:'Gated', seconds:'s',
     labels:['Sample peak','True peak est.','Momentary · 400 ms','Short-term · 3 s','Integrated']
@@ -25,6 +26,7 @@ export function programmeMeter({model,state,post,flush}) {
   const eligible = ()=>model.mix?.rehearsal && model.mix.probe && !model.live &&
     model.inUse && state.phase === 'running';
   const audition = auditionPanel({model,state,post,flush,eligible,anchor:root});
+  let sharing;
   let enabled = false, epoch = 0, lastTick = 0, deadline = 0, frame, stale = false, layout;
   const label = (node,value)=>{ if (node.textContent !== value) node.textContent = value; };
 
@@ -47,7 +49,11 @@ export function programmeMeter({model,state,post,flush}) {
   function sync() {
     if (!eligible()) {
       audition.clear();
-      if (root.isConnected) root.remove();
+      sharing=null;
+      if (root.isConnected) {
+        root.remove();
+        root.replaceChildren();
+      }
       enabled = stale = false;
       epoch = lastTick = 0;
       frame = layout = null;
@@ -63,13 +69,23 @@ export function programmeMeter({model,state,post,flush}) {
       ${enabled ? `<dl>${fields.map((key,i)=>`<div><dt>${t.labels[i]}</dt>
         <dd><b data-reading="${key}">—</b> ${units[i]}</dd></div>`).join('')}</dl>` : ''}
       <div class="programme-actions">
+        <button data-action="mic-sharing" aria-expanded="${Boolean(sharing)}">${t.sharing}</button>
         <button data-action="audition-open" aria-expanded="false">${t.compare}</button>
         ${enabled ? `<button data-action="programme-reset">${t.reset}</button>` : ''}
         <button data-action="programme-toggle" aria-pressed="${enabled}">${enabled?t.end:t.start}</button>
       </div>`;
+    sharing?.(root,model.lang);
     if (!root.isConnected) document.getElementById('alerts').after(root);
     audition.sync();
     paint();
+  }
+
+  function share() {
+    if (!eligible() || !root.isConnected || document.hidden) return;
+    sharing=sharing?null:sharingExample(eligible);
+    root.querySelector('[data-action="mic-sharing"]').setAttribute('aria-expanded',String(Boolean(sharing)));
+    if (sharing) sharing(root,model.lang);
+    else root.querySelector('[data-mic-sharing]').remove();
   }
 
   function command(toggle) {
@@ -113,5 +129,5 @@ export function programmeMeter({model,state,post,flush}) {
   function check() {
     if (enabled && !stale && performance.now() >= deadline) expire();
   }
-  return {sync,command,receive,expire,check,audition};
+  return {sync,share,command,receive,expire,check,audition};
 }

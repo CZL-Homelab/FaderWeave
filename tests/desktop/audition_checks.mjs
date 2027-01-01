@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { compileGraph, makePreset, presets } from '../../packages/routes/workflow.mjs';
+import { micSharingSettings } from './mic_sharing_settings.mjs';
+import { micSharingTrial } from '../../apps/studio/mic-sharing.mjs';
 
 export async function auditionChecks(page,screenshot) {
   const button = key=>page.locator('[data-action="'+key+'"]').first();
@@ -8,9 +10,11 @@ export async function auditionChecks(page,screenshot) {
   const root = page.locator('.audition');
   const selected = ()=>root.locator('[aria-pressed=true]').getAttribute('data-side');
   const requests = ()=>page.evaluate(()=>window.traffic.filter(item=>item.action==='audition'));
+  assert.equal(await button('mic-sharing').count(),0);
   await click('probe');
   await button('stop-engine').waitFor();
   assert.equal(await button('audition-open').count(),0);
+  assert.equal(await button('mic-sharing').count(),0);
   await click('stop-engine');
   await click('rehearse');
   await button('audition-open').press('Enter');
@@ -438,6 +442,73 @@ export async function auditionChecks(page,screenshot) {
   await click('audition-open');
   assert.equal(await root.locator('[data-candidate]').inputValue(),'stream');
   assert.equal(await root.locator('[data-protect]').count(),0);
+  // The separate mic example must leave the matched A/B and host traffic alone.
+  await button('audition-prepare').press('Enter');
+  const match = (await requests()).at(-1);
+  assert.equal(match.op,'prepare');
+  await respond({id:match.id,run:match.run});
+  assert.equal(await root.getAttribute('data-state'),'ready');
+  assert.equal(await selected(),'2');
+  const cards = root.locator('.audition-cards');
+  const summary = await root.locator('[role=status]').innerText();
+  const matched = await cards.innerText();
+  const traffic = ()=>page.evaluate(()=>window.traffic.length);
+  const runId = await page.evaluate(()=>window.activeRun);
+  const sent = await traffic();
+  const sharing = page.locator('[data-mic-sharing]');
+  const sharingButton = button('mic-sharing');
+  const steady = async step=>{
+    assert.equal(await traffic(),sent,step+' sends no host message');
+    assert.equal(await page.evaluate(()=>window.activeRun),runId,step+' keeps the mix running');
+    assert.equal(await root.getAttribute('data-state'),'ready',step+' keeps the match');
+    assert.equal(await selected(),'2',step+' keeps the selected side');
+    assert.equal(await cards.innerText(),matched,step+' keeps the A/B cards');
+    assert.equal(await root.locator('[role=status]').innerText(),summary,step+' keeps the spread');
+  };
+  assert.equal(await sharingButton.count(),1);
+  assert.ok(await sharing.isHidden());
+  await sharingButton.press('Enter');
+  await sharing.waitFor();
+  const db = value=>value>0 ? (20*Math.log10(value)).toFixed(1) : '-∞';
+  const readings = text=>text.replace(/[\u2212\u2013]/g,'-').match(/-∞|[+-]?\d+\.\d(?!\d)/g) ?? [];
+  const blocks = micSharingTrial();
+  assert.deepEqual(await sharing.locator('[data-mic-block]').evaluateAll(rows=>
+    rows.map(row=>row.dataset.micBlock)),blocks.map(block=>block.id));
+  for (const block of blocks) {
+    const cells = sharing.locator('[data-mic-block="'+block.id+'"]').locator('th,td');
+    assert.equal(await cells.count(),3,block.id+' cells');
+    for (const mic of [0,1]) {
+      const text = await cells.nth(mic+1).innerText();
+      const expected=[db(block.before[mic]),db(block.after[mic])];
+      if (block.before[mic]) expected.push(db(block.after[mic]/block.before[mic]));
+      assert.deepEqual(readings(text),expected,block.id+' mic '+(mic+1));
+    }
+  }
+  await steady('opening mic sharing');
+  await micSharingSettings(page,steady);
+  await sharing.locator('[data-mic-trim]').selectOption('6');
+  await sharingButton.press('Enter');
+  await sharing.waitFor({state:'hidden'});
+  await steady('closing mic sharing');
+  await sharingButton.press('Enter');
+  await sharing.waitFor();
+  await steady('reopening mic sharing');
+  const trim=sharing.locator('[data-mic-trim]');
+  assert.equal(await trim.inputValue(),'0');
+  await trim.selectOption('-12');
+  await steady('changing reopened example');
+  const example = await sharing.innerText();
+  await click('programme-toggle');
+  assert.equal(await sharing.innerText(),example);
+  assert.equal(await trim.inputValue(),'-12');
+  assert.equal(await selected(),'2');
+  await click('lang');
+  assert.notEqual(await sharing.innerText(),example);
+  assert.equal(await trim.inputValue(),'-12');
+  assert.equal(await sharing.locator('[data-mic-block]').count(),6);
   await click('stop-engine');
+  await button('rehearse').waitFor();
+  assert.equal(await sharingButton.count(),0,'stop removes mic sharing');
+  assert.equal(await sharing.count(),0,'stop removes the trial table');
   await page.close();
 }

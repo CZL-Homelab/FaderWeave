@@ -454,6 +454,9 @@ export function graphTools(options) {
         scope && edits.canPaste() && ['paste',tr('粘贴 · Ctrl+V','Paste · Ctrl+V'),()=>command('paste',[scope],{point:boardPoint(board,e)}),'plus'],
         scope && edits.upstream(scope).length>0 && ['preview-inputs',tr('预览带输入粘贴','Preview paste with inputs'),()=>previewPaste(e,scope),'layers'],
         item && ['settings',tr('通道设置','Channel settings'),()=>inspect(item.id),'settings'],
+        item?.kind==='input' && ['send-preview',t('sendPreview'),()=>{
+          if (available()) action('send-preview',item.id);
+        },'pulse'],
         item && ['device',tr('选择音频设备','Select device'),()=>action('pick-device',item.id),'cable'],
         platform.player && !mix.probe && item?.target===platform.player.id &&
           ['media',tr('媒体播放器','Media player'),()=>action('media-player'),'music'],
@@ -473,7 +476,7 @@ export function graphTools(options) {
         arc && ['unlink',tr('断开此连接','Remove link'),()=>command('unlink',[scope],wire),'cable'],
         (cable || arc && edge(scope)?.enabled) && ['disconnect',tr('断开发送','Disconnect send'),()=>{
           const route=edge(scope);
-          if (canEdit() && route?.enabled) model.patch(route.sourceNode,route.destinationNode);
+          if (canEdit() && route?.enabled) model.patch(route.sourceNode,route.destinationNode,{canvas:true});
         },'cable'],
         fx && ['delete',tr('删除所选 · Delete','Delete selection · Delete')+count,run('delete'),'close']
       ];

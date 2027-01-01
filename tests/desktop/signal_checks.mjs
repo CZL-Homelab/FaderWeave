@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
+import { listenerCompareChecks } from './listener_compare_checks.mjs';
 
 export async function signalChecks(page) {
   const click = key=>page.locator('[data-action="'+key+'"]').first().click();
@@ -10,6 +11,18 @@ export async function signalChecks(page) {
   };
   const last = ()=>page.evaluate(()=>window.traffic.at(-1));
   await page.setViewportSize({width:800,height:560});
+  const picker=page.locator('[data-listener-bus]');
+  const row=id=>page.locator('[data-listener-input="'+id+'"]');
+  const sent=()=>page.evaluate(()=>window.traffic.length);
+  await page.locator('.strip[data-id="bus.A2"] .strip-head').click();
+  await click('details');
+  const stopped=await sent();
+  await click('listener-routes');
+  assert.equal(await picker.inputValue(),'bus.A2');
+  assert.equal(await page.locator('[data-listener-input]').count(),4);
+  assert.match(await row('in1').innerText(),/未连接[\s\S]*不可判/);
+  await page.keyboard.press('Escape');
+  assert.equal(await sent(),stopped);
   await click('probe');
   await tab('alignTitle');
   await page.fill('[data-offset="0"]','251');
@@ -105,5 +118,22 @@ export async function signalChecks(page) {
   await page.waitForSelector('[data-action="probe"]');
   assert.equal((await last()).action,'stop');
   assert.equal(await page.locator('[data-action="hold-status"]').count(),0);
+  await click('lang');
+  await click('rehearse');
+  await tab('byListener');
+  const before=await sent();
+  await picker.focus();
+  await picker.selectOption('bus.A3');
+  assert.match(await row('in2').innerText(),/Off[\s\S]*Exclude self/);
+  assert.match(await row('in4').innerText(),/Exclude entire OBS return/);
+  await picker.selectOption('bus.A4');
+  assert.match(await row('in2').innerText(),/Original routing/);
+  assert.match(await row('in3').innerText(),/Exclude self/);
+  assert.ok(await picker.evaluate(el=>el===document.activeElement));
+  await listenerCompareChecks(page);
+  assert.equal(await sent(),before);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('F8');
+  await page.waitForSelector('[data-action="probe"]');
   await page.close();
 }

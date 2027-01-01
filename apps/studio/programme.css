@@ -16,6 +16,21 @@
 .programme-actions button { padding:6px 10px; border:1px solid var(--border); border-radius:7px; font-size:13px }
 .programme-actions button:hover, .programme-actions button[aria-pressed=false] { color:var(--a); border-color:var(--a) }
 .programme-actions button[aria-expanded=true] { color:var(--b); border-color:var(--b) }
+[data-mic-sharing] { flex:1 0 100%; min-width:0; font-size:13px; overflow-wrap:anywhere }
+.sharing-settings { display:flex; flex-wrap:wrap; align-items:end; gap:8px 14px; margin-top:8px }
+.sharing-settings label { display:grid; gap:4px; font-size:12px; color:var(--sub); min-width:0 }
+.sharing-settings :is(select,button) {
+  color:var(--ink); min-height:32px; background:var(--well); border:1px solid var(--border);
+  border-radius:6px; padding:4px 8px; font:inherit;
+}
+.sharing-settings :is(select,button):focus-visible { outline:2px solid var(--a); outline-offset:2px }
+[data-mic-sharing] table { width:100%; table-layout:fixed; border-collapse:collapse; text-align:left }
+[data-mic-sharing] caption { text-align:left; padding-block:6px; color:var(--sub) }
+[data-mic-sharing] th, [data-mic-sharing] td {
+  padding:5px 3px; border-top:1px solid var(--border); font-variant-numeric:tabular-nums;
+}
+[data-mic-sharing] th:first-child { width:25% }
+[data-mic-sharing] b { display:inline-block; color:var(--b) }
 .audition {
   padding:12px 14px; margin-bottom:12px; border-radius:12px;
   background:var(--raised); border:1px solid var(--border); font-size:13px;

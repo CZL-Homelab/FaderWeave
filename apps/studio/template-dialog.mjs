@@ -2,7 +2,7 @@
 import { catalog } from '../../packages/routes/workflow.mjs';
 import { captureTemplate } from './canvas-templates.mjs';
 import { templateLibrary } from './template-library.mjs';
-import { validateGroup, compareRevisions } from './template-revisions.mjs';
+import { validateGroup, compareRevisions, filterRevision } from './template-revisions.mjs';
 import { cleanStyle } from './canvas-style.mjs';
 
 export { validateGroup };
@@ -19,6 +19,10 @@ function revisionPreview(body,base,entries,zh,tr) {
     <label>${tr('对比版本','Compare with')}<select data-template-candidate></select></label>
     <p>${tr('只读预览。按分段顺序和段内节点 ID 对比。保存顺序变更可能导致错配。',
       'Read only. Matches section order and local node IDs. Saving in a different order can change the matches.')}</p>
+    <div class="revision-controls">
+      <label>${tr('查看范围','Show changes in')}<select data-template-part></select></label>
+      <label><input type="checkbox" data-template-hide-layout>${tr('隐藏布局和样式','Hide layout and style')}</label>
+    </div>
     <p role="status"></p>
     <h4>${tr('字段变化','Field changes')}</h4><ul data-template-fields></ul>
     <h4>${tr('内部连线','Internal wires')}</h4><ul data-template-wires></ul>
@@ -53,7 +57,7 @@ function revisionPreview(body,base,entries,zh,tr) {
       before[i]===after[i]?[]:[label[language]+' '+before[i]+' → '+after[i]+(unit?' '+unit:'')]).join(' · ');
     return prefix+titles[field]+' · '+value(field,before)+' → '+value(field,after);
   }
-  function render(list,rows,format) {
+  function render(list,rows,total,format) {
     list.replaceChildren();
     // One text block per section keeps even a full library view small.
     const groups=new Map();
@@ -69,18 +73,34 @@ function revisionPreview(body,base,entries,zh,tr) {
     }
     if (!rows.length) {
       const item=document.createElement('li');
-      item.textContent=tr('无变化','No changes');
+      item.textContent=total?tr('当前筛选下无结果','No matching changes'):tr('无变化','No changes');
       list.append(item);
     }
   }
+  const part=get('[data-template-part]'),hide=get('[data-template-hide-layout]');
+  let diff;
+  function update() {
+    const scope=part.value===''?null:Number(part.value);
+    const {fields,wires}=filterRevision(diff,scope,hide.checked);
+    render(get('[data-template-fields]'),fields,diff.fields.length,describe);
+    render(get('[data-template-wires]'),wires,diff.wires.length,w=>action(w.change==='added')+' '+
+      w.from+' → '+w.to+' · '+tr('输入 ','Input ')+(w.port?'B':'A'));
+    const count=(shown,total)=>scope===null && !hide.checked?shown:shown+' / '+total;
+    const f=count(fields.length,diff.fields.length),w=count(wires.length,diff.wires.length);
+    get('[role=status]').textContent=tr(`字段 ${f} 项 · 连线 ${w} 项`,`Field changes ${f} · Wire changes ${w}`);
+  }
+  // Local comparisons must not commit an unfinished fader edit in the document.
+  get('.template-preview').onchange=event=>event.stopPropagation();
+  part.onchange=hide.onchange=update;
   picker.onchange=()=>{
     const candidate=entries.find(e=>e.id===picker.value);
-    const {fields,wires}=compareRevisions(base.data,candidate.data);
-    render(get('[data-template-fields]'),fields,describe);
-    render(get('[data-template-wires]'),wires,w=>action(w.change==='added')+' '+
-      w.from+' → '+w.to+' · '+tr('输入 ','Input ')+(w.port?'B':'A'));
-    get('[role=status]').textContent=tr(`字段 ${fields.length} 项 · 连线 ${wires.length} 项`,
-      `Field changes ${fields.length} · Wire changes ${wires.length}`);
+    diff=compareRevisions(base.data,candidate.data);
+    part.replaceChildren(new Option(tr('全部','All'),''),new Option(section(0),'0'));
+    const sections=Math.max(base.data.parts.length,candidate.data.parts.length);
+    for (let i=1;i<=sections;i++) part.add(new Option(section(i),String(i)));
+    part.value='';
+    hide.checked=false;
+    update();
   };
   get('[data-template-back]').onclick=()=>{
     body.replaceChildren(...saved);
