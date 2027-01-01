@@ -97,6 +97,9 @@ public:
     Session& operator=(const Session&) = delete;
     void start(const Patch& patch, const Matrix& matrix, bool probe);
     void apply(const Matrix& matrix);
+    // The effective plan, with DSP slots retained by replace(). Read-only
+    // consumers (meter mapping) must use this, never the raw request.
+    Matrix effectivePlan();
     bool supportsSwap() const noexcept { return backend && backend->exchangeService(); }
     bool replace(unsigned ticket, bool output, unsigned slot, const Device& candidate);
     bool measureProgramme(unsigned epoch);

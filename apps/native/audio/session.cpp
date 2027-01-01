@@ -32,6 +32,14 @@ struct Closer {
 
 void merge(Meters& to, const Meters& from) {
     for (unsigned i = 0; i < maxInputs; ++i) accumulate(to.inputs[i], from.inputs[i]);
+    for (unsigned i = 0; i < maxInputs; ++i) {
+        // Compressor gain reduction is live state, not an accumulated peak:
+        // the newest snapshot replaces the previous reading.
+        to.compressorGain[i] = from.compressorGain[i];
+        to.compressorLive[i] = from.compressorLive[i];
+    }
+    // FX compressor readings are live state too: newest snapshot wins.
+    to.fxCompressor = from.fxCompressor;
     for (unsigned i = 0; i < maxOutputs; ++i) {
         accumulate(to.outputs[i], from.outputs[i]);
         to.limited[i] |= from.limited[i];
@@ -106,6 +114,11 @@ void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
         throw;
     }
 }
+Matrix Session::effectivePlan() {
+    std::lock_guard lock(mutex);
+    return pending;
+}
+
 void Session::apply(const Matrix& matrix) {
     if (matrix.inputs>maxInputs || matrix.outputs>maxOutputs) throw std::invalid_argument("Channel count");
     prepareStorage(matrix);

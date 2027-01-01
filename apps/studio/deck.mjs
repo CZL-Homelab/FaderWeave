@@ -173,15 +173,18 @@ function level(meter,peak) {
     return;
   }
   const load = kind==='load';
+  const reduction = kind==='reduction';
   for (let i=0;i<bars.length;i++) {
     const sample = kind==='stereo' ? peak?.[i] : peak;
     const valid = Number.isFinite(sample);
     const [min,max] = fields[kind || 'peak'].range;
-    const scale = valid ? Math.min(1,Math.max(0,(sample-min)/(max-min))) : 0;
+    // A reduction bar fills with the amount being reduced, not the level.
+    const scale = valid ? (reduction ? Math.min(1,Math.abs(sample)/(max-min))
+      : Math.min(1,Math.max(0,(sample-min)/(max-min)))) : 0;
     const transform = 'scaleX('+Number(scale.toFixed(3))+')';
     if (bars[i].style.transform !== transform) bars[i].style.transform = transform;
     if (outputs[i]) {
-      const reading = valid ? sample.toFixed(1).replace('-','−')+(load?' %':' dBFS') : none;
+      const reading = valid ? sample.toFixed(1).replace('-','−')+(load?' %':reduction?' dB':' dBFS') : none;
       put(outputs[i],reading);
     }
   }

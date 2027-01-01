@@ -277,6 +277,7 @@ bool rewired(Rack before, Rack after) noexcept {
 void Engine::clear(Rack rack) noexcept {
     for (const auto& n : rack) {
         memory[n.slot] = {};
+        if (n.slot < maxNodes) compressor[n.slot] = {};
         if (n.history < maxDelays) histories[n.history].clear();
     }
 }
@@ -472,6 +473,7 @@ void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
             case Kind::compressor: {
                 const float gain = reduction(n, peak(s));
                 state.gain = approach(state.gain, gain, gain < state.gain ? n.comp.attack : n.comp.release);
+                if (n.slot < maxNodes) compressor[n.slot] = {state.gain, true};
                 s = scale(s, state.gain * n.comp.makeup);
                 break;
             }

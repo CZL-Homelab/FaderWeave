@@ -313,6 +313,10 @@ void Mixer::captureBranches(unsigned input, std::span<const Frame> frames) noexc
 }
 
 void Mixer::apply(const Matrix& next) noexcept {
+    // A plan change may remove, bypass or relocate a compressor; drop all
+    // FX readings so none survives under a new rack. Renders repopulate
+    // only the slots they actually process.
+    meters.fxCompressor.fill({});
     std::array<bool, maxOutputs> resetBus{};
     for (unsigned j = 0; j < next.outputs; ++j) {
         const auto before = mix.effects.rack(fx::bus, j), after = next.effects.rack(fx::bus, j);
@@ -368,9 +372,11 @@ void Mixer::resetOutput(unsigned bus) noexcept {
         path.gain = {};
         path.clearDelay();
         effects.clear(mix.effects.rack(i,bus));
+        clearFxCompressor(mix.effects.rack(i,bus));
         if (open(mix.sends[i][bus])) separate(i,mix,1u<<bus);
     }
     effects.clear(mix.effects.rack(fx::bus,bus));
+    clearFxCompressor(mix.effects.rack(fx::bus,bus));
     meters.outputs[bus] = {};
     meters.limited[bus] = false;
     limiter[bus] = 1;
@@ -404,8 +410,23 @@ unsigned Mixer::tailFrames(unsigned input) const noexcept {
     return std::min(60*rate,tail);
 }
 
+void Mixer::recordFxCompressor(fx::Rack rack) noexcept {
+    for (const auto& n : rack)
+        if (n.kind == fx::Kind::compressor && n.slot < fx::maxNodes)
+            meters.fxCompressor[n.slot] = effects.compressorReading(n.slot);
+}
+
+void Mixer::clearFxCompressor(fx::Rack rack) noexcept {
+    for (const auto& n : rack)
+        if (n.slot < fx::maxNodes) meters.fxCompressor[n.slot] = {};
+}
+
 void Mixer::resetInput(unsigned input, bool clearBus) noexcept {
     meters.inputs[input] = {};
+    // A reset clears the compressor reading with the rest of the channel
+    // history, so a rebind or scene switch never reports a stale value.
+    meters.compressorGain[input] = {};
+    meters.compressorLive[input] = false;
     if ((meters.capture.selection & 15u)==input+1) meters.capture={meters.capture.selection};
     filters[input] = {};
     filters[input].configure(mix.processing[input]);
@@ -419,7 +440,11 @@ void Mixer::resetInput(unsigned input, bool clearBus) noexcept {
         path.cursor.skip(sources[input].end());
         path.clearDelay();
         effects.clear(mix.effects.rack(input, j));
-        if (clearBus && open(mix.sends[input][j])) effects.clear(mix.effects.rack(fx::bus, j));
+        clearFxCompressor(mix.effects.rack(input, j));
+        if (clearBus && open(mix.sends[input][j])) {
+            effects.clear(mix.effects.rack(fx::bus, j));
+            clearFxCompressor(mix.effects.rack(fx::bus, j));
+        }
     }
 }
 
@@ -454,6 +479,14 @@ void Mixer::capture(unsigned input, std::span<const Frame> frames) noexcept {
 #endif
     } else {
         for (auto frame : frames) push(filter.process(frame));
+    }
+    if (!frames.empty()) {
+        // Record the read-only gain reduction of the block just processed:
+        // the compressor's actual gain, never a peak estimate. An off or
+        // silent input reports unavailable instead of a number.
+        const bool on = filter.compressorEnabled();
+        meters.compressorGain[input] = on ? filter.compressorGain() : 1.0f;
+        meters.compressorLive[input] = on;
     }
     if (activeBranches[input]) captureBranches(input,frames);
 }
@@ -558,7 +591,10 @@ void Mixer::renderBlock(unsigned output, std::span<Frame> frames, Preview* contr
                 effects.clear(bus);
             }
             if (!path.cursor.primed) continue;
-            if (!send.empty()) effects.process(send, part);
+            if (!send.empty()) {
+                effects.process(send, part);
+                if constexpr (!preview) recordFxCompressor(send);
+            }
             if (alignment.frames) path.delay(alignment,i,part);
             // Voice sends precede the player. The detector, wet return
             // and dry signal share the same post-insert, aligned samples.
@@ -583,6 +619,7 @@ void Mixer::renderBlock(unsigned output, std::span<Frame> frames, Preview* contr
         if (mode == BusMode::mono) for (auto& s : frames) s.fold();
         if (mode == BusMode::swap) for (auto& s : frames) std::swap(s.l, s.r);
         effects.process(bus, frames);
+        if constexpr (!preview) recordFxCompressor(bus);
         mode = BusMode::stereo;
     }
     // At unity gain the limiter cannot change an in-range stereo sample.
