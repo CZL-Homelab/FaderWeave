@@ -180,29 +180,19 @@ async function numericEntry() {
   // (4) Pan takes plain numbers: negative is left, positive is right.
   assert.equal(await page.locator(pan).inputValue(), '0');
   await commit(await openEditor(pan), '-25');
-  await page.waitForFunction(() => document.querySelector(pan)?.value === '-25');
+  await page.waitForFunction(selector => document.querySelector(selector)?.value === '-25', pan);
   assert.equal(await page.locator('[data-pan="in2"]').textContent(), '左 25');
   await commit(await openEditor(pan), '30');
-  await page.waitForFunction(() => document.querySelector(pan)?.value === '30');
+  await page.waitForFunction(selector => document.querySelector(selector)?.value === '30', pan);
   assert.equal(await page.locator('[data-pan="in2"]').textContent(), '右 30');
-  // Graph send uses the same entry against the route editor's slider.
-  await action(page, 'graph').click();
-  await page.waitForSelector('#graph-send');
-  const graphId = await page.locator('#graph-send').getAttribute('data-id');
-  const graphBefore = await page.locator('#graph-send').inputValue();
-  const graphValue = graphBefore === '-4' ? '4' : '-4';
-  const dbText = value => { const n = Number(value); return (n <= -60 ? '−∞' : (n > 0 ? '+' : '') + n.toFixed(1).replace('-', '−')) + ' dB'; };
-  const graphOutput = dbText(graphValue);
-  await commit(await openEditor('#graph-send'), graphValue);
-  await assertSend(graphId, graphValue, graphOutput);
   // (5) Undo after a numeric commit restores the previous mix value.
+  // (#graph-send's route editor only exists in the Studio host's local mix,
+  // so its numeric entry is covered by tests/desktop/browser.mjs.)
   await action(page, 'undo').click();
-  await page.waitForFunction(([selector, wanted]) =>
-    document.querySelector(selector)?.value === wanted,
-    [`input[data-field="send"][data-id="${graphId}"]`, graphBefore]);
-  assert.equal(await page.locator(`[data-send="${graphId}"]`).first().textContent(), dbText(graphBefore));
+  await page.waitForFunction(selector => document.querySelector(selector)?.value === '-25', pan);
+  assert.equal(await page.locator('[data-pan="in2"]').textContent(), '左 25');
   await page.close();
-  console.log('Numeric entry: inspector send, Esc, invalid input, pan, graph send and undo passed');
+  console.log('Numeric entry: inspector send, Esc, invalid input, pan and undo passed');
 }
 
 async function sizes() {

@@ -25,7 +25,7 @@ const put = (path, content) => {
 const files = [
   'apps/console/index.html', 'apps/console/style.css', 'apps/console/mark.svg',
   'apps/console/theme.js', 'apps/console/themes.css',
-  'apps/console/app.mjs', 'apps/console/ui.mjs', 'apps/console/graph.mjs',
+  'apps/console/app.mjs', 'apps/console/ui.mjs', 'apps/console/graph.mjs', 'apps/console/numeric-entry.mjs',
   'apps/console/i18n.mjs', 'apps/console/live.mjs', 'apps/studio/studio.mjs',
   'apps/studio/studio.css', 'apps/studio/view.mjs', 'apps/studio/messages.mjs',
   'apps/studio/alignment.mjs', 'apps/studio/snapshots.mjs', 'packages/routes/snapshots.mjs',

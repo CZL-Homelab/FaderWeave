@@ -147,7 +147,9 @@ export async function checkPanel({browser,create,click,screenshot}) {
   await press('li:nth-child(3) [data-edit=readOnly]');
   await save();
   await press('[data-cmd=up]');
-  await pad.locator('output').filter({hasText:'5.0'}).waitFor();
+  // Gain cards now render an editable input instead of a read-only output;
+  // one +1 step moves in2 from -6 to -5.
+  await pad.waitForFunction(()=>document.querySelector('[data-gain-entry]')?.value==='-5');
   const frame = ()=>page.evaluate(()=>window.respond({type:'levels',run:1,resyncs:0,
     values:Array.from({length:9},(_,i)=>[-8-i,-30,false])}));
   await frame();

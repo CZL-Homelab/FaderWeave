@@ -64,7 +64,9 @@ export function quickCards({panel,rows},t) {
       const gain = `<output>${db(row.gain)} <small>dB</small></output>`;
       // Pre-fill with a parseable form of the displayed value; -60 dB
       // renders as −∞ but is entered as -60.
-      const shown = row.gain <= -60 ? '-60' : db(row.gain).replace('−', '-');
+      // Pre-fill from the raw value (up to 2 decimals) so Enter on an unchanged
+      // entry never rounds the gain; the read-only output keeps db() formatting.
+      const shown = row.gain <= -60 ? '-60' : String(Number(row.gain.toFixed(2)));
       const entry = `<input class="gain-entry" data-gain-entry type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${shown}" aria-label="${title} · ${t('增益','Gain')}" ${readOnly ? 'disabled' : ''}>`;
       value = readOnly ? `<div class="reading">${gain}</div>` :
         `<div class="trim">

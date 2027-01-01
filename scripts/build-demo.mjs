@@ -11,7 +11,7 @@ const data = (type, content) => 'data:' + type + ';charset=utf-8;base64,' + Buff
 const key = path => 'fw/' + path;
 const modules = [
   'packages/routes/mix.mjs', 'packages/routes/demo.mjs', 'apps/console/app.mjs',
-  'apps/console/graph.mjs', 'apps/console/ui.mjs', 'apps/console/i18n.mjs',
+  'apps/console/graph.mjs', 'apps/console/ui.mjs', 'apps/console/i18n.mjs', 'apps/console/numeric-entry.mjs',
   'third_party/audiorouter/layout.mjs', 'third_party/audiorouter/related.mjs', 'third_party/audiorouter/motion.mjs'
 ];
 

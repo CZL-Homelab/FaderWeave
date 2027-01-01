@@ -1349,6 +1349,28 @@ async function numericEntryChecks() {
     assert.equal(await delay.locator('xpath=preceding-sibling::output[1]').innerText(),'42 ms');
     await page.close();
   }
+  // Graph route editor: #graph-send (Studio local mix only) takes typed dB.
+  {
+    const page = await create();
+    await click(page,'graph');
+    // The default edge may be disconnected; pick a pair and connect it.
+    await page.locator('#graph-source').selectOption('in1');
+    await page.locator('#graph-bus').selectOption('bus.A2');
+    const send = page.locator('#graph-send');
+    await send.waitFor();
+    if (await send.isDisabled()) await page.locator('#graph-link').click();
+    await page.waitForFunction(()=>!document.querySelector('#graph-send')?.disabled);
+    const before = await send.inputValue();
+    const editor = await openEditor(page.locator('.graph-route'));
+    await editor.fill('-2.5');
+    await editor.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('#graph-send')?.value==='-2.5');
+    assert.equal(await send.inputValue(),'-2.5');
+    assert.notEqual(before,'-2.5');
+    const id = await send.getAttribute('data-id');
+    assert.match(await page.locator(`.graph-route [data-send="${id}"]`).textContent(),/−2\.5 dB/);
+    await page.close();
+  }
   // Canvas widget: the existing .fx-value entry still commits on Enter,
   // and Enter on the XY pad opens an editor for the first parameter.
   {
@@ -1383,38 +1405,9 @@ async function numericEntryChecks() {
       before === '0' ? '0.25' : '0');
     await page.close();
   }
-  // Deck gain: typing a value in the pad's numeric entry sends the gain
-  // request through the simulated host and the displayed gain follows.
-  {
-    const context = await browser.newContext({reducedMotion:'reduce',locale:'zh-CN'});
-    const page = await create({context});
-    await click(page,'deck');
-    const pad = await create({context,padOwner:page});
-    await click(page,'rehearse');
-    await pad.waitForSelector('body[data-mode=probe] article[data-id=in1]');
-    await pad.evaluate(()=>{
-      window.deckControlRequests = [];
-      const original = window.control;
-      window.control = message => { window.deckControlRequests.push(message); return original(message); };
-    });
-    const article = pad.locator('article[data-id=in1]');
-    const trim = article.locator('.trim');
-    const entry = trim.locator('.numeric-entry').first();
-    await entry.waitFor();
-    await entry.click();
-    const editor = trim.locator('.numeric-editor').first();
-    await editor.waitFor();
-    await editor.fill('-4');
-    await editor.press('Enter');
-    await pad.waitForFunction(()=>window.deckControlRequests.some(message=>{
-      try { const parsed = JSON.parse(message); return parsed.id==='in1' && parsed.field==='gain' && parsed.value===-4; }
-      catch { return false; }
-    }));
-    await article.locator('output').filter({hasText:'4.0'}).waitFor();
-    assert.match(await article.locator('output').innerText(),/4\.0/);
-    await page.close();
-    await context.close();
-  }
+  // Deck gain typing lives in quick-panel layouts (panel-view quickCards);
+  // the default pad uses rowCard steppers, so it is covered by
+  // tests/numeric-entry-deck.test.mjs and the pad stepper checks above.
 }
 
 const panelMode = ['--panel-bench','--panel-nodes','--panel-fx','--panel-hosts','--panel-pair','--panel-only'].find(arg=>process.argv.includes(arg));
