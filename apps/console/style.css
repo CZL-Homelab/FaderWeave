@@ -286,6 +286,11 @@ aside > h2 svg, .details h3 svg { color: var(--muted); }
   font: 12px var(--mono); font-variant-numeric: tabular-nums; text-align: right;
   color: var(--ink); background: var(--well); border: 1px solid var(--line); border-radius: 7px;
 }
+/* The vertical fader range is an invisible full-height layer over the
+   rail; park its entry/editor in the rack's bottom margin above it. */
+.fader .numeric-entry, .fader .numeric-editor {
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: -21px; z-index: 1;
+}
 .numeric-editor:focus { border-color: var(--a); }
 .numeric-editor[aria-invalid="true"] { color: var(--danger); background: var(--danger-bg); border-color: var(--danger); }
 .numeric-editor[aria-invalid="true"]:focus-visible { outline-color: var(--danger); }

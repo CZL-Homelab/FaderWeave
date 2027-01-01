@@ -191,8 +191,29 @@ async function numericEntry() {
   await action(page, 'undo').click();
   await page.waitForFunction(selector => document.querySelector(selector)?.value === '-25', pan);
   assert.equal(await page.locator('[data-pan="in2"]').textContent(), '左 25');
+  // (6) Vertical fader: the 0..1000 position rounds -59.9 to 0 (-60/-inf),
+  // so a typed -59.9 must reach the model exactly, the entry and
+  // aria-valuetext show -59.9 dB, and the slider stays at position 0.
+  const fader = 'input[data-field="fader"][data-id="in2"]';
+  const faderEntry = entryFor(fader);
+  await commit(await openEditor(fader), '-59.9');
+  await page.waitForFunction(selector => document.querySelector(selector)?.dataset.numericDb === '-59.9', fader);
+  assert.match(await page.locator(fader).getAttribute('aria-valuetext'), /59\.9 dB/);
+  assert.match(await faderEntry.textContent(), /59\.9 dB/);
+  assert.equal(await page.locator(fader).inputValue(), '0');
+  assert.match(await page.locator('[data-gain="in2"]').textContent(), /59\.9/);
+  // Typing -60 keeps the close semantics: -60 / -inf, position 0.
+  await commit(await openEditor(fader), '-60');
+  await page.waitForFunction(selector => document.querySelector(selector)?.dataset.numericDb === '-60', fader);
+  assert.match(await page.locator(fader).getAttribute('aria-valuetext'), /∞ dB/);
+  assert.match(await faderEntry.textContent(), /∞ dB/);
+  assert.equal(await page.locator(fader).inputValue(), '0');
+  // Undo restores the exact -59.9 model value, not the position rounding.
+  await action(page, 'undo').click();
+  await page.waitForFunction(selector => document.querySelector(selector)?.dataset.numericDb === '-59.9', fader);
+  assert.match(await faderEntry.textContent(), /59\.9 dB/);
   await page.close();
-  console.log('Numeric entry: inspector send, Esc, invalid input, pan and undo passed');
+  console.log('Numeric entry: inspector send, Esc, invalid input, pan, undo, fader -59.9/-60 round-trip passed');
 }
 
 async function sizes() {
