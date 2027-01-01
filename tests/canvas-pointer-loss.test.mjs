@@ -740,6 +740,51 @@ test('Ctrl and Cmd in Drag navigation do not move selected FX cards', () => with
   }
 }, { mode: 'drag' }));
 
+// ComfyUI_frontend f139c90 LGraphCanvas._processPrimaryButton (ead97a00):
+// Ctrl/Meta in panning (Drag) navigation starts a marquee before target
+// dispatch, so a press on a node selects through the rectangle instead of
+// moving the node. Upstream gesture.test.ts (308a8d32) pins the same path.
+test('Ctrl or Cmd dragging from an FX card in Drag navigation draws a marquee', () => {
+  for (const key of ['ctrlKey', 'metaKey']) {
+    withFixture(fx => {
+      const id = 'ptr/n2', at = { clientX: 526, clientY: 110 };
+      fire(fx.title(id), 'pointerdown', { ...at, pointerId: 1, button: 0, buttons: 1, [key]: true });
+      assert.deepEqual(fx.selected(), [], key + ' waits for the release to resolve a click');
+      fire(fx.title(id), 'pointermove', { clientX: 566, clientY: 130, pointerId: 1, [key]: true });
+      fx.dom.pumpFrames();
+      assert.equal(fx.marquee().hidden, false, key + ' draws the selection rectangle');
+      assert.deepEqual(fx.selected(), [id], key + ' selects the overlapping card');
+      assert.deepEqual(fx.positions(), BASE_POSITIONS, key + ' never moves the card');
+      fire(fx.title(id), 'pointerup', { clientX: 566, clientY: 130, pointerId: 1, button: 0, buttons: 0, [key]: true });
+      fx.dom.pumpFrames();
+      assert.deepEqual(fx.selected(), [id]);
+      assertClean(fx, key + ' Drag navigation card marquee');
+    }, { mode: 'drag' });
+  }
+});
+
+test('Ctrl or Cmd clicks on FX cards in Drag navigation resolve on release', () => {
+  for (const key of ['ctrlKey', 'metaKey']) {
+    withFixture(fx => {
+      fx.frames.select(['ptr/n1', 'ptr/n2']);
+      fx.press('ptr/n2', { [key]: true });
+      assert.deepEqual(fx.selected(), ['ptr/n1', 'ptr/n2'], key + ' press keeps the selection until release');
+      fire(fx.viewport, 'pointerup', {clientX:526, clientY:110, buttons:0, [key]:true});
+      assert.deepEqual(fx.selected(), ['ptr/n1'], key + ' release removes the selected card');
+      assertClean(fx, key + ' card click toggle');
+    }, { mode: 'drag' });
+    withFixture(fx => {
+      fx.frames.select(['ptr/n1']);
+      fx.press('ptr/n2', { [key]: true });
+      assert.deepEqual(fx.selected(), ['ptr/n1'], key + ' press does not add before release');
+      fire(fx.title('ptr/n2'), 'pointerup', { clientX: 526, clientY: 110, pointerId: 1, button: 0, buttons: 0, [key]: true });
+      fx.dom.pumpFrames();
+      assert.deepEqual(fx.selected(), ['ptr/n1', 'ptr/n2'], key + ' release with modifier adds the card');
+      assertClean(fx, key + ' unselected card click');
+    }, { mode: 'drag' });
+  }
+});
+
 test('Drag navigation leaves blank pans to the host and clears only on click release', () => withFixture(fx => {
   const initial = ['ptr/n2', 'ptr/n3'], view = fx.viewport;
   fx.frames.select(initial);
@@ -926,3 +971,16 @@ test('releasing only the secondary button leaves the primary drag active', () =>
   fx.upBy(id, 70, 24);
   assertCommitOnce(fx, id, { x: 490, y: 124 }, 'secondary up before primary');
 }));
+
+test('a Drag-mode card click uses the release modifiers, unlike a standard move', () => {
+  for (const key of ['ctrlKey','metaKey']) withFixture(fx => {
+    const id='ptr/n2';
+    for (const previous of [['ptr/n1'],['ptr/n1',id]]) {
+      fx.frames.select(previous);
+      fx.press(id,{[key]:true});
+      fx.upBy(id,0,0);
+      assert.deepEqual(fx.selected(),[id],key+' released before the primary button');
+      assertClean(fx,'plain click after releasing '+key);
+    }
+  }, {mode:'drag'});
+});

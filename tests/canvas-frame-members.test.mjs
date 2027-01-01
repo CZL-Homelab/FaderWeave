@@ -25,7 +25,7 @@ test('a shared item is visited once, even with a cycle and a pinned branch',()=>
 
 // Exercise the production pointer handlers and undo journal with synthetic
 // geometry. The right bend lies exactly on the outer frame's excluded edge.
-function mount(t,{guides=false}={}) {
+function mount(t,{guides=false,mode}={}) {
   const dom=createDom();
   const create=dom.doc.createElement;
   dom.doc.createElement=tag=>Object.assign(create(tag),{
@@ -72,7 +72,7 @@ function mount(t,{guides=false}={}) {
   group(3,510,140,300,310);
   const head=id=>board.querySelector('[data-frame-id="'+id+'"] .fx-frame-head');
   frames=canvasFrames({viewport,board,layout,channelHandles,channelPositions:channels,reroutes,
-    visual:{bends},navigation:{guides},editable:()=>true,change:()=>{},focus:()=>{},
+    visual:{bends},navigation:{guides,mode},editable:()=>true,change:()=>{},focus:()=>{},
     action:(...args)=>commands.push(args),recordLayout:(...args)=>history.push(args)});
   frames.refresh();
   const send=(target,type,x=0,y=0,mods={})=>{
@@ -228,4 +228,22 @@ test('cancelling restores header identity and ungroup targets the exact frame wi
   assert.deepEqual([...layout.groups.keys()],[2,3]);
   assert.deepEqual(commands,[]);
   assert.equal(history.length,1);
+});
+
+test('cancelling a Drag-mode card marquee restores the selected frame',t=>{
+  const {frames,send,a,head,viewport,delta,history}=mount(t,{mode:'drag'});
+  frames.select([1]);
+  const previous=frames.selected();
+  const selected=()=>head(1).closest('.fx-frame').classList.contains('canvas-selected');
+  assert.ok(selected());
+  send(a,'pointerdown',-250,-72,{ctrlKey:true});
+  send(viewport,'pointermove',-226,-56,{ctrlKey:true});
+  assert.equal(viewport.querySelector('.fx-marquee').hidden,false);
+  assert.equal(selected(),false);
+  assert.deepEqual(frames.selected(),[a.dataset.fxKey]);
+  send(viewport,'pointercancel');
+  assert.ok(selected());
+  assert.deepEqual(frames.selected(),previous);
+  assert.deepEqual(delta(),Array(10).fill(still));
+  assert.equal(history.length,0);
 });

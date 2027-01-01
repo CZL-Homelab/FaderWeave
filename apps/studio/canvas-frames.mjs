@@ -926,6 +926,12 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
       }
       if (!extras.has(g)) choose(visible(g.ids),!ctrl,g);
       if (g.pinned) { consume(e); refocus(); return; }
+    } else if (!channel && cards.has(id) && nav.mode==='drag' && ctrl && !e.altKey && !e.shiftKey) {
+      // ComfyUI f139c90 _setupNodeSelectionDrag defers the click to
+      // pointerup. Keep the original selection (including a frame) for Esc.
+      kind='box';
+      handle=viewport;
+      clickSelection=toggleItem(previous,id,e);
     } else if (cards.has(id)) {
       if (selectedFrame) choose([id]);
       if (add && (selection.has(id) || channel)) {
@@ -1096,7 +1102,11 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
       if (d.kind==='move' && d.moved) change(d.affected);
     } else if (d.kind==='box') {
       if (d.boxRect) choose(selectMarquee(d.candidates,d.boxRect,d.previous,d.mods,board).ids);
-      else if (resolveClickSelection({hasItem:false,modifiers:release})==='clear') clear();
+      else if (d.id) {
+        // A move past the click threshold can return before the first paint.
+        if (d.clickSelection && release.button===0)
+          choose(release.ctrlKey || release.metaKey || release.shiftKey ? d.clickSelection : [d.id]);
+      } else if (resolveClickSelection({hasItem:false,modifiers:release})==='clear') clear();
     } else if (d.kind==='duplicate') {
       restorePositions(d);
       positionFrames();

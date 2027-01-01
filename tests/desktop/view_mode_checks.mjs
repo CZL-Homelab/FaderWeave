@@ -19,6 +19,21 @@ export async function viewModeChecks(page) {
     await card.locator('.fx-title strong').click();
     const before=await layout();
     assert.equal(await selectedTool(),'select');
+    assert.equal(await view.getAttribute('data-navigation'),'drag');
+    // Start on the title in Select, before testing Hand on the inert board.
+    // Pointer capture should transfer the remaining moves to the viewport.
+    const mouse=page.mouse, title=await card.locator('.fx-title strong').boundingBox();
+    const tx=title.x+title.width/2, ty=title.y+title.height/2;
+    await mouse.move(tx,ty);
+    await page.keyboard.down('Control');
+    await mouse.down();
+    await mouse.move(tx+32,ty+24,{steps:4});
+    await get('.fx-marquee').waitFor({state:'visible'});
+    await mouse.up();
+    await page.keyboard.up('Control');
+    assert.ok(!await get('.fx-marquee').isVisible());
+    assert.ok(await card.evaluate(el=>el.classList.contains('fx-selected')));
+    assert.deepEqual(await layout(),before);
     await tool.click();
     const focused=()=>page.evaluate(()=>document.activeElement.dataset.tool);
     assert.equal(await focused(),'select');
@@ -45,7 +60,6 @@ export async function viewModeChecks(page) {
     // Even a fitted board with no scroll range can move in either direction.
     const start=await card.boundingBox();
     const x=start.x+start.width/2,y=start.y+start.height/2;
-    const mouse=page.mouse;
     await mouse.move(x,y);
     await mouse.down();
     await mouse.move(x+48,y+29,{steps:4});
