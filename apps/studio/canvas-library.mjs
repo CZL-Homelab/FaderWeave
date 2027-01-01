@@ -86,8 +86,12 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
   // the wrapper. A parented host needs insertBefore to keep the wrapper in
   // the host's exact grid slot; a detached host is wrapped in place.
   const parent = host.parentElement;
-  if (parent && typeof parent.insertBefore !== 'function') return inert();
+  // The host class is load-bearing for the minimap/toolbox even when the
+  // dock itself cannot mount (e.g. a DOM shim without insertBefore).
   if (!host.classList.contains('canvas-map-host')) host.classList.add('canvas-map-host');
+  // Without a parent container there is no slot to dock into; never move
+  // the host (which may be the document body itself) into the wrapper.
+  if (!parent || typeof parent.insertBefore !== 'function') return inert();
   const dock = doc.createElement('div');
   dock.className = 'fx-library-dock';
   const tr = (cn, en) => zh ? cn : en;
@@ -279,7 +283,7 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
         const dockParent = dock.parentElement;
         if (dockParent && typeof dockParent.insertBefore === 'function')
           dockParent.insertBefore(host, dock);
-        else host.remove();
+        else if (dockParent) host.remove();
       }
       dock.remove();
     }
