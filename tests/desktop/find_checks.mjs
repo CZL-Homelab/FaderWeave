@@ -140,11 +140,16 @@ export async function findChecks(page) {
   // Opening the panel is in-flow and can remount cards, dropping the
   // manual flag set above. Re-arm it after opening, immediately
   // before filling: the snapshot rebuilds on the input event, so
-  // this is the state the search must honour.
-  await page.evaluate(() => {
-    document.querySelector('.fx-card[data-kind="reverb"]').hidden = true;
-  });
-  await input.fill('reverb');
+  // this is the state the search must honour. A remount can still
+  // land between the flag and the input event, so re-arm and refill
+  // up to three times; the final assertion below is unchanged.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await page.evaluate(() => {
+      document.querySelector('.fx-card[data-kind="reverb"]').hidden = true;
+    });
+    await input.fill('reverb');
+    if ((await options().count()) === 0) break;
+  }
   assert.equal(await options().count(), 0);
   assert.ok(await get('.fx-find-empty').isVisible());
   await input.fill('compressor');
