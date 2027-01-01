@@ -226,10 +226,59 @@ void constructorGuards() {
     DisposableWavSink escape(dir.path, "../escape.wav", 1, 48000);
     check(!escape.ok(), "guard: path-escaping basename refused");
     check(!std::filesystem::exists(dir.path.parent_path() / "escape.wav"), "guard: no escaped file");
+    for (const char* bad : {"CON.wav", "com1.wav", "NUL", "lpt9.wav", "x:y.wav", ".hidden.wav",
+                            "bad name.wav", "trailing.", "-lead.wav", ""}) {
+        DisposableWavSink rejected(dir.path, bad, 1, 48000);
+        check(!rejected.ok(), "guard: unsafe basename refused");
+        if (!std::string_view(bad).empty())
+            check(!std::filesystem::exists(dir.path / bad), "guard: no file for unsafe basename");
+    }
+    DisposableWavSink hugeRate(dir.path, "huge.wav", 1, 0xFFFFFFFFu);
+    check(!hugeRate.ok(), "guard: byte-rate overflow sample rate refused");
+    check(!std::filesystem::exists(dir.path / "huge.wav"), "guard: no file for overflow rate");
     DisposableWavSink first(dir.path, "same.wav", 1, 48000);
     check(first.ok(), "guard: first sink ok");
     DisposableWavSink second(dir.path, "same.wav", 1, 48000);
     check(!second.ok(), "guard: overwriting an existing file refused");
+}
+
+void firstFrameConsistency() {
+    TempDir dir;
+    DisposableWavSink sink(dir.path, "ordered.wav", 1, 48000);
+    check(sink.ok(), "order: sink ok");
+    const auto batch0 = sinePayload(0, 4, 440.0, 48000);
+    const auto batch4 = sinePayload(4, 4, 440.0, 48000);
+    check(!sink.append(batch0, 4), "order: first append must start at frame 0");
+    check(sink.append(batch0, 0), "order: append at frame 0 accepted");
+    check(!sink.append(batch0, 0), "order: duplicate firstFrame refused");
+    check(!sink.append(batch4, 8), "order: skipped frames refused");
+    check(sink.append(batch4, 4), "order: contiguous append accepted");
+    check(sink.writtenFrames() == 8, "order: 8 frames written");
+    check(sink.seal(8), "order: seal to 8");
+    verifyWavHeader(readFile(sink.path()), 1, 48000, 8);
+    check(!sink.seal(8), "order: second seal refused");
+}
+
+void flushFailureIsNotRecovered() {
+    TempDir dir;
+    DisposableWavSink programme(dir.path, "programme.wav", 1, 48000);
+    DisposableWavSink guest(dir.path, "guest.wav", 1, 48000);
+    guest.setFailFlush(true);
+    MultiTrack tracks(4);
+    check(tracks.addTrack("programme", &programme), "flush: add programme");
+    check(tracks.addTrack("guest", &guest), "flush: add guest");
+    check(tracks.begin(), "flush: begin");
+    const auto p1 = sinePayload(0, 4, 440.0, 48000);
+    const auto g1 = sinePayload(0, 4, 660.0, 48000);
+    check(tracks.push(framesOf({&p1, &g1}), 4, 0), "flush: push");
+    tracks.finish();
+    const MultiTrackStatus failed = tracks.status();
+    check(failed.phase == MultiTrackPhase::failed, "flush: flush failure forbids complete");
+    check(failed.committed == 4 && !failed.recovered, "flush: requested prefix recorded, not recovered");
+    verifyWavHeader(readFile(programme.path()), 1, 48000, 4);
+    const auto gFile = readFile(guest.path());
+    check(gFile.size() == 44 + 16, "flush: unrecovered file keeps its 4 frames");
+    check(readU32LE(gFile, 40) == 0, "flush: unrecovered header was never patched");
 }
 
 void stereoSmoke() {
@@ -272,6 +321,8 @@ int main() {
     shortWriteFallsBackToCommonPrefix();
     failedSealKeepsUnrecoveredFile();
     constructorGuards();
+    firstFrameConsistency();
+    flushFailureIsNotRecovered();
     stereoSmoke();
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";
     return 0;

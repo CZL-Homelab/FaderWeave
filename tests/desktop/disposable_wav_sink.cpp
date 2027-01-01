@@ -1,17 +1,51 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "disposable_wav_sink.hpp"
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <system_error>
+
+#ifdef _WIN32
+#include <cstdio> // _wfopen_s
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace fw::test {
 namespace {
 
+bool isSafeChar(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_';
+}
+
+bool isReservedDeviceName(const std::string& stem) {
+    static constexpr const char* kReserved[] = {"CON", "PRN", "AUX", "NUL", "COM1", "COM2",
+                                                "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+                                                "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+                                                "LPT6", "LPT7", "LPT8", "LPT9"};
+    std::string upper;
+    upper.reserve(stem.size());
+    for (char c : stem) upper.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+    for (const char* name : kReserved)
+        if (upper == name) return true;
+    return false;
+}
+
+// Simple, safe basename: alphanumeric first character, then only
+// letters/digits/dot/dash/underscore, no trailing dot, and a stem that
+// is not a Windows reserved device name. This rejects path separators,
+// drive-relative and ADS forms (colon), and every other escape.
 bool validBasename(std::string_view basename) {
-    if (basename.empty() || basename == "." || basename == "..") return false;
-    return basename.find('/') == std::string_view::npos &&
-           basename.find('\\') == std::string_view::npos;
+    if (basename.empty() || basename.size() > 64) return false;
+    if (!std::isalnum(static_cast<unsigned char>(basename.front()))) return false;
+    if (basename.back() == '.') return false;
+    for (char c : basename)
+        if (!isSafeChar(c)) return false;
+    const std::size_t dot = basename.find('.');
+    return !isReservedDeviceName(std::string(basename.substr(0, dot)));
 }
 
 void putTag(std::uint8_t* at, const char* tag) {
@@ -30,20 +64,50 @@ void putU32LE(std::uint8_t* at, std::uint32_t value) {
     at[3] = static_cast<std::uint8_t>((value >> 24) & 0xff);
 }
 
+// Path-aware exclusive create: fails if any file, symlink or dangling
+// symlink already exists at `path`, so creation can never overwrite
+// something the caller did not create.
+std::FILE* openExclusive(const std::filesystem::path& path) {
+#ifdef _WIN32
+    std::FILE* stream = nullptr;
+    if (_wfopen_s(&stream, path.c_str(), L"xb") != 0) return nullptr;
+    return stream;
+#else
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return nullptr;
+    return ::fdopen(fd, "wb");
+#endif
+}
+
+std::FILE* openReadWrite(const std::filesystem::path& path) {
+#ifdef _WIN32
+    std::FILE* stream = nullptr;
+    if (_wfopen_s(&stream, path.c_str(), L"r+b") != 0) return nullptr;
+    return stream;
+#else
+    return std::fopen(path.c_str(), "r+b");
+#endif
+}
+
 } // namespace
 
 DisposableWavSink::DisposableWavSink(std::filesystem::path directory, std::string_view basename,
                                      std::uint32_t channels, std::uint32_t sampleRate)
     : channels_(channels), sampleRate_(sampleRate) {
     if (channels != 1 && channels != 2) return;
-    if (sampleRate == 0 || !validBasename(basename)) return;
+    if (sampleRate == 0 || sampleRate > std::numeric_limits<std::uint32_t>::max() / bytesPerFrame()) return;
+    if (!validBasename(basename)) return;
     std::error_code ec;
     if (!std::filesystem::is_directory(directory, ec)) return;
     path_ = directory / std::filesystem::path(std::string(basename));
-    if (std::filesystem::exists(path_, ec)) return;
-    stream_ = std::fopen(path_.c_str(), "wb");
-    if (!stream_) return;
+    // The file must stay inside the caller's directory.
+    if (std::filesystem::weakly_canonical(path_, ec).parent_path() !=
+        std::filesystem::weakly_canonical(directory, ec))
+        return;
+    stream_ = openExclusive(path_);
+    if (!stream_) return; // Already exists (or cannot create): never overwrite.
     if (!writeHeader()) {
+        // Only a file we just exclusively created exists here.
         std::fclose(stream_);
         stream_ = nullptr;
         std::error_code rm;
@@ -76,7 +140,7 @@ bool DisposableWavSink::writeHeader() {
 }
 
 bool DisposableWavSink::patchHeader(std::uint64_t dataBytes) {
-    std::FILE* stream = std::fopen(path_.c_str(), "r+b");
+    std::FILE* stream = openReadWrite(path_);
     if (!stream) return false;
     const std::uint32_t riffSize = 36U + static_cast<std::uint32_t>(dataBytes);
     std::uint8_t field[4];
@@ -86,13 +150,14 @@ bool DisposableWavSink::patchHeader(std::uint64_t dataBytes) {
     putU32LE(field, static_cast<std::uint32_t>(dataBytes));
     const bool data = std::fseek(stream, 40, SEEK_SET) == 0 &&
                       std::fwrite(field, 1, 4, stream) == 4;
-    std::fclose(stream);
-    return riff && data;
+    const bool closed = std::fclose(stream) == 0;
+    return riff && data && closed;
 }
 
-bool DisposableWavSink::append(std::span<const std::uint8_t> bytes, std::uint32_t /*firstFrame*/) noexcept {
+bool DisposableWavSink::append(std::span<const std::uint8_t> bytes, std::uint32_t firstFrame) noexcept {
     if (!ok_ || sealed_ || !stream_) return false;
     if (bytes.size() % bytesPerFrame() != 0) return false;
+    if (firstFrame != nextFirstFrame_) return false; // Out of order or duplicate.
     std::size_t writable = bytes.size();
     if (appendBudget_ != 0 && writtenBytes_ + writable > appendBudget_) {
         writable = static_cast<std::size_t>(appendBudget_ > writtenBytes_ ? appendBudget_ - writtenBytes_ : 0);
@@ -102,22 +167,26 @@ bool DisposableWavSink::append(std::span<const std::uint8_t> bytes, std::uint32_
     }
     if (std::fwrite(bytes.data(), 1, writable, stream_) != writable) return false;
     writtenBytes_ += writable;
+    nextFirstFrame_ += static_cast<std::uint32_t>(writable / bytesPerFrame());
     return true;
 }
 
 bool DisposableWavSink::seal(std::uint32_t committed) noexcept {
     if (!ok_ || sealed_) return false;
-    // Flush and close first: a failed seal means the sink could not
-    // truncate or patch, not that already-written bytes are lost.
+    // Flush and close first, checking both: a failed seal means the
+    // sink could not truncate or patch, not that written bytes are
+    // lost, and never counts as recovered.
     if (stream_) {
-        std::fflush(stream_);
-        std::fclose(stream_);
+        const bool flushed = std::fflush(stream_) == 0;
+        const bool closed = std::fclose(stream_) == 0;
         stream_ = nullptr;
+        if (!flushed || !closed || failFlush_) return false;
     }
     if (failSeal_) return false;
     const std::uint64_t dataBytes =
         static_cast<std::uint64_t>(committed) * bytesPerFrame();
     if (dataBytes > writtenBytes_) return false; // Never fabricate frames.
+    if (dataBytes > std::numeric_limits<std::uint32_t>::max() - 36) return false; // RIFF range.
     std::error_code ec;
     std::filesystem::resize_file(path_, kHeaderBytes + dataBytes, ec);
     if (ec) return false;
