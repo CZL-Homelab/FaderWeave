@@ -175,6 +175,10 @@ export async function canvasToolsChecks(page) {
   await compare.focus();
   await key('Enter');
   assert.ok(await picker.evaluate(el=>el===document.activeElement));
+  // Both captures are edits of the same capture (identical local IDs).
+  // Structural matching reports the popped-wire gain as ambiguous, so
+  // this same-capture comparison uses ID matching, as before.
+  await get('[data-template-match]').selectOption('id');
   assert.equal(await get('[data-template-base]').textContent(),'Test group');
   assert.match(await get('[data-template-fields]').textContent(),/n1.*-6 dB/);
   assert.ok((await get('[data-template-wires]').textContent()).includes(wire.from+' → '+wire.to));
