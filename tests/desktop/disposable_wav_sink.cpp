@@ -9,7 +9,9 @@
 #include <system_error>
 
 #ifdef _WIN32
-#include <io.h>
+#include <fcntl.h> // _O_* flags for _wopen
+#include <io.h>    // _wfdopen, _close
+#include <sys/stat.h> // _S_IREAD, _S_IWRITE (pmode for _wopen with _O_CREAT)
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -70,20 +72,16 @@ void putU32LE(std::uint8_t* at, std::uint32_t value) {
 // something the caller did not create.
 std::FILE* openExclusive(const std::filesystem::path& path) {
 #ifdef _WIN32
-// Stable MSVC CRT ABI values; some UCRT <io.h> builds hide the flags.
-#ifndef _O_WRONLY
-#define _O_WRONLY 0x0001
-#endif
-#ifndef _O_CREAT
-#define _O_CREAT 0x0100
-#endif
-#ifndef _O_EXCL
-#define _O_EXCL 0x0400
-#endif
-#ifndef _O_BINARY
-#define _O_BINARY 0x8000
-#endif
-    const int fd = ::_wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY);
+    // _wopen is variadic: when _O_CREAT (or _O_TEMPFILE) is set, the
+    // third argument is the creation pmode. Omitting it reads an
+    // unset register, so the file could be created with unusable
+    // permissions and seal()'s flush/close then fails even though
+    // append() had only buffered the data. Pass the real CRT flags
+    // from <fcntl.h> and _S_IREAD|_S_IWRITE from <sys/stat.h> -- the
+    // Windows analogue of the POSIX 0600 below -- and keep _O_EXCL
+    // so an existing file is never overwritten.
+    const int fd = ::_wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
+                            _S_IREAD | _S_IWRITE);
     if (fd < 0) return nullptr;
     std::FILE* stream = ::_wfdopen(fd, L"wb");
     if (!stream) ::_close(fd);

@@ -281,6 +281,61 @@ void flushFailureIsNotRecovered() {
     check(readU32LE(gFile, 40) == 0, "flush: unrecovered header was never patched");
 }
 
+// Minimal exclusive-create round trip, independent of MultiTrack:
+// a pre-existing file is never overwritten, a fresh file gets usable
+// owner permissions, seal() truncates/patches and the bytes read
+// back byte-for-byte, and sealing beyond what was written is an
+// error that neither fabricates frames nor patches the header.
+void exclusiveCreateSealRoundTrip() {
+    TempDir dir;
+    const std::vector<std::uint8_t> sentinel = {'S', 'E', 'N', 'T', 'I', 'N', 'E', 'L'};
+    {
+        std::ofstream existing(dir.path / "existing.wav", std::ios::binary);
+        check(existing.good(), "exclusive: create sentinel file");
+        existing.write(reinterpret_cast<const char*>(sentinel.data()),
+                       static_cast<std::streamsize>(sentinel.size()));
+    }
+    DisposableWavSink overExisting(dir.path, "existing.wav", 1, 48000);
+    check(!overExisting.ok(), "exclusive: pre-existing file refused");
+    check(readFile(dir.path / "existing.wav") == sentinel,
+          "exclusive: pre-existing file bytes unchanged");
+
+    DisposableWavSink sink(dir.path, "sealed.wav", 1, 48000);
+    check(sink.ok(), "exclusive: fresh sink ok");
+    std::error_code ec;
+    const std::filesystem::perms perms = std::filesystem::status(sink.path(), ec).permissions();
+    check(!ec, "exclusive: status readable");
+#ifndef _WIN32
+    check((perms & std::filesystem::perms::mask) ==
+              (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write),
+          "exclusive: POSIX mode is 0600");
+#else
+    // _S_IREAD|_S_IWRITE must leave the file owner-readable and
+    // owner-writable (not read-only); Windows ACL mapping may add
+    // group/other bits, so only the owner bits are pinned here.
+    check((perms & std::filesystem::perms::owner_read) != std::filesystem::perms::none &&
+              (perms & std::filesystem::perms::owner_write) != std::filesystem::perms::none,
+          "exclusive: Windows file is owner-readable and owner-writable");
+#endif
+    const auto payload = sinePayload(0, 2, 440.0, 48000);
+    check(sink.append(payload, 0), "exclusive: append 2 frames");
+    check(sink.seal(2), "exclusive: seal to 2");
+    const auto file = readFile(sink.path());
+    verifyWavHeader(file, 1, 48000, 2);
+    check(std::vector<std::uint8_t>(file.begin() + 44, file.end()) == payload,
+          "exclusive: sealed data reads back byte-for-byte");
+
+    DisposableWavSink overshoot(dir.path, "overshoot.wav", 1, 48000);
+    check(overshoot.ok(), "exclusive: overshoot sink ok");
+    check(overshoot.append(payload, 0), "exclusive: overshoot append 2 frames");
+    check(!overshoot.seal(3), "exclusive: seal beyond written refused");
+    const auto unsealed = readFile(overshoot.path());
+    check(unsealed.size() == 44 + payload.size(), "exclusive: failed seal keeps written bytes");
+    check(readU32LE(unsealed, 40) == 0, "exclusive: failed seal leaves header unpatched");
+    check(overshoot.seal(2), "exclusive: seal to written count still succeeds");
+    verifyWavHeader(readFile(overshoot.path()), 1, 48000, 2);
+}
+
 void stereoSmoke() {
     TempDir dir;
     DisposableWavSink left(dir.path, "left.wav", 2, 44100);
@@ -322,6 +377,7 @@ int main() {
     failedSealKeepsUnrecoveredFile();
     constructorGuards();
     firstFrameConsistency();
+    exclusiveCreateSealRoundTrip();
     flushFailureIsNotRecovered();
     stereoSmoke();
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";
