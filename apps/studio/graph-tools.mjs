@@ -16,6 +16,7 @@ import { templateDialog } from './template-dialog.mjs';
 import { canvasDialog } from './canvas-style.mjs';
 import { canvasLibrary } from './canvas-library.mjs';
 import { canvasFindDialog } from './canvas-find-dialog.mjs';
+import { anchoredDraftButton, mountAnchoredDraftLayer } from './canvas-anchored-draft.mjs';
 
 const preferenceKey='fw.studio.navigation.v1';
 function navigationSettings() {
@@ -399,6 +400,20 @@ export function graphTools(options) {
     // commit, and a stale commit never reaches reveal. A hit reveals
     // with no index (select + fit + focus card) exactly as before.
     const findDialog=canvasFindDialog({viewport,zh,getSnapshot:findSnapshot,onLocate:key=>reveal(key)});
+    // Anchored reroute drafts: session-only, one end on an existing output
+    // port, free end unconnected. The standalone layer intercepts port
+    // presses in capture phase only while armed (see the audit note in
+    // canvas-anchored-draft.mjs); a commit still goes through the
+    // validated command('link') path below, gated by a fresh snapshot.
+    let anchoredButton;
+    const anchoredDrafts=mountAnchoredDraftLayer(board,{zh,editable:canEdit,
+      onStateChange:()=>anchoredButton?.sync(),
+      anchor:(scope,id)=>{ try { return view.anchor(scope,id,true,0); } catch { return null; } },
+      getSnapshot:scope=>{ const graph=racks.get(scope); return graph ?
+        {nodes:graph.nodes.map(n=>({id:n.id,kind:n.kind})),links:graph.links} : undefined; },
+      onCommit:plan=>command('link',[plan.scope],{from:plan.from,to:plan.to,port:plan.port})});
+    anchoredButton=anchoredDraftButton({viewport,zh,
+      isArmed:()=>anchoredDrafts.armed(),onToggle:()=>anchoredDrafts.toggle()});
     function library(scope,draft=false) {
       nav.select();
       if (!scope && !draft) return model.strips.open();
@@ -644,6 +659,8 @@ export function graphTools(options) {
         cables.dispose();
         libraryPanel.dispose();
         findDialog.dispose();
+        anchoredDrafts.dispose();
+        anchoredButton.dispose();
         frames.dispose();
         cancelAnimationFrame(updateFrame);
         map.dispose();
