@@ -32,6 +32,12 @@ bool MultiTrack::begin() {
         if (bytesPerFrame_ == 0 || bytesPerFrame_ > kMaxBytesPerFrame) reason_ = MultiTrackError::bad_frame_range;
         return false;
     }
+    // Clear any rejection reason recorded while registering tracks, so a
+    // later complete never carries a stale duplicate-track reason.
+    reason_ = MultiTrackError::none;
+    committed_ = 0;
+    recovered_ = false;
+    sealed_ = false;
     phase_ = MultiTrackPhase::running;
     return true;
 }
@@ -39,15 +45,16 @@ bool MultiTrack::begin() {
 bool MultiTrack::push(std::span<const MultiTrackFrame> frames, std::uint32_t count, std::uint32_t firstFrame) {
     if (phase_ != MultiTrackPhase::running) return false;
     if (frames.size() != count_ || count == 0 || firstFrame != accepted_) return false;
-    const std::size_t expected = static_cast<std::size_t>(count) * bytesPerFrame_;
-    if (std::any_of(frames.begin(), frames.end(),
-                    [&](const MultiTrackFrame& frame) { return frame.bytes.size() != expected; })) return false;
+    // Capacity first, before any count * bytesPerFrame arithmetic.
     // Subtraction form: accepted_ never exceeds the cap, so this cannot
     // overflow where accepted_ + count could.
     if (count > kMultiTrackCapacityFrames - accepted_) {
         fail(MultiTrackError::capacity);
         return false;
     }
+    const std::size_t expected = static_cast<std::size_t>(count) * bytesPerFrame_;
+    if (std::any_of(frames.begin(), frames.end(),
+                    [&](const MultiTrackFrame& frame) { return frame.bytes.size() != expected; })) return false;
     std::vector<std::uint8_t> zeros;
     bool ok = true;
     for (std::size_t i = 0; i < count_; ++i) {
@@ -96,9 +103,13 @@ void MultiTrack::finish() {
 
 void MultiTrack::cancel() {
     if (phase_ != MultiTrackPhase::running && phase_ != MultiTrackPhase::draining) return;
+    if (!sealAll()) {
+        phase_ = MultiTrackPhase::failed;
+        reason_ = MultiTrackError::sink;
+        return;
+    }
     phase_ = MultiTrackPhase::cancelled;
     reason_ = MultiTrackError::interrupted;
-    if (!sealAll()) reason_ = MultiTrackError::sink;
 }
 
 void MultiTrack::fail(MultiTrackError reason) {
@@ -110,12 +121,13 @@ void MultiTrack::fail(MultiTrackError reason) {
 }
 
 bool MultiTrack::sealAll() {
-    if (sealed_) return true;
+    if (sealed_) return recovered_;
     sealed_ = true;
     committed_ = accepted_;
     bool ok = true;
     for (std::size_t i = 0; i < count_; ++i)
         if (!tracks_[i].sink->seal(committed_)) ok = false;
+    recovered_ = ok;
     return ok;
 }
 
@@ -125,6 +137,7 @@ MultiTrackStatus MultiTrack::status() const {
     status.reason = reason_;
     status.accepted = accepted_;
     status.committed = committed_;
+    status.recovered = recovered_;
     status.tracks = count_;
     for (std::size_t i = 0; i < count_; ++i) status.written[i] = tracks_[i].written;
     return status;

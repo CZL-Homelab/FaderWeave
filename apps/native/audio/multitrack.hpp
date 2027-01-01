@@ -36,7 +36,11 @@ struct MultiTrackStatus {
     MultiTrackPhase phase = MultiTrackPhase::idle;
     MultiTrackError reason = MultiTrackError::none;
     std::uint32_t accepted = 0; // Common frame count accepted by all tracks.
-    std::uint32_t committed = 0; // Common prefix every sink was sealed to.
+    // Requested common prefix passed to every seal() call. This is only
+    // the value asked for: whether every sink actually truncated to it
+    // is reported by `recovered`.
+    std::uint32_t committed = 0;
+    bool recovered = false; // True only when every seal() returned success.
     std::array<std::uint32_t, kMaxMultiTracks> written{}; // Per registered track.
     std::size_t tracks = 0;
 };
@@ -110,6 +114,7 @@ private:
     MultiTrackError reason_ = MultiTrackError::none;
     std::uint32_t accepted_ = 0;
     std::uint32_t committed_ = 0;
+    bool recovered_ = false;
     bool sealed_ = false;
 };
 
