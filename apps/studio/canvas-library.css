@@ -84,6 +84,33 @@
   border-radius: 6px;
   font: inherit;
 }
+.fx-library-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 0 8px 8px;
+}
+.fx-library-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 104px;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sub);
+}
+.fx-library-control-label { flex: none; }
+.fx-library-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 4px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--ink);
+  border-radius: 6px;
+  font: inherit;
+}
 .fx-library-list {
   flex: 1;
   min-height: 0;
