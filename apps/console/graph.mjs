@@ -48,6 +48,8 @@ function routeEditor({mix,t,lang,strips}, state) {
   const options = (items,active) => items.filter(item=>!strips || strips.visible(item.id)).map(item =>
     `<option value="${item.id}" ${item === active ? 'selected' : ''}>${tag(item)} · ${name(item,t)}</option>`).join('');
   const action = lang === 'zh' ? (path.enabled ? '断开发送' : '接通发送') : (path.enabled ? 'Disconnect send' : 'Connect send');
+  // Numeric-entry binding for #graph-send happens centrally via
+  // bindNumericEntries in app.mjs; this markup only opts it in.
   return `<div class="graph-route" role="group" aria-label="${t('connections')}">
     <select id="graph-source" aria-label="${t('inputs')}">${options(mix.inputs,path.input)}</select>
     ${icon('next',15)}
@@ -60,7 +62,7 @@ function routeEditor({mix,t,lang,strips}, state) {
     </div>
     <div class="level-line">
       <input type="range" id="graph-send" min="-60" max="12" step="0.5" value="${path.gain}"
-        data-field="send" data-id="${path.id}" aria-label="${t('adjust')}" ${path.enabled ? '' : 'disabled'}>
+        data-numeric data-numeric-format="db" data-field="send" data-id="${path.id}" aria-label="${t('adjust')}" ${path.enabled ? '' : 'disabled'}>
       <output data-send="${path.id}">${path.enabled ? db(path.gain) + ' dB' : t('disconnected')}</output>
     </div>
   </div>`;
