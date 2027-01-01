@@ -37,6 +37,7 @@ import { libraryChecks } from './library_checks.mjs';
 import { findChecks } from './find_checks.mjs';
 import { anchoredDraftChecks } from './anchored_draft_checks.mjs';
 import { swapChecks } from './swap_checks.mjs';
+import { listenerAllChecks } from './listener_all_checks.mjs';
 
 const output = new URL('../../.private/desktop-review/', import.meta.url);
 await mkdir(output, { recursive:true });
@@ -1612,6 +1613,12 @@ async function studioTail() {
 }
 
 async function run() {
+  if (process.argv.includes('--listener-all-only')) {
+    console.log('START all-listeners checks');
+    await listenerAllChecks(create);
+    console.log('PASS all-listeners checks');
+    return;
+  }
   if (process.argv.includes('--version-only')) return buildIdentity();
   if (process.argv.includes('--send-only')) return sendChecks(await create(),dev);
   if (process.argv.includes('--camera-only')) {
@@ -1750,7 +1757,8 @@ try {
   else if (process.argv.includes('--programme-only')) await programmeChecks(await create(),screenshot);
   else await run();
   assert.deepEqual(errors,[]);
-  if (process.argv.includes('--version-only')) console.log('Studio build identity passed in both languages.');
+  if (process.argv.includes('--listener-all-only')) console.log('All-listeners UI passed. Trial diff, picker preservation, diff filter, non-Interview honesty, keyboard, 360px viewport and no side effects.');
+  else if (process.argv.includes('--version-only')) console.log('Studio build identity passed in both languages.');
   else if (process.argv.includes('--audition-only')) console.log('Interview audition UI passed.');
   else if (process.argv.includes('--programme-only')) console.log('Interview programme meter UI passed.');
   else if (process.argv.includes('--strips-only')) console.log('Studio channel layout and navigation passed.');

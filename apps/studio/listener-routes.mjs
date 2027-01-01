@@ -13,6 +13,10 @@ export const listenerMessages={
   listenerWarnings:['有警告','With warnings'],
   listenerMatch:['两路矩阵配置相同，当前无警告。','The two matrix paths match with no current warnings.'],
   listenerChange:['有差异','Different'],
+  listenerAll:['全部听众','All listeners'],
+  listenerAllChanged:['全部听众差异','Differing across listeners'],
+  listenerExclusionOnly:['仅隔离差异','Exclusion only'],
+  listenerAllMatch:['所有输出的矩阵配置相同，当前无警告。','All outputs match with no current warnings.'],
   listenerBus:['听众输出','Listener output'],
   listenerMatrix:['矩阵 L / R','Matrix L / R'],
   listenerCheck:['隔离检查','Isolation'],
@@ -134,6 +138,43 @@ export function compareListeners(mix,leftId,rightId) {
   return {trial:a.trial,rows};
 }
 
+// A row differs when any projected field differs; it differs only by
+// exclusion when send, reason and levels all match and only isolation moves.
+const sameRoute=(a,b)=>a.send===b.send && a.reason===b.reason && a.isolation===b.isolation &&
+  a.levels.every((v,k)=>v===b.levels[k]);
+const sameExceptIsolation=(a,b)=>a.send===b.send && a.reason===b.reason &&
+  a.levels.every((v,k)=>v===b.levels[k]);
+
+// Every listener against every other, from one validated projection. This
+// answers what the pairwise view cannot: which inputs vary at all, which
+// pairs differ only by self/OBS exclusion, and who excludes what.
+export function compareAllListeners(mix) {
+  if (!mix || !Array.isArray(mix.buses) || mix.buses.length<2) return null;
+  const matrix=previewMatrix(mix);
+  if (!matrix) return null;
+  const columns=mix.buses.map(bus=>{
+    const col=column(mix,bus.id,matrix);
+    return col?{id:bus.id,...col}:null;
+  });
+  if (columns.some(col=>!col)) return null;
+  const rows=mix.inputs.map((input,i)=>{
+    const cells=columns.map(col=>col.rows[i]);
+    const varied=cells.some(cell=>!sameRoute(cell,cells[0]));
+    return {id:input.id,cells,varied,exclusionOnly:varied && cells.every(cell=>sameExceptIsolation(cell,cells[0]))};
+  });
+  const pairs=[];
+  for (let a=0;a<columns.length;a++) for (let b=a+1;b<columns.length;b++) {
+    const differing=rows.filter(row=>!sameRoute(row.cells[a],row.cells[b]));
+    pairs.push({left:columns[a].id,right:columns[b].id,leftIndex:a,rightIndex:b,
+      differences:differing.length,exclusionOnly:differing.length>0 &&
+        differing.every(row=>sameExceptIsolation(row.cells[a],row.cells[b]))});
+  }
+  const exclusions=columns.map(({id,rows:colRows})=>({id,
+    excluded:colRows.filter(row=>row.isolation==='listenerSelf' || row.isolation==='listenerReturn').map(row=>row.id),
+    risks:colRows.filter(row=>row.isolation==='listenerRisk').map(row=>row.id)}));
+  return {trial:columns[0].trial,columns,rows,pairs,exclusions};
+}
+
 // A sum below -60 dB need not be a closed fader. Only a zero multiplier is off.
 const level=value=>value===0?'−∞':(20*Math.log10(value)).toFixed(1).replace('-','−');
 
@@ -179,6 +220,42 @@ export function listenerComparison(model,state,leftId,rightId,filter) {
     <table class="listener-table listener-pair" aria-label="${t('byListener')}">
     <thead><tr><th scope="col">${t('input')}</th>${header}</tr></thead>
     <tbody>${rows || `<tr><td colspan="3">${t('listenerMatch')}</td></tr>`}</tbody></table><p>${t(result.trial?'listenerTrial':'listenerUnverified')}</p>`;
+  return {summary,html};
+}
+
+export function listenerAllComparison(model,state,filter) {
+  const {mix,t}=model, result=compareAllListeners(mix);
+  if (!result) return {summary:t('listenerInvalid'),html:''};
+  const header=mix.buses.map(bus=>`<th scope="col">${esc(bus.code)} · <bdi>${name(bus,t)}</bdi>
+    ${mix.probe?'':`<small dir="auto">${secondaryLabel(bus,t)}</small>`}</th>`).join('');
+  const pairs=result.pairs.map(pair=>{
+    const left=mix.buses[pair.leftIndex], right=mix.buses[pair.rightIndex];
+    return `<li data-listener-all-pair="${esc(pair.left)}:${esc(pair.right)}">${esc(left.code)} vs ${esc(right.code)} · ${pair.differences} ${t('listenerChanged')}${pair.exclusionOnly?` · ${t('listenerExclusionOnly')}`:''}</li>`;
+  }).join('');
+  const missing=state.error==='missingDevice';
+  let varied=0, warnings=0;
+  const rows=result.rows.map(({id,cells,varied:rowVaried,exclusionOnly},i)=>{
+    const alerts=mix.buses.map(bus=>routeWarning(model,state,i,bus));
+    const warn=missing || alerts.some(Boolean) || cells.some(route=>route.isolation==='listenerRisk');
+    if (rowVaried) varied++;
+    if (warn) warnings++;
+    if (filter && !rowVaried && !warn) return '';
+    const input=mix.inputs[i];
+    const cellHtml=cells.map((route,j)=>`<td>
+      <small>${t('pathSend')} · ${route.send===null?'—':db(route.send)+' dB'}</small>
+      <span class="${route.reason==='open'?'':'blocked'}">${matrixLabel(route,t)}</span>
+      <small class="${route.isolation==='listenerRisk'?'blocked':''}">${t(route.isolation)}</small>
+      ${alerts[j]?`<small class="blocked">${t(alerts[j])}</small>`:''}</td>`).join('');
+    return `<tr data-listener-all="${id}"><th scope="row"><small>${esc(tag(input))}</small>
+      <bdi>${name(input,t)}</bdi>${rowVaried?`<small class="difference">${t('listenerChange')}</small>`:''}${rowVaried && exclusionOnly?`<small class="difference">${t('listenerExclusionOnly')}</small>`:''}
+      ${previewButton(input,t)}</th>${cellHtml}</tr>`;
+  }).join('');
+  const summary=`${t('listenerAllChanged')} ${varied} / ${result.rows.length} · ${t('listenerWarnings')} ${warnings}`;
+  const html=`<p>${t('listenerNote')}</p>${missing?`<p class="blocked">${t('missingDevice')}</p>`:''}
+    <ul class="listener-pairs">${pairs}</ul>
+    <table class="listener-table listener-all" aria-label="${t('listenerAll')}">
+    <thead><tr><th scope="col">${t('input')}</th>${header}</tr></thead>
+    <tbody>${rows || `<tr><td colspan="${mix.buses.length+1}">${t('listenerAllMatch')}</td></tr>`}</tbody></table><p>${t(result.trial?'listenerTrial':'listenerUnverified')}</p>`;
   return {summary,html};
 }
 
