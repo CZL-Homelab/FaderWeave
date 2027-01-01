@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Anchored reroute DRAFTS: a one-end-connected staging draft whose source
-// end is anchored to an existing output port and whose free end is
+// end is anchored to an existing output port OR to an existing wire
+// segment (whose source node becomes the anchor) and whose free end is
 // unconnected. Session-only visual state only.
 //
 // Upstream parity (ComfyUI_frontend f139c90): reroutes are spliced into an
-// existing link segment, and "floating" means the far end of a real link
-// chain is not yet connected to a slot. This module is that shape — an
-// anchor on an existing output port plus a dangling free end — never a
-// free point created from empty canvas (that visual-only staging model
-// stays in canvas-reroute-draft.mjs, unmounted).
+// existing link segment, `LinkConnector.dragFromLinkSegment` starts the
+// branch at the upstream end of the span, and "floating" means the far end
+// of a real link chain is not yet connected to a slot. This module is that
+// shape — an anchor on an existing output port or wire segment plus a
+// dangling free end — never a free point created from empty canvas (that
+// visual-only staging model stays in canvas-reroute-draft.mjs, unmounted).
 //
 // Audit decision (why a standalone layer): `canvasCables` owns output-port
 // drags (bubble-phase `pointerdown` on the board, ghost + `command('link')`
@@ -20,9 +22,21 @@
 // port resolution, anchor geometry and pointer-capture logic. So this
 // module ships the pure state machine plus a DOM layer that registers
 // capture-phase handlers ONLY while armed, fully removed on disarm,
-// blur, cancel or dispose. `canvas-frames.mjs` and `canvas-cables.mjs`
-// are untouched. Remaining limitation: anchoring is output-port only —
-// anchoring on a wire segment is not exposed by the existing drag code.
+// blur, cancel or dispose. `canvas-frames.mjs`, `canvas-cables.mjs` and
+// `canvas-wires.mjs` are untouched.
+//
+// Segment anchoring decision: the draft layer hit-tests rendered wires
+// itself. A press landing directly on a `.wire.fx-arc` (its `.hit`
+// stroke, 18px) resolves straight from the arc's DOM `data-scope` /
+// `data-from` / `data-to` / `data-port` / `data-feed` attributes — no
+// sampling. A press just off that stroke falls back to sampled proximity
+// over the `.line` paths (`nearestWireSegment`, bounded samples, same
+// spirit as `hitWire` in canvas-marquee.mjs), nearest sample within 10
+// client px wins. The source node is then resolved exactly like the
+// port path, through the host's `anchor(scope, id, true, 0)` — a `src`
+// feed wire resolves to its feed node first, mirroring `canvasCables`.
+// The preview, gate (`validateDraftConversion`) and commit path are
+// unchanged: a segment anchor still commits only via `command('link')`.
 //
 // Safety: a draft never removes, bypasses or mutates an existing live
 // wire, and never changes route, mute, permission or saved-scene state.
@@ -44,7 +58,11 @@ export const MAX_ANCHORED_DRAFTS = 1;
 
 const ID_PATTERN = /^[\w.:-]{1,64}$/;
 const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value);
-const copyDraft = draft => ({ ...draft });
+const copyDraft = draft => {
+  const copy = { ...draft };
+  if (draft.wire) copy.wire = { ...draft.wire };
+  return copy;
+};
 const snapshotOf = drafts => drafts.map(copyDraft);
 
 function requireFinitePoint(x, y) {
@@ -60,12 +78,108 @@ function requireAnchor(anchor) {
   if (anchor.id === 'out' || anchor.id === 'rec') {
     throw new TypeError('anchored draft anchor must be an output port, not a terminal');
   }
-  if (anchor.kind && typeof anchor.kind === 'string' && anchor.kind === 'note') {
+  if (anchor.kind !== undefined && anchor.kind !== 'port' && anchor.kind !== 'segment' && anchor.kind !== 'note') {
+    throw new TypeError('anchored draft anchor kind must be "port" or "segment"');
+  }
+  if (anchor.kind === 'note') {
     throw new TypeError('anchored draft anchor must not be a note');
+  }
+  if (anchor.kind === 'segment') {
+    const wire = anchor.wire;
+    if (!wire || typeof wire !== 'object') {
+      throw new TypeError('anchored draft segment anchor requires a wire');
+    }
+    if (wire.from !== anchor.id) {
+      throw new TypeError('anchored draft segment wire source must match the anchor');
+    }
+    if (typeof wire.to !== 'string' || !wire.to || wire.to === 'rec' || wire.to === 'src' || wire.to === wire.from) {
+      throw new TypeError('anchored draft segment wire destination is not branchable');
+    }
+    if (!Number.isInteger(wire.port) || wire.port < 0 || wire.port > 1) {
+      throw new TypeError('anchored draft segment wire port must be 0 or 1');
+    }
   }
   if (!isFiniteNumber(anchor.x) || !isFiniteNumber(anchor.y)) {
     throw new TypeError('anchored draft anchor position must be finite numbers');
   }
+}
+
+// Tolerance for the sampled `.line` fallback, in client px. Matches the
+// 18px `.hit` stroke radius so a press just outside the hit stroke still
+// anchors on the same wire.
+export const ANCHORED_SEGMENT_TOLERANCE = 10;
+
+// Pure: resolve a rendered wire descriptor to a segment anchor. The
+// wire's source node becomes the anchor (a `src` feed wire resolves to
+// its feed node, mirroring canvas-cables). Returns null for a missing or
+// unusable wire — no scope/source/destination, a bad port, a terminal
+// source, or a wire ending at `rec`/`src` or looping onto itself — so
+// the DOM layer never anchors on an unknown wire.
+export function resolveSegmentAnchor(wire, point) {
+  if (!wire || typeof wire !== 'object') return null;
+  if (typeof wire.scope !== 'string' || !wire.scope) return null;
+  if (typeof wire.from !== 'string' || !wire.from) return null;
+  if (typeof wire.to !== 'string' || !wire.to) return null;
+  if (!Number.isInteger(wire.port) || wire.port < 0 || wire.port > 1) return null;
+  if (!point || !isFiniteNumber(point.x) || !isFiniteNumber(point.y)) return null;
+  if (wire.to === 'rec' || wire.to === 'src') return null;
+  let scope = wire.scope, id = wire.from;
+  if (wire.from === 'src' && wire.feed) {
+    if (typeof wire.feed !== 'string') return null;
+    const slash = wire.feed.lastIndexOf('/');
+    if (slash <= 0 || slash === wire.feed.length - 1) return null;
+    scope = wire.feed.slice(0, slash);
+    id = wire.feed.slice(slash + 1);
+  }
+  if (!scope || !id || id === 'out' || id === 'rec') return null;
+  if (wire.to === id) return null;
+  return {
+    scope, id, kind: 'segment',
+    wire: { from: id, to: wire.to, port: wire.port },
+    x: point.x, y: point.y,
+  };
+}
+
+// Pure: nearest rendered wire whose sampled `.line` path comes within
+// `tolerance` client px of `point`, or null. Samples are bounded (4px
+// steps, 8..256 per path) and transformed with `getScreenCTM` when one
+// is available, same spirit as `hitWire` (canvas-marquee.mjs). A path
+// whose CTM is null (detached/hidden) cannot be placed, so it is
+// skipped; a path without geometry APIs is skipped too.
+export function nearestWireSegment(candidates, point, tolerance = ANCHORED_SEGMENT_TOLERANCE) {
+  if (!Array.isArray(candidates) || !point || !isFiniteNumber(point.x) || !isFiniteNumber(point.y)) return null;
+  if (!isFiniteNumber(tolerance) || tolerance < 0) return null;
+  let best = null, bestDist = tolerance;
+  for (const candidate of candidates) {
+    const line = candidate?.line;
+    if (!line || typeof line.getTotalLength !== 'function' || typeof line.getPointAtLength !== 'function') continue;
+    let length;
+    try { length = line.getTotalLength(); } catch { continue; }
+    if (!Number.isFinite(length) || length <= 0) continue;
+    let ctm = null, noCtm = false;
+    if (typeof line.getScreenCTM === 'function') {
+      try { ctm = line.getScreenCTM(); } catch { continue; }
+      if (!ctm) noCtm = true;
+    }
+    if (noCtm) continue;
+    const count = Math.max(8, Math.min(256, Math.ceil(length / 4)));
+    for (let i = 0; i <= count; i++) {
+      let sample;
+      try { sample = line.getPointAtLength(length * i / count); } catch { break; }
+      if (!sample || !isFiniteNumber(sample.x) || !isFiniteNumber(sample.y)) continue;
+      if (ctm) {
+        try { sample = typeof ctm.matrixTransform === 'function' ? ctm.matrixTransform(sample) : sample; }
+        catch { continue; }
+      }
+      const dist = Math.hypot(sample.x - point.x, sample.y - point.y);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = candidate;
+        if (dist === 0) return best;
+      }
+    }
+  }
+  return best;
 }
 
 // Every anchored draft is one-end-connected: anchored at `from`, free
@@ -150,6 +264,8 @@ export function createAnchoredDraftStore(options = {}) {
     if (drafts.some(d => d.id === draftId)) throw new Error('Duplicate anchored draft id: ' + draftId);
     const draft = {
       id: draftId, scope: anchor.scope, from: anchor.id,
+      anchorKind: anchor.kind ?? 'port',
+      wire: anchor.kind === 'segment' && anchor.wire ? { ...anchor.wire } : null,
       anchorX: anchor.x, anchorY: anchor.y,
       x: freePoint.x, y: freePoint.y,
       connected: false, to: null, port: null, phase: 'dragging',
@@ -336,6 +452,7 @@ export function mountAnchoredDraftLayer(board, options = {}) {
   let session = null; // AbortController for the current armed session
   let dragId = null;
   let hover = null; // {scope, id, port} input port under the free end
+  let hoverOut = false; // output port under the free end (wrong side)
   let lastReason = null;
   let disposed = false;
 
@@ -369,6 +486,12 @@ export function mountAnchoredDraftLayer(board, options = {}) {
       anchorDot.className = 'fw-anchored-draft-anchor';
       anchorDot.dataset.scope = draft.scope;
       anchorDot.dataset.from = draft.from;
+      anchorDot.dataset.anchorKind = draft.anchorKind ?? 'port';
+      if (draft.wire) {
+        anchorDot.dataset.wireFrom = draft.wire.from;
+        anchorDot.dataset.wireTo = draft.wire.to;
+        anchorDot.dataset.wirePort = String(draft.wire.port);
+      }
       anchorDot.setAttribute('aria-hidden', 'true');
       anchorDot.style.cssText = 'position:absolute;width:12px;height:12px;left:' + draft.anchorX +
         'px;top:' + draft.anchorY + 'px;transform:translate(-50%,-50%);border:2px solid #c98a00;' +
@@ -395,7 +518,7 @@ export function mountAnchoredDraftLayer(board, options = {}) {
       handle.append(tag);
       layer.append(handle);
     } else if (store.isArmed()) {
-      text = tr('已武装锚定草稿 — 从输出端口拖动', 'Anchored draft armed — drag from an output port');
+      text = tr('已武装锚定草稿 — 从输出端口或连线拖动', 'Anchored draft armed — drag from an output port or a wire segment');
       hint = tr('按 Esc 取消', 'Press Esc to cancel');
     }
     if (!text) { layer.hidden = true; return; }
@@ -406,7 +529,8 @@ export function mountAnchoredDraftLayer(board, options = {}) {
       'gap:8px;align-items:center;background:rgba(255,255,255,.92);border:1px dashed #c98a00;' +
       'border-radius:4px;padding:4px 6px;font-size:12px;color:#5c4300;max-width:calc(100% - 16px)';
     const label = doc.createElement('span');
-    label.textContent = text + (hint && !lastReason ? ' · ' + hint : '');
+    // `text` already carries the status hint (and any refusal reason).
+    label.textContent = text;
     status.append(label);
     if (store.isArmed() || draft) {
       const cancelButton = doc.createElement('button');
@@ -424,22 +548,90 @@ export function mountAnchoredDraftLayer(board, options = {}) {
     layer.append(status);
   }
 
-  function pickInputPort(event) {
+  // Elements under the free end, topmost first. The draft handle sits
+  // exactly on the free end (pointer-events:auto, for re-grabbing), so
+  // `elementFromPoint` alone reports the handle instead of the port
+  // underneath it; walk the stack past the handle/layer to find the
+  // real port. Falls back to the event target when no stack API exists.
+  function elementsUnderPointer(event) {
+    if (typeof doc.elementsFromPoint === 'function') {
+      try {
+        const stack = doc.elementsFromPoint(event.clientX, event.clientY);
+        if (Array.isArray(stack) && stack.length) return stack;
+      } catch { /* fall through */ }
+    }
     const fromPoint = typeof doc.elementFromPoint === 'function'
       ? doc.elementFromPoint(event.clientX, event.clientY) : null;
-    const el = fromPoint ?? event.target;
-    const port = el?.closest?.('.fx-port');
-    if (!port || port.dataset?.port === 'out') return null;
-    const endpoint = portEndpoint(port);
-    if (!endpoint) return null;
-    return { scope: endpoint.scope, id: endpoint.id, port: port.dataset.port === 'b' ? 1 : 0 };
+    return [fromPoint ?? event.target].filter(Boolean);
+  }
+
+  function pickInputPort(event) {
+    for (const el of elementsUnderPointer(event)) {
+      const port = el?.closest?.('.fx-port');
+      if (!port) continue;
+      if (port.dataset?.port === 'out') return null; // wrong side; hoverOut reports it
+      const endpoint = portEndpoint(port);
+      if (endpoint) return { scope: endpoint.scope, id: endpoint.id, port: port.dataset.port === 'b' ? 1 : 0 };
+    }
+    return null;
+  }
+
+  // Wire descriptor from a rendered arc's DOM data attributes — the same
+  // identity canvas-board writes and canvas-cables reads.
+  function arcDescriptor(arc) {
+    if (!arc || !arc.dataset) return null;
+    return {
+      scope: arc.dataset.scope, from: arc.dataset.from, to: arc.dataset.to,
+      port: Number(arc.dataset.port), feed: arc.dataset.feed || undefined,
+    };
+  }
+
+  // Resolve a hit arc to a segment anchor: source node via the host's
+  // `anchor()`, falling back to the press point when the host has no
+  // geometry for it. The preview still starts at the source, as in the
+  // port path, so a mid-wire grab branches from the upstream end.
+  function segmentAnchorFromArc(arc, point) {
+    const wire = arcDescriptor(arc);
+    if (!wire || !point) return null;
+    const resolved = resolveSegmentAnchor(wire, point);
+    if (!resolved) return null;
+    const at = anchorOf?.(resolved.scope, resolved.id, true, 0);
+    if (at && Number.isFinite(at.x) && Number.isFinite(at.y)) return { ...resolved, x: at.x, y: at.y };
+    return resolved;
+  }
+
+  function pickWireSegment(event) {
+    const point = draftBoardPoint(board, event);
+    if (!point) return null;
+    // Direct hit: the press landed on the arc itself (its `.hit` stroke).
+    const direct = event.target?.closest?.('.wire.fx-arc');
+    if (direct && direct.style?.display !== 'none' && !direct.classList?.contains?.('fx-lines-hidden')) {
+      const anchored = segmentAnchorFromArc(direct, point);
+      if (anchored) return anchored;
+    }
+    // Sampled fallback: nearest `.line` within tolerance of the press.
+    const candidates = [];
+    const arcs = typeof board.querySelectorAll === 'function'
+      ? board.querySelectorAll('.wire.fx-arc') : [];
+    for (const arc of arcs) {
+      if (arc.style?.display === 'none' || arc.classList?.contains?.('fx-lines-hidden')) continue;
+      const line = typeof arc.querySelector === 'function' ? arc.querySelector('.line') : null;
+      if (!line) continue;
+      candidates.push({ arc, line, ...arcDescriptor(arc) });
+    }
+    const hit = nearestWireSegment(candidates, { x: event.clientX, y: event.clientY });
+    return hit ? segmentAnchorFromArc(hit.arc, point) : null;
   }
 
   function endActiveDrag() {
     if (dragId && store.has(dragId)) {
       store.endDrag(dragId);
       const draft = store.get(dragId);
-      if (draft && hover && hover.scope === draft.scope) {
+      if (draft && hoverOut && !hover) {
+        // Released on an output port: wrong side of the wire. The draft
+        // stays dangling; the gate never sees a commit attempt.
+        lastReason = 'incompatible-port';
+      } else if (draft && hover && hover.scope === draft.scope) {
         const gate = store.checkCommit(dragId, { to: hover.id, port: hover.port },
           getSnapshot?.(draft.scope), { authorized: editable() });
         if (gate.ok) {
@@ -457,6 +649,7 @@ export function mountAnchoredDraftLayer(board, options = {}) {
     }
     dragId = null;
     hover = null;
+    hoverOut = false;
     render();
   }
 
@@ -465,6 +658,7 @@ export function mountAnchoredDraftLayer(board, options = {}) {
     lastReason = null;
     dragId = null;
     hover = null;
+    hoverOut = false;
     disarm();
     render();
   }
@@ -486,24 +680,42 @@ export function mountAnchoredDraftLayer(board, options = {}) {
       return;
     }
     const port = event.target?.closest?.('.fx-port[data-port="out"]');
-    if (!port) return; // Not an output port: normal selection / cable drag proceeds.
-    const endpoint = portEndpoint(port);
-    if (!endpoint || store.count() > 0) {
-      if (store.count() > 0) lastReason = 'already-anchored';
+    if (port) {
+      const endpoint = portEndpoint(port);
+      if (!endpoint || store.count() > 0) {
+        if (store.count() > 0) lastReason = 'already-anchored';
+        render();
+        return;
+      }
+      const point = draftBoardPoint(board, event);
+      if (!point || !anchorOf) return;
+      const anchorPoint = anchorOf(endpoint.scope, endpoint.id, true, 0);
+      if (!anchorPoint || !Number.isFinite(anchorPoint.x) || !Number.isFinite(anchorPoint.y)) return;
+      let draft;
+      try {
+        draft = store.begin(
+          { scope: endpoint.scope, id: endpoint.id, x: anchorPoint.x, y: anchorPoint.y },
+          point,
+        );
+      } catch { return; }
+      event.preventDefault();
+      event.stopPropagation();
+      lastReason = null;
+      dragId = draft.id;
+      try { board.setPointerCapture(event.pointerId); } catch { /* best-effort */ }
       render();
       return;
     }
-    const point = draftBoardPoint(board, event);
-    if (!point || !anchorOf) return;
-    const anchorPoint = anchorOf(endpoint.scope, endpoint.id, true, 0);
-    if (!anchorPoint || !Number.isFinite(anchorPoint.x) || !Number.isFinite(anchorPoint.y)) return;
+    // Wire-segment anchoring: the source node of the hit wire becomes
+    // the anchor, the free end starts at the press. Existing wires are
+    // never touched; only the draft is created.
+    const segment = pickWireSegment(event);
+    if (!segment) return; // Empty canvas: normal selection / pan proceeds.
+    if (store.count() > 0) { lastReason = 'already-anchored'; render(); return; }
+    const freePoint = draftBoardPoint(board, event);
+    if (!freePoint) return;
     let draft;
-    try {
-      draft = store.begin(
-        { scope: endpoint.scope, id: endpoint.id, x: anchorPoint.x, y: anchorPoint.y },
-        point,
-      );
-    } catch { return; }
+    try { draft = store.begin(segment, freePoint); } catch { return; }
     event.preventDefault();
     event.stopPropagation();
     lastReason = null;
@@ -518,6 +730,8 @@ export function mountAnchoredDraftLayer(board, options = {}) {
     if (!point) return;
     store.moveFreeEnd(dragId, point.x, point.y);
     hover = pickInputPort(event);
+    hoverOut = !hover && elementsUnderPointer(event)
+      .some(el => el?.closest?.('.fx-port[data-port="out"]'));
     render();
   }
 
@@ -582,6 +796,7 @@ export function mountAnchoredDraftLayer(board, options = {}) {
     store.disarm();
     dragId = null;
     hover = null;
+    hoverOut = false;
     render();
     onStateChange?.();
   }
@@ -609,6 +824,7 @@ export function mountAnchoredDraftLayer(board, options = {}) {
       session = null;
       dragId = null;
       hover = null;
+      hoverOut = false;
       lastReason = null;
       render();
       onStateChange?.();
@@ -638,8 +854,8 @@ export function anchoredDraftButton(options = {}) {
   button.className = 'tool fx-anchored-draft-button';
   button.dataset.anchoredDraft = '';
   button.textContent = label;
-  button.title = zh ? '从输出端口锚定一条未连接草稿（会话内视觉暂存）'
-    : 'Anchor a not-yet-connected draft from an output port (session-only staging)';
+  button.title = zh ? '从输出端口或连线锚定一条未连接草稿（会话内视觉暂存）'
+    : 'Anchor a not-yet-connected draft from an output port or a wire segment (session-only staging)';
   button.setAttribute('aria-label', label);
   button.setAttribute('aria-pressed', 'false');
   // Before the non-shrinking .actions cluster (zoom controls), so the
