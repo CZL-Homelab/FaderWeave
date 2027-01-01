@@ -59,6 +59,13 @@ add_executable(fw_true_peak_tests ../../tests/desktop/true_peak_tests.cpp)
 target_link_libraries(fw_true_peak_tests PRIVATE fw_mix)
 add_test(NAME true_peak COMMAND fw_true_peak_tests)
 set_tests_properties(true_peak PROPERTIES TIMEOUT 30)
+# R&D isolation: the multitrack core is not part of fw_mix or any host
+# library. Its test target compiles the core directly, so nothing in
+# production links it until a separate, reviewed integration lands.
+add_executable(fw_multitrack_tests ../../tests/desktop/multitrack_tests.cpp audio/multitrack.cpp)
+target_include_directories(fw_multitrack_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME multitrack COMMAND fw_multitrack_tests)
+set_tests_properties(multitrack PROPERTIES TIMEOUT 30)
 add_executable(fw_programme_bench EXCLUDE_FROM_ALL ../../tests/desktop/programme_bench.cpp)
 target_link_libraries(fw_programme_bench PRIVATE fw_mix)
 add_executable(fw_effects_tests ../../tests/desktop/effects_tests.cpp)
