@@ -116,3 +116,19 @@ test('never label an unverifiable listener or malformed matrix as isolated',()=>
     assert.ok(listenerTable({mix,t},{},'bus.A3').includes(t('listenerInvalid')));
   }
 });
+
+test('both route views reject stale compiled gates and reordered output columns',()=>{
+  const mix=interviewMix();
+  mix.racks={'in1:A3':{...emptyGraph(),links:[]}};
+  assert.equal(listenerRoutes(mix,'bus.A3'),null);
+  const swapped=studioMix(1,2,true);
+  swapped.buses.reverse();
+  swapped.edges.reverse();
+  assert.equal(listenerRoutes(swapped,'bus.A1'),null);
+});
+
+test('listener inspection reads only route fields, even on other outputs',()=>{
+  const mix=studioMix(1,2,true);
+  Object.defineProperty(mix.edges[0],'privateLabel',{enumerable:true,get(){throw Error('unrelated read');}});
+  assert.equal(listenerRoutes(mix,'bus.A2').rows[0].reason,'open');
+});

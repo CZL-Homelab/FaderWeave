@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { esc, name, tag } from '../console/ui.mjs';
 import { matrixLabel, routeWarning } from './listener-routes.mjs';
-import { returnsToSelf } from './interview.mjs';
+import { returnRisk } from './interview.mjs';
 import { sendPreview } from './send-preview.mjs';
 
 export const previewMessages={
   sendPreview:['预演发送','Preview sends'],
-  previewHint:['勾选输出，在副本中反转这条发送。切换输入或离开即清空，现场不变。',
-    'Check an output to reverse its send in a copy. Changing input or leaving clears the preview. Live routes stay unchanged.'],
+  previewHint:['勾选输出可在副本中反转发送，未勾选的保持原样。切换输入或离开即清空，现场不变。',
+    'Check an output to reverse its send in a copy. Unchecked sends stay as they are. Changing input or leaving clears the preview. Live routes stay unchanged.'],
   previewReset:['重置预演','Reset preview'],
   previewFlip:['反转','Reverse'],
   previewCurrent:['当前','Current'],
@@ -31,16 +31,17 @@ export function previewPage(model,state,page,sourceId) {
   page.innerHTML=`<div class="signal-fields"><label>${t('input')}
     <select data-preview-input>${mix.inputs.map(input=>
       `<option value="${esc(input.id)}" ${inputId===input.id?'selected':''}>${esc(tag(input))} · ${name(input,t)}</option>`).join('')}</select>
-    </label></div><p>${t('previewHint')}</p>
+    </label></div><p id="preview-hint">${t('previewHint')}</p>
     <div class="signal-actions"><button type="button" data-action="preview-reset">${t('previewReset')}</button>
       <span role="status" data-preview-count></span></div>
     <table class="listener-table send-preview" aria-label="${t('sendPreview')}">
       <thead><tr>${['listenerBus','previewFlip','previewCurrent','previewResult'].map(key=>
-        `<th scope="col">${t(key)}</th>`).join('')}</tr></thead>
-      <tbody>${mix.buses.map(bus=>`<tr data-preview-output="${esc(bus.id)}">
-        <th scope="row">${esc(bus.code)} · <bdi>${name(bus,t)}</bdi><small></small></th>
-        <td><input type="checkbox" data-preview-flip="${esc(bus.id)}" aria-label="${t('previewFlip')} · ${esc(bus.code)} · ${name(bus,t)}"></td>
-        <td></td><td></td></tr>`).join('')}</tbody>
+        `<th scope="col" id="${key}">${t(key)}</th>`).join('')}</tr></thead>
+      <tbody>${mix.buses.map((bus,j)=>`<tr data-preview-output="${esc(bus.id)}">
+        <th scope="row">${esc(bus.code)} · <bdi>${name(bus,t)}</bdi><small id="preview-warning-${j}"></small></th>
+        <td><input type="checkbox" data-preview-flip="${esc(bus.id)}" aria-label="${t('previewFlip')} · ${esc(bus.code)} · ${name(bus,t)}"
+          aria-describedby="preview-hint preview-warning-${j} previewCurrent preview-before-${j} previewResult preview-after-${j}"></td>
+        <td id="preview-before-${j}"></td><td id="preview-after-${j}"></td></tr>`).join('')}</tbody>
     </table><p>${t('listenerNote')}</p>
     <p>${t(first.trial?'previewMask':'listenerUnverified')}</p>`;
   const picker=page.querySelector('[data-preview-input]');
@@ -50,10 +51,11 @@ export function previewPage(model,state,page,sourceId) {
   const lost=()=>state.error==='missingDevice';
   function refresh(initial) {
     if (!page.isConnected || document.hidden || !page.contains(picker)) return;
+    if (model.live || model.mix!==mix || run!==state.run) return reject();
     const i=mix.inputs.findIndex(input=>input.id===picker.value);
     // Rebinding can change a target in place. Never transfer a proposal to it.
-    const current=[...model.mix.inputs,...model.mix.buses];
-    if (model.live || model.mix!==mix || run!==state.run || i<0 || current.length!==slots.length ||
+    const current=[...mix.inputs,...mix.buses];
+    if (i<0 || current.length!==slots.length ||
         current.some((slot,k)=>slot!==slots[k] || slot.target!==targets[k])) return reject();
     const selected=new Set();
     for (const [j,box] of flips.entries()) {
@@ -63,14 +65,11 @@ export function previewPage(model,state,page,sourceId) {
     }
     const result=initial ?? sendPreview(mix,picker.value,selected);
     if (!result) return reject();
-    const risks=returnsToSelf({rehearsal:result.trial,edges:result.rows.map(({after},j)=>({
-      id:mix.edges[i*mix.buses.length+j].id,enabled:after.enabled
-    }))});
     let added=0,removed=0;
     for (const [j,{before,after}] of result.rows.entries()) {
       const cells=flips[j].closest('tr').cells;
       const warning=lost()?'missingDevice':routeWarning(model,state,i,mix.buses[j]);
-      const risk=risks.some(edge=>edge.id===mix.edges[i*mix.buses.length+j].id);
+      const risk=result.trial && after.enabled && returnRisk(mix.edges[i*mix.buses.length+j].id);
       cells[0].querySelector('small').textContent=warning?t(warning):'';
       cells[0].classList.toggle('blocked',Boolean(warning));
       for (const [k,path] of [before,after].entries()) {
@@ -89,9 +88,13 @@ export function previewPage(model,state,page,sourceId) {
     for (const box of flips) box.checked=false;
     refresh();
   }
-  page.addEventListener('change',({target})=>{
+  page.addEventListener('change',event=>{
+    const {target}=event;
+    if (target!==picker && !flips.includes(target)) return;
+    // A preview change must never finish a pending fader edit in the document.
+    event.stopPropagation();
     if (target===picker) reset();
-    else if (flips.includes(target)) refresh();
+    else refresh();
   });
   refresh(first);
   return {refresh,reset};
