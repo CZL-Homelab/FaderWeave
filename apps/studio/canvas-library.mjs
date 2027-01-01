@@ -8,16 +8,29 @@ import { icon } from '../console/ui.mjs';
 // src/components/sidebar/tabs/NodeLibrarySidebarTab.vue
 //   search input lines 116-126, leaf draggable / sidebar_drag lines 426-434,
 //   category section headers, GroupBy / SortBy controls.
-// Original DOM code. No upstream source copied. Deliberately not copied:
-// GroupBy / SortBy dropdowns (catalog order is preserved within fixed
-// categories), the upstream sidebar drag ghost and its multi-view drop
-// targets, and any network / marketplace behaviour. This panel is a local,
-// persistent dock beside the canvas host: it is a flex sibling of the host
-// in a row wrapper, never an overlay over the board, so it cannot cover
-// canvas controls. It only ever issues the same draft `add` used by the
-// background search menu, always detached.
+// Original DOM code. No upstream source copied. Upstream offers grouping
+// by category / module / source and sorting by original order /
+// alphabetical, defaulting to category + original and persisting both in
+// localStorage. The local catalog has no python_module or node source, so
+// module / source grouping would collapse to one bucket and is omitted;
+// the local modes are category + flat grouping and catalog + name
+// sorting, shown as labelled <select> controls instead of popovers.
+// Deliberately not copied: the upstream sidebar drag ghost and its
+// multi-view drop targets, and any network / marketplace behaviour. This
+// panel is a local, persistent dock beside the canvas host: it is a flex
+// sibling of the host in a row wrapper, never an overlay over the board,
+// so it cannot cover canvas controls. It only ever issues the same draft
+// `add` used by the background search menu, always detached.
 export const LIBRARY_DRAG_TYPE = 'application/x-faderweave-node';
 const collapsedKey = 'fw.canvas.library.collapsed.v1';
+
+export const LIBRARY_GROUP_MODES = ['category', 'flat'];
+export const LIBRARY_SORT_MODES = ['catalog', 'name'];
+export const DEFAULT_LIBRARY_GROUP_MODE = 'category';
+export const DEFAULT_LIBRARY_SORT_MODE = 'catalog';
+export const LIBRARY_PREFERENCES_KEY = 'fw.canvas.library.view.v1';
+const isGroupMode = value => LIBRARY_GROUP_MODES.includes(value);
+const isSortMode = value => LIBRARY_SORT_MODES.includes(value);
 
 // Collapsed by default: the dock starts as a narrow toggle rail, and a
 // stored 'false' restores an expanded panel.
@@ -62,6 +75,80 @@ export function filterLibrary(query) {
     entries: q ? entries.filter(({ kind }) => libraryFindText(kind).includes(q)) : entries
   }));
   return groups.filter(({ entries }) => entries.length);
+}
+
+// Group / sort preferences are view state only: they never touch audio,
+// undo or saved scenes. Unknown or missing values fall back to the
+// defaults, so a stale or hand-edited stored preference cannot break the
+// panel. Storage access is guarded like the collapsed flag, and the
+// parse / serialize helpers are pure for tests.
+export function normalizeLibraryPreferences(value) {
+  const source = value && typeof value === 'object' ? value : {};
+  return {
+    groupMode: isGroupMode(source.groupMode) ? source.groupMode : DEFAULT_LIBRARY_GROUP_MODE,
+    sortMode: isSortMode(source.sortMode) ? source.sortMode : DEFAULT_LIBRARY_SORT_MODE
+  };
+}
+export function parseLibraryPreferences(raw) {
+  if (typeof raw !== 'string' || !raw) return normalizeLibraryPreferences(null);
+  try { return normalizeLibraryPreferences(JSON.parse(raw)); } catch { return normalizeLibraryPreferences(null); }
+}
+export function serializeLibraryPreferences(value) {
+  const { groupMode, sortMode } = normalizeLibraryPreferences(value);
+  return JSON.stringify({ groupMode, sortMode });
+}
+export function readLibraryPreferences(storage) {
+  try {
+    const store = storage ?? globalThis.localStorage;
+    return parseLibraryPreferences(store?.getItem?.(LIBRARY_PREFERENCES_KEY));
+  } catch { return normalizeLibraryPreferences(null); }
+}
+export function writeLibraryPreferences(storage, value) {
+  try {
+    const store = storage ?? globalThis.localStorage;
+    store?.setItem?.(LIBRARY_PREFERENCES_KEY, serializeLibraryPreferences(value));
+    return true;
+  } catch { return false; } // Private browsing.
+}
+
+// The label shown for an entry in the active language: zh uses label[0],
+// en uses label[1], mirroring how entries are rendered. Falls back to the
+// kind for a malformed definition.
+export function libraryEntryLabel(entry, zh) {
+  const label = entry?.def?.label;
+  const value = zh ? label?.[0] : label?.[1];
+  return typeof value === 'string' && value ? value : entry?.kind ?? '';
+}
+
+// Copy of entries in catalog order, or a stable sort by displayed label
+// when sortMode is 'name'. Array#sort is stable, so equal labels keep
+// catalog order. Unknown modes keep catalog order.
+export function sortLibraryEntries(entries, sortMode, zh = false) {
+  const list = Array.isArray(entries) ? [...entries] : [];
+  if (sortMode !== 'name') return list;
+  return list.sort((a, b) => libraryEntryLabel(a, zh)
+    .localeCompare(libraryEntryLabel(b, zh), zh ? 'zh-Hans-CN' : 'en'));
+}
+
+// Filter, group and sort in one pass. 'category' keeps first-appearance
+// group order and sorts within each group only; 'flat' returns one group
+// with group null (no section headers) sorted across every entry. The
+// default (category + catalog) reproduces filterLibrary exactly, using
+// the same find-text matching and empty-group dropping.
+export function organizeLibrary(query, groupMode = DEFAULT_LIBRARY_GROUP_MODE,
+  sortMode = DEFAULT_LIBRARY_SORT_MODE, zh = false) {
+  const mode = isGroupMode(groupMode) ? groupMode : DEFAULT_LIBRARY_GROUP_MODE;
+  const sort = isSortMode(sortMode) ? sortMode : DEFAULT_LIBRARY_SORT_MODE;
+  const q = String(query ?? '').trim().toLowerCase();
+  const matches = entries => q ? entries.filter(({ kind }) => libraryFindText(kind).includes(q)) : entries;
+  if (mode === 'flat') {
+    const entries = sortLibraryEntries(
+      libraryGroups().flatMap(({ entries }) => matches(entries)), sort, zh);
+    return entries.length ? [{ group: null, entries }] : [];
+  }
+  return libraryGroups()
+    .map(({ group, entries }) => ({ group, entries: sortLibraryEntries(matches(entries), sort, zh) }))
+    .filter(({ entries }) => entries.length);
 }
 
 // A drop payload carries only a kind. Anything else, and any kind the
@@ -134,7 +221,53 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
   empty.className = 'fx-library-empty';
   empty.textContent = tr('没有匹配的节点','No matching nodes');
   empty.hidden = true;
-  body.append(search, list, empty);
+  // GroupBy / SortBy as labelled selects in the body flow, above the list.
+  // They are restored from localStorage on mount and re-applied on
+  // remount; changing one only re-renders the list below, so the search
+  // query is untouched and focus stays on the control that changed.
+  const preferences = readLibraryPreferences();
+  let groupMode = preferences.groupMode;
+  let sortMode = preferences.sortMode;
+  function makeControl(captionText, options, initial, onChange) {
+    const wrap = doc.createElement('label');
+    wrap.className = 'fx-library-control';
+    const caption = doc.createElement('span');
+    caption.className = 'fx-library-control-label';
+    caption.textContent = captionText;
+    const select = doc.createElement('select');
+    select.className = 'fx-library-select';
+    select.setAttribute('aria-label', captionText);
+    for (const [value, text] of options) {
+      const option = doc.createElement('option');
+      option.value = value;
+      option.textContent = text;
+      select.append(option);
+    }
+    select.value = initial;
+    on(select, 'change', () => onChange(select.value));
+    wrap.append(caption, select);
+    return { wrap, select };
+  }
+  const controls = doc.createElement('div');
+  controls.className = 'fx-library-controls';
+  const groupControl = makeControl(tr('分组', 'Group by'),
+    [['category', tr('分类', 'Category')], ['flat', tr('不分组', 'Flat')]],
+    groupMode, value => {
+      if (!isGroupMode(value) || value === groupMode) return;
+      groupMode = value;
+      writeLibraryPreferences(undefined, { groupMode, sortMode });
+      render();
+    });
+  const sortControl = makeControl(tr('排序', 'Sort by'),
+    [['catalog', tr('目录顺序', 'Catalog order')], ['name', tr('名称', 'Name')]],
+    sortMode, value => {
+      if (!isSortMode(value) || value === sortMode) return;
+      sortMode = value;
+      writeLibraryPreferences(undefined, { groupMode, sortMode });
+      render();
+    });
+  controls.append(groupControl.wrap, sortControl.wrap);
+  body.append(search, controls, list, empty);
   root.append(toggle, body);
   // Place the dock in the host's slot first, then move the host into it:
   // insertBefore needs the host still parented as its reference node.
@@ -143,13 +276,12 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
   if (parent) parent.insertBefore(dock, host);
   dock.append(root, host);
 
-  const sections = [];
-  for (const { group, entries } of libraryGroups()) {
-    const header = doc.createElement('div');
-    header.className = 'fx-library-group';
-    header.textContent = libraryGroupLabel(group, zh);
-    list.append(header); // Header first, then its entries: no insertBefore needed.
-    const buttons = [];
+  // Entry buttons are built once and pooled by kind, so re-rendering for
+  // a query, group or sort change only moves existing nodes into the
+  // organized order: click/drag listeners, ids and find text survive, and
+  // the search and control elements themselves are never replaced.
+  const byKind = new Map();
+  for (const { entries } of libraryGroups()) {
     for (const { kind, def } of entries) {
       const el = doc.createElement('button');
       el.type = 'button';
@@ -170,10 +302,8 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
         event.dataTransfer.setData(LIBRARY_DRAG_TYPE, kind);
       });
       on(el, 'dragend', () => { /* A cancelled drag fires no drop; nothing to undo. */ });
-      list.append(el);
-      buttons.push(el);
+      byKind.set(kind, el);
     }
-    sections.push({ header, buttons });
   }
 
   const visible = [];
@@ -187,17 +317,25 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
     el.setAttribute('aria-selected', 'true');
     search.setAttribute('aria-activedescendant', el.id);
   };
-  function apply() {
+  // Rebuild the list from the current query and preferences. Only list
+  // children move, so keyboard focus on the search input or on the
+  // control that changed is never stolen, and the query itself is read
+  // from the untouched search input.
+  function render() {
     select(-1);
-    const q = search.value.trim().toLowerCase();
     visible.length = 0;
-    for (const { header, buttons } of sections) {
-      const start = visible.length;
-      for (const el of buttons) {
-        el.hidden = q ? !el.dataset.find.includes(q) : false;
-        if (!el.hidden) visible.push(el);
+    for (const child of [...list.children]) child.remove();
+    for (const { group, entries } of organizeLibrary(search.value, groupMode, sortMode, zh)) {
+      if (group !== null) {
+        const header = doc.createElement('div');
+        header.className = 'fx-library-group';
+        header.textContent = libraryGroupLabel(group, zh);
+        list.append(header);
       }
-      header.hidden = visible.length === start;
+      for (const { kind } of entries) {
+        const el = byKind.get(kind);
+        if (el) { list.append(el); visible.push(el); }
+      }
     }
     empty.hidden = visible.length > 0;
   }
@@ -214,7 +352,7 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
     if (el) activate(el.dataset.kind, center());
   }
 
-  on(search, 'input', apply);
+  on(search, 'input', render);
   on(search, 'blur', () => select(-1));
   on(root, 'keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
@@ -239,7 +377,7 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
     if (event.key === 'Enter') { event.preventDefault(); addActive(); return; }
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (search.value) { search.value = ''; apply(); return; }
+      if (search.value) { search.value = ''; render(); return; }
       viewport.focus({ preventScroll: true });
     }
   });
@@ -266,12 +404,14 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
     event.preventDefault();
     add(kind, event);
   });
-  apply();
+  render();
   let disposed = false;
   return {
     el: root,
     dock,
     search,
+    groupBy: groupControl.select,
+    sortBy: sortControl.select,
     dispose() {
       if (disposed) return;
       disposed = true;
