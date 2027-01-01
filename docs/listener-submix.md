@@ -17,6 +17,12 @@ Mutes, solos, sends and effects still gate those inputs. The continuous meter an
 
 Enable [Duck music under speech](music-ducking.md) to try voice-triggered attenuation on this listener's B copy. Only eligible voices can lower the player. It defaults off.
 
+## Check one output in Studio
+
+Open **Signal path → By listener** or select an output and choose **By listener** in its channel details. Pick an output to see every input, including hidden strips. Each row shows the send setting and either the left and right matrix gains in dB or the first closed gate. The gains include pan and the input, send and bus faders. A hard pan can silence one side. A combined gain below −60 dB can still pass signal. The panel reads the current configuration even when stopped. It does not start a comparison, open devices or change the mix.
+
+Read **Isolation** separately. For example, enable the phone’s own send to A3 in Interview. The matrix can show a gain while the private A/B trial still excludes the phone. The trial also excludes the entire OBS return on both guest outputs. A1 and A2 have no such filter. A normal device, an alias and a Silent test slot cannot establish who is listening. Studio cannot remove one person from a mixed application or loopback source. Check the receiving end separately.
+
 ## Preventing self-return
 
 1. The [Interview model](../apps/studio/interview.mjs) checks five fixed sources, four destinations and 20 input-major sends. The native generator assigns independent signals by slot. Display names play no part in identification. The UI cannot override the exclusions.

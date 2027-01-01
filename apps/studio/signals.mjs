@@ -7,9 +7,10 @@ import { mountSnapshots, snapshotMessages } from './snapshots.mjs';
 import { mountHolds, holdMessages } from './holds.mjs';
 import { mountFollow, followMessages } from './follow.mjs';
 import { platform } from './host.mjs';
+import { listenerMessages, listenerTable } from './listener-routes.mjs';
 
 export const signalMessages = {
-  ...followMessages,...holdMessages,...snapshotMessages,...alignmentMessages,
+  ...followMessages,...holdMessages,...snapshotMessages,...alignmentMessages,...listenerMessages,
   signals:['信号链','Signal path'], pathTitle:['声音断在哪','Trace a signal'],
   pathRaw:['采集原始峰值','Capture peak'], pathBefore:['噪声门前','Before gate'],
   pathZero:['采集包全零','Zero samples'], pathGap:['未收到新采集包','No capture packets'],
@@ -68,7 +69,7 @@ export function mountSignals(context) {
     post({action:'inspectInput',run:state.run,selection});
   }
   const follow = mountFollow(context), holds = mountHolds(context);
-  const sections = {pathTitle:{open:diagnose}};
+  const sections = {pathTitle:{open:diagnose},byListener:{open:audience}};
   if (platform.name==='windows') sections.appTitle=follow;
   sections.holdTitle=holds;
   sections.snapshots=mountSnapshots(context);
@@ -97,6 +98,20 @@ export function mountSignals(context) {
     el('[aria-pressed="true"]')?.focus({preventScroll:true});
   }
   const visible = ()=>active() && opened==='pathTitle' && !document.hidden;
+  function audience() {
+    const {mix,t}=model;
+    el('.signal-page').innerHTML=`<div class="signal-fields"><label>${t('listenerBus')}
+      <select data-listener-bus>${mix.buses.map((bus,index)=>
+        `<option value="${esc(bus.id)}" ${index===j?'selected':''}>${esc(bus.code)} · ${name(bus,t)}</option>`).join('')}
+      </select></label></div><div data-listener-report></div>`;
+    refresh();
+  }
+  function refreshAudience() {
+    if (!active() || opened!=='byListener' || document.hidden) return;
+    // Keep the picker and keyboard focus intact when a host control changes.
+    const report=el('[data-listener-report]');
+    report.innerHTML=listenerTable(model,state,el('[data-listener-bus]').value);
+  }
   const unavailable = item=>model.unavailable?.has(item.id)?'pathLost':model.switching===item.id?'pathChanging':'';
   function diagnose() {
     const {mix,t} = model;
@@ -108,6 +123,7 @@ export function mountSignals(context) {
     refresh();
   }
   function refresh() {
+    if (opened==='byListener') return refreshAudience();
     if (!visible()) return;
     const {mix,t,inUse} = model;
     const {input,bus,edge,source,send,output,others} = pathEvidence(mix,i,j);
@@ -188,9 +204,10 @@ export function mountSignals(context) {
     refresh();
   }
   function receive(data) {
-    if (data.type==='hold') return holds.receive(data);
+    if (data.type==='hold') { holds.receive(data); return refreshAudience(); }
     if (data.type==='application') {
       follow.receive(data);
+      refreshAudience();
       if (active() && opened==='appTitle') follow.open();
       return;
     }
@@ -207,6 +224,10 @@ export function mountSignals(context) {
     el(input?'[data-action="signal-input"]':'[data-action="signal-read"]')?.focus({preventScroll:true});
   }
   panel.addEventListener('change',({target})=>{
+    if (active() && opened==='byListener' && target.matches('[data-listener-bus]')) {
+      j=model.mix.buses.findIndex(bus=>bus.id===target.value);
+      return refreshAudience();
+    }
     if (!visible() || !target.dataset.path) return;
     if (target.dataset.path==='inputs') i=+target.value;
     else j=+target.value;
@@ -220,6 +241,10 @@ export function mountSignals(context) {
   });
   function handle(key,id,button) {
     if (key==='signals') open();
+    else if (key==='listener-routes') {
+      j=model.mix.buses.findIndex(bus=>bus.id===id);
+      if (j>=0) open('byListener');
+    }
     else if (key==='hold-status') open('holdTitle');
     else if (key==='app-waiting') open('appTitle');
     else if (!active()) return false;
