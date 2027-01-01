@@ -46,8 +46,14 @@ export async function templateRevisionChecks(page) {
   assert.equal(await text('[data-template-base]'), 'Base');
   assert.equal(await get('[data-template-candidate]').inputValue(), 'candidate');
 
-  // 1. Structural matching is the default, and the hint says so.
+  // 1. Structural matching is the default, and the hint says so. Same-ID
+  // matching is opt-in only: the 'Assume same capture' box is shown in
+  // structural mode and unchecked by default.
   assert.equal(await get('[data-template-match]').inputValue(), 'structural');
+  assert.ok(await get('[data-template-same-capture-box]').isVisible());
+  assert.equal(await get('[data-template-same-capture]').isChecked(), false);
+  assert.match(await text('[data-template-same-capture-box]'),
+    /假设同次捕获|Assume same capture/);
   const hint = await text('[data-template-hint]');
   assert.match(hint, /结构对应|Structural|directed port topology/i);
   assert.match(hint, /端口|port/i);
@@ -72,6 +78,8 @@ export async function templateRevisionChecks(page) {
   // matched-pair arrow are gone, replaced by node churn.
   await get('[data-template-match]').selectOption('id');
   assert.equal(await get('[data-template-match]').inputValue(), 'id');
+  // The opt-in only applies to structural mode, so it is hidden in ID mode.
+  assert.equal(await get('[data-template-same-capture-box]').isVisible(), false);
   assert.match(await text('[data-template-hint]'),
     /按分段顺序和段内节点 ID|section order and local node IDs/i);
   const idFields = await text('[data-template-fields]');
