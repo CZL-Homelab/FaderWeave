@@ -10,7 +10,6 @@
 
 #ifdef _WIN32
 #include <io.h>
-#include <windows.h>
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -71,19 +70,20 @@ void putU32LE(std::uint8_t* at, std::uint32_t value) {
 // something the caller did not create.
 std::FILE* openExclusive(const std::filesystem::path& path) {
 #ifdef _WIN32
-    const HANDLE handle = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
-                                        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return nullptr;
-    const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_BINARY);
-    if (fd < 0) {
-        ::CloseHandle(handle);
-        return nullptr;
-    }
-    return ::fdopen(fd, "wb");
+#ifndef _O_BINARY
+#define _O_BINARY 0x8000 // Documented MSVC value; some UCRT headers hide it.
+#endif
+    const int fd = ::_wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY);
+    if (fd < 0) return nullptr;
+    std::FILE* stream = ::_wfdopen(fd, L"wb");
+    if (!stream) ::_close(fd);
+    return stream;
 #else
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (fd < 0) return nullptr;
-    return ::fdopen(fd, "wb");
+    std::FILE* stream = ::fdopen(fd, "wb");
+    if (!stream) ::close(fd);
+    return stream;
 #endif
 }
 
