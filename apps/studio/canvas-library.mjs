@@ -12,13 +12,15 @@ import { icon } from '../console/ui.mjs';
 // GroupBy / SortBy dropdowns (catalog order is preserved within fixed
 // categories), the upstream sidebar drag ghost and its multi-view drop
 // targets, and any network / marketplace behaviour. This panel is a local,
-// persistent sibling of the canvas viewport: it only ever issues the same
-// draft `add` used by the background search menu, always detached.
+// persistent dock beside the canvas host: it is a flex sibling of the host
+// in a row wrapper, never an overlay over the board, so it cannot cover
+// canvas controls. It only ever issues the same draft `add` used by the
+// background search menu, always detached.
 export const LIBRARY_DRAG_TYPE = 'application/x-faderweave-node';
 const collapsedKey = 'fw.canvas.library.collapsed.v1';
 
-// Collapsed by default: an expanded list would cover canvas controls
-// on load. A stored 'false' restores an expanded panel.
+// Collapsed by default: the dock starts as a narrow toggle rail, and a
+// stored 'false' restores an expanded panel.
 function readCollapsed() {
   try { return localStorage.getItem(collapsedKey) !== 'false'; } catch { return true; }
 }
@@ -78,7 +80,16 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
   const doc = viewport.ownerDocument;
   const host = viewport.parentElement;
   if (!host || typeof host.append !== 'function') return inert();
+  // Dock, never overlay: wrap the host and this panel in one flex row.
+  // The host stays viewport.parentElement, so every existing lookup through
+  // it (tools, route, toast, minimap) is unchanged; only its parent gains
+  // the wrapper. A parented host needs insertBefore to keep the wrapper in
+  // the host's exact grid slot; a detached host is wrapped in place.
+  const parent = host.parentElement;
+  if (parent && typeof parent.insertBefore !== 'function') return inert();
   if (!host.classList.contains('canvas-map-host')) host.classList.add('canvas-map-host');
+  const dock = doc.createElement('div');
+  dock.className = 'fx-library-dock';
   const tr = (cn, en) => zh ? cn : en;
   const canEdit = typeof editable === 'function' ? editable : () => true;
   const lifetime = new AbortController();
@@ -88,17 +99,19 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
   const root = doc.createElement('aside');
   root.className = 'fx-library';
   root.setAttribute('aria-label', tr('节点库','Node library'));
+  const collapsedInitially = readCollapsed();
+  root.dataset.collapsed = String(collapsedInitially);
   const toggle = doc.createElement('button');
   toggle.type = 'button';
   toggle.className = 'fx-library-toggle';
   toggle.setAttribute('aria-controls', id + '-body');
-  toggle.setAttribute('aria-expanded', String(!readCollapsed()));
+  toggle.setAttribute('aria-expanded', String(!collapsedInitially));
   toggle.innerHTML = icon('layers', 16);
   toggle.append(doc.createTextNode(tr('节点库','Node library')));
   const body = doc.createElement('div');
   body.className = 'fx-library-body';
   body.id = id + '-body';
-  body.hidden = toggle.getAttribute('aria-expanded') !== 'true';
+  body.hidden = collapsedInitially;
   const search = doc.createElement('input');
   search.type = 'search';
   search.className = 'fx-library-search';
@@ -119,7 +132,12 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
   empty.hidden = true;
   body.append(search, list, empty);
   root.append(toggle, body);
-  host.append(root);
+  // Place the dock in the host's slot first, then move the host into it:
+  // insertBefore needs the host still parented as its reference node.
+  // Panel first (left dock), then the host: both are flex children of the
+  // dock, so the panel takes layout space instead of pointer space.
+  if (parent) parent.insertBefore(dock, host);
+  dock.append(root, host);
 
   const sections = [];
   for (const { group, entries } of libraryGroups()) {
@@ -225,12 +243,14 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
     const open = toggle.getAttribute('aria-expanded') !== 'true';
     toggle.setAttribute('aria-expanded', String(open));
     body.hidden = !open;
+    root.dataset.collapsed = String(!open);
     writeCollapsed(!open);
     if (open) search.focus({ preventScroll: true });
   };
   // Drops only ever land on the canvas viewport itself. The panel is a
-  // sibling, so dropping on the panel, a card header control outside the
-  // viewport, or anywhere else never reaches this handler and is a no-op.
+  // dock sibling of the host, so dropping on the panel, a card header
+  // control outside the viewport, or anywhere else never reaches this
+  // handler and is a no-op.
   on(viewport, 'dragover', event => {
     if (!event.dataTransfer?.types?.includes(LIBRARY_DRAG_TYPE)) return;
     event.preventDefault();
@@ -243,12 +263,25 @@ export function canvasLibrary({ viewport, board, zh, editable, add } = {}) {
     add(kind, event);
   });
   apply();
+  let disposed = false;
   return {
     el: root,
+    dock,
     search,
     dispose() {
+      if (disposed) return;
+      disposed = true;
       lifetime.abort();
       root.remove();
+      // Unwrap exactly once: restore the host to the parent it had before
+      // mounting, in the slot the dock occupied, then drop the wrapper.
+      if (host.parentElement === dock) {
+        const dockParent = dock.parentElement;
+        if (dockParent && typeof dockParent.insertBefore === 'function')
+          dockParent.insertBefore(host, dock);
+        else host.remove();
+      }
+      dock.remove();
     }
   };
 }

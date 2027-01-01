@@ -36,13 +36,21 @@ class Node {
   set textContent(value) { this._text = String(value); this.children = []; }
   get innerHTML() { return this._html; }
   set innerHTML(value) { this._html = String(value); this.children = []; }
+  // Detach first, as the DOM does: reparenting must not leave the node in
+  // two parents' child lists (the dock mount relies on this).
+  _detach(node) {
+    const prev = node.parentElement;
+    if (prev) prev.children = prev.children.filter(child => child !== node);
+  }
   append(...nodes) {
     for (const node of nodes) {
+      this._detach(node);
       node.parentElement = this; node.parentNode = this;
       this.children.push(node);
     }
   }
   insertBefore(node, ref) {
+    this._detach(node);
     node.parentElement = this; node.parentNode = this;
     const at = ref ? this.children.indexOf(ref) : -1;
     if (at < 0) this.children.push(node); else this.children.splice(at, 0, node);
@@ -92,15 +100,21 @@ function mount({ editable = () => true } = {}) {
     createElement: tag => new Node(tag),
     createTextNode: text => { const node = new Node('#text'); node._text = text; return node; }
   };
+  // Mirror the real layout: the host (#surface) sits in a workspace
+  // grid beside a following sibling, so the dock must take the host's
+  // exact slot instead of moving to the end of the parent.
+  const workspace = new Node('div'); workspace.ownerDocument = doc;
   const host = new Node('section'); host.ownerDocument = doc;
+  const sibling = new Node('aside'); sibling.ownerDocument = doc;
   const viewport = new Node('div'); viewport.ownerDocument = doc;
   const board = new Node('div'); board.ownerDocument = doc;
   host.append(viewport);
   viewport.append(board);
+  workspace.append(host, sibling);
   globalThis.localStorage = { getItem: () => null, setItem: () => {} };
   const calls = [];
   const panel = canvasLibrary({ viewport, board, zh: false, editable, add: (kind, event) => calls.push([kind, event]) });
-  return { doc, host, viewport, board, panel, calls };
+  return { doc, workspace, sibling, host, viewport, board, panel, calls };
 }
 
 test('groups preserve catalog order and the shared aliases', () => {
@@ -144,6 +158,58 @@ test('mount renders grouped entries and a click issues exactly one draft add', (
   assert.equal(calls[0][1].clientX, 10);
   assert.equal(calls[0][1].clientY, 20);
   panel.dispose();
+});
+
+test('mount docks the panel as a flex sibling of the host, not an overlay', () => {
+  const { workspace, sibling, host, viewport, panel } = mount();
+  const dock = panel.el.parentElement;
+  assert.ok(dock, 'the panel has a wrapper');
+  assert.equal(dock.className, 'fx-library-dock');
+  assert.equal(host.parentElement, dock, 'the host moves into the dock');
+  assert.equal(viewport.parentElement, host, 'viewport.parentElement is still the host');
+  assert.deepEqual(dock.children, [panel.el, host], 'panel docks first (left), host second');
+  assert.ok(!host.children.includes(panel.el), 'the panel is never a child of the host');
+  assert.deepEqual(workspace.children, [dock, sibling], 'the dock keeps the host grid slot');
+  assert.equal(panel.dock, dock);
+  assert.equal(panel.el.dataset.collapsed, 'true', 'collapsed by default');
+  panel.dispose();
+});
+
+test('the toggle expands and collapses the dock rail without moving the host', () => {
+  const { workspace, host, panel } = mount();
+  const toggle = panel.el.children.find(el => el.className === 'fx-library-toggle');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(panel.el.children.find(el => el.className === 'fx-library-body').hidden, true);
+  toggle.onclick();
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(panel.el.dataset.collapsed, 'false');
+  assert.equal(panel.el.children.find(el => el.className === 'fx-library-body').hidden, false);
+  assert.equal(host.parentElement, panel.dock, 'expanding never re-parents the host');
+  toggle.onclick();
+  assert.equal(panel.el.dataset.collapsed, 'true');
+  assert.equal(workspace.children[0], panel.dock);
+  panel.dispose();
+});
+
+test('dispose unwraps the host to its original parent, exactly once', () => {
+  const { workspace, sibling, host, panel } = mount();
+  panel.dispose();
+  assert.equal(host.parentElement, workspace);
+  assert.deepEqual(workspace.children, [host, sibling], 'the host returns to its slot');
+  assert.equal(panel.el.parentElement, null);
+  panel.dispose(); // Second call is a no-op, not a re-unwrap.
+  assert.equal(host.parentElement, workspace);
+  assert.deepEqual(workspace.children, [host, sibling]);
+});
+
+test('dock CSS is layout-only: no absolute positioning over the board', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../apps/studio/canvas-library.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(css, /position\s*:\s*absolute/, 'no overlay positioning');
+  assert.doesNotMatch(css, /^\s*(top|left|right|z-index)\s*:/m, 'no offsets or stacking over the host');
+  assert.match(css, /\.fx-library-dock\s*\{[^}]*display:\s*flex/);
+  assert.match(css, /\.fx-library\s*\{[^}]*flex:\s*0 0 248px/);
+  assert.match(css, /\.fx-library\[data-collapsed="true"\]\s*\{[^}]*flex:\s*0 0 36px/);
 });
 
 test('search filters entries and locked state adds nothing', () => {

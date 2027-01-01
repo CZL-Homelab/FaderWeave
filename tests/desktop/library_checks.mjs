@@ -24,6 +24,18 @@ export async function libraryChecks(page) {
   await action('graph');
   if (await get('#graph-link').getAttribute('aria-pressed') === 'false') await get('#graph-link').click();
   await panel.waitFor();
+  // True dock: the panel is a flex sibling of the canvas host in a row
+  // wrapper, never positioned over the viewport, so it cannot intercept
+  // host controls at any width.
+  const docked = await page.evaluate(() => {
+    const panel = document.querySelector('.fx-library');
+    const host = document.querySelector('.viewport').parentElement;
+    const dock = panel.parentElement;
+    return dock?.classList.contains('fx-library-dock') === true &&
+      host.parentElement === dock && dock.children[0] === panel &&
+      dock.children[1] === host && getComputedStyle(panel).position !== 'absolute';
+  });
+  assert.equal(docked, true, 'library is a flex dock sibling of the host');
   assert.equal(await get('.fx-card').count(), 0);
   // Collapsed by default so the list never covers canvas controls on load.
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');

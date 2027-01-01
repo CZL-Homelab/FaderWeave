@@ -1,35 +1,54 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Persistent node library beside the viewport. A sibling of the scrolling
-   board, never a layer inside it: collapsing hides only this panel, and the
-   list scrolls internally so the board keeps its full width. */
+/* Persistent node library as a true dock: a flex sibling of the canvas
+   host in a row wrapper, never a layer over the board. Expanding takes
+   layout width from the host; collapsing leaves only the toggle rail.
+   The list scrolls internally, and the toggle lives in the dock column
+   itself, so no part of the panel ever occupies the viewport's pointer
+   area. No absolute positioning anywhere in this file. */
+.fx-library-dock {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  min-width: 0;
+  /* In the workspace grid, size to the host's own height instead of
+     stretching to a taller sibling row, so the panel matches the host. */
+  align-self: start;
+  align-items: stretch;
+}
+.fx-library-dock .canvas-map-host {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
 .fx-library {
-  /* Left dock: the right edge holds the minimap and surface controls,
-     so an overlay there covers assign buttons at narrow sizes. */
-  position: absolute;
-  left: 12px;
-  top: 56px;
-  z-index: 6;
+  flex: 0 0 248px;
   width: 248px;
-  max-width: calc(100% - 24px);
-  /* Keep the minimap strip at the bottom-right clear. */
-  max-height: calc(100% - 68px - 168px);
+  min-width: 0;
+  min-height: 0;
+  align-self: stretch;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-right: 0;
+  border-radius: 13px 0 0 13px;
   background: var(--raised);
-  box-shadow: 0 8px 28px var(--shadow);
   color: var(--ink);
   font: 13px/1.35 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
   user-select: none;
+}
+.fx-library[data-collapsed="true"] {
+  flex: 0 0 36px;
+  width: 36px;
 }
 .fx-library * { box-sizing: border-box; }
 .fx-library-toggle {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 8px;
   width: 100%;
+  flex: none;
   padding: 9px 10px;
   background: transparent;
   border: 0;
@@ -42,6 +61,13 @@
 }
 .fx-library-toggle svg { color: var(--a); flex: none; }
 .fx-library-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.fx-library[data-collapsed="true"] .fx-library-toggle {
+  justify-content: center;
+  gap: 0;
+  padding: 9px 0;
+  font-size: 0;
+  overflow: hidden;
+}
 .fx-library-body {
   display: flex;
   flex-direction: column;
@@ -104,7 +130,7 @@
 .fx-library-empty { padding: 10px; color: var(--sub); }
 .fx-library [hidden] { display: none !important; }
 @media (max-width: 720px) {
-  .fx-library { width: min(248px, calc(100% - 24px)); }
+  .fx-library:not([data-collapsed="true"]) { flex-basis: 200px; width: 200px; }
 }
 @media (forced-colors: active) {
   .fx-library-entry[aria-selected="true"] { outline-color: Highlight; }
