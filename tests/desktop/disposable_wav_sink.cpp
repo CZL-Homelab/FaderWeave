@@ -9,8 +9,9 @@
 #include <system_error>
 
 #ifdef _WIN32
-#include <io.h>
-#include <sys/stat.h>
+#include <fcntl.h> // _O_* flags for _wopen
+#include <io.h>    // _wfdopen, _close
+#include <sys/stat.h> // _S_IREAD, _S_IWRITE (pmode for _wopen with _O_CREAT)
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -71,21 +72,14 @@ void putU32LE(std::uint8_t* at, std::uint32_t value) {
 // something the caller did not create.
 std::FILE* openExclusive(const std::filesystem::path& path) {
 #ifdef _WIN32
-// Stable MSVC CRT ABI values; some UCRT <io.h> builds hide the flags.
-#ifndef _O_WRONLY
-#define _O_WRONLY 0x0001
-#endif
-#ifndef _O_CREAT
-#define _O_CREAT 0x0100
-#endif
-#ifndef _O_EXCL
-#define _O_EXCL 0x0400
-#endif
-#ifndef _O_BINARY
-#define _O_BINARY 0x8000
-#endif
-    // _O_CREAT requires the variadic pmode argument; without it the CRT
-    // reads a stale stack value as the access mode (possibly readonly).
+    // _wopen is variadic: when _O_CREAT (or _O_TEMPFILE) is set, the
+    // third argument is the creation pmode. Omitting it reads an
+    // unset register, so the file could be created with unusable
+    // (possibly readonly) permissions and seal()'s flush/close then
+    // fails even though append() had only buffered the data. Pass the
+    // real CRT flags from <fcntl.h> and _S_IREAD|_S_IWRITE from
+    // <sys/stat.h> -- the Windows analogue of the POSIX 0600 below --
+    // and keep _O_EXCL so an existing file is never overwritten.
     const int fd = ::_wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
                             _S_IREAD | _S_IWRITE);
     if (fd < 0) return nullptr;
@@ -161,20 +155,58 @@ bool DisposableWavSink::writeHeader() {
     return std::fwrite(header, 1, kHeaderBytes, stream_) == kHeaderBytes;
 }
 
-bool DisposableWavSink::patchHeader(std::uint64_t dataBytes) {
+void DisposableWavSink::setOriginFrame(std::uint32_t firstFrame) {
+    // Only before the first append: once bytes are on disk the origin
+    // is no longer a pre-run declaration, and a sealed sink is done.
+    if (!ok_ || sealed_ || writtenBytes_ != 0) return;
+    hasOrigin_ = true;
+    originFrame_ = firstFrame;
+}
+
+bool DisposableWavSink::patchHeader(std::uint64_t dataBytes, std::uint32_t committed) {
+    // fwck chunk: 8-byte chunk header + 16-byte payload.
+    static constexpr std::uint64_t kFwckChunkBytes = 24;
+    const std::uint64_t extraBytes = hasOrigin_ ? kFwckChunkBytes : 0;
+    if (dataBytes > static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) - 36 - extraBytes)
+        return false;
     std::FILE* stream = openReadWrite(path_);
     if (!stream) return false;
-    const std::uint32_t riffSize = 36U + static_cast<std::uint32_t>(dataBytes);
+    bool ok = true;
+    if (hasOrigin_) {
+        std::uint8_t chunk[kFwckChunkBytes] = {};
+        putTag(chunk + 0, "fwck");
+        putU32LE(chunk + 4, 16); // Payload size.
+        putU32LE(chunk + 8, originFrame_);
+        putU32LE(chunk + 12, sampleRate_);
+        putU32LE(chunk + 16, bytesPerFrame());
+        putU32LE(chunk + 20, committed);
+        ok = std::fseek(stream, static_cast<long>(kHeaderBytes + dataBytes), SEEK_SET) == 0 &&
+             std::fwrite(chunk, 1, kFwckChunkBytes, stream) == kFwckChunkBytes;
+    }
+    const std::uint32_t riffSize =
+        36U + static_cast<std::uint32_t>(dataBytes) + static_cast<std::uint32_t>(extraBytes);
     std::uint8_t field[4];
     putU32LE(field, riffSize);
-    const bool riff = std::fseek(stream, 4, SEEK_SET) == 0 &&
-                      std::fwrite(field, 1, 4, stream) == 4;
+    ok = ok && std::fseek(stream, 4, SEEK_SET) == 0 && std::fwrite(field, 1, 4, stream) == 4;
     putU32LE(field, static_cast<std::uint32_t>(dataBytes));
-    const bool data = std::fseek(stream, 40, SEEK_SET) == 0 &&
-                      std::fwrite(field, 1, 4, stream) == 4;
-    const bool flushed = std::fflush(stream) == 0;
-    const bool closed = std::fclose(stream) == 0;
-    return riff && data && flushed && closed;
+    ok = ok && std::fseek(stream, 40, SEEK_SET) == 0 && std::fwrite(field, 1, 4, stream) == 4;
+    ok = ok && std::fflush(stream) == 0;
+    ok = ok && std::fclose(stream) == 0;
+    if (ok) return true;
+    // Patch failure must leave no fwck chunk and no patched header,
+    // exactly as if seal had never reached the patch: truncate any
+    // fwck bytes back off and restore the placeholder header sizes.
+    std::error_code ec;
+    std::filesystem::resize_file(path_, kHeaderBytes + dataBytes, ec);
+    if (std::FILE* fix = openReadWrite(path_)) {
+        putU32LE(field, 36);
+        const bool riff = std::fseek(fix, 4, SEEK_SET) == 0 && std::fwrite(field, 1, 4, fix) == 4;
+        putU32LE(field, 0);
+        const bool data = std::fseek(fix, 40, SEEK_SET) == 0 && std::fwrite(field, 1, 4, fix) == 4;
+        std::fclose(fix);
+        (void)(riff && data);
+    }
+    return false;
 }
 
 bool DisposableWavSink::append(std::span<const std::uint8_t> bytes, std::uint32_t firstFrame) noexcept {
@@ -210,11 +242,12 @@ bool DisposableWavSink::seal(std::uint32_t committed) noexcept {
     const std::uint64_t dataBytes =
         static_cast<std::uint64_t>(committed) * bytesPerFrame();
     if (dataBytes > writtenBytes_) return false; // Never fabricate frames.
-    if (dataBytes > std::numeric_limits<std::uint32_t>::max() - 36) return false; // RIFF range.
+    if (dataBytes > std::numeric_limits<std::uint32_t>::max() - 36 - (hasOrigin_ ? 24 : 0))
+        return false; // RIFF range, including any fwck chunk.
     std::error_code ec;
     std::filesystem::resize_file(path_, kHeaderBytes + dataBytes, ec);
     if (ec) return false;
-    if (!patchHeader(dataBytes)) return false;
+    if (!patchHeader(dataBytes, committed)) return false;
     sealed_ = true;
     return true;
 }
