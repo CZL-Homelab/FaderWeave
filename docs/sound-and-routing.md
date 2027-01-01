@@ -42,7 +42,8 @@ Use the [Potato manual](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserM
 - [500 Hz dynamic EQ](dynamic-eq.md) has synthetic comparisons with bypass and full-band ducking for levels, phase, harmonics and mute recovery. Blind listening remains open.
 - [Shared voice reverb](voice-room.md) adds independent sends and one wet-only return per listener in the silent B preview. Impulse checks cover pre-delay, decay, stereo routing and mute. Guest tests include the wet path.
 - [Two-tap echo](voice-echo.md) runs independently alongside reverb in the synthetic B preview. Tests cover both stereo directions, separate feedback, shared-tail resets, guest exclusion and a single dry contribution.
-- [Short convolution](voice-ir.md) compares a fixed, sparse 2×2 impulse response with algorithmic reverb in the silent B preview. It defaults off. The synthetic trial checks timing, invalidation, listener isolation and cost. Longer dense responses, authorized room files and listening tests remain open. The next routing experiment is gain sharing for selected local speech microphones.
+- [Short convolution](voice-ir.md) compares a fixed, sparse 2×2 impulse response with algorithmic reverb in the silent B preview. It defaults off. The synthetic trial checks timing, invalidation, listener isolation and cost. Longer dense responses, authorized room files and listening tests remain open.
+- [Dual-mic gain sharing](audition.md#dual-mic-gain-sharing) compares six pairs of synthetic blocks in Interview. Local microphone selection and listening tests remain open.
 
 ## 2. Give one microphone three paths
 
@@ -57,6 +58,8 @@ Test acoustic echo cancellation separately for speakerphone use. Following the [
 Borrow the separate **speech, background noise and overall quality** ratings from [ITU-T P.835](https://www.itu.int/ITU-T/recommendations/rec.aspx?rec=p.835). Blind and randomize authorized Mandarin and English excerpts. Report paired scores, listener and clip counts and confidence intervals per scenario. Include 0.9 and bypass as controls. Keep current defaults if overall preference is inconclusive, clean speech regresses or more syllables vanish. Review provenance, licensing and cost for code, models and weights separately before deciding what to distribute after offline trials.
 
 ## 3. Route by listener
+
+Right-click a canvas input and choose [Preview sends](listener-submix.md#preview-sends-from-one-input). Check several outputs to compare stereo gains and blocking reasons before and after each change. The preview uses a temporary copy and discards it on exit. Check actual sound at the receiving end separately.
 
 **Select the listener, then adjust what they hear.** Drawing on [RØDE's custom submixes](https://help.rode.com/hc/en-us/articles/9011992585743-Why-Custom-Routing-in-Submixes-is-Essential-for-R%C3%98DECaster-Pro-II-and-R%C3%98DECaster-Duo), select headphones, call, program or a guest to show the levels sent to that destination. Offer linked levels, relative offsets and independent faders. Trace a source through direct paths, effect returns and sidechain triggers. Preview who gains or loses a feed. Keep the last valid mix until approval.
 
