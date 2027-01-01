@@ -29,7 +29,7 @@ Use Node 24 and `npm ci --ignore-scripts`. The browser fixtures run a stopped en
 | Resize · 尺寸 | Resize XY and notes with their content. Check the wire anchors, opposite corner, eight selection handles, fixed gaps, collapsed and pinned items, template sizes and cancel. Fit after a resize without reflowing channels. Double-click a corner to restore the original dimensions. | R, M |
 | Arrange · 排列 | Verify six alignments, two distribution axes and both size matches. Disable invalid actions. Undo without restoring an earlier mix. | R, M |
 | Navigation · 导航 | Wheel and drag keep the pointed region in view. Middle or Space drag from a title leaves the card in place. | G, S |
-| Select / Hand · 选择与抓手 | H pans from any card, even at Fit. V restores editing. Ctrl marquee takes precedence in Drag mode. Check arrow navigation, keyboard focus, a blur mid-pan, cancellation, remounts, text entry and undo isolation in a stopped scene. | H |
+| Select / Hand · 选择与抓手 | H pans from any card, even at Fit. V restores editing. In Drag mode, Ctrl/Cmd-drag starts a marquee from an FX card title as well as the background. Cancel from a selected frame to recover the frame selection. Check arrow navigation, keyboard focus, a blur mid-pan, cancellation, remounts, text entry and undo isolation in a stopped scene. | H |
 | Focus · 对焦 | Period, F and the selection toolbar frame positionable objects, including channels, groups and bends. With no such selection, frame all visible objects. Check reduced motion, interruption and the unchanged Fit button. | [V](../tests/desktop/fit_motion_checks.mjs), G, P |
 | Selection · 点选 | Toggling membership and opening a context menu on a member preserve the intended set. | G, P |
 | Interrupted gestures · 拖动中断 | Transfer actual pointer capture during a card or input/output drag. Check cancellation, blur, clean guides, unchanged links, and a fresh drag with one undo. Studio restores cancelled edits, including an explicit cancel where the upstream canvas may keep the movement. 只有正常松手才保存移动。失焦和指针取消还原原位，临时连线一并清除。 | [Node](../tests/canvas-pointer-loss.test.mjs), [Chromium](../tests/desktop/pointer_loss_checks.mjs) · `node tests/desktop/browser.mjs --pointer-loss-only` |
@@ -64,6 +64,10 @@ The upstream [group algorithm](https://github.com/Comfy-Org/ComfyUI_frontend/blo
 对照时把第三张卡拖到框边，中心未进入时不应跟随。移入后拖动标题，检查全部可动成员的位移相同。移出后再旁路，框外卡片保持原状。拖动右下角跨过中心，组内计数随落点更新。转接点按落点判断。组内的设备只跟随位置，绝不通过组开关切换麦克风。录音和外部接线不进入模板。
 
 Studio uses its own audio port checks, guarded mute and recording locks. Header switches can restore mixed processor states. Group templates are local detached copies. These audio adaptations and the DOM renderer remain distinct from the full ComfyUI runtime.
+
+In Drag navigation, the [primary-button handler](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts#L2446-L2467) gives the rectangle priority over moving a card. For a [click without a rectangle](https://github.com/Comfy-Org/ComfyUI_frontend/blob/f139c90ddbb00255dc312dc386aeea0af560311e/src/lib/litegraph/src/LGraphCanvas.ts#L2736-L2768), the keys still held at release determine membership. Standard navigation still uses the initial modifiers for a card move. Studio reserves the frame header, device controls, ports and reroute handles for their own actions.
+
+拖拽导航下，按住 Ctrl 或 Cmd 从效果卡片标题拖出矩形，卡片应留在原位。仅点击时，松开鼠标时仍按住修饰键才切换成员。先松开修饰键则只选当前卡片。已有组框选区时取消框选，组框应恢复选中。检查 H、M。
 
 ## Source comparison · 源码逐项对照
 
