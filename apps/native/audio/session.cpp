@@ -32,6 +32,12 @@ struct Closer {
 
 void merge(Meters& to, const Meters& from) {
     for (unsigned i = 0; i < maxInputs; ++i) accumulate(to.inputs[i], from.inputs[i]);
+    for (unsigned i = 0; i < maxInputs; ++i) {
+        // Compressor gain reduction is live state, not an accumulated peak:
+        // the newest snapshot replaces the previous reading.
+        to.compressorGain[i] = from.compressorGain[i];
+        to.compressorLive[i] = from.compressorLive[i];
+    }
     for (unsigned i = 0; i < maxOutputs; ++i) {
         accumulate(to.outputs[i], from.outputs[i]);
         to.limited[i] |= from.limited[i];

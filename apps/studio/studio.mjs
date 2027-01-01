@@ -395,7 +395,11 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       const [l,r,limited] = data.values[i];
       const muted = item.kind === 'input' ? inputGate(model.mix,item) !== 'open' : item.mute;
       const fullScale = Number.isSafeInteger(data.fullScale) ? !!(data.fullScale & (1<<i)) : undefined;
-      levels[item.id] = { l,r,muted,fullScale,limited };
+      // The compressor reading is live input-side state; null while the
+      // compressor is off, reset or the reading is unavailable.
+      const comp = item.kind === 'input' ? data.compressor?.[i] : null;
+      levels[item.id] = { l,r,muted,fullScale,limited,
+        reduction: comp?.[1] === true && Number.isFinite(comp[0]) ? comp[0] : null };
       if (limited) limitedUntil = performance.now() + 1200;
     }
     state.sync += data.resyncs;

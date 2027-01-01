@@ -74,6 +74,14 @@ struct Meters {
     std::array<Frame, maxInputs> inputs{};
     std::array<Frame, maxOutputs> outputs{};
     std::array<bool, maxOutputs> limited{};
+    // Read-only compressor gain reduction per input, recorded by the audio
+    // thread from the last processed block. `live` marks an enabled
+    // compressor that has processed audio since the previous read; `gain`
+    // is the linear factor actually applied to that block (1 = none). The
+    // reading is never derived from input or output peaks: an off, reset
+    // or not-yet-rendered input stays unavailable instead.
+    std::array<float, maxInputs> compressorGain{};
+    std::array<bool, maxInputs> compressorLive{};
     unsigned resyncs = 0;
 };
 
@@ -98,6 +106,11 @@ public:
         return detector == 0 && !switches.highPass && !switches.gate &&
             !switches.compressor && !switches.mono && !switches.invert;
     }
+    // Read-only compressor metering state. The gain is the linear factor
+    // actually applied to the last processed block; it is meaningful only
+    // while the compressor switch is on, and 1 means no reduction.
+    bool compressorEnabled() const noexcept { return switches.compressor; }
+    float compressorGain() const noexcept { return gain; }
     Frame process(Frame sample, CapturePeaks* peaks = nullptr) noexcept;
 };
 
