@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Synthetic, device-free execution checks for fw::LatencyCompensator.
 // Real Frame samples through bounded blocks; CHECK (not assert) so the
 // tests still run and fail under -DNDEBUG / Release.
@@ -137,11 +138,8 @@ int main() {
         CHECK(c.delayFrames() == 37);
         auto out = run(c, impulseBlock(50, 999));
         CHECK(firstNonzeroL(out) == 17); // History survived the failed configure.
-        LA::Plan empty = LA::compute({}, {});
+        auto empty = LA::compute({}, {});
         CHECK(!c.configure(empty, 1, 3));
-        LA::Plan forged; // Syntactically valid flag but over the cap.
-        forged.compensations.push_back({1, 3, 48001});
-        CHECK(!c.configure(forged, 1, 3));
         CHECK(c.delayFrames() == 37);
     }
     // Size mismatch leaves output untouched and reports failure.
@@ -175,35 +173,31 @@ int main() {
                         std::span<Frame>(inplace.data(), inplace.size())));
         CHECK(firstNonzeroL(inplace) == 3);
     }
-    // Plan identity: default-constructed and forged plans are not valid;
-    // non-existent edges are rejected, legal zero-compensation edges pass.
+    // Plan identity: a failed compute() result is not valid, non-existent
+    // edges are rejected, legal zero-compensation edges pass. Hand-built
+    // or edited plans are impossible: Plan state is private and only
+    // compute() constructs it.
     {
-        CHECK(!LA::Plan{}.ok());
         LatencyCompensator c;
-        CHECK(!c.configure(LA::Plan{}, 1, 3));
-        LA::Plan forged;
-        forged.compensations.push_back({1, 3, 37});
-        CHECK(!c.configure(forged, 1, 3));
+        auto failed = LA::compute({}, {});
+        CHECK(!failed.ok());
+        CHECK(!c.configure(failed, 1, 3));
         auto good = joinPlan(37);
         CHECK(!c.configure(good, 1, 9)); // No such edge in the graph.
         CHECK(!c.configure(good, 2, 1)); // Reversed edge is not legal.
         CHECK(c.configure(good, 2, 3));  // Legal edge, zero compensation.
         CHECK(c.delayFrames() == 0);
     }
-    // Tampered plans: duplicate or non-legal entries reject and the
-    // previous configuration and history are preserved.
+    // compensationFor distinguishes invalid plans, unknown edges and
+    // legal zero-compensation edges (no tampering path exists).
     {
-        LatencyCompensator c;
-        CHECK(c.configure(joinPlan(37), 1, 3));
-        CHECK(firstNonzeroL(run(c, impulseBlock(20, 0))) == -1);
-        auto dup = joinPlan(37);
-        dup.compensations.push_back({1, 3, 99}); // Duplicate for the same edge.
-        CHECK(!c.configure(dup, 1, 3));
-        CHECK(c.delayFrames() == 37);
-        auto stray = joinPlan(37);
-        stray.compensations.push_back({9, 3, 5}); // Entry for a non-legal edge.
-        CHECK(!c.configure(stray, 1, 3));
-        CHECK(firstNonzeroL(run(c, impulseBlock(50, 999))) == 17); // History intact.
+        auto good = joinPlan(37);
+        unsigned frames = 999;
+        CHECK(good.compensationFor(1, 3, frames) == LA::Plan::Lookup::legal && frames == 37);
+        CHECK(good.compensationFor(2, 3, frames) == LA::Plan::Lookup::legal && frames == 0);
+        CHECK(good.compensationFor(1, 9, frames) == LA::Plan::Lookup::unknownEdge);
+        auto failed = LA::compute({}, {});
+        CHECK(failed.compensationFor(1, 3, frames) == LA::Plan::Lookup::invalidPlan);
     }
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "latency_compensator_tests: ok\n";

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Synthetic, device-free checks for fw::LatencyAlignment.
 // Real bounded float buffers: an impulse is shifted sample-by-sample and
 // branch buffers are accumulated at the join. CHECK (not assert) so the
@@ -25,8 +26,9 @@ static Node nd(unsigned id, NodeClass k, unsigned proc = 0, unsigned creative = 
     return Node{id, k, LA::Clock{rate, domain}, proc, creative, bypass};
 }
 static unsigned findComp(const LA::Plan& p, unsigned from, unsigned to) {
-    for (const auto& c : p.compensations) if (c.from == from && c.to == to) return c.frames;
-    return 0;
+    unsigned frames = 0;
+    CHECK(p.compensationFor(from, to, frames) == LA::Plan::Lookup::legal);
+    return frames;
 }
 
 // Bounded impulse buffer. delay is applied by physically shifting the
@@ -124,7 +126,7 @@ int main() {
     {
         auto p = LA::compute({nd(1, NodeClass::passthrough), nd(2, NodeClass::creative, 0, 96),
                               nd(3, NodeClass::passthrough)}, {{1, 3}, {2, 3}});
-        CHECK(p.ok() && p.compensations.empty());
+        CHECK(p.ok() && p.compensations().empty());
         auto dry = branch(p, 1, 3, 0);
         auto echo = renderImpulse(96); // creativeDelay only, no hard latency
         CHECK(firstNonzero(dry) == 0);
@@ -134,7 +136,7 @@ int main() {
         // Large creative delay (15120) is also plan-only and still excluded.
         auto big = LA::compute({nd(1, NodeClass::passthrough), nd(2, NodeClass::creative, 0, 15120),
                                 nd(3, NodeClass::passthrough)}, {{1, 3}, {2, 3}});
-        CHECK(big.ok() && big.compensations.empty());
+        CHECK(big.ok() && big.compensations().empty());
     }
     // Creative node with BOTH hard processing and creative delay: hard
     // latency is aligned separately, creative tail stays at hard+creative.
@@ -152,12 +154,12 @@ int main() {
     {
         auto p = LA::compute({nd(1, NodeClass::passthrough), nd(2, NodeClass::processing, 24, 0, 48000, 1, true),
                               nd(3, NodeClass::passthrough)}, {{1, 3}, {2, 3}});
-        CHECK(p.ok() && p.compensations.empty());
+        CHECK(p.ok() && p.compensations().empty());
     }
     // Rejections (directed): clocks, unknown enum, duplicate edge, limits.
     auto expectBad = [](LA::Plan p, LA::Problem want) {
-        CHECK(!p.ok() && p.problem == want);
-        CHECK(p.compensations.empty() && p.maxArrival == 0); // no partial residue
+        CHECK(!p.ok() && p.problem() == want);
+        CHECK(p.compensations().empty() && p.maxArrival() == 0); // no partial residue
     };
     expectBad(LA::compute({nd(1, NodeClass::passthrough, 0, 0, 48000), nd(2, NodeClass::passthrough, 0, 0, 44100)}, {{1, 2}}), LA::Problem::clockMismatch);
     expectBad(LA::compute({nd(1, NodeClass::passthrough, 0, 0, 48000, 1), nd(2, NodeClass::passthrough, 0, 0, 48000, 2)}, {{1, 2}}), LA::Problem::clockMismatch);
@@ -189,9 +191,9 @@ int main() {
     {
         LA::Holder h;
         CHECK(h.update({nd(1, NodeClass::passthrough), nd(2, NodeClass::processing, 12), nd(3, NodeClass::passthrough)}, {{1, 3}, {2, 3}}));
-        CHECK(findComp(h.current(), 1, 3) == 12);
+        CHECK(h.current() != nullptr && findComp(*h.current(), 1, 3) == 12);
         CHECK(!h.update({nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)}, {{1, 2}, {2, 1}}));
-        CHECK(findComp(h.current(), 1, 3) == 12 && h.current().compensations.size() == 1);
+        CHECK(h.current() != nullptr && findComp(*h.current(), 1, 3) == 12 && h.current()->compensations().size() == 1);
     }
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "latency_alignment_tests: ok\n";
