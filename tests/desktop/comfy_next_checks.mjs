@@ -867,8 +867,53 @@ export async function zoomGeometryChecks(page) {
 // fresh browser context, so each gate gets isolated storage - and the context
 // closes in finally even when a gate fails. No page may touch the host action
 // channel: saving and recalling scenes stays inside localStorage.
+// Gate 7 · Typed zoom and reset keep the multi-card selection. The editor
+// commit and dblclick reset change the camera scale in place (zoomAt),
+// never remounting the view, so the selection toolbar and focus survive.
+// Keyboard 0 resets the same way and must not open the editor.
+export async function zoomSelectionChecks(page) {
+  const { get, key } = await baseline(page);
+  await page.keyboard.down('Control');
+  await get(cardSel('n1') + ' .fx-title strong').click();
+  await get(cardSel('n2') + ' .fx-title strong').click();
+  await page.keyboard.up('Control');
+  assert.equal(await get('.fx-selected').count(), 2);
+  await get('[data-selection-action=fit]').waitFor({ state: 'visible' });
+  // Type 150%: the scale changes in place, selection and toolbar survive.
+  await get('#zoom').click();
+  await get('.zoom-editor').waitFor({ state: 'visible' });
+  await get('.zoom-editor').fill('150');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('#zoom').textContent === '150%');
+  assert.equal(await get('.fx-selected').count(), 2, 'typed zoom keeps the selection');
+  await get('[data-selection-action=fit]').waitFor({ state: 'visible' });
+  // Enter on the unchanged value resets to 100% without dropping selection
+  // or moving focus off the readout.
+  await get('#zoom').click();
+  await get('.zoom-editor').waitFor({ state: 'visible' });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('#zoom').textContent === '100%');
+  assert.equal(await get('.fx-selected').count(), 2, 'Enter reset keeps the selection');
+  assert.equal(await get('[data-selection-action=fit]').isVisible(), true);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'zoom', 'focus returns to the readout');
+  // Escape cancels with no change at all.
+  await get('#zoom').click();
+  await get('.zoom-editor').waitFor({ state: 'visible' });
+  await page.keyboard.press('Escape');
+  await get('.zoom-editor').waitFor({ state: 'detached' });
+  assert.equal(await get('#zoom').textContent(), '100%');
+  assert.equal(await get('.fx-selected').count(), 2, 'Escape keeps the selection');
+  // Keyboard 0 resets without ever opening the editor.
+  await get('.viewport').focus();
+  await key('0');
+  assert.equal(await get('#zoom').textContent(), '100%');
+  assert.equal(await get('.zoom-editor').count(), 0, 'keyboard 0 does not open the editor');
+  assert.equal(await get('.fx-selected').count(), 2, 'keyboard 0 keeps the selection');
+  await key('Escape');
+}
+
 export async function comfyNextChecks(create) {
-  for (const gate of [mixedSelectionChecks, equalGapChecks, historyChecks, rerouteChecks, rerouteSocketChecks, zoomGeometryChecks]) {
+  for (const gate of [mixedSelectionChecks, equalGapChecks, historyChecks, rerouteChecks, rerouteSocketChecks, zoomGeometryChecks, zoomSelectionChecks]) {
     const page = await create();
     try {
       await gate(page);

@@ -170,7 +170,7 @@ console `edit()` path (`apps/console/app.mjs:322`) is not bypassed
 by the new entries (the helper dispatches `input` + `change`, which
 `edit()` already consumes).
 
-## Follow-up resolution (2026-07-02)
+## Follow-up resolution (2027-01-01)
 
 All §2 in-flight areas and the §3 missed controls landed in PR #81
 (`develop` `b9679cc`) and the follow-up integration `feat/numeric-entry-followup`

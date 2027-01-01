@@ -94,7 +94,7 @@ test('source contract: console editor is pre-filled from the readout and commits
 
 test('source contract: console editor rejects before committing and returns focus to the readout', () => {
   const reject = consoleEditor.indexOf('if (pct === null)');
-  const commit = consoleEditor.indexOf('commitZoomPercent(target)');
+  const commit = consoleEditor.indexOf('applyZoom(target)');
   assert.ok(reject > 0 && commit > reject, 'validation precedes the commit call');
   assert.match(consoleEditor, /const pct = parseConsoleZoomPercent\(raw\)/);
   assert.match(consoleEditor, /readout\.focus\(\{ preventScroll: true \}\)/g);
@@ -107,11 +107,14 @@ test('source contract: console editor rejects before committing and returns focu
 test('source contract: console Enter with the unchanged value resets to 100% and IME never commits', () => {
   assert.match(consoleEditor, /const target = pct === original \? 100 : pct;/);
   assert.match(consoleEditor, /event\.isComposing \|\| event\.keyCode === 229/);
-  assert.match(graphSrc, /readout\.ondblclick[\s\S]*commitZoomPercent\(100\)/);
+  assert.match(graphSrc, /readout\.ondblclick[\s\S]*applyZoom\(100\)/);
 });
 
-test('source contract: console fallback without a commit callback still zooms via zoomAt', () => {
-  assert.match(consoleEditor, /zoomAt\(target \/ 100\)/);
+test('source contract: applyZoom changes scale in place with a camera, renders only without one', () => {
+  // Studio camera: zoomAt -> scaled() writes context.zoom in place, so
+  // typed values and resets keep the multi-card selection. Plain console
+  // mount: fall back to the model.zoom + render() commit.
+  assert.match(graphSrc, /function applyZoom\(target\) \{[\s\S]*if \(tools\?\.camera\) \{[\s\S]*zoomAt\(target \/ 100\)[\s\S]*\} else if \(typeof commitZoomPercent === 'function'\) \{[\s\S]*commitZoomPercent\(target\)/);
 });
 
 // --- console app commit path ------------------------------------------------

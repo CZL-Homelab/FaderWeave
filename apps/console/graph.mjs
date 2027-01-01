@@ -598,6 +598,22 @@ export function mountGraph(context, choose, commitZoomPercent) {
       if (tools.busy() && !tools.sizing()) { event.preventDefault(); return; }
       tools.camera.scroll(event);
     },{passive:false});
+    // With a Studio camera, change the scale in place through zoomAt:
+    // scaled() already writes context.zoom and reprojects the board, so a
+    // typed value or a reset must not remount the view (that discarded
+    // the multi-card selection). The plain console mount has no camera,
+    // so it keeps the model.zoom + render() commit.
+    function applyZoom(target) {
+      if (tools?.camera) {
+        zoomAt(target / 100);
+        readout.focus({ preventScroll: true });
+      } else if (typeof commitZoomPercent === 'function') {
+        commitZoomPercent(target);
+      } else {
+        zoomAt(target / 100);
+        readout.focus({ preventScroll: true });
+      }
+    }
     // Direct percent entry replaces the old click-to-reset: a single click
     // (or Enter/Space on the focused readout) opens a text editor pre-filled
     // with the current percent. Only Enter commits, exactly once. Enter with
@@ -630,14 +646,7 @@ export function mountGraph(context, choose, commitZoomPercent) {
         const pct = parseConsoleZoomPercent(raw);
         if (pct === null) { readout.focus({ preventScroll: true }); return; }
         const target = pct === original ? 100 : pct;
-        if (typeof commitZoomPercent === 'function') {
-          // app.mjs: model.zoom = target / 100, then render() and focus of
-          // the new readout. The remount discards this editor with the view.
-          commitZoomPercent(target);
-          return;
-        }
-        zoomAt(target / 100);
-        readout.focus({ preventScroll: true });
+        applyZoom(target);
       };
       editor.addEventListener('keydown', event => {
         // Never commit mid-IME-composition: the candidate is not yet text.
@@ -652,8 +661,7 @@ export function mountGraph(context, choose, commitZoomPercent) {
     readout.onclick = openZoomEditor;
     readout.ondblclick = () => {
       if (zoomEditor) { zoomEditor.remove(); zoomEditor = null; }
-      if (typeof commitZoomPercent === 'function') commitZoomPercent(100);
-      else { zoomAt(1); readout.focus({ preventScroll: true }); }
+      applyZoom(100);
     };
     surface.querySelector('.graph-tools').onclick = event => {
       const button = event.target.closest('button');
