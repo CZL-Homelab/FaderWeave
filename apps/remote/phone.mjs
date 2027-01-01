@@ -82,7 +82,9 @@ const db = n => n <= -60 ? '−∞' : (n > 0 ? '+' : '') + n.toFixed(1).replace(
 // Tap-to-type gain entry. The readout is a button; tapping swaps it for an
 // input pre-filled from the raw gain ("-60" at the floor, never "−∞").
 // Half-typed values never leave the page: Enter sends one request through
-// sendControl(), Escape/blur restore the authoritative value.
+// sendControl(), Escape/blur restore the authoritative value. A sign toggle
+// next to the editor flips the leading minus locally, because some numeric
+// keyboards cannot type one.
 let gainEditor = null;
 function parseGain(raw) {
   const text = String(raw).trim().replace(/[\u2212\u2013]/g,'-').replace(/\s*(?:dB|db)$/,'');
@@ -93,12 +95,15 @@ function openGainEditor(cardEl,row) {
   if (gainEditor || locked || !fresh(session) || !session.view || session.edit || !row.writable) return;
   const readout = cardEl.querySelector('[data-gain]');
   const editor = cardEl.querySelector('[data-gain-editor]');
-  if (!readout || !editor || readout.disabled || !editor.hidden) return;
+  const sign = cardEl.querySelector('[data-gain-sign]');
+  if (!readout || !editor || !sign || readout.disabled || !editor.hidden) return;
   readout.hidden = true;
   editor.hidden = false;
+  sign.hidden = false;
+  sign.setAttribute('aria-pressed', String(row.gain < 0));
   editor.value = String(row.gain);
   editor.setAttribute('aria-label', row.label + ' · ' + text('增益','gain'));
-  gainEditor = {card:cardEl, editor, readout};
+  gainEditor = {card:cardEl, editor, readout, sign};
   editor.focus({preventScroll:true});
   if (typeof editor.select === 'function') editor.select();
 }
@@ -106,8 +111,9 @@ function closeGainEditor(commit) {
   const state = gainEditor;
   if (!state) return;
   gainEditor = null;
-  const {card:cardEl, editor, readout} = state;
+  const {card:cardEl, editor, readout, sign} = state;
   editor.hidden = true;
+  sign.hidden = true;
   readout.hidden = false;
   // Focus the readout before validating or sending, so commit and cancel
   // both land there and a blur re-entry sees gainEditor === null.
@@ -124,11 +130,22 @@ function closeGainEditor(commit) {
   // Typed entry is an absolute set, not a ±1 dB step: 'gain-set'.
   if (row) sendControl(session,row,'gain-set',value);
 }
+// Local-only sign edit: flip the leading sign of the raw text ('7.5' ->
+// '-7.5', '.5' -> '-.5', '' -> '-') and keep every digit and decimal point.
+// This never validates, commits or sends; Enter still owns the single
+// gain-set request, and focus stays in the editor.
+function toggleGainSign(state) {
+  const {editor, sign} = state;
+  const negative = /^[-\u2212]/.test(editor.value);
+  editor.value = negative ? editor.value.slice(1) : '-' + editor.value.replace(/^\+/,'');
+  sign.setAttribute('aria-pressed', String(!negative));
+  editor.focus({preventScroll:true});
+}
 function card() {
   const el = $('#card').content.firstElementChild.cloneNode(true);
   for (const button of el.querySelectorAll('button')) {
     const key = button.dataset.action;
-    if (!key) continue; // The [data-gain] readout is a button, not an action.
+    if (!key) continue; // The [data-gain] readout and [data-gain-sign] toggle are buttons, not actions.
     button.dataset.cmd = key;
     button.innerHTML = icon(key);
   }
@@ -146,6 +163,13 @@ function card() {
     }
   });
   editor.addEventListener('blur', () => closeGainEditor(false));
+  const sign = el.querySelector('[data-gain-sign]');
+  // The toggle must not blur the editor: preventDefault on pointerdown keeps
+  // focus in the input, and click still fires afterwards.
+  sign.addEventListener('pointerdown', event => event.preventDefault());
+  sign.addEventListener('click', () => {
+    if (gainEditor && gainEditor.card === el) toggleGainSign(gainEditor);
+  });
   return el;
 }
 function update(el,row,index) {
