@@ -79,10 +79,56 @@ const favorites = new Set();
 const active = (row) => bank === 'favorites' ? favorites.has(row.id) : row.input === (bank === 'inputs');
 const db = n => n <= -60 ? '−∞' : (n > 0 ? '+' : '') + n.toFixed(1).replace('-','−');
 
+// Tap-to-type gain entry. The readout is a button; tapping swaps it for an
+// input pre-filled from the raw gain ("-60" at the floor, never "−∞").
+// Half-typed values never leave the page: Enter sends one request through
+// sendControl(), Escape/blur restore the authoritative value.
+let gainEditor = null;
+function parseGain(raw) {
+  const text = String(raw).trim().replace(/[\u2212\u2013]/g,'-').replace(/\s*(?:dB|db)$/,'');
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(text)) return NaN;
+  return Number(text);
+}
+function openGainEditor(cardEl,row) {
+  if (gainEditor || locked || !fresh(session) || !session.view || session.edit || !row.writable) return;
+  const readout = cardEl.querySelector('[data-gain]');
+  const editor = cardEl.querySelector('[data-gain-editor]');
+  if (!readout || !editor || readout.disabled || !editor.hidden) return;
+  readout.hidden = true;
+  editor.hidden = false;
+  editor.value = String(row.gain);
+  editor.setAttribute('aria-label', row.label + ' · ' + text('增益','gain'));
+  gainEditor = {card:cardEl, editor, readout};
+  editor.focus({preventScroll:true});
+  if (typeof editor.select === 'function') editor.select();
+}
+function closeGainEditor(commit) {
+  const state = gainEditor;
+  if (!state) return;
+  gainEditor = null;
+  const {card:cardEl, editor, readout} = state;
+  editor.hidden = true;
+  readout.hidden = false;
+  // Focus the readout before validating or sending, so commit and cancel
+  // both land there and a blur re-entry sees gainEditor === null.
+  readout.focus({preventScroll:true});
+  if (!commit) return;
+  const row = session?.view?.rows.find(entry=>entry.id===cardEl.dataset.row);
+  const value = parseGain(editor.value);
+  if (!Number.isFinite(value) || value < -60 || value > 12) {
+    // Unparsable or out of range: restore the current value, never clamp
+    // and never send a request.
+    if (row) readout.querySelector('span').textContent = db(row.gain);
+    return;
+  }
+  // Typed entry is an absolute set, not a ±1 dB step: 'gain-set'.
+  if (row) sendControl(session,row,'gain-set',value);
+}
 function card() {
   const el = $('#card').content.firstElementChild.cloneNode(true);
   for (const button of el.querySelectorAll('button')) {
     const key = button.dataset.action;
+    if (!key) continue; // The [data-gain] readout is a button, not an action.
     button.dataset.cmd = key;
     button.innerHTML = icon(key);
   }
@@ -90,6 +136,16 @@ function card() {
   const gain = el.querySelector('[data-gain]');
   gain.append(document.createElement('span'),document.createElement('small'));
   gain.lastChild.textContent = ' dB';
+  const editor = el.querySelector('[data-gain-editor]');
+  editor.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Enter' || event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeGainEditor(event.key === 'Enter');
+    }
+  });
+  editor.addEventListener('blur', () => closeGainEditor(false));
   return el;
 }
 function update(el,row,index) {
@@ -112,12 +168,15 @@ function update(el,row,index) {
   control('mute').lastChild.textContent = row.mute ? text('已静音','Muted') : text('静音','Mute');
   control('down').setAttribute('aria-label',row.label + ' −1 dB');
   control('up').setAttribute('aria-label',row.label + ' +1 dB');
-  el.querySelector('[data-gain] span').textContent = db(row.gain);
+  const gain = el.querySelector('[data-gain]');
+  gain.setAttribute('aria-label', row.label + ' · ' + text('增益','gain'));
+  gain.querySelector('span').textContent = db(row.gain);
   const disabled = locked || !row.writable || !!session.edit;
   control('favorite').disabled = locked;
   control('mute').disabled = disabled;
   control('down').disabled = disabled || row.gain <= -60;
   control('up').disabled = disabled || row.gain >= 12;
+  gain.disabled = disabled;
 }
 // Rebuild this small list only when the displayed bank or view changes.
 // A steady level should not repaint the bar or update the accessibility tree.
@@ -164,7 +223,7 @@ function paint() {
   $('nav').hidden = grid.hidden = $('#hint').hidden = !view;
   grid.setAttribute('aria-busy',String(!!session?.edit));
   $('#empty').hidden = true;
-  if (!view) { meters=[]; grid.replaceChildren(); return; }
+  if (!view) { gainEditor = null; meters=[]; grid.replaceChildren(); return; }
   $('#hint').textContent = locked ? text('控制已锁定，电平继续更新。','Controls locked · Meters active') :
     text('每次调节 1 dB · 输入表显示静音前电平','1 dB steps · Input meters are pre-mute');
   for (const button of document.querySelectorAll('[data-bank]')) {
@@ -178,7 +237,10 @@ function paint() {
     if (!active(row)) continue;
     if (!grid.children[n]) grid.append(card());
     // Never reuse a focused or pressed button for a different channel.
-    else if (grid.children[n].dataset.row !== row.id) grid.children[n].replaceWith(card());
+    else if (grid.children[n].dataset.row !== row.id) {
+      if (gainEditor?.card === grid.children[n]) gainEditor = null;
+      grid.children[n].replaceWith(card());
+    }
     update(grid.children[n++],row,index);
   }
   while (grid.children.length > n) grid.lastChild.remove();
@@ -359,11 +421,12 @@ async function pair(event) {
 
 // HTTP acknowledgements and the authoritative event may arrive in either
 // order. Never predict the gain or mute, replay a request, or queue taps.
-async function control(peer,row,action) {
+// Steppers and typed gain entry share sendControl(): the guards, seq, run,
+// revision, edit timeout and post-ack paint() apply to both, and a typed
+// value is sent exactly as entered (validated by the caller, never clamped).
+async function sendControl(peer,row,field,value) {
   if (!fresh(peer) || !peer.view || !row.writable || locked || peer.edit) return;
   const {run,revision} = peer.view;
-  const field = action === 'mute' ? 'mute' : 'gain';
-  const value = field === 'mute' ? !row.mute : Math.min(12,Math.max(-60,row.gain+(action === 'up' ? 1 : -1)));
   if (value === row[field]) return;
   const seq = ++peer.seq;
   const focus = grid.querySelector('button:focus-visible');
@@ -388,6 +451,11 @@ async function control(peer,row,action) {
   }
 }
 
+function control(peer,row,action) {
+  if (action === 'mute') return sendControl(peer,row,'mute',!row.mute);
+  return sendControl(peer,row,'gain',Math.min(12,Math.max(-60,row.gain+(action === 'up' ? 1 : -1))));
+}
+
 $('form').addEventListener('submit',pair);
 $('#lang').onclick = () => { zh = !zh; language(); paint(); };
 $('#lock').onclick = () => { if (fresh(session)) { locked = true; paint(); $('#unlock').focus(); } };
@@ -405,6 +473,14 @@ $('nav').onclick = event => {
   window.scrollTo(0,0);
 };
 grid.onclick = event => {
+  const gain = event.target.closest('[data-gain]');
+  if (gain) {
+    if (gain.disabled || !fresh(session) || !session.view) return;
+    const cardEl = gain.closest('article');
+    const row = cardEl && session.view.rows.find(entry=>entry.id===cardEl.dataset.row);
+    if (row && active(row)) openGainEditor(cardEl,row);
+    return;
+  }
   const button = event.target.closest('[data-action]');
   if (!button || button.disabled || locked || !fresh(session) || !session.view) return;
   const id = button.closest('article').dataset.row;
