@@ -5,6 +5,18 @@ import { bezierLength, cometKeyframes } from '../../third_party/audiorouter/moti
 import { graph, trace } from '../../packages/routes/mix.mjs';
 import { btn, db, deviceButton, icon, meter, name, pic, role, tag, secondaryLabel } from './ui.mjs';
 
+// Integer-percent domain for the #zoom editor, matching the 0.25..2 zoom()
+// steps in app.mjs. Parsing rejects, never clamps: a typo ("24", "201",
+// "loud") returns null so the editor restores the previous readout instead
+// of silently moving the canvas to a limit the user did not ask for.
+export function parseConsoleZoomPercent(raw) {
+  const text = String(raw ?? '').trim();
+  if (!/^[+-]?\d+%?$/.test(text)) return null;
+  const value = Number.parseInt(text, 10);
+  if (!Number.isFinite(value) || value < 25 || value > 200) return null;
+  return value;
+}
+
 // Visibility affects presentation only. Always trace and gate against the full mix.
 function shown(context,edge) {
   return !context.strips || context.live ||
@@ -98,7 +110,7 @@ const reduced = matchMedia(up);
 
 // The canvas stores only presentation coordinates, scoped to this layout.
 // No pointer gesture here can issue a command to Hydra.
-export function mountGraph(context, choose) {
+export function mountGraph(context, choose, commitZoomPercent) {
   const { mix, t } = context;
   const state = workspace(context);
   const positions = context.positions;
@@ -174,7 +186,7 @@ export function mountGraph(context, choose) {
     }
     context.patch(source,bus,{canvas:true});
   }
-  let cable, zoomAt, zoomDrag, displayedScale;
+  let cable, zoomAt, zoomDrag, displayedScale, zoomEditor;
   const tools = state && context.graphTools?.({viewport,state,choose,session,selectPair,
     // Expand the logical workspace without moving an endpoint or resetting
     // zoom while a Studio card is being resized at the edge of the board.
@@ -584,7 +596,63 @@ export function mountGraph(context, choose) {
       if (tools.busy() && !tools.sizing()) { event.preventDefault(); return; }
       tools.camera.scroll(event);
     },{passive:false});
-    readout.onclick = () => zoomAt(1);
+    // Direct percent entry replaces the old click-to-reset: a single click
+    // (or Enter/Space on the focused readout) opens a text editor pre-filled
+    // with the current percent. Only Enter commits, exactly once. Enter with
+    // the unchanged value resets to 100% — the former click-to-reset kept in
+    // keyboard form — and a double-click resets directly. Esc and blur
+    // restore without touching the zoom; invalid or out-of-range input is
+    // rejected by parseConsoleZoomPercent, never clamped. Half-typed text
+    // never reaches model.zoom or the camera.
+    function openZoomEditor() {
+      if (zoomEditor) return;
+      const parsed = Number.parseInt(readout.textContent, 10);
+      const original = Number.isFinite(parsed) ? parsed : 100;
+      const editor = (readout.ownerDocument ?? document).createElement('input');
+      zoomEditor = editor;
+      editor.type = 'text';
+      editor.className = 'zoom-editor';
+      editor.dataset.zoomEditor = '';
+      editor.inputMode = 'numeric';
+      editor.autocomplete = 'off';
+      editor.spellcheck = false;
+      editor.setAttribute('aria-label', readout.getAttribute('aria-label') ?? 'Zoom percent');
+      editor.value = String(original);
+      readout.before(editor);
+      const close = save => {
+        if (zoomEditor !== editor) return;
+        zoomEditor = null;
+        const raw = editor.value;
+        editor.remove();
+        if (!save) { readout.focus({ preventScroll: true }); return; }
+        const pct = parseConsoleZoomPercent(raw);
+        if (pct === null) { readout.focus({ preventScroll: true }); return; }
+        const target = pct === original ? 100 : pct;
+        if (typeof commitZoomPercent === 'function') {
+          // app.mjs: model.zoom = target / 100, then render() and focus of
+          // the new readout. The remount discards this editor with the view.
+          commitZoomPercent(target);
+          return;
+        }
+        zoomAt(target / 100);
+        readout.focus({ preventScroll: true });
+      };
+      editor.addEventListener('keydown', event => {
+        // Never commit mid-IME-composition: the candidate is not yet text.
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); close(true); }
+        else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(false); }
+      });
+      editor.addEventListener('blur', () => close(false));
+      editor.focus({ preventScroll: true });
+      editor.select?.();
+    }
+    readout.onclick = openZoomEditor;
+    readout.ondblclick = () => {
+      if (zoomEditor) { zoomEditor.remove(); zoomEditor = null; }
+      if (typeof commitZoomPercent === 'function') commitZoomPercent(100);
+      else { zoomAt(1); readout.focus({ preventScroll: true }); }
+    };
     surface.querySelector('.graph-tools').onclick = event => {
       const button = event.target.closest('button');
       if (button !== zoomIn && button !== zoomOut) return;
@@ -726,6 +794,7 @@ export function mountGraph(context, choose) {
     }
   }
   return () => {
+    if (zoomEditor) { zoomEditor.remove(); zoomEditor = null; }
     endPatch();
     clearLights();
     navigation.abort();
