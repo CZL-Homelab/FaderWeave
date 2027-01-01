@@ -70,8 +70,18 @@ void putU32LE(std::uint8_t* at, std::uint32_t value) {
 // something the caller did not create.
 std::FILE* openExclusive(const std::filesystem::path& path) {
 #ifdef _WIN32
+// Stable MSVC CRT ABI values; some UCRT <io.h> builds hide the flags.
+#ifndef _O_WRONLY
+#define _O_WRONLY 0x0001
+#endif
+#ifndef _O_CREAT
+#define _O_CREAT 0x0100
+#endif
+#ifndef _O_EXCL
+#define _O_EXCL 0x0400
+#endif
 #ifndef _O_BINARY
-#define _O_BINARY 0x8000 // Documented MSVC value; some UCRT headers hide it.
+#define _O_BINARY 0x8000
 #endif
     const int fd = ::_wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY);
     if (fd < 0) return nullptr;
