@@ -1,0 +1,109 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Persistent node library beside the viewport. A sibling of the scrolling
+   board, never a layer inside it: collapsing hides only this panel, and the
+   list scrolls internally so the board keeps its full width. */
+.fx-library {
+  position: absolute;
+  right: 12px;
+  top: 56px;
+  z-index: 6;
+  width: 248px;
+  max-width: calc(100% - 24px);
+  /* Keep the minimap strip at the bottom-right clear. */
+  max-height: calc(100% - 68px - 168px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raised);
+  box-shadow: 0 8px 28px var(--shadow);
+  color: var(--ink);
+  font: 13px/1.35 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  user-select: none;
+}
+.fx-library * { box-sizing: border-box; }
+.fx-library-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 10px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.fx-library-toggle svg { color: var(--a); flex: none; }
+.fx-library-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.fx-library-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.fx-library-search {
+  width: calc(100% - 16px);
+  margin: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--ink);
+  border-radius: 6px;
+  font: inherit;
+}
+.fx-library-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 4px 6px;
+  scrollbar-width: thin;
+}
+.fx-library-group {
+  padding: 8px 8px 3px;
+  color: var(--sub);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.fx-library-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: grab;
+}
+.fx-library-entry svg { color: var(--a); flex: none; }
+.fx-library-entry:is(:focus-visible, :hover) {
+  background: var(--selected);
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+}
+.fx-library-entry[aria-selected="true"] {
+  background: var(--selected);
+  outline: 2px solid var(--a);
+  outline-offset: -2px;
+}
+.fx-library-entry:active { cursor: grabbing; }
+.fx-library-empty { padding: 10px; color: var(--sub); }
+.fx-library [hidden] { display: none !important; }
+@media (max-width: 720px) {
+  .fx-library { width: min(248px, calc(100% - 24px)); }
+}
+@media (forced-colors: active) {
+  .fx-library-entry[aria-selected="true"] { outline-color: Highlight; }
+}
