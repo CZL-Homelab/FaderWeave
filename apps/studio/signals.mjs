@@ -7,7 +7,7 @@ import { mountSnapshots, snapshotMessages } from './snapshots.mjs';
 import { mountHolds, holdMessages } from './holds.mjs';
 import { mountFollow, followMessages } from './follow.mjs';
 import { platform } from './host.mjs';
-import { listenerMessages, listenerTable, listenerComparison } from './listener-routes.mjs';
+import { listenerMessages, listenerTable, listenerComparison, listenerAllComparison } from './listener-routes.mjs';
 import { previewMessages, previewPage } from './send-preview-panel.mjs';
 
 export const signalMessages = {
@@ -113,6 +113,7 @@ export function mountSignals(context) {
       ${mix.buses.length<2?'':`<label>${t('listenerCompare')}<select data-listener-compare>
         <option value="">${t('listenerSingle')}</option>${options}</select></label>
         <label><input type="checkbox" data-listener-diff disabled>${t('listenerDiff')}</label>
+        <label><input type="checkbox" data-listener-all>${t('listenerAll')}</label>
         <span role="status" data-listener-summary></span>`}
       </div><div data-listener-report></div>`;
     el('[data-listener-bus]').selectedIndex=mix.buses[j]?j:0;
@@ -125,14 +126,18 @@ export function mountSignals(context) {
     // Keep the picker and keyboard focus intact when a host control changes.
     const report=el('[data-listener-report]');
     const primary=el('[data-listener-bus]'), left=primary.value, other=el('[data-listener-compare]');
+    // The all-listeners view reads its own checkbox; it never rewrites the
+    // primary or compare pickers, so switching modes keeps the selection.
+    const showAll=Boolean(el('[data-listener-all]')?.checked);
     let comparison;
     if (other) {
       if (other.value===left) other.value='';
       for (const option of other.options) option.disabled=option.value===left;
       const filter=el('[data-listener-diff]'), status=el('[data-listener-summary]');
-      filter.disabled=!other.value;
-      if (!other.value) filter.checked=false;
-      comparison=other.value && listenerComparison(model,state,left,other.value,filter.checked);
+      filter.disabled=!other.value && !showAll;
+      if (!other.value && !showAll) filter.checked=false;
+      comparison=showAll?listenerAllComparison(model,state,filter.checked):
+        other.value && listenerComparison(model,state,left,other.value,filter.checked);
       const summary=comparison?comparison.summary:'';
       if (status.textContent!==summary) status.textContent=summary;
     }
@@ -257,7 +262,7 @@ export function mountSignals(context) {
   panel.addEventListener('change',event=>{
     const {target}=event;
     if (active() && opened==='byListener' &&
-        target.matches('[data-listener-bus],[data-listener-compare],[data-listener-diff]')) {
+        target.matches('[data-listener-bus],[data-listener-compare],[data-listener-diff],[data-listener-all]')) {
       event.stopPropagation();
       if (target.matches('[data-listener-bus]')) j=model.mix.buses.findIndex(bus=>bus.id===target.value);
       return refreshAudience();
