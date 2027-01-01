@@ -6,8 +6,12 @@ import { sendPreview } from './send-preview.mjs';
 
 export const previewMessages={
   sendPreview:['预演发送','Preview sends'],
-  previewHint:['勾选输出可在副本中反转发送，未勾选的保持原样。切换输入或离开即清空，现场不变。',
-    'Check an output to reverse its send in a copy. Unchecked sends stay as they are. Changing input or leaving clears the preview. Live routes stay unchanged.'],
+  previewHint:['勾选可反转发送。填入发送增益可单独试调，留空跟随当前值。切换输入或离开即清空，现场不变。',
+    'Check to reverse a send. Enter a send gain or leave it blank to follow the current value. Changing input or leaving clears the preview. Live routes stay unchanged.'],
+  previewGain:['预演发送增益（dB）','Proposed send gain (dB)'],
+  previewGainCount:['增益变化','Gains changed'],
+  previewEdits:['反转 / 发送 dB','Reverse / send dB'],
+  previewInvalid:['发送增益须为 −60 到 +12 dB，或清空跟随当前值。','Use −60 to +12 dB or clear the field to follow the current gain.'],
   previewReset:['重置预演','Reset preview'],
   previewFlip:['反转','Reverse'],
   previewCurrent:['当前','Current'],
@@ -35,17 +39,21 @@ export function previewPage(model,state,page,sourceId) {
     <div class="signal-actions"><button type="button" data-action="preview-reset">${t('previewReset')}</button>
       <span role="status" data-preview-count></span></div>
     <table class="listener-table send-preview" aria-label="${t('sendPreview')}">
-      <thead><tr>${['listenerBus','previewFlip','previewCurrent','previewResult'].map(key=>
+      <thead><tr>${['listenerBus','previewEdits','previewCurrent','previewResult'].map(key=>
         `<th scope="col" id="${key}">${t(key)}</th>`).join('')}</tr></thead>
       <tbody>${mix.buses.map((bus,j)=>`<tr data-preview-output="${esc(bus.id)}">
         <th scope="row">${esc(bus.code)} · <bdi>${name(bus,t)}</bdi><small id="preview-warning-${j}"></small></th>
         <td><input type="checkbox" data-preview-flip="${esc(bus.id)}" aria-label="${t('previewFlip')} · ${esc(bus.code)} · ${name(bus,t)}"
-          aria-describedby="preview-hint preview-warning-${j} previewCurrent preview-before-${j} previewResult preview-after-${j}"></td>
+          aria-describedby="preview-hint preview-warning-${j} previewCurrent preview-before-${j} previewResult preview-after-${j}">
+          <input type="number" min="-60" max="12" step="any" data-preview-gain="${esc(bus.id)}"
+            aria-label="${t('previewGain')} · ${esc(bus.code)} · ${name(bus,t)}"
+            aria-describedby="preview-hint preview-warning-${j} preview-after-${j}"></td>
         <td id="preview-before-${j}"></td><td id="preview-after-${j}"></td></tr>`).join('')}</tbody>
     </table><p>${t('listenerNote')}</p>
     <p>${t(first.trial?'previewMask':'listenerUnverified')}</p>`;
   const picker=page.querySelector('[data-preview-input]');
   const flips=[...page.querySelectorAll('[data-preview-flip]')];
+  const fields=[...page.querySelectorAll('[data-preview-gain]')];
   const count=page.querySelector('[data-preview-count]');
   const fault=slot=>model.unavailable?.has(slot.id) || model.switching===slot.id;
   const lost=()=>state.error==='missingDevice';
@@ -57,13 +65,28 @@ export function previewPage(model,state,page,sourceId) {
     const current=[...mix.inputs,...mix.buses];
     if (i<0 || current.length!==slots.length ||
         current.some((slot,k)=>slot!==slots[k] || slot.target!==targets[k])) return reject();
-    const selected=new Set();
+    const selected=new Set(), gains=new Map();
+    let invalid=false,adjusted=0;
     for (const [j,box] of flips.entries()) {
       box.disabled=Boolean(lost() || fault(mix.inputs[i]) || fault(mix.buses[j]));
-      if (box.disabled) box.checked=false;
-      if (box.checked) selected.add(mix.buses[j].id);
+      const field=fields[j], id=mix.buses[j].id;
+      const currentGain=mix.edges[i*mix.buses.length+j].gain;
+      field.placeholder=String(currentGain);
+      field.disabled=box.disabled;
+      if (box.disabled) {
+        box.checked=false;
+        field.value='';
+      }
+      if (box.checked) selected.add(id);
+      field.setAttribute('aria-invalid',String(!field.validity.valid));
+      if (!field.validity.valid) invalid=true;
+      else if (field.value!=='') {
+        gains.set(id,field.valueAsNumber);
+        if (field.valueAsNumber!==currentGain) adjusted++;
+      }
     }
-    const result=initial ?? sendPreview(mix,picker.value,selected);
+    // Keep the current column fresh, but never display a partial proposal.
+    const result=initial ?? (invalid?sendPreview(mix,picker.value):sendPreview(mix,picker.value,selected,gains));
     if (!result) return reject();
     let added=0,removed=0;
     for (const [j,{before,after}] of result.rows.entries()) {
@@ -74,27 +97,38 @@ export function previewPage(model,state,page,sourceId) {
       cells[0].classList.toggle('blocked',Boolean(warning));
       for (const [k,path] of [before,after].entries()) {
         const cell=cells[k+2];
+        if (k===1 && invalid) {
+          cell.textContent='—';
+          cell.classList.add('blocked');
+          continue;
+        }
         cell.textContent=matrixLabel(path,t);
         cell.classList.toggle('blocked',path.reason!=='open' || (k===1 && risk));
       }
-      if (risk) cells[3].append(' · '+t('previewRisk'));
+      if (risk && !invalid) cells[3].append(' · '+t('previewRisk'));
       if (after.enabled && !before.enabled) added++;
       if (before.enabled && !after.enabled) removed++;
     }
-    const summary=`${t('previewAdd')} ${added} · ${t('previewRemove')} ${removed}`;
+    const summary=invalid?t('previewInvalid'):
+      `${t('previewAdd')} ${added} · ${t('previewRemove')} ${removed} · ${t('previewGainCount')} ${adjusted}`;
+    count.classList.toggle('blocked',invalid);
     if (count.textContent!==summary) count.textContent=summary;
   }
   function reset() {
     for (const box of flips) box.checked=false;
+    for (const field of fields) field.value='';
     refresh();
   }
+  page.addEventListener('input',event=>{
+    if (fields.includes(event.target)) refresh();
+  });
   page.addEventListener('change',event=>{
     const {target}=event;
-    if (target!==picker && !flips.includes(target)) return;
+    if (target!==picker && !flips.includes(target) && !fields.includes(target)) return;
     // A preview change must never finish a pending fader edit in the document.
     event.stopPropagation();
     if (target===picker) reset();
-    else refresh();
+    else if (flips.includes(target)) refresh();
   });
   refresh(first);
   return {refresh,reset};

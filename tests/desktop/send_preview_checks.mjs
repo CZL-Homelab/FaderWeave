@@ -90,19 +90,38 @@ export async function sendPreviewChecks(page) {
   assert.match(await proposed.innerText(),/−8\.0 \/ −8\.0 dB/);
   assert.match(await page.locator('[data-preview-count]').innerText(),/1.*0/);
 
+  // An absolute gain can accompany a flip. Bad input cannot leave stale results.
+  const gain=get('[data-preview-gain="bus.A1"]');
+  await gain.fill('-12.5');
+  assert.match(await proposed.innerText(),/−20\.5 \/ −20\.5 dB/);
+  assert.equal(await current.innerText(), '未连接');
+  await gain.fill('13');
+  assert.equal(await gain.getAttribute('aria-invalid'),'true');
+  assert.equal(await proposed.innerText(),'—');
+  assert.equal(await row('bus.A2').locator('td').last().innerText(),'—');
+  await gain.fill('0');
+  assert.match(await proposed.innerText(),/−8\.0 \/ −8\.0 dB/);
+  await gain.fill('-60');
+  assert.match(await proposed.innerText(),/发送量为零/);
+  assert.ok(await mark.isChecked());
+
   // Reset returns the preview row to its unflipped state.
   await action('preview-reset');
   await settle();
+  assert.equal(await gain.inputValue(),'');
   assert.equal(await mark.isChecked(), false);
   assert.deepEqual(await target.innerText(), clean);
 
-  // A pointer flip is discarded automatically when another input is selected.
+  // Adjusting a disconnected send alone cannot make it open.
+  await gain.fill('12');
+  assert.equal(await proposed.innerText(),await current.innerText());
   await flip('bus.A1').click();
   await settle();
   assert.equal(await mark.isChecked(), true);
   assert.notDeepEqual(await target.innerText(), clean);
   await input().selectOption('in2');
   assert.equal(await input().inputValue(), 'in2');
+  assert.equal(await gain.inputValue(),'');
   await settle();
   assert.equal(await mark.isChecked(), false);
   await input().selectOption('in1');

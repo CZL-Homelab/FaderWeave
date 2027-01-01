@@ -20,7 +20,14 @@
 .listener-table small { display:block; font-weight:400; color:var(--sub); }
 .send-preview td { font-variant-numeric:tabular-nums; }
 .send-preview th.blocked small { color:var(--warn); }
-.send-preview tr:has(:checked) { background:var(--a-bg); }
+.send-preview tr:has(:checked, input[type=number]:not(:placeholder-shown)) { background:var(--a-bg); }
+#studio-panel .send-preview [data-preview-gain] { display:block; width:84px; min-height:30px; margin:4px auto 0; padding:4px; text-align:center; font:inherit; }
+#studio-panel .send-preview [aria-invalid=true] { border-color:var(--warn); }
+.send-preview thead th:nth-child(2) { width:21%; }
+.send-preview thead th:nth-child(3) { width:26%; }
+@media(max-width:510px) {
+  #studio-panel .send-preview [data-preview-gain] { appearance:textfield; padding-inline:1px; }
+}
 .send-preview :is(th,td):nth-child(2) { text-align:center; }
 #studio-panel .send-preview input[type=checkbox] { width:19px; height:19px; padding:0; min-height:0; accent-color:var(--a); }
 .listener-table td:not(.blocked):nth-child(3) { color:var(--a); }

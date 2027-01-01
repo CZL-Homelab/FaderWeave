@@ -3,26 +3,32 @@ import { visitRoutes } from '../../packages/routes/mix.mjs';
 import { plan } from '../../packages/routes/studio.mjs';
 import { listenerIsolation, previewMatrix } from './listener-routes.mjs';
 
-export function sendPreview(mix,inputId,flips=new Set()) {
-  if (!(flips instanceof Set) || typeof inputId!=='string') return null;
+const gainOk=value=>Number.isFinite(value) && value>=-60 && value<=12;
+
+export function sendPreview(mix,inputId,flips=new Set(),gains=new Map()) {
+  if (!(flips instanceof Set) || !(gains instanceof Map) || typeof inputId!=='string') return null;
   const matrix=previewMatrix(mix);
   if (!matrix) return null;
   const {inputs,buses,edges}=mix;
   const i=inputs.findIndex(input=>input.id===inputId);
-  if (i<0 || flips.size>buses.length) return null;
+  if (i<0 || flips.size>buses.length || gains.size>buses.length) return null;
 
-  // Changing a send leaves the validated FX gates intact. The second pass
-  // only needs the matrix, so it does not compile the graph again.
+  // Flip and gain are independent edits. Copy a changed send once, even
+  // when it has both edits. The second plan can reuse the validated FX gates.
   const draft={inputs,buses,edges:edges.slice()};
-  for (const id of flips) {
+  const changed=new Set([...flips,...gains.keys()]);
+  for (const id of changed) {
     const j=buses.findIndex(bus=>bus.id===id);
     if (j<0) return null;
     const k=i*buses.length+j;
     const {sourceNode,destinationNode,enabled,gain,rackClosed}=edges[k];
-    draft.edges[k]={id:edges[k].id,sourceNode,destinationNode,enabled:!enabled,gain,rackClosed};
+    const next=gains.has(id)?gains.get(id):gain;
+    if (!gainOk(next)) return null;
+    draft.edges[k]={id:edges[k].id,sourceNode,destinationNode,
+      enabled:flips.has(id)?!enabled:enabled,gain:next,rackClosed};
   }
   let proposed=matrix;
-  if (flips.size) {
+  if (changed.size) {
     const reasons=[];
     visitRoutes(draft,(_edge,_input,_bus,reason)=>reasons.push(reason));
     proposed={sends:plan(draft).sends,reasons};

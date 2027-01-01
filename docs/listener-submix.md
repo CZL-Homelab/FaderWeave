@@ -27,6 +27,8 @@ Read **Isolation** separately. For example, enable the phone’s own send to A3 
 
 Right-click an input on the canvas and choose **Preview sends**, or open **Signal path → Preview sends**. Check an output to reverse that send in a temporary copy. Select several to compare different destinations. The counts cover added and removed sends, including ones blocked by mute, another solo, an effect or an unassigned slot.
 
+Enter a send gain from −60 to +12 dB under the checkbox. This replaces the send setting in the copy. Leave it blank to follow the current value. Gain alone never connects a send. At −60 dB it passes no signal. An invalid value hides the proposed results until corrected.
+
 The table shows left and right matrix gains in dB or the first closed gate. In Interview, try the phone input and A3. The warning flags a possible return to the same guest. The private A/B exclusion still applies only to the comparison. Reset, change input or leave to discard the choices. The preview never applies them or starts audio. Verify delivery at the receiving end.
 
 ## Preventing self-return
