@@ -101,11 +101,41 @@ for (const tier of [16, 32, 64, 128]) {
 }
 ```
 
+### Constrained host run · 受限宿主复测（2027-01-01）
+
+The original measurements above ran on an unconstrained host. This follow-up
+re-ran the same synthetic scenario from an SN580 worktree under the kernel
+cgroup limits used for routine verification on this machine:
+
+- **Runner:** `systemd-run --user --scope -p MemoryMax=384M -p MemorySwapMax=0 -p TasksMax=48`,
+  `NODE_OPTIONS=--max-old-space-size=192`, `timeout 29`, Node v24.22.3,
+  Linux 7.3.9 (Fedora 44) x86_64, one sequential process, no browser, audio
+  stack, GPU or npm install.
+- **Kernel limits confirmed inside the scope:** `memory.max = 402653184`
+  (384 MiB), `memory.swap.max = 0`, `pids.max = 48`.
+
+| Tier | Build ms (median of 5) | Sweep ms (median of 5) | Peak heap Δ | Full snapshot | Open edges |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 16 | 1.58 | 0.060 | 414 KB | 10 986 B | 128 |
+| 32 | 3.10 | 0.044 | 797 KB | 21 771 B | 256 |
+| 64 | 20.64 | 0.209 | 642 KB | 43 891 B | 512 |
+| 128 | 143.04 | 0.338 | 12 622 KB | 89 031 B | 1024 |
+
+The whole 16/32/64/128 benchmark process finished in 0.95 s with **75.8 MiB
+RSS** and 12.4 MiB `heapUsed` reported inside the 384 MiB scope — it completed
+without OOM, swap or task-limit pressure. The sparse regression file passed
+7 / 0 in 0.51 s, the rebased full Node suite (`tests/*.test.mjs`) passed
+515 / 0 in 6.6 s, and `node scripts/check.mjs` reviewed 490 files clean.
+Build `edgeScans` still equals the budget exactly (128 / 256 / 512 / 1024)
+and a sweep still touches each configured edge once. These remain synthetic
+state measurements, not a real-channel audio, DSP or device claim.
+
 ## Before / after evidence
 
 | | Before (base `f9c4270`) | After (this branch) |
 | --- | --- | --- |
 | `node --test tests/*.test.mjs` | 246 pass / 0 fail, ~0.56 s (clean worktree at the base commit) | 253 pass / 0 fail, ~0.52 s (246 unchanged + 7 new) |
+| Rebased on `9c35e2d` (2027-01-01) | 508 pass / 0 fail (without the 7 new tests) | 515 pass / 0 fail, 6.6 s under the 384 MiB / 48 PID / 29 s scope |
 | Production modules changed | — | none; `git diff --stat f9c4270..HEAD` shows three added files only |
 | Live 8×8 limits | `{ inputs: 8, outputs: 8, scenes: 24 }` | identical; `studio.mjs` untouched |
 | Prototype imports | — | none; only the new test file imports `sparse-prototype.mjs` |
