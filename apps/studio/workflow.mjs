@@ -8,6 +8,17 @@ import { isBand, padMarkup, paintPad, padPoint } from './curves.mjs';
 
 const W = 200, H = 128;
 const clamp = (n,min,max)=>Math.max(min,Math.min(max,n));
+// Integer-percent domain for the .wf-zoom reset/readout editor, matching
+// the 0.025..2.2 clamp inside zoom() below. Parsing rejects, never clamps:
+// a typo ("2", "221", "loud") returns null so the editor restores the
+// previous scale instead of silently moving to a limit.
+export function parseWorkflowZoomPercent(raw) {
+  const text = String(raw ?? '').trim();
+  if (!/^[+-]?\d+%?$/.test(text)) return null;
+  const value = Number.parseInt(text, 10);
+  if (!Number.isFinite(value) || value < 3 || value > 220) return null;
+  return value;
+}
 const coordinate = n=>clamp(Math.round(n),-4096,8192);
 const ordinary = node=>node && !['source','output','note','mix','recorder'].includes(node.kind);
 const ports = node=>node.kind === 'mix' ? [0,1] : ['source','note','recorder'].includes(node.kind) ? [] : [0];
@@ -109,7 +120,7 @@ export function mountWorkflow(root,api) {
   let graph = editGraph(api.graph);
   let blocked = false;
   let selected = '', edgeId = '', gesture, armed, hover, timer;
-  let tx = 0, ty = 0, scale = 1, fitted = true;
+  let tx = 0, ty = 0, scale = 1, fitted = true, zoomEditor;
   const count = ()=>graph.nodes.filter(n=>catalog[n.kind] && n.kind!=='note').length;
   const bypass = tr('旁路','Bypass');
   const muted = tr('节点静音','Node muted');
@@ -268,6 +279,54 @@ export function mountWorkflow(root,api) {
     scale = next;
     fitted = false;
     transform();
+  }
+  // Direct percent entry on the .wf-zoom reset readout (transform() keeps
+  // its text at the live percent). Click or Enter opens a text editor
+  // pre-filled with that percent; only Enter commits, exactly once, through
+  // the local zoom(pct / 100), re-anchored at the canvas centre like the
+  // in/out steps. Enter with the unchanged value is a no-op — the reset
+  // control still resets via command('reset') / zoom(1), and '0'. Esc and
+  // blur restore without touching the scale; invalid or out-of-range input
+  // is rejected by parseWorkflowZoomPercent, never clamped. Half-typed text
+  // never reaches scale.
+  function openZoomEditor() {
+    if (zoomEditor) return;
+    const readout = $('[data-wf=reset]');
+    if (!readout) return;
+    const parsed = Number.parseInt(readout.textContent, 10);
+    const original = Number.isFinite(parsed) ? parsed : Math.round(scale * 100);
+    const editor = (readout.ownerDocument ?? document).createElement('input');
+    zoomEditor = editor;
+    editor.type = 'text';
+    editor.className = 'wf-zoom-editor';
+    editor.dataset.wfZoomEditor = '';
+    editor.inputMode = 'numeric';
+    editor.autocomplete = 'off';
+    editor.spellcheck = false;
+    editor.setAttribute('aria-label', tr('缩放百分比','Zoom percent'));
+    editor.value = String(original);
+    readout.before(editor);
+    const close = save => {
+      if (zoomEditor !== editor) return;
+      zoomEditor = null;
+      const raw = editor.value;
+      editor.remove();
+      if (!save) { readout.focus({ preventScroll: true }); return; }
+      const pct = parseWorkflowZoomPercent(raw);
+      if (pct === null) { readout.focus({ preventScroll: true }); return; }
+      if (pct === original) { readout.focus({ preventScroll: true }); return; }
+      zoom(pct / 100);
+      readout.focus({ preventScroll: true });
+    };
+    editor.addEventListener('keydown', event => {
+      // Never commit mid-IME-composition: the candidate is not yet text.
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); close(true); }
+      else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(false); }
+    });
+    editor.addEventListener('blur', () => close(false));
+    editor.focus({ preventScroll: true });
+    editor.select?.();
   }
   function screen(e) {
     const rect = canvas.getBoundingClientRect();
@@ -962,13 +1021,15 @@ export function mountWorkflow(root,api) {
     else if (d.wf==='node-power') {
       const id = el.closest('[data-wf-node]').dataset.wfNode;
       toggle(byId(id),'bypass');
-    } else command(d.wf);
+    } else if (d.wf === 'reset') openZoomEditor();
+    else command(d.wf);
   });
   on(root,'keydown',e=>{
     if (e.isComposing || e.keyCode===229 || e.altKey || e.metaKey || e.key==='F8') return;
     const key = e.key.toLowerCase();
     const field = e.target.matches('textarea,input:not([type=range]),select');
     if (key==='escape' && (gesture || armed)) abortGesture();
+    else if (e.target?.matches?.('[data-wf=reset]') && key==='enter') openZoomEditor();
     else if (e.target===search && key==='enter') {
       const first = $('[data-wf-add]');
       if (first) add(first.dataset.wfAdd);
@@ -1014,6 +1075,7 @@ export function mountWorkflow(root,api) {
   paint();
   fit();
   return ()=>{
+    if (zoomEditor) { zoomEditor.remove(); zoomEditor = null; }
     menu.close();
     listeners.abort();
     observer.disconnect();

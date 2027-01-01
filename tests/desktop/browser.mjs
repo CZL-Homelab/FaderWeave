@@ -1231,7 +1231,10 @@ async function interview() {
   await page.waitForFunction(()=>[...document.querySelectorAll('[data-send="in1:A2"]')].every(e=>e.textContent.includes('0.5')));
   await page.locator('#graph-isolate').click();
   assert.equal(await page.locator('.wire').count(),4);
+  // Click opens the percent editor; Enter on the unchanged value resets.
   await page.locator('#zoom').click();
+  await page.locator('.zoom-editor').waitFor({ state: 'visible' });
+  await page.keyboard.press('Enter');
   await page.waitForFunction(()=>document.querySelector('#zoom').textContent==='100%');
   const before = await count(page,'mix');
   await page.locator('.viewport').hover();

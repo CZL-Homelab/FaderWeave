@@ -227,7 +227,8 @@ export function createCompanion(config, output, now=Date.now) {
     const mute=field==='mute' && typeof value==='boolean' && value!==row.mute;
     const gain=field==='gain' && Number.isFinite(value) && value!==row.gain &&
       (value===Math.max(-60,row.gain-1) || value===Math.min(12,row.gain+1));
-    if (!mute && !gain) return reply(res,400);
+    const gainSet=field==='gain-set' && Number.isFinite(value) && value>=-60 && value<=12 && value!==row.gain;
+    if (!mute && !gain && !gainSet) return reply(res,400);
     c.seq=seq;
     c.edit={seq,res,timeout:setTimeout(()=>finish(c,409),limits.edit)};
     notify({type:'edit',device:c.device,seq,run,revision,id,field,value,time:now()});
