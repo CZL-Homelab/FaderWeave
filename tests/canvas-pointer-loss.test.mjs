@@ -769,7 +769,7 @@ test('Ctrl or Cmd clicks on FX cards in Drag navigation resolve on release', () 
       fx.frames.select(['ptr/n1', 'ptr/n2']);
       fx.press('ptr/n2', { [key]: true });
       assert.deepEqual(fx.selected(), ['ptr/n1', 'ptr/n2'], key + ' press keeps the selection until release');
-      fx.upBy('ptr/n2', 0, 0);
+      fire(fx.viewport, 'pointerup', {clientX:526, clientY:110, buttons:0, [key]:true});
       assert.deepEqual(fx.selected(), ['ptr/n1'], key + ' release removes the selected card');
       assertClean(fx, key + ' card click toggle');
     }, { mode: 'drag' });
@@ -777,9 +777,9 @@ test('Ctrl or Cmd clicks on FX cards in Drag navigation resolve on release', () 
       fx.frames.select(['ptr/n1']);
       fx.press('ptr/n2', { [key]: true });
       assert.deepEqual(fx.selected(), ['ptr/n1'], key + ' press does not add before release');
-      fire(fx.title('ptr/n2'), 'pointerup', { clientX: 526, clientY: 110, pointerId: 1, button: 0, buttons: 0 });
+      fire(fx.title('ptr/n2'), 'pointerup', { clientX: 526, clientY: 110, pointerId: 1, button: 0, buttons: 0, [key]: true });
       fx.dom.pumpFrames();
-      assert.deepEqual(fx.selected(), ['ptr/n1', 'ptr/n2'], key + ' release keeps the press-time modifier');
+      assert.deepEqual(fx.selected(), ['ptr/n1', 'ptr/n2'], key + ' release with modifier adds the card');
       assertClean(fx, key + ' unselected card click');
     }, { mode: 'drag' });
   }
@@ -971,3 +971,16 @@ test('releasing only the secondary button leaves the primary drag active', () =>
   fx.upBy(id, 70, 24);
   assertCommitOnce(fx, id, { x: 490, y: 124 }, 'secondary up before primary');
 }));
+
+test('a Drag-mode card click uses the release modifiers, unlike a standard move', () => {
+  for (const key of ['ctrlKey','metaKey']) withFixture(fx => {
+    const id='ptr/n2';
+    for (const previous of [['ptr/n1'],['ptr/n1',id]]) {
+      fx.frames.select(previous);
+      fx.press(id,{[key]:true});
+      fx.upBy(id,0,0);
+      assert.deepEqual(fx.selected(),[id],key+' released before the primary button');
+      assertClean(fx,'plain click after releasing '+key);
+    }
+  }, {mode:'drag'});
+});
