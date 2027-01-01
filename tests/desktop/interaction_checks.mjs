@@ -189,7 +189,8 @@ async function transfer(page) {
 
 async function marquee(page) {
   const {get,view,key,action,src,fx,title,center,drag,edges,mods,at}=await prepare(page);
-  const graph=await edges(),gate=get('[data-kind=gate]').first();
+  // Scope to the card: the node library's entry carries data-kind too.
+  const graph=await edges(),gate=get('.fx-card[data-kind=gate]').first();
   const mid=get('.fx-arc[data-from=n1][data-to=n2] .hit');
   const addBend=async()=>{const p=await at(mid);
   await mods('Alt',()=>page.mouse.click(...p))};
