@@ -35,6 +35,13 @@ add_executable(fw_listener_tests ../../tests/desktop/listener_tests.cpp)
 target_link_libraries(fw_listener_tests PRIVATE fw_mix Threads::Threads)
 add_test(NAME listener COMMAND fw_listener_tests)
 set_tests_properties(listener PROPERTIES TIMEOUT 30)
+# Header-only provenance model: test-only entry, linked into no library
+# or host. Kept next to listener so every platform's native build
+# compiles and runs it (the standalone g++ check alone is not enough).
+add_executable(fw_listener_provenance_tests ../../tests/desktop/listener_provenance_tests.cpp)
+target_include_directories(fw_listener_provenance_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME listener-provenance COMMAND fw_listener_provenance_tests)
+set_tests_properties(listener-provenance PROPERTIES TIMEOUT 30)
 add_executable(fw_ducking_tests ../../tests/desktop/ducking_tests.cpp)
 target_link_libraries(fw_ducking_tests PRIVATE fw_mix Threads::Threads)
 add_test(NAME ducking COMMAND fw_ducking_tests)
