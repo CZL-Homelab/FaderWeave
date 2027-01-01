@@ -12,8 +12,6 @@
 #include <fcntl.h> // _O_BINARY for _open_osfhandle
 #include <io.h>    // _open_osfhandle, _close
 #include <windows.h> // CreateFileW, CloseHandle
-#include <iostream> // DIAGNOSTIC ONLY: Windows crash localization, remove after fix
-inline void wavTrace(const char* what) { std::cerr << "[wav-trace] " << what << std::endl; }
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -80,10 +78,8 @@ std::FILE* openExclusive(const std::filesystem::path& path) {
     // below. The handle is converted with _O_BINARY so the CRT
     // stream never translates bytes. Avoid _wopen/_wfdopen here:
     // their variadic pmode handling made seal() fail on MSVC.
-    wavTrace("openExclusive: CreateFileW enter");
     const HANDLE handle = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
                                         CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    wavTrace(handle == INVALID_HANDLE_VALUE ? "openExclusive: CreateFileW failed" : "openExclusive: CreateFileW ok");
     if (handle == INVALID_HANDLE_VALUE) return nullptr;
     const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_BINARY);
     if (fd < 0) {
@@ -91,7 +87,6 @@ std::FILE* openExclusive(const std::filesystem::path& path) {
         return nullptr;
     }
     std::FILE* stream = ::fdopen(fd, "wb");
-    wavTrace(stream ? "openExclusive: fdopen ok" : "openExclusive: fdopen failed");
     if (!stream) ::_close(fd);
     return stream;
 #else
@@ -127,9 +122,6 @@ DisposableWavSink::DisposableWavSink(std::filesystem::path directory, std::strin
         std::filesystem::weakly_canonical(directory, ec))
         return;
     stream_ = openExclusive(path_);
-#ifdef _WIN32
-    wavTrace(stream_ ? "ctor: openExclusive ok" : "ctor: openExclusive null");
-#endif
     if (!stream_) return; // Already exists (or cannot create): never overwrite.
     streamOpen_ = true;
     if (!writeHeader()) {
@@ -149,9 +141,6 @@ DisposableWavSink::~DisposableWavSink() {
 }
 
 bool DisposableWavSink::writeHeader() {
-#ifdef _WIN32
-    wavTrace("writeHeader: enter");
-#endif
     std::uint8_t header[kHeaderBytes] = {};
     putTag(header + 0, "RIFF");
     putU32LE(header + 4, 36); // Placeholder; patched by seal().
@@ -166,13 +155,7 @@ bool DisposableWavSink::writeHeader() {
     putU16LE(header + 34, 32);
     putTag(header + 36, "data");
     putU32LE(header + 40, 0); // Placeholder; patched by seal().
-#ifdef _WIN32
-    const bool written = std::fwrite(header, 1, kHeaderBytes, stream_) == kHeaderBytes;
-    wavTrace(written ? "writeHeader: ok" : "writeHeader: fwrite short");
-    return written;
-#else
     return std::fwrite(header, 1, kHeaderBytes, stream_) == kHeaderBytes;
-#endif
 }
 
 void DisposableWavSink::setOriginFrame(std::uint32_t firstFrame) {
@@ -190,9 +173,6 @@ bool DisposableWavSink::patchHeader(std::uint64_t dataBytes, std::uint32_t commi
     if (dataBytes > static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) - 36 - extraBytes)
         return false;
     std::FILE* stream = openReadWrite(path_);
-#ifdef _WIN32
-    wavTrace(stream ? "patchHeader: openReadWrite ok" : "patchHeader: openReadWrite failed");
-#endif
     if (!stream) return false;
     bool ok = true;
     if (hasOrigin_) {
@@ -215,9 +195,6 @@ bool DisposableWavSink::patchHeader(std::uint64_t dataBytes, std::uint32_t commi
     ok = ok && std::fseek(stream, 40, SEEK_SET) == 0 && std::fwrite(field, 1, 4, stream) == 4;
     ok = ok && std::fflush(stream) == 0;
     ok = ok && std::fclose(stream) == 0;
-#ifdef _WIN32
-    wavTrace(ok ? "patchHeader: writes+close ok" : "patchHeader: writes/close failed");
-#endif
     if (ok) return true;
     // Patch failure must leave no fwck chunk and no patched header,
     // exactly as if seal had never reached the patch: truncate any
@@ -236,9 +213,6 @@ bool DisposableWavSink::patchHeader(std::uint64_t dataBytes, std::uint32_t commi
 }
 
 bool DisposableWavSink::append(std::span<const std::uint8_t> bytes, std::uint32_t firstFrame) noexcept {
-#ifdef _WIN32
-    wavTrace("append: enter");
-#endif
     if (!ok_ || sealed_ || !streamOpen_) return false;
     if (bytes.size() % bytesPerFrame() != 0) return false;
     if (firstFrame != nextFirstFrame_) return false; // Out of order or duplicate.
@@ -275,9 +249,6 @@ bool DisposableWavSink::seal(std::uint32_t committed) noexcept {
         return false; // RIFF range, including any fwck chunk.
     std::error_code ec;
     std::filesystem::resize_file(path_, kHeaderBytes + dataBytes, ec);
-#ifdef _WIN32
-    wavTrace(ec ? "seal: resize_file failed" : "seal: resize_file ok");
-#endif
     if (ec) return false;
     if (!patchHeader(dataBytes, committed)) return false;
     sealed_ = true;

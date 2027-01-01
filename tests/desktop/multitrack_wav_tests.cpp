@@ -255,26 +255,35 @@ void failedSealKeepsUnrecoveredFile() {
     check(readU32LE(gFile, 40) == 0, "seal: unrecovered header was never patched");
 }
 
+// error_code overload: on Windows, exists() on a reserved device
+// name (CON, NUL, ...) throws filesystem_error, which would escape
+// main() as an uncaught exception. A rejected guard must be reported
+// as absent, not crash the whole test.
+bool pathAbsent(const std::filesystem::path& path) {
+    std::error_code ec;
+    return !std::filesystem::exists(path, ec);
+}
+
 void constructorGuards() {
     TempDir dir;
     DisposableWavSink missing(dir.path / "no-such-dir", "x.wav", 1, 48000);
     check(!missing.ok(), "guard: missing directory refused");
     DisposableWavSink badChannels(dir.path, "bad.wav", 3, 48000);
     check(!badChannels.ok(), "guard: 3 channels refused");
-    check(!std::filesystem::exists(dir.path / "bad.wav"), "guard: no file for bad channels");
+    check(pathAbsent(dir.path / "bad.wav"), "guard: no file for bad channels");
     DisposableWavSink escape(dir.path, "../escape.wav", 1, 48000);
     check(!escape.ok(), "guard: path-escaping basename refused");
-    check(!std::filesystem::exists(dir.path.parent_path() / "escape.wav"), "guard: no escaped file");
+    check(pathAbsent(dir.path.parent_path() / "escape.wav"), "guard: no escaped file");
     for (const char* bad : {"CON.wav", "com1.wav", "NUL", "lpt9.wav", "x:y.wav", ".hidden.wav",
                             "bad name.wav", "trailing.", "-lead.wav", ""}) {
         DisposableWavSink rejected(dir.path, bad, 1, 48000);
         check(!rejected.ok(), "guard: unsafe basename refused");
         if (!std::string_view(bad).empty())
-            check(!std::filesystem::exists(dir.path / bad), "guard: no file for unsafe basename");
+            check(pathAbsent(dir.path / bad), "guard: no file for unsafe basename");
     }
     DisposableWavSink hugeRate(dir.path, "huge.wav", 1, 0xFFFFFFFFu);
     check(!hugeRate.ok(), "guard: byte-rate overflow sample rate refused");
-    check(!std::filesystem::exists(dir.path / "huge.wav"), "guard: no file for overflow rate");
+    check(pathAbsent(dir.path / "huge.wav"), "guard: no file for overflow rate");
     DisposableWavSink first(dir.path, "same.wav", 1, 48000);
     check(first.ok(), "guard: first sink ok");
     DisposableWavSink second(dir.path, "same.wav", 1, 48000);
@@ -485,32 +494,18 @@ void exclusiveCreateSealRoundTrip() {
 } // namespace
 
 int main() {
-    // DIAGNOSTIC ONLY: Windows crash localization, remove after fix.
-    std::cerr << "[wav-trace] main: start" << std::endl;
     happyPathThreeTracks();
-    std::cerr << "[wav-trace] main: happyPath done" << std::endl;
     shortWriteFallsBackToCommonPrefix();
-    std::cerr << "[wav-trace] main: shortWrite done" << std::endl;
     failedSealKeepsUnrecoveredFile();
-    std::cerr << "[wav-trace] main: failedSeal done" << std::endl;
     constructorGuards();
-    std::cerr << "[wav-trace] main: constructorGuards done" << std::endl;
     firstFrameConsistency();
-    std::cerr << "[wav-trace] main: firstFrame done" << std::endl;
     flushFailureIsNotRecovered();
-    std::cerr << "[wav-trace] main: flushFailure done" << std::endl;
     clockOriginHappyPathThreeTracks();
-    std::cerr << "[wav-trace] main: clockOrigin done" << std::endl;
     noOriginEndsAtData();
-    std::cerr << "[wav-trace] main: noOrigin done" << std::endl;
     originAfterFirstAppendIsIgnored();
-    std::cerr << "[wav-trace] main: lateOrigin done" << std::endl;
     originSetButSealFailsLeavesNoFwck();
-    std::cerr << "[wav-trace] main: failedFwck done" << std::endl;
     exclusiveCreateSealRoundTrip();
-    std::cerr << "[wav-trace] main: exclusive done" << std::endl;
     stereoSmoke();
-    std::cerr << "[wav-trace] main: stereo done" << std::endl;
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";
     return 0;
 }
