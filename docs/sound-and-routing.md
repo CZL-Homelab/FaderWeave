@@ -79,7 +79,7 @@ flowchart LR
 
 ## 4. Reuse chains on the same canvas
 
-The [quick panel](quick-panel.md) in 0.10 shows a combined peak or separate left and right peaks alongside mute and gain. A read-only gain reduction card now reports the channel compressor's actual reduction per input; it shows No data while that compressor is off, reset or unavailable.
+The [quick panel](quick-panel.md) in 0.10 shows a combined peak or separate left and right peaks alongside mute and gain. A read-only gain reduction card now reports the channel compressor's actual reduction per input, and each compressor card in the FX canvas reports its node's actual reduction; both show No data while the compressor is off, reset, bypassed or unavailable.
 
 - Save Voice, Music ducking or Room templates with versions. Insert each copy as visible processors and wires inside a frame. Preview upgrade differences and keep numeric entry, keyboard access, bypass and reset. Moving and renaming frames leave the sound intact.
 - Separate audio, sidechain and read-only meter ports. Compile the visible topology and check cycles, channels, delay, memory and existing node limits. Share work only across **identical inputs and processing state on one clock**. At a join, compensate processing latency while preserving intentional echo and pre-delay. Align parallel direct paths to within one sample in an impulse test.

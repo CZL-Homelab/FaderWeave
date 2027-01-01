@@ -4,6 +4,45 @@
 
 static void pause(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
+
+// FX compressor readings reach the levels message keyed by rack and node
+// position, from the compressor's actual gain. Removing the node empties
+// its rack entry instead of leaving a stale number.
+bool fxCompressorLevels() {
+    using fw::json::Value;
+    unsigned seen = 0, live = 0;
+    bool invalid = false, emptied = false;
+    fw::StudioBridge bridge([&](std::wstring_view text) {
+        if (text.find(L"levels") == text.npos) return;
+        const auto data = Value::parse(text);
+        const auto* fx = data.find(L"fxCompressor");
+        if (!fx) { invalid = true; return; }
+        const auto& sources = fx->array();
+        if (sources.size() != 2) { invalid = true; return; } // one input + bus
+        const auto& rack = sources.at(0).array().at(0).array();
+        if (rack.size() > 1) { invalid = true; return; }
+        if (rack.empty()) { emptied = true; return; }
+        const auto& entry = rack.at(0).array();
+        if (entry.size() != 3 || entry.at(2).number() != 0.0) { invalid = true; return; }
+        const auto db = entry.at(0).number();
+        if (!std::isfinite(db) || db > 0.0 || db < -60.0) { invalid = true; return; }
+        if (entry.at(1).boolean()) { ++live; if (db > 0.0) invalid = true; }
+        else if (db != 0.0) invalid = true;
+        ++seen;
+    }, {}, true);
+    bridge.request(LR"({"action":"start","run":1,"probe":true,"inputs":["x"],"outputs":["y"],
+        "plan":{"sends":[[1,1]],"processing":[[false,false,false]],
+        "racks":[[0,0,[["compressor",0,0,-20,2,0,100,0,0]]]]}})");
+    if (!bridge.active()) return false;
+    for (int tick = 0; tick < 400 && seen < 3; ++tick) { pause(5); bridge.poll(); }
+    bridge.request(LR"({"action":"mix","run":1,"revision":1,"plan":{"sends":[[1,1]],
+        "processing":[[false,false,false]]}})");
+    for (int tick = 0; tick < 400 && !emptied; ++tick) { pause(5); bridge.poll(); }
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return seen >= 3 && live > 0 && emptied && !invalid && !bridge.active();
+}
+
 int main() {
     int failures = 0;
     fw::StudioBridge bridge([&](std::wstring_view message) {
@@ -46,5 +85,6 @@ int main() {
     bridge.request(LR"({"action":"mix","run":1,"revision":2,"plan":{"sends":[[1,1]],"processing":[[false,false,false]],"racks":[[0,0,[["gain",1,0,0]]]]}})");
     for (int i = 0; i < 400 && bridge.active(); ++i) { pause(5); bridge.poll(); }
     if (bridge.active() || failures != rejected + 1) return 4;
+    if (!fxCompressorLevels()) return 5;
     std::cout << "Synthetic bridge effects validation and fail-closed edits passed.\n";
 }

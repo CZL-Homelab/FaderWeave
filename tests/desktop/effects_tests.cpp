@@ -552,6 +552,65 @@ void privacy() {
         if (test == 5) check(mixer->readMeters().resyncs > 0, "overrun detected");
     }
 }
+// FX compressor gain reduction is read-only state from the smoothed gain
+// the engine actually applies, keyed by stable DSP slot. It is unavailable
+// before processing, after clear/plan change, and for racks never rendered;
+// it is never estimated from input or output peaks.
+void compressorReadings() {
+    const auto comp = Op{L"compressor", 0, 0, {-20, 2, 0, 100, 0, 0}};
+    Matrix matrix;
+    attach(matrix, 0, 0, {comp});
+    attach(matrix, fx::bus, 0, {Op{L"compressor", 0, 0, {-12, 2, 0, 100, 0, 0}}});
+    const auto send = matrix.effects.rack(0, 0), bus = matrix.effects.rack(fx::bus, 0);
+    check(send.size() == 1 && bus.size() == 1 && send.front().slot != bus.front().slot, "distinct slots");
+    auto engine = std::make_unique<fx::Engine>();
+    const auto reading = [&](unsigned slot) { return engine->compressorReading(slot); };
+    check(!reading(send.front().slot).live && reading(send.front().slot).gain == 1, "unavailable before audio");
+    Block block;
+    block.fill({0.05f, 0});
+    engine->process(send, block);
+    check(reading(send.front().slot).live && std::abs(reading(send.front().slot).gain - 1) < 1e-6f,
+          "live, no reduction below threshold");
+    check(!reading(bus.front().slot).live, "unprocessed rack stays unavailable");
+    block.fill({0.4f, 0});
+    engine->process(send, block);
+    check(std::abs(reading(send.front().slot).gain - 0.5f) < 1e-6f && near(block.back(), {0.2f, 0}),
+          "reading matches the applied 2:1 gain");
+    engine->clear(send);
+    check(!reading(send.front().slot).live && reading(send.front().slot).gain == 1, "clear drops the reading");
+    block.fill({0.4f, 0});
+    engine->process(send, block);
+    check(reading(send.front().slot).live && std::abs(reading(send.front().slot).gain - 0.5f) < 1e-6f,
+          "no stale history after clear");
+
+    // Through the Mixer: apply() invalidates, renders repopulate, removal
+    // leaves the slot unavailable.
+    auto mixer = std::make_unique<Mixer>();
+    Matrix plan;
+    plan.inputs = plan.outputs = 1;
+    plan.sends[0][0] = {1, 1};
+    attach(plan, 0, 0, {comp});
+    const unsigned slot = plan.effects.rack(0, 0).front().slot;
+    mixer->apply(plan);
+    Block signal, out;
+    signal.fill({0.4f, 0});
+    const auto tick = [&] { mixer->capture(0, signal); mixer->render(0, out); };
+    mixer->readMeters();
+    for (int i = 0; i < 5; ++i) tick();
+    auto meters = mixer->readMeters();
+    check(meters.fxCompressor[slot].live && std::abs(meters.fxCompressor[slot].gain - 0.5f) < 1e-6f,
+          "mixer meters carry the FX compressor gain");
+    mixer->apply(plan);
+    check(!mixer->readMeters().fxCompressor[slot].live, "plan change invalidates FX readings");
+    tick();
+    check(mixer->readMeters().fxCompressor[slot].live, "render repopulates after plan change");
+    plan.effects = {};
+    mixer->apply(plan);
+    mixer->readMeters();
+    tick();
+    check(!mixer->readMeters().fxCompressor[slot].live, "removed compressor stays unavailable");
+}
+
 } // namespace
 int main() {
     static_assert(std::is_trivially_copyable_v<Matrix> && sizeof(Matrix) <= 4096);
@@ -566,6 +625,7 @@ int main() {
     reorderFullPlan();
     routing();
     privacy();
+    compressorReadings();
     std::cout << "Bounded stereo racks, topology, sample accuracy, privacy resets and limiting passed. Matrix "
               << sizeof(Matrix) << " bytes.\n";
 }
