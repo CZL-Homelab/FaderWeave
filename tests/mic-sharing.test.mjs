@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { micSharingTrial, sharingTable } from '../apps/studio/mic-sharing.mjs';
+import { createDom } from './canvas-dom-shim.mjs';
 
 function close(actual,expected,label){
   assert.ok(Number.isFinite(actual) && Math.abs(actual-expected)<1e-7,
@@ -64,11 +65,18 @@ test('Each trial starts clean and owns its block and meter snapshots',()=>{
   }
 });
 
-test('Both languages show silence and dB changes computed before rounding',()=>{
+test('Both languages show silence and dB changes computed before rounding',t=>{
+  const {body,uninstall}=createDom();
+  t.after(uninstall);
+  const blocks=micSharingTrial();
   for (const lang of ['zh','en']) {
-    const html=sharingTable(micSharingTrial(),lang);
-    const cells=id=>html.split(`data-mic-block="${id}">`)[1].split('</tr>')[0]
-      .split('<td>').slice(1).map(cell=>cell.replace(/<[^>]+>/g,'').trim());
+    body.innerHTML=sharingTable(blocks,lang);
+    const rows=body.querySelectorAll('tbody tr');
+    assert.deepEqual(Array.from(rows,row=>row.getAttribute('data-mic-block')),blocks.map(block=>block.id));
+    const row=id=>body.querySelector(`tr[data-mic-block="${id}"]`);
+    const cells=id=>Array.from(row(id).querySelectorAll('td'),cell=>cell.textContent.trim());
+    assert.equal(row('overlap').querySelector('th').textContent,lang==='zh'?'同时讲话':'Overlap');
+    assert.deepEqual(cells('solo'),['−14.0 → −14.0 (0.0)','−∞ → −∞']);
     assert.deepEqual(cells('overlap'),['−14.0 → −17.0 (−3.0)','−14.0 → −17.0 (−3.0)']);
     assert.deepEqual(cells('quiet'),['−8.0 → −8.2 (−0.3)','−34.0 → −46.0 (−12.0)']);
     assert.deepEqual(cells('pause'),['−∞ → −∞','−∞ → −∞']);
