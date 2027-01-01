@@ -137,6 +137,13 @@ export async function findChecks(page) {
   await findButton.click();
   await panel.waitFor();
   await input.waitFor({ state: 'visible' });
+  // Opening the panel is in-flow and can remount cards, dropping the
+  // manual flag set above. Re-arm it after opening, immediately
+  // before filling: the snapshot rebuilds on the input event, so
+  // this is the state the search must honour.
+  await page.evaluate(() => {
+    document.querySelector('.fx-card[data-kind="reverb"]').hidden = true;
+  });
   await input.fill('reverb');
   assert.equal(await options().count(), 0);
   assert.ok(await get('.fx-find-empty').isVisible());
