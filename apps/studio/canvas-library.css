@@ -3,8 +3,10 @@
    board, never a layer inside it: collapsing hides only this panel, and the
    list scrolls internally so the board keeps its full width. */
 .fx-library {
+  /* Left dock: the right edge holds the minimap and surface controls,
+     so an overlay there covers assign buttons at narrow sizes. */
   position: absolute;
-  right: 12px;
+  left: 12px;
   top: 56px;
   z-index: 6;
   width: 248px;
