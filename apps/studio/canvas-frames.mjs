@@ -928,23 +928,33 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
       if (g.pinned) { consume(e); refocus(); return; }
     } else if (cards.has(id)) {
       if (selectedFrame) choose([id]);
-      if (add && (selection.has(id) || channel)) {
-        // Only a click applies the press-time toggle. A movable FX card keeps
-        // its selection for drag. LiteGraph reserves Ctrl/Cmd for a marquee
-        // in Drag navigation, so leave that gesture alone here.
+      if (!channel && !previousFrame && ctrl && !e.altKey && !e.shiftKey && nav.mode!=='standard') {
+        // ComfyUI_frontend f139c90 LGraphCanvas._processPrimaryButton starts
+        // its panning-mode Ctrl/Cmd marquee before target dispatch. A press on
+        // a card keeps the selection, drags a rectangle, and only an unmoved
+        // click resolves the press-time toggle on release.
         clickSelection=toggleItem(previous,id,e);
-        if (channel || previousFrame || pinned(id) || cards.get(id).el.dataset.kind==='note' ||
-            e.altKey || (ctrl && nav.mode!=='standard')) {
-          consume(e);
-          choose(clickSelection);
-          refocus();
-          suppressed=true;
-          return;
+        kind='box';
+        handle=viewport;
+      } else {
+        if (add && (selection.has(id) || channel)) {
+          // Only a click applies the press-time toggle. A movable FX card keeps
+          // its selection for drag. LiteGraph reserves Ctrl/Cmd for a marquee
+          // in Drag navigation, so leave that gesture alone here.
+          clickSelection=toggleItem(previous,id,e);
+          if (channel || previousFrame || pinned(id) || cards.get(id).el.dataset.kind==='note' ||
+              e.altKey || (ctrl && nav.mode!=='standard')) {
+            consume(e);
+            choose(clickSelection);
+            refocus();
+            suppressed=true;
+            return;
+          }
         }
+        if (!selection.has(id)) choose(add?toggleItem(previous,id,e):[id]);
+        handle=target.closest('.fx-title') || cards.get(id).el;
+        if (!channel && e.altKey && !ctrl && !e.shiftKey) kind='duplicate';
       }
-      if (!selection.has(id)) choose(add?toggleItem(previous,id,e):[id]);
-      handle=target.closest('.fx-title') || cards.get(id).el;
-      if (!channel && e.altKey && !ctrl && !e.shiftKey) kind='duplicate';
     } else {
       if (target.closest('.node,.wire,[data-node],.fx-card')) return;
       if (ctrl && e.shiftKey) return;
@@ -1096,6 +1106,7 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
       if (d.kind==='move' && d.moved) change(d.affected);
     } else if (d.kind==='box') {
       if (d.boxRect) choose(selectMarquee(d.candidates,d.boxRect,d.previous,d.mods,board).ids);
+      else if (d.clickSelection) { if (release.button===0) choose(d.clickSelection); }
       else if (resolveClickSelection({hasItem:false,modifiers:release})==='clear') clear();
     } else if (d.kind==='duplicate') {
       restorePositions(d);
