@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Desktop only. No route edits, scene state, remote commands or raw samples.
 import { auditionPanel } from './audition.mjs';
-import { micSharingTrial, sharingTable } from './mic-sharing.mjs';
+import { sharingExample } from './mic-sharing.mjs';
 const copy = {
   zh: {
     title:'A2 节目总线', sharing:'双麦增益共享', start:'测量响度', end:'关闭计量', reset:'复位', compare:'子混音 · 同响度 A/B',
@@ -73,7 +73,8 @@ export function programmeMeter({model,state,post,flush}) {
         <button data-action="audition-open" aria-expanded="false">${t.compare}</button>
         ${enabled ? `<button data-action="programme-reset">${t.reset}</button>` : ''}
         <button data-action="programme-toggle" aria-pressed="${enabled}">${enabled?t.end:t.start}</button>
-      </div>${sharing?sharingTable(sharing,model.lang):''}`;
+      </div>`;
+    sharing?.(root,model.lang);
     if (!root.isConnected) document.getElementById('alerts').after(root);
     audition.sync();
     paint();
@@ -81,9 +82,9 @@ export function programmeMeter({model,state,post,flush}) {
 
   function share() {
     if (!eligible() || !root.isConnected || document.hidden) return;
-    sharing=sharing?null:micSharingTrial();
+    sharing=sharing?null:sharingExample(eligible);
     root.querySelector('[data-action="mic-sharing"]').setAttribute('aria-expanded',String(Boolean(sharing)));
-    if (sharing) root.insertAdjacentHTML('beforeend',sharingTable(sharing,model.lang));
+    if (sharing) sharing(root,model.lang);
     else root.querySelector('[data-mic-sharing]').remove();
   }
 

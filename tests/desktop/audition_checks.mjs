@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { compileGraph, makePreset, presets } from '../../packages/routes/workflow.mjs';
+import { micSharingSettings } from './mic_sharing_settings.mjs';
 import { micSharingTrial } from '../../apps/studio/mic-sharing.mjs';
 
 export async function auditionChecks(page,screenshot) {
@@ -484,18 +485,26 @@ export async function auditionChecks(page,screenshot) {
     }
   }
   await steady('opening mic sharing');
+  await micSharingSettings(page,steady);
+  await sharing.locator('[data-mic-trim]').selectOption('6');
   await sharingButton.press('Enter');
   await sharing.waitFor({state:'hidden'});
   await steady('closing mic sharing');
   await sharingButton.press('Enter');
   await sharing.waitFor();
   await steady('reopening mic sharing');
+  const trim=sharing.locator('[data-mic-trim]');
+  assert.equal(await trim.inputValue(),'0');
+  await trim.selectOption('-12');
+  await steady('changing reopened example');
   const example = await sharing.innerText();
   await click('programme-toggle');
   assert.equal(await sharing.innerText(),example);
+  assert.equal(await trim.inputValue(),'-12');
   assert.equal(await selected(),'2');
   await click('lang');
   assert.notEqual(await sharing.innerText(),example);
+  assert.equal(await trim.inputValue(),'-12');
   assert.equal(await sharing.locator('[data-mic-block]').count(),6);
   await click('stop-engine');
   await button('rehearse').waitFor();
