@@ -160,3 +160,45 @@ test('filterRevision keeps structural matches and ambiguity scoped by part',()=>
     [{part:1,kind:'gain',before:['n1','n2'],after:['n4','n5']}]);
   assert.deepEqual(filterRevision(diff,1,true).ambiguous.length,1);
 });
+
+test('missing section in structural mode reports the section, its nodes and wires',()=>{
+  const left=group([part([gain('n1',-3)],[]),part([gain('n1',-3),mix('n2')],
+    [{from:'n1',to:'n2',port:0}])]);
+  const dropped=compareRevisionsStructural(left,group([part([gain('n9',-3)],[])]));
+  assert.deepEqual(dropped.fields,[
+    {part:2,field:'section',before:true,after:false},
+    {part:2,field:'node',before:'gain',after:undefined,id:'n1'},
+    {part:2,field:'node',before:'mix',after:undefined,id:'n2'}]);
+  assert.deepEqual(dropped.wires,[{part:2,change:'removed',from:'n1',to:'n2',port:0}]);
+  assert.deepEqual(dropped.matches,[{part:1,before:'n1',after:'n9',kind:'gain'}]);
+  assert.deepEqual(dropped.ambiguous,[]);
+  const grown=compareRevisionsStructural(group([part([gain('n9',-3)],[])]),left);
+  assert.deepEqual(grown.fields.map(f=>[f.part,f.field,f.before,f.after]),[
+    [2,'section',false,true],[2,'node',undefined,'gain'],[2,'node',undefined,'mix']]);
+  assert.deepEqual(grown.wires,[{part:2,change:'added',from:'n1',to:'n2',port:0}]);
+});
+
+test('disconnecting the only wired gain among duplicates loses its identity conservatively',()=>{
+  const left=group([part([gain('n1',-3),gain('n2',-6),gain('n3',-9),mix('n4')],
+    [{from:'n3',to:'n4',port:0}])]);
+  const right=group([part([mix('n8'),gain('n7',-9),gain('n6',-6),gain('n5',-3)],[])]);
+  const result=compareRevisionsStructural(left,right);
+  // The wire itself is reported, but n3 is not claimed as n7: after the
+  // disconnect every gain is isolated, so identity is genuinely uncertain.
+  assert.deepEqual(result.wires,[{part:1,change:'removed',from:'n3',to:'n4',port:0}]);
+  assert.deepEqual(result.fields,[{part:1,field:'node',before:'gain',after:undefined,id:'n3'}]);
+  assert.deepEqual(result.matches.map(m=>[m.before,m.after]),[['n4','n8']]);
+  assert.deepEqual(result.ambiguous,[{part:1,kind:'gain',before:['n1','n2'],after:['n5','n6','n7']}]);
+});
+
+test('filterRevision preserves by:id matches and ambiguity under part and layout filters',()=>{
+  const left=group([part([gain('n1',-3),gain('n2',-6),gain('n3',-9)],
+    [{from:'n1',to:'n2',port:0}])]);
+  const right=group([part([gain('n1',-3),gain('n2',-6),gain('n3',-6)],[])]);
+  const diff=compareRevisionsStructural(left,right);
+  assert.deepEqual(filterRevision(diff).matches,diff.matches);
+  assert.deepEqual(filterRevision(diff,1).matches.map(m=>[m.before,m.by]),
+    [['n1','id'],['n2','id'],['n3','id']]);
+  assert.deepEqual(filterRevision(diff,2),{fields:[],wires:[],matches:[],ambiguous:[]});
+  assert.deepEqual(filterRevision(diff,1,true).matches.length,3);
+});
