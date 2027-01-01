@@ -4,11 +4,13 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <system_error>
 
 #ifdef _WIN32
-#include <cstdio> // _wfopen_s
+#include <io.h>
+#include <windows.h>
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -64,28 +66,24 @@ void putU32LE(std::uint8_t* at, std::uint32_t value) {
     at[3] = static_cast<std::uint8_t>((value >> 24) & 0xff);
 }
 
-// Path-aware exclusive create: fails if any file, symlink or dangling
+// Atomic exclusive create: fails if any file, symlink or dangling
 // symlink already exists at `path`, so creation can never overwrite
 // something the caller did not create.
 std::FILE* openExclusive(const std::filesystem::path& path) {
 #ifdef _WIN32
-    std::FILE* stream = nullptr;
-    if (_wfopen_s(&stream, path.c_str(), L"xb") != 0) return nullptr;
-    return stream;
+    const HANDLE handle = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                                        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return nullptr;
+    const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_BINARY);
+    if (fd < 0) {
+        ::CloseHandle(handle);
+        return nullptr;
+    }
+    return ::fdopen(fd, "wb");
 #else
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (fd < 0) return nullptr;
     return ::fdopen(fd, "wb");
-#endif
-}
-
-std::FILE* openReadWrite(const std::filesystem::path& path) {
-#ifdef _WIN32
-    std::FILE* stream = nullptr;
-    if (_wfopen_s(&stream, path.c_str(), L"r+b") != 0) return nullptr;
-    return stream;
-#else
-    return std::fopen(path.c_str(), "r+b");
 #endif
 }
 
@@ -106,10 +104,12 @@ DisposableWavSink::DisposableWavSink(std::filesystem::path directory, std::strin
         return;
     stream_ = openExclusive(path_);
     if (!stream_) return; // Already exists (or cannot create): never overwrite.
+    streamOpen_ = true;
     if (!writeHeader()) {
         // Only a file we just exclusively created exists here.
         std::fclose(stream_);
         stream_ = nullptr;
+        streamOpen_ = false;
         std::error_code rm;
         std::filesystem::remove(path_, rm);
         return;
@@ -140,22 +140,26 @@ bool DisposableWavSink::writeHeader() {
 }
 
 bool DisposableWavSink::patchHeader(std::uint64_t dataBytes) {
-    std::FILE* stream = openReadWrite(path_);
+    std::fstream stream(path_, std::ios::binary | std::ios::in | std::ios::out);
     if (!stream) return false;
     const std::uint32_t riffSize = 36U + static_cast<std::uint32_t>(dataBytes);
     std::uint8_t field[4];
     putU32LE(field, riffSize);
-    const bool riff = std::fseek(stream, 4, SEEK_SET) == 0 &&
-                      std::fwrite(field, 1, 4, stream) == 4;
+    stream.seekp(4, std::ios::beg);
+    stream.write(reinterpret_cast<const char*>(field), 4);
+    const bool riff = stream.good();
     putU32LE(field, static_cast<std::uint32_t>(dataBytes));
-    const bool data = std::fseek(stream, 40, SEEK_SET) == 0 &&
-                      std::fwrite(field, 1, 4, stream) == 4;
-    const bool closed = std::fclose(stream) == 0;
-    return riff && data && closed;
+    stream.seekp(40, std::ios::beg);
+    stream.write(reinterpret_cast<const char*>(field), 4);
+    const bool data = stream.good();
+    stream.flush();
+    const bool flushed = stream.good();
+    stream.close();
+    return riff && data && flushed && !stream.fail();
 }
 
 bool DisposableWavSink::append(std::span<const std::uint8_t> bytes, std::uint32_t firstFrame) noexcept {
-    if (!ok_ || sealed_ || !stream_) return false;
+    if (!ok_ || sealed_ || !streamOpen_) return false;
     if (bytes.size() % bytesPerFrame() != 0) return false;
     if (firstFrame != nextFirstFrame_) return false; // Out of order or duplicate.
     std::size_t writable = bytes.size();
@@ -176,10 +180,11 @@ bool DisposableWavSink::seal(std::uint32_t committed) noexcept {
     // Flush and close first, checking both: a failed seal means the
     // sink could not truncate or patch, not that written bytes are
     // lost, and never counts as recovered.
-    if (stream_) {
+    if (streamOpen_) {
         const bool flushed = std::fflush(stream_) == 0;
         const bool closed = std::fclose(stream_) == 0;
         stream_ = nullptr;
+        streamOpen_ = false;
         if (!flushed || !closed || failFlush_) return false;
     }
     if (failSeal_) return false;
