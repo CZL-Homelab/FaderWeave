@@ -16,6 +16,10 @@ export async function mediaChecks(page, output) {
   await page.locator('.strip[data-id="in1"] [data-action=route]').first().click();
   await click('media-player');
   assert.equal(await menu.locator('[data-action=media-file]').count(),0);
+  assert.equal(await menu.locator('#media-link,[data-action=media-url]').count(),0);
+  assert.match(await menu.locator('[data-media-source=file]').innerText(),/FLAC/);
+  assert.match(await menu.locator('[data-media-source=https]').innerText(),/32 MiB.*60/);
+  assert.deepEqual(await sent(),[]);
   await page.keyboard.press('Escape');
   await click('run-audio');
   await click('confirm-start');
@@ -39,12 +43,24 @@ export async function mediaChecks(page, output) {
   await click('media-stop');
   assert.deepEqual((await sent()).map(m=>m.op),['file','pause','resume','stop']);
   await reply('idle');
-  await menu.locator('#media-link').fill('file:///tmp/example');
-  await click('media-url');
-  assert.equal((await sent()).length,4);
-  assert.ok(await menu.locator('#form-error').isVisible());
+  const link=menu.locator('#media-link'),error=menu.locator('#form-error');
+  for (const [value,reason] of [
+    ['file:///tmp/example',/HTTPS/],['https://audio.example:443/song',/端口/],
+    ['https://audio.example/',/路径/],['https://audio.example/'+'x'.repeat(2048),/2,048/]
+  ]) {
+    await link.fill(value);
+    await click('media-url');
+    assert.equal((await sent()).length,4);
+    assert.ok(await error.isVisible());
+    assert.match(await error.innerText(),reason);
+    assert.doesNotMatch(await error.innerText(),/audio\.example|tmp/);
+    assert.equal(await link.getAttribute('aria-invalid'),'true');
+    assert.ok(await link.evaluate(el=>el===document.activeElement));
+  }
   const url='https://audio.example/clip.wav?test=1';
-  await menu.locator('#media-link').fill(url);
+  await link.fill(url);
+  assert.ok(await error.isHidden());
+  assert.equal(await link.getAttribute('aria-invalid'),null);
   await click('media-url');
   assert.deepEqual((await sent()).at(-1),{...file,op:'url',url});
   assert.equal(await menu.locator('#media-link').inputValue(),'');

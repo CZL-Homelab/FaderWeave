@@ -2,6 +2,8 @@
 // The only module that knows which desktop host shows the interface. A host
 // provides postMessage() and "message" events. Hosts other than WebView2 set
 // window.faderweave with their name before any module runs.
+import { describePlayer } from '../../packages/routes/media-source.mjs';
+
 const custom = globalThis.window?.faderweave;
 
 export const host = custom ?? globalThis.window?.chrome?.webview;
@@ -15,4 +17,6 @@ const hosts = {
 };
 const name = custom ? custom.platform : 'windows';
 if (!Object.hasOwn(hosts,name)) throw Error('Unknown desktop host');
-export const platform = Object.freeze({name,...hosts[name]});
+// Static desktop features only. This never probes a codec or selects a file.
+const player=name==='windows'?describePlayer({kind:'player',id:'m:player',file:true,https:true}):null;
+export const platform = Object.freeze({name,...hosts[name],player});
