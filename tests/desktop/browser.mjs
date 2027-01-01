@@ -33,6 +33,7 @@ import { meterChecks } from './meter_checks.mjs';
 import { mediaChecks } from './media_checks.mjs';
 import { muteIdentityChecks } from './mute_identity_checks.mjs';
 import { libraryChecks } from './library_checks.mjs';
+import { findChecks } from './find_checks.mjs';
 import { swapChecks } from './swap_checks.mjs';
 
 const output = new URL('../../.private/desktop-review/', import.meta.url);
@@ -1646,6 +1647,7 @@ async function run() {
   if (process.argv.includes('--strips-only')) return stripChecks(await create(),dev);
   if (process.argv.includes('--view-mode-only')) return viewModeChecks(await create());
   if (process.argv.includes('--library-only')) return libraryChecks(await create());
+  if (process.argv.includes('--find-only')) return findChecks(await create());
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
   if (process.argv.includes('--studio-tail-only')) return studioTail();
@@ -1695,6 +1697,9 @@ async function run() {
     console.log('START node library checks');
     await libraryChecks(await create());
     console.log('PASS node library checks');
+    console.log('START find existing nodes checks');
+    await findChecks(await create());
+    console.log('PASS find existing nodes checks');
     console.log('START canvas tools checks');
     await canvasToolsChecks(await create());
     await frameMembersChecks(await create());
