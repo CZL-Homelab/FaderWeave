@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { tag } from '../console/ui.mjs';
 import { platform } from './host.mjs';
-import { affectedOutputs, canvasId, editGraph, presets, processorId } from '../../packages/routes/workflow.mjs';
-import { patchMenu } from './patch-menu.mjs';
+import { affectedOutputs, canvasId, catalog, editGraph, presets, processorId } from '../../packages/routes/workflow.mjs';
+import { patchMenu, ALIASES } from './patch-menu.mjs';
 import { canvasModel } from './canvas-model.mjs';
 import { canvasFrames, canvasLayout } from './canvas-frames.mjs';
 import { canvasBoard, canvasOrigins } from './canvas-board.mjs';
@@ -14,6 +14,8 @@ import { canvasCamera } from './canvas-camera.mjs';
 import { canvasNavigation } from './canvas-navigation.mjs';
 import { templateDialog } from './template-dialog.mjs';
 import { canvasDialog } from './canvas-style.mjs';
+import { canvasLibrary } from './canvas-library.mjs';
+import { canvasFindDialog } from './canvas-find-dialog.mjs';
 
 const preferenceKey='fw.studio.navigation.v1';
 function navigationSettings() {
@@ -267,6 +269,15 @@ export function graphTools(options) {
       frames.reproject();
       updateMap();
     }});
+    // The persistent node library only ever adds detached drafts through
+    // the same command('add') path as the background search menu. A drop
+    // on a rack or card stays detached too: the draft scope mechanism
+    // decides only which rack owns the node, never a cable.
+    const libraryPanel=canvasLibrary({viewport,board,zh,editable:canEdit,add(kind,event){
+      const scope=scopeFor() || mix.edges.find(shown)?.id || mix.buses.find(b=>node(b.id))?.id;
+      if (!scope) return;
+      command('add',[scope],{draft:true,kind,point:event?boardPoint(board,event):undefined});
+    }});
     // Choosing a send or bus on the background only decides where a draft
     // lives. Edits to a live path require a wire or an explicit channel action.
     function addMenu(e,scope,rows,args,only=false,reroute) {
@@ -353,6 +364,41 @@ export function graphTools(options) {
       (target || card).focus({preventScroll:true});
       return true;
     }
+    // Live snapshot for find-existing-nodes: one descriptor per rendered
+    // card, from view.cards (existence + card.hidden) and its rack node
+    // (kind, text). Titles use the card's displayed name (a renamed label
+    // wins), the other language's catalog label and the patch-menu
+    // aliases widen the search. The descriptor id is the card key, so a
+    // `locate` action commits straight into reveal(key) below. Hidden
+    // cards are flagged visible:false and the pure core excludes them;
+    // nothing here edits, commands or records layout.
+    function findSnapshot() {
+      const out=[];
+      for (const [key,card] of view.cards) {
+        if (!card || typeof card!=='object') continue;
+        const slash=key.lastIndexOf('/');
+        if (slash<=0) continue;
+        const scope=key.slice(0,slash), id=key.slice(slash+1);
+        const found=racks.get(scope)?.nodes.find(n=>n.id===id);
+        if (!found || typeof found.kind!=='string' || !found.kind || !Object.hasOwn(catalog,found.kind)) continue;
+        const def=catalog[found.kind];
+        const display=card.querySelector?.('.fx-title strong')?.textContent?.trim() || '';
+        const custom=layout.labels?.get(key);
+        out.push({
+          id:key, kind:found.kind,
+          title:display || (zh?def.label[0]:def.label[1]),
+          label:custom || (found.text?String(found.text):(zh?def.label[1]:def.label[0])),
+          aliases:[...(ALIASES[found.kind] ?? []), ...(found.label?[String(found.label)]:[]), ...(custom && custom!==display ? [custom] : [])],
+          visible:!card.hidden,
+          locked:found.locked===true || card.dataset?.locked==='true'
+        });
+      }
+      return out;
+    }
+    // Navigation only: the dialog rebuilds the snapshot on open and at
+    // commit, and a stale commit never reaches reveal. A hit reveals
+    // with no index (select + fit + focus card) exactly as before.
+    const findDialog=canvasFindDialog({viewport,zh,getSnapshot:findSnapshot,onLocate:key=>reveal(key)});
     function library(scope,draft=false) {
       nav.select();
       if (!scope && !draft) return model.strips.open();
@@ -596,6 +642,8 @@ export function graphTools(options) {
         dialog.close();
         view.wires.dispose();
         cables.dispose();
+        libraryPanel.dispose();
+        findDialog.dispose();
         frames.dispose();
         cancelAnimationFrame(updateFrame);
         map.dispose();
