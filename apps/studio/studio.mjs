@@ -407,7 +407,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       showMeterStatus();
       programme.check();
       receive({type:'meters',levels});
-      editor.levels(levels);
+      editor.levels(levels,data.fxCompressor);
       signals.levels(levels,data.capture);
     }
     // A visible pad or phone can still watch a mix running in the tray.
