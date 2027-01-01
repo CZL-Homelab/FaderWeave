@@ -9,9 +9,9 @@
 #include <system_error>
 
 #ifdef _WIN32
-#include <fcntl.h> // _O_* flags for _wopen
-#include <io.h>    // _wfdopen, _close
-#include <sys/stat.h> // _S_IREAD, _S_IWRITE (pmode for _wopen with _O_CREAT)
+#include <fcntl.h> // _O_BINARY for _open_osfhandle
+#include <io.h>    // _open_osfhandle, _close
+#include <windows.h> // CreateFileW, CloseHandle
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -72,18 +72,21 @@ void putU32LE(std::uint8_t* at, std::uint32_t value) {
 // something the caller did not create.
 std::FILE* openExclusive(const std::filesystem::path& path) {
 #ifdef _WIN32
-    // _wopen is variadic: when _O_CREAT (or _O_TEMPFILE) is set, the
-    // third argument is the creation pmode. Omitting it reads an
-    // unset register, so the file could be created with unusable
-    // (possibly readonly) permissions and seal()'s flush/close then
-    // fails even though append() had only buffered the data. Pass the
-    // real CRT flags from <fcntl.h> and _S_IREAD|_S_IWRITE from
-    // <sys/stat.h> -- the Windows analogue of the POSIX 0600 below --
-    // and keep _O_EXCL so an existing file is never overwritten.
-    const int fd = ::_wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
-                            _S_IREAD | _S_IWRITE);
-    if (fd < 0) return nullptr;
-    std::FILE* stream = ::_wfdopen(fd, L"wb");
+    // Win32 exclusive create: CREATE_NEW fails if any file, symlink
+    // or dangling symlink already exists, so an existing file is
+    // never overwritten -- the Windows analogue of O_CREAT|O_EXCL
+    // below. The handle is converted with _O_BINARY so the CRT
+    // stream never translates bytes. Avoid _wopen/_wfdopen here:
+    // their variadic pmode handling made seal() fail on MSVC.
+    const HANDLE handle = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                                        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return nullptr;
+    const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_BINARY);
+    if (fd < 0) {
+        ::CloseHandle(handle);
+        return nullptr;
+    }
+    std::FILE* stream = ::fdopen(fd, "wb");
     if (!stream) ::_close(fd);
     return stream;
 #else

@@ -16,7 +16,7 @@ namespace fw::test {
 // character, then letters/digits/dot/dash/underscore; no path
 // separators, ADS colons, trailing dots, or Windows reserved device
 // names), refuses missing directories and byte-rate overflow, and
-// creates the file exclusively (O_CREAT|O_EXCL / _O_CREAT|_O_EXCL) so it can never
+// creates the file exclusively (O_CREAT|O_EXCL / CreateFileW CREATE_NEW) so it can never
 // overwrite an existing file, symlink or dangling symlink. It is
 // linked only from test targets and is never part of fw_mix, Recorder
 // or any host. append() rejects out-of-order or duplicate frame ranges
