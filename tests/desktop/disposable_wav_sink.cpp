@@ -10,6 +10,7 @@
 
 #ifdef _WIN32
 #include <io.h>
+#include <sys/stat.h>
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -83,7 +84,10 @@ std::FILE* openExclusive(const std::filesystem::path& path) {
 #ifndef _O_BINARY
 #define _O_BINARY 0x8000
 #endif
-    const int fd = ::_wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY);
+    // _O_CREAT requires the variadic pmode argument; without it the CRT
+    // reads a stale stack value as the access mode (possibly readonly).
+    const int fd = ::_wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
+                            _S_IREAD | _S_IWRITE);
     if (fd < 0) return nullptr;
     std::FILE* stream = ::_wfdopen(fd, L"wb");
     if (!stream) ::_close(fd);
