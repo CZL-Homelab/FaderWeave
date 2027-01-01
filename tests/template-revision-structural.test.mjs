@@ -101,16 +101,25 @@ test('kind replacement and lone additions stay unmatched instead of borrowing a 
     [{part:1,field:'kind',before:'gain',after:'pan',id:'n1'}]);
 });
 
-test('same-capture edit with duplicate kinds falls back to ID plus kind, marked as such',()=>{
+test('duplicate kinds without unique topology are ambiguous by default; ID fallback needs an explicit opt-in',()=>{
   const left=group([part([gain('n1',-3),gain('n2',-6),gain('n3',-9)],
     [{from:'n1',to:'n2',port:0}])]);
   const right=group([part([gain('n1',-3),gain('n2',-6),gain('n3',-6)],[])]);
+  // Coinciding IDs plus kind are not evidence: V1 has no ancestry record,
+  // so an independent renumbering could reuse them, even swapping twins.
   const result=compareRevisionsStructural(left,right);
-  assert.deepEqual(result.wires,[{part:1,change:'removed',from:'n1',to:'n2',port:0}]);
-  assert.deepEqual(result.fields.map(f=>[f.id,f.field,f.before,f.after]),
+  assert.deepEqual(result.fields,[]); assert.deepEqual(result.wires,[]);
+  assert.deepEqual(result.matches,[]);
+  assert.deepEqual(result.ambiguous,[{part:1,kind:'gain',before:['n1','n2','n3'],after:['n1','n2','n3']}]);
+  const assumed=compareRevisionsStructural(left,right,{assumeSameCapture:true});
+  assert.deepEqual(assumed.wires,[{part:1,change:'removed',from:'n1',to:'n2',port:0}]);
+  assert.deepEqual(assumed.fields.map(f=>[f.id,f.field,f.before,f.after]),
     [['n3','values',[-9],[-6]]]);
-  assert.deepEqual(result.matches.map(m=>[m.before,m.after,m.by]),
+  assert.deepEqual(assumed.matches.map(m=>[m.before,m.after,m.by]),
     [['n1','n1','id'],['n2','n2','id'],['n3','n3','id']]);
+  assert.deepEqual(assumed.ambiguous,[]);
+  assert.throws(()=>compareRevisionsStructural(left,right,{assumeSameCapture:'yes'}));
+  assert.throws(()=>compareRevisionsStructural(left,right,{other:true}));
 });
 
 test('by-ID comparison remains the explicit legacy behaviour, structural mode is read-only',()=>{
@@ -183,22 +192,84 @@ test('disconnecting the only wired gain among duplicates loses its identity cons
     [{from:'n3',to:'n4',port:0}])]);
   const right=group([part([mix('n8'),gain('n7',-9),gain('n6',-6),gain('n5',-3)],[])]);
   const result=compareRevisionsStructural(left,right);
-  // The wire itself is reported, but n3 is not claimed as n7: after the
-  // disconnect every gain is isolated, so identity is genuinely uncertain.
-  assert.deepEqual(result.wires,[{part:1,change:'removed',from:'n3',to:'n4',port:0}]);
-  assert.deepEqual(result.fields,[{part:1,field:'node',before:'gain',after:undefined,id:'n3'}]);
+  // After the disconnect every gain is isolated, so no gain is claimed and
+  // the lost wire is not attributed either: guessing would be exactly the
+  // false certainty this mode exists to avoid.
+  assert.deepEqual(result.wires,[]);
+  assert.deepEqual(result.fields,[]);
   assert.deepEqual(result.matches.map(m=>[m.before,m.after]),[['n4','n8']]);
-  assert.deepEqual(result.ambiguous,[{part:1,kind:'gain',before:['n1','n2'],after:['n5','n6','n7']}]);
+  assert.deepEqual(result.ambiguous,[{part:1,kind:'gain',before:['n1','n2','n3'],after:['n5','n6','n7']}]);
 });
 
 test('filterRevision preserves by:id matches and ambiguity under part and layout filters',()=>{
   const left=group([part([gain('n1',-3),gain('n2',-6),gain('n3',-9)],
     [{from:'n1',to:'n2',port:0}])]);
   const right=group([part([gain('n1',-3),gain('n2',-6),gain('n3',-6)],[])]);
-  const diff=compareRevisionsStructural(left,right);
+  const diff=compareRevisionsStructural(left,right,{assumeSameCapture:true});
   assert.deepEqual(filterRevision(diff).matches,diff.matches);
   assert.deepEqual(filterRevision(diff,1).matches.map(m=>[m.before,m.by]),
     [['n1','id'],['n2','id'],['n3','id']]);
   assert.deepEqual(filterRevision(diff,2),{fields:[],wires:[],matches:[],ambiguous:[]});
   assert.deepEqual(filterRevision(diff,1,true).matches.length,3);
+});
+
+// At the V1 ceiling (validateGraph allows 16 processors plus 12 notes,
+// i.e. 28 nodes in a template) the joint colour refinement must stay
+// integer-bounded: no nested-string signatures, at most the total node
+// count of rounds, O(V+E) work per round.
+function renumbered(nodes,links,reverse=true) {
+  const order=reverse?[...nodes].reverse():nodes;
+  const map=new Map(order.map((node,i)=>[node.id,'n'+(i+1)]));
+  return {
+    nodes:order.map(node=>({...node,id:map.get(node.id)})),
+    links:links.map(link=>({from:map.get(link.from),to:map.get(link.to),port:link.port}))
+  };
+}
+function fork28() {
+  const nodes=[], links=[];
+  for (let i=1;i<=8;i++) nodes.push(gain('n'+i,-i));
+  for (let i=9;i<=16;i++) nodes.push(mix('n'+i));
+  for (let i=17;i<=28;i++) nodes.push(note('n'+i,'Note '+i,i*10));
+  for (let i=1;i<=7;i++) links.push({from:'n'+i,to:'n'+(i+1),port:0});
+  for (let i=9;i<=16;i++) links.push({from:'n8',to:'n'+i,port:0},{from:'n1',to:'n'+i,port:1});
+  return part(nodes,links);
+}
+test('28 nodes renumbered: chain gains matched by refined colour, identical mixes and notes ambiguous, bounded time',()=>{
+  const left=group([fork28()]);
+  const {nodes,links}=renumbered(left.parts[0].graph.nodes,left.parts[0].graph.links);
+  const right=part(nodes,links);
+  assert.equal(right.graph.nodes.length,28); assert.equal(right.graph.links.length,23);
+  const start=performance.now();
+  const result=compareRevisionsStructural(left,group([right]));
+  const elapsed=performance.now()-start;
+  assert.ok(elapsed<2000,'refinement must stay bounded, took '+elapsed.toFixed(1)+'ms');
+  assert.deepEqual(result.fields,[]); assert.deepEqual(result.wires,[]);
+  assert.equal(result.matches.length,8);
+  assert.deepEqual(result.matches.map(m=>m.kind),Array(8).fill('gain'));
+  assert.deepEqual(result.ambiguous.map(e=>[e.kind,e.before.length,e.after.length]),
+    [['mix',8,8],['note',12,12]]);
+  // A real change on a chain gain is still attributed after renumbering.
+  const changed=structuredClone(right);
+  changed.graph.nodes.find(n=>n.kind==='gain').values[0]=-42;
+  const diff=compareRevisionsStructural(left,group([changed]));
+  assert.equal(diff.fields.length,1); assert.equal(diff.fields[0].field,'values');
+});
+
+test('different node counts do not shift joint colours: dropping a mix keeps chain gains matched',()=>{
+  const left=group([fork28()]);
+  const {nodes,links}=renumbered(left.parts[0].graph.nodes,left.parts[0].graph.links);
+  let keptMixes=0;
+  const fewer=nodes.filter(n=>n.kind!=='mix' || ++keptMixes<=7);
+  const kept=new Set(fewer.map(n=>n.id));
+  const right=part(fewer,links.filter(l=>kept.has(l.from)&&kept.has(l.to)));
+  assert.equal(right.graph.nodes.length,27);
+  const result=compareRevisionsStructural(left,group([right]));
+  assert.equal(result.matches.length,8);
+  assert.deepEqual(result.fields,[]); assert.deepEqual(result.wires,[]);
+  assert.deepEqual(result.ambiguous.map(e=>[e.kind,e.before.length,e.after.length]),
+    [['mix',8,7],['note',12,12]]);
+  // Dropping a unique-kind node is a plain removal, not ambiguity.
+  const single=compareRevisionsStructural(basic(),group([part([gain('n1',-3),mix('n2')],
+    [{from:'n1',to:'n2',port:0}])]));
+  assert.deepEqual(single.fields,[{part:1,field:'node',before:'note',after:undefined,id:'n3'}]);
 });
