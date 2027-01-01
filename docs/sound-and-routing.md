@@ -21,7 +21,7 @@ The [regression suite](canvas-verification.md) covers camera stability, resizing
 | Joining a call | Quiet speech stays intelligible, fan noise recedes and word endings sound natural. | Check soft speech, sibilants, sudden laughter and both sides speaking at once for missing syllables, clipping and echo. |
 | Interviewing several guests | Set headphones, program and each guest return independently. Keep separate tracks for editing. | A guest must never hear their own voice via reverb, delay or a parallel branch. Keep them in the program. |
 
-Studio now compares two [saved V1 groups](node-studio.md) by section and local node ID, and the [Windows player](media.md) explains source limits before the mix starts. Both previews are read-only. Capacity tests use concentrated and rotating eight-input patterns. Live capacity stays at 8×8.
+Studio now compares two [saved V1 groups](node-studio.md) by section and local node ID. You can focus on one section or hide layout and style changes. The [Windows player](media.md) explains source limits before the mix starts. Both previews are read-only. Capacity tests use concentrated and rotating eight-input patterns. Live capacity stays at 8×8.
 
 ## Where we start
 
@@ -37,13 +37,13 @@ Use the [Potato manual](https://vb-audio.com/Voicemeeter/VoicemeeterPotato_UserM
 - **Show what changes.** Display sample peak, true peak (dBTP), momentary, short-term and integrated loudness (LUFS), gain reduction and added latency per path. Follow [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en) and [EBU Tech 3341](https://tech.ebu.ch/docs/tech/tech3341.pdf). Record the editions and check the specified tolerances with the [EBU test set](https://tech.ebu.ch/publications/ebu_loudness_test_set). Evaluate [libebur128](https://github.com/jiixyj/libebur128/blob/master/README.md) as an independent cross-check. Choose loudness targets per destination.
 - Interview now has a [read-only A2 meter](programme-meter.md) and [loudness matching on a private in-memory bus](audition.md). Compare the dry path, current chain and one of eleven presets on a three-second synthetic clip. Only measurements and an envelope are displayed. Listening tests, the full reference suite and endurance checks remain open.
 - The silent B path supports [submix faders and lookahead true-peak protection](programme-submix.md). Each input can follow, offset or use an independent level. Protection defaults off and adds 5 ms only to B on A2.
-- **Signal path → By listener** shows each output’s sends, stereo matrix gains and blocking reasons. Only Interview identifies guests for isolation. [Per-listener previews](listener-submix.md) cover all four synthetic Interview destinations. Phone and tablet previews remove self and the unverified OBS return before computing effects for Dry, A and B. Unknown bus links block the preview. Shared processing across paths and live guest feeds remain open.
+- **Signal path → By listener** compares sends, stereo matrix gains and blocking reasons across two outputs. Filter for differences and warnings. Only Interview identifies guests for isolation. [Per-listener previews](listener-submix.md) cover all four synthetic Interview destinations. Phone and tablet previews remove self and the unverified OBS return before computing effects for Dry, A and B. Unknown bus links block the preview. Shared processing across paths and live guest feeds remain open.
 - [Voice-triggered music ducking](music-ducking.md) is available on synthetic B previews and defaults off. Each listener has independent keys, gain and release history.
 - [500 Hz dynamic EQ](dynamic-eq.md) has synthetic comparisons with bypass and full-band ducking for levels, phase, harmonics and mute recovery. Blind listening remains open.
 - [Shared voice reverb](voice-room.md) adds independent sends and one wet-only return per listener in the silent B preview. Impulse checks cover pre-delay, decay, stereo routing and mute. Guest tests include the wet path.
 - [Two-tap echo](voice-echo.md) runs independently alongside reverb in the synthetic B preview. Tests cover both stereo directions, separate feedback, shared-tail resets, guest exclusion and a single dry contribution.
 - [Short convolution](voice-ir.md) compares a fixed, sparse 2×2 impulse response with algorithmic reverb in the silent B preview. It defaults off. The synthetic trial checks timing, invalidation, listener isolation and cost. Longer dense responses, authorized room files and listening tests remain open.
-- [Dual-mic gain sharing](audition.md#dual-mic-gain-sharing) compares six pairs of synthetic blocks in Interview. Local microphone selection and listening tests remain open.
+- [Dual-mic gain sharing](audition.md#dual-mic-gain-sharing) compares six pairs of synthetic blocks in Interview. You can vary the gain floor, detector release and mic 2 input gain. Local microphone selection and listening tests remain open.
 
 ## 2. Give one microphone three paths
 
@@ -59,7 +59,7 @@ Borrow the separate **speech, background noise and overall quality** ratings fro
 
 ## 3. Route by listener
 
-Right-click a canvas input and choose [Preview sends](listener-submix.md#preview-sends-from-one-input). Check several outputs to compare stereo gains and blocking reasons before and after each change. The preview uses a temporary copy and discards it on exit. Check actual sound at the receiving end separately.
+Right-click a canvas input and choose [Preview sends](listener-submix.md#preview-sends-from-one-input). You can also start from an input row in **By listener**. Reverse several sends or try different send gains to compare gate changes and stereo gain differences. The preview uses a temporary copy and discards it on exit. Check actual sound at the receiving end separately.
 
 **Select the listener, then adjust what they hear.** Drawing on [RØDE's custom submixes](https://help.rode.com/hc/en-us/articles/9011992585743-Why-Custom-Routing-in-Submixes-is-Essential-for-R%C3%98DECaster-Pro-II-and-R%C3%98DECaster-Duo), select headphones, call, program or a guest to show the levels sent to that destination. Offer linked levels, relative offsets and independent faders. Trace a source through direct paths, effect returns and sidechain triggers. Preview who gains or loses a feed. Keep the last valid mix until approval.
 

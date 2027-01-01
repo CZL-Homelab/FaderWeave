@@ -3,6 +3,16 @@ import { visitRoutes } from '../../packages/routes/mix.mjs';
 import { plan } from '../../packages/routes/studio.mjs';
 import { listenerIsolation, previewMatrix } from './listener-routes.mjs';
 
+// Compare projected matrix states, independent of the send checkbox. Only two
+// open paths have a meaningful level ratio. A hard-panned side can stay silent.
+export function sendImpact({before,after}) {
+  const wasOpen=before.reason==='open', open=after.reason==='open';
+  if (!wasOpen || !open) return {change:open?'opened':wasOpen?'closed':'blocked',delta:null};
+  const delta=before.levels.map((v,i)=>v>0 && after.levels[i]>0?20*Math.log10(after.levels[i]/v):null);
+  const changed=before.levels.some((v,i)=>v!==after.levels[i]);
+  return {change:changed?'level':'same',delta};
+}
+
 const gainOk=value=>Number.isFinite(value) && value>=-60 && value<=12;
 
 export function sendPreview(mix,inputId,flips=new Set(),gains=new Map()) {

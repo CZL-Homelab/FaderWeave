@@ -11,6 +11,7 @@ export const listenerMessages={
   listenerDiff:['仅看差异和警告','Differences and warnings only'],
   listenerChanged:['配置差异','Routing differences'],
   listenerWarnings:['有警告','With warnings'],
+  listenerMatch:['两路矩阵配置相同，当前无警告。','The two matrix paths match with no current warnings.'],
   listenerChange:['有差异','Different'],
   listenerBus:['听众输出','Listener output'],
   listenerMatrix:['矩阵 L / R','Matrix L / R'],
@@ -144,6 +145,11 @@ export function routeWarning({mix,unavailable,switching},state,i,bus) {
     (state.hold?.slot===i+1 && state.hold.closed && state.hold.label);
 }
 
+function previewButton(input,t) {
+  return `<button type="button" data-action="listener-preview" data-listener-preview data-id="${esc(input.id)}"
+    aria-label="${t('sendPreview')} · ${esc(tag(input))} · ${name(input,t)}">${t('sendPreview')}</button>`;
+}
+
 export function listenerComparison(model,state,leftId,rightId,filter) {
   const {mix,t}=model, result=compareListeners(mix,leftId,rightId);
   if (!result) return {summary:t('listenerInvalid'),html:''};
@@ -162,16 +168,17 @@ export function listenerComparison(model,state,leftId,rightId,filter) {
     const cells=[left,right].map((route,j)=>`<td>
       <small>${t('pathSend')} · ${route.send===null?'—':db(route.send)+' dB'}</small>
       <span class="${route.reason==='open'?'':'blocked'}">${matrixLabel(route,t)}</span>
-      <small>${t(route.isolation)}</small>
+      <small class="${route.isolation==='listenerRisk'?'blocked':''}">${t(route.isolation)}</small>
       ${alerts[j]?`<small class="blocked">${t(alerts[j])}</small>`:''}</td>`).join('');
     return `<tr data-listener-pair="${id}"><th scope="row"><small>${esc(tag(input))}</small>
-      <bdi>${name(input,t)}</bdi>${changed?`<small class="difference">${t('listenerChange')}</small>`:''}</th>${cells}</tr>`;
+      <bdi>${name(input,t)}</bdi>${changed?`<small class="difference">${t('listenerChange')}</small>`:''}
+      ${previewButton(input,t)}</th>${cells}</tr>`;
   }).join('');
   const summary=`${t('listenerChanged')} ${differences} / ${result.rows.length} · ${t('listenerWarnings')} ${warnings}`;
   const html=`<p>${t('listenerNote')}</p>${missing?`<p class="blocked">${t('missingDevice')}</p>`:''}
     <table class="listener-table listener-pair" aria-label="${t('byListener')}">
     <thead><tr><th scope="col">${t('input')}</th>${header}</tr></thead>
-    <tbody>${rows}</tbody></table><p>${t(result.trial?'listenerTrial':'listenerUnverified')}</p>`;
+    <tbody>${rows || `<tr><td colspan="3">${t('listenerMatch')}</td></tr>`}</tbody></table><p>${t(result.trial?'listenerTrial':'listenerUnverified')}</p>`;
   return {summary,html};
 }
 
@@ -187,7 +194,8 @@ export function listenerTable(model,state,busId) {
     const matrix=matrixLabel({reason,levels},t);
     return `<tr data-listener-input="${id}">
       <th scope="row"><small>${esc(tag(input))}</small> <bdi>${name(input,t)}</bdi>
-        ${mix.probe?'':`<small dir="auto">${secondaryLabel(input,t)}</small>`}</th>
+        ${mix.probe?'':`<small dir="auto">${secondaryLabel(input,t)}</small>`}
+        ${previewButton(input,t)}</th>
       <td>${send===null?'—':db(send)+' dB'}</td>
       <td class="${reason==='open'?'':'blocked'}">${matrix}${warning?`<small class="blocked">${t(warning)}</small>`:''}</td>
       <td class="${isolation==='listenerKeep'?'':'blocked'}">${t(isolation)}</td></tr>`;

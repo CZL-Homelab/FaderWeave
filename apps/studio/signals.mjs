@@ -124,22 +124,24 @@ export function mountSignals(context) {
     if (opened!=='byListener') return;
     // Keep the picker and keyboard focus intact when a host control changes.
     const report=el('[data-listener-report]');
-    const left=el('[data-listener-bus]').value, other=el('[data-listener-compare]');
+    const primary=el('[data-listener-bus]'), left=primary.value, other=el('[data-listener-compare]');
+    let comparison;
     if (other) {
       if (other.value===left) other.value='';
       for (const option of other.options) option.disabled=option.value===left;
       const filter=el('[data-listener-diff]'), status=el('[data-listener-summary]');
       filter.disabled=!other.value;
       if (!other.value) filter.checked=false;
-      const comparison=other.value && listenerComparison(model,state,left,other.value,filter.checked);
+      comparison=other.value && listenerComparison(model,state,left,other.value,filter.checked);
       const summary=comparison?comparison.summary:'';
       if (status.textContent!==summary) status.textContent=summary;
-      if (comparison) {
-        report.innerHTML=comparison.html;
-        return;
-      }
     }
-    report.innerHTML=listenerTable(model,state,left);
+    const focused=report.contains(document.activeElement) && document.activeElement.dataset.id;
+    report.innerHTML=comparison?comparison.html:listenerTable(model,state,left);
+    if (focused) {
+      const action=[...report.querySelectorAll('[data-listener-preview]')].find(b=>b.dataset.id===focused);
+      (action ?? primary).focus({preventScroll:true});
+    }
   }
   const unavailable = item=>model.unavailable?.has(item.id)?'pathLost':model.switching===item.id?'pathChanging':'';
   function diagnose() {
@@ -282,6 +284,13 @@ export function mountSignals(context) {
     else if (key==='app-waiting') open('appTitle');
     else if (!active()) return false;
     else if (key==='signal-tab') open(id);
+    else if (key==='listener-preview' && opened==='byListener') {
+      if (model.live || document.hidden || !panel.contains(button) || !model.mix.inputs.some(input=>input.id===id)) return true;
+      const output=el('[data-listener-bus]').value;
+      open('sendPreview',id);
+      const field=[...panel.querySelectorAll('[data-preview-gain]')].find(item=>item.dataset.previewGain===output);
+      (field && !field.disabled?field:el('[data-preview-input]'))?.focus();
+    }
     else if (key==='preview-reset' && opened==='sendPreview') preview?.reset();
     else if (sections[opened]?.handle?.(key,id,button)) return true;
     else if (key==='signal-read') read();

@@ -26,6 +26,9 @@ test('each side repeats its listener row and flags only differing columns',()=>{
     assert.equal(row.changed,differs(row.left,row.right));
   }
   assert.deepEqual(mix,before);
+  const match=listenerComparison({mix,t:key=>key},{},'bus.A1','bus.A2',true);
+  assert.match(match.html,/listenerMatch/);
+  assert.doesNotMatch(match.html,/data-listener-preview/);
 });
 test('a private guest exclusion alone marks the two guest rows changed',()=>{
   const mix=open(interviewMix());

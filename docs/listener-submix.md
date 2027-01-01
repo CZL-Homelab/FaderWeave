@@ -21,7 +21,7 @@ Enable [Duck music under speech](music-ducking.md) to try voice-triggered attenu
 
 Open **Signal path → By listener** or select an output and choose **By listener** in its channel details. Pick an output to see every input, including hidden strips. Each row shows the send setting and either the left and right matrix gains in dB or the first closed gate. The gains include pan and the input, send and bus faders. A hard pan can silence one side. A combined gain below −60 dB can still pass signal. The panel reads the current configuration even when stopped. It does not start a comparison, open devices or change the mix.
 
-Choose a second output under **Compare with** to line up both paths for each input. **Differences and warnings only** keeps changes in send level, closed gate, left and right gains or Interview exclusions. A warning stays visible even when both paths match. Choose **Single output** to return.
+Choose a second output under **Compare with** to line up both paths for each input. **Differences and warnings only** keeps changes in send level, closed gate, left and right gains or Interview exclusions. A warning stays visible even when both paths match. Choose **Single output** to return. Use **Preview sends** on a row to try changes for that input. The gain field for the first output gets focus when available.
 
 Read **Isolation** separately. For example, enable the phone’s own send to A3 in Interview. The matrix can show a gain while the private A/B trial still excludes the phone. The trial also excludes the entire OBS return on both guest outputs. A1 and A2 have no such filter. A normal device, an alias and a Silent test slot cannot establish who is listening. Studio cannot remove one person from a mixed application or loopback source. Check the receiving end separately.
 
@@ -31,7 +31,7 @@ Right-click an input on the canvas and choose **Preview sends**, or open **Signa
 
 Enter a send gain from −60 to +12 dB under the checkbox. This replaces the send setting in the copy. Leave it blank to follow the current value. Gain alone never connects a send. At −60 dB it passes no signal. An invalid value hides the proposed results until corrected.
 
-The table shows left and right matrix gains in dB or the first closed gate. In Interview, try the phone input and A3. The warning flags a possible return to the same guest. The private A/B exclusion still applies only to the comparison. Reset, change input or leave to discard the choices. The preview never applies them or starts audio. Verify delivery at the receiving end.
+The table shows left and right matrix gains in dB or the first closed gate. The output name shows whether a proposed edit opens, closes or leaves the path blocked. For two open paths it shows the left and right level change in dB. A dash marks a silent side with no ratio. In Interview, try the phone input and A3. The warning flags a possible return to the same guest. The private A/B exclusion still applies only to the comparison. Reset, change input or leave to discard the choices. The preview never applies them or starts audio. Verify delivery at the receiving end.
 
 ## Preventing self-return
 

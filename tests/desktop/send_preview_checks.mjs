@@ -95,7 +95,10 @@ export async function sendPreviewChecks(page) {
   await gain.fill('-12.5');
   assert.match(await proposed.innerText(),/−20\.5 \/ −20\.5 dB/);
   assert.equal(await current.innerText(), '未连接');
+  const impact=get('[data-preview-impact="bus.A1"]');
+  assert.equal(await impact.innerText(),'矩阵接通');
   await gain.fill('13');
+  assert.equal(await impact.textContent(),'');
   assert.equal(await gain.getAttribute('aria-invalid'),'true');
   assert.equal(await proposed.innerText(),'—');
   assert.equal(await row('bus.A2').locator('td').last().innerText(),'—');
@@ -114,6 +117,7 @@ export async function sendPreviewChecks(page) {
 
   // Adjusting a disconnected send alone cannot make it open.
   await gain.fill('12');
+  assert.equal(await impact.innerText(),'矩阵仍阻断');
   assert.equal(await proposed.innerText(),await current.innerText());
   await flip('bus.A1').click();
   await settle();
@@ -216,11 +220,15 @@ export async function previewPadMute(page,mute) {
     else delete document.hidden;
     document.dispatchEvent(new Event('visibilitychange'));
   },value);
+  const impact=page.locator('[data-preview-impact="bus.A3"]');
+  assert.equal(await impact.innerText(),'矩阵接通');
   await hidden(true);
   await mute.click();
   await page.waitForFunction(()=>window.traffic.at(-1)?.action==='mix');
   assert.match(await proposed.innerText(),/−12\.0 \/ −12\.0 dB/);
+  assert.equal(await impact.innerText(),'矩阵接通');
   await hidden(false);
+  assert.equal(await impact.innerText(),'矩阵仍阻断');
   await proposed.filter({hasText:'已静音'}).waitFor();
   assert.doesNotMatch(await proposed.innerText(),/dB/);
   assert.ok(await mark.isChecked());

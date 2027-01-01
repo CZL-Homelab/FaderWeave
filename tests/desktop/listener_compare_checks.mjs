@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
+import { listenerPreviewJump } from './listener_preview_jump.mjs';
 
 // English running Interview, by-listener page: compare bus.A4 against bus.A3
 // read-only (exclusions and send differences), filter to differing rows,
@@ -46,5 +47,6 @@ export async function listenerCompareChecks(page) {
   await bus.selectOption('bus.A3');
   assert.equal(await compare.inputValue(), '');
   assert.equal(await pairs.count(), 0);
+  await listenerPreviewJump(page);
   assert.equal(await sent(), before);
 }
