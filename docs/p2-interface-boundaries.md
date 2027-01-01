@@ -11,7 +11,7 @@ Studio still starts stopped, uses [8 inputs and 8 outputs](../packages/routes/st
 Use Node 24 from the checkout. The first command checks the existing interfaces together with the proposed constraints. The second measures only synthetic configuration work.
 
 ```sh
-node --test --test-concurrency=1 tests/media.test.mjs tests/canvas-templates.test.mjs tests/template-library.test.mjs tests/template-revisions.test.mjs tests/studio-draft-boundaries.test.mjs tests/listeners.test.mjs tests/listener-paths.test.mjs tests/stem-clock.test.mjs tests/sparse-routing-capacity.test.mjs tests/sparse-routing-studio.test.mjs
+node --test --test-concurrency=1 tests/media.test.mjs tests/canvas-templates.test.mjs tests/template-library.test.mjs tests/template-revisions.test.mjs tests/studio-draft-boundaries.test.mjs tests/listeners.test.mjs tests/listener-routes.test.mjs tests/listener-paths.test.mjs tests/stem-clock.test.mjs tests/sparse-routing-capacity.test.mjs tests/sparse-routing-studio.test.mjs
 node --expose-gc tests/sparse-routing.bench.mjs
 ```
 
@@ -27,6 +27,8 @@ node --expose-gc tests/sparse-routing.bench.mjs
 | Synchronized stems | [Recorder](../apps/native/audio/recorder.cpp) has one generation ticket, one writer and a [65,536-frame queue](../apps/native/audio/recorder.hpp). The WAV header carries no clock origin. | [A frame-count model](../tests/stem-clock.test.mjs) reserves the same interval for programme, host and guest. A muted stem keeps its length. The slowest acknowledgement limits space. A stale ticket cannot advance the next take. No audio, file handles, actual writer threads or permission UI are involved. |
 
 ## Failure cases · 失败与恢复
+
+**Signal path → By listener** reads [the current matrix](../apps/studio/listener-routes.mjs) for one output. Only the fixed Interview policy identifies guest slots for exclusion. **信号链 → 按听众** 只读展示当前配置与演练隔离规则。真实设备、同名通道和普通测试槽位都不能证明听众身份，也不能保证实际回传安全。
 
 - **改线与回退**　16、32、64、128 档均测试集中与轮转发送。每档检查最后一条发送无效时整批拒绝。撤销不覆盖后来执行的静音和停止。实际 8×8 方案逐发送核对左右增益与阻断原因。更大档位仍需测原生音频块耗时、内存上界和过载恢复。
 - **媒体与效果**　场景只带既有播放器分配和可保存的调音设置。播放位置、链接和本地路径留在本机。将两份分组另存为不同名称，在「模板」选中基准，点击「对比修订」后选另一份。V1 只按分段顺序和段内 ID 对照，另行编号的节点可能错配。对比不写回、不升级、不放置，返回时保留目标选择。

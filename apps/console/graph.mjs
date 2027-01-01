@@ -172,7 +172,7 @@ export function mountGraph(context, choose) {
       state.edge = mix.edges.find(e=>e.sourceNode === source && e.destinationNode === bus).id;
       state.selected = context.selected = source;
     }
-    context.patch(source,bus);
+    context.patch(source,bus,{canvas:true});
   }
   let cable, zoomAt, zoomDrag, displayedScale;
   const tools = state && context.graphTools?.({viewport,state,choose,session,selectPair,
