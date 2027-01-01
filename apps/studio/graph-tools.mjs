@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { tag } from '../console/ui.mjs';
+import { platform } from './host.mjs';
 import { affectedOutputs, canvasId, editGraph, presets, processorId } from '../../packages/routes/workflow.mjs';
 import { patchMenu } from './patch-menu.mjs';
 import { canvasModel } from './canvas-model.mjs';
@@ -454,7 +455,8 @@ export function graphTools(options) {
         scope && edits.upstream(scope).length>0 && ['preview-inputs',tr('预览带输入粘贴','Preview paste with inputs'),()=>previewPaste(e,scope),'layers'],
         item && ['settings',tr('通道设置','Channel settings'),()=>inspect(item.id),'settings'],
         item && ['device',tr('选择音频设备','Select device'),()=>action('pick-device',item.id),'cable'],
-        item?.target==='m:player' && ['media',tr('媒体播放器','Media player'),()=>action('media-player'),'music'],
+        platform.player && !mix.probe && item?.target===platform.player.id &&
+          ['media',tr('媒体播放器','Media player'),()=>action('media-player'),'music'],
         id && ['mixer',tr('在调音台中查看','Show in mixer'),()=>model.strips.showMixer(id),'mixer'],
         effect && model.inUse && fx.values.length>0 && ['panel',tr('添加到副屏','Add to panel'),()=>command('panel',[key]),'deck'],
         item && ['hide',tr('隐藏此通道','Hide channel'),()=>model.strips.hide(item.id),'layers'],

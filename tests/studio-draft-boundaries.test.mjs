@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
+import { describePlayer } from '../packages/routes/media-source.mjs';
 import { projection } from '../apps/studio/control.mjs';
 import { reviewedDevice, sanitizeCatalog } from '../apps/studio/devices.mjs';
 import { captureTemplate, instantiateTemplate, validateTemplate } from '../apps/studio/canvas-templates.mjs';
@@ -12,12 +13,9 @@ import { compileGraph, makePreset } from '../packages/routes/workflow.mjs';
 // Both sources occupy the same reviewed player slot. A capability indicates
 // what the local host can offer, never a URL, transport action or consent.
 function playerEntry(descriptor,source) {
-  if (!descriptor || Object.getPrototypeOf(descriptor)!==Object.prototype ||
-      !isDeepStrictEqual(Object.keys(descriptor).sort(),['file','https','id','kind']) ||
-      descriptor.kind!=='player' || descriptor.id!=='m:player' ||
-      typeof descriptor.file!=='boolean' || typeof descriptor.https!=='boolean' ||
-      !['file','https'].includes(source) || !descriptor[source]) return null;
-  return sanitizeCatalog([{key:descriptor.id,title:'Player'}])[0];
+  const player=describePlayer(descriptor);
+  if (!player || !['file','https'].includes(source) || !player[source]) return null;
+  return sanitizeCatalog([{key:player.id,title:'Player'}])[0];
 }
 
 test('file and HTTPS capabilities stay outside saved scenes, plans and control views',()=>{

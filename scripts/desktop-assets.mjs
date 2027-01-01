@@ -32,6 +32,7 @@ const files = [
   'apps/studio/holds.mjs', 'apps/studio/follow.mjs', 'apps/studio/signals.mjs', 'apps/studio/signals.css',
   'apps/studio/macros.mjs', 'apps/studio/macros.css', 'apps/studio/import.mjs',
   'apps/studio/devices.mjs', 'apps/studio/devices.css', 'apps/studio/media.mjs',
+  'packages/routes/media-source.mjs',
   'apps/studio/shortcuts.mjs', 'apps/studio/host.mjs',
   'apps/studio/strip-view.mjs', 'apps/studio/strip-view.css',
   'apps/studio/interview.mjs', 'apps/studio/control.mjs', 'apps/console/graph-workspace.css',
