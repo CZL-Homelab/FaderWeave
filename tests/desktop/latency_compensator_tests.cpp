@@ -51,7 +51,7 @@ static bool framesEqual(const std::vector<Frame>& a, const std::vector<Frame>& b
 }
 static std::vector<Frame> run(LatencyCompensator& c, const std::vector<Frame>& in) {
     std::vector<Frame> out(in.size());
-    c.process(in, out);
+    CHECK(c.process(in, out));
     return out;
 }
 
@@ -144,13 +144,66 @@ int main() {
         CHECK(!c.configure(forged, 1, 3));
         CHECK(c.delayFrames() == 37);
     }
-    // Size mismatch leaves output untouched.
+    // Size mismatch leaves output untouched and reports failure.
     {
         LatencyCompensator c;
         CHECK(c.configure(joinPlan(37), 1, 3));
         std::vector<Frame> out(4, Frame{9.0f, 9.0f});
-        c.process(impulseBlock(8, 0), out);
+        CHECK(!c.process(impulseBlock(8, 0), out));
         CHECK(out.size() == 4 && out[0].l == 9.0f && out[3].r == 9.0f);
+    }
+    // Unconfigured: process reports failure and publishes nothing.
+    {
+        LatencyCompensator c;
+        CHECK(!c.configured());
+        std::vector<Frame> out(4, Frame{9.0f, 9.0f});
+        CHECK(!c.process(impulseBlock(4, 0), out));
+        CHECK(out[0].l == 9.0f && out[3].r == 9.0f);
+    }
+    // Partially overlapping spans are rejected without touching output;
+    // a fully in-place span is safe and delays correctly.
+    {
+        LatencyCompensator c;
+        CHECK(c.configure(joinPlan(3), 1, 3));
+        std::vector<Frame> shared(16, Frame{9.0f, 9.0f});
+        shared[0] = Frame{1.0f, 0.0f};
+        CHECK(!c.process(std::span<const Frame>(shared.data(), 8),
+                         std::span<Frame>(shared.data() + 4, 8))); // Offset overlap.
+        CHECK(shared[4].l == 9.0f && shared[11].r == 9.0f); // Untouched.
+        std::vector<Frame> inplace = impulseBlock(16, 0);
+        CHECK(c.process(std::span<const Frame>(inplace.data(), inplace.size()),
+                        std::span<Frame>(inplace.data(), inplace.size())));
+        CHECK(firstNonzeroL(inplace) == 3);
+    }
+    // Plan identity: default-constructed and forged plans are not valid;
+    // non-existent edges are rejected, legal zero-compensation edges pass.
+    {
+        CHECK(!LA::Plan{}.ok());
+        LatencyCompensator c;
+        CHECK(!c.configure(LA::Plan{}, 1, 3));
+        LA::Plan forged;
+        forged.compensations.push_back({1, 3, 37});
+        CHECK(!c.configure(forged, 1, 3));
+        auto good = joinPlan(37);
+        CHECK(!c.configure(good, 1, 9)); // No such edge in the graph.
+        CHECK(!c.configure(good, 2, 1)); // Reversed edge is not legal.
+        CHECK(c.configure(good, 2, 3));  // Legal edge, zero compensation.
+        CHECK(c.delayFrames() == 0);
+    }
+    // Tampered plans: duplicate or non-legal entries reject and the
+    // previous configuration and history are preserved.
+    {
+        LatencyCompensator c;
+        CHECK(c.configure(joinPlan(37), 1, 3));
+        CHECK(firstNonzeroL(run(c, impulseBlock(20, 0))) == -1);
+        auto dup = joinPlan(37);
+        dup.compensations.push_back({1, 3, 99}); // Duplicate for the same edge.
+        CHECK(!c.configure(dup, 1, 3));
+        CHECK(c.delayFrames() == 37);
+        auto stray = joinPlan(37);
+        stray.compensations.push_back({9, 3, 5}); // Entry for a non-legal edge.
+        CHECK(!c.configure(stray, 1, 3));
+        CHECK(firstNonzeroL(run(c, impulseBlock(50, 999))) == 17); // History intact.
     }
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "latency_compensator_tests: ok\n";

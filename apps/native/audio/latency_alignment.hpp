@@ -54,11 +54,25 @@ public:
     struct Edge { unsigned from = 0, to = 0; };
     struct Compensation { unsigned from = 0, to = 0, frames = 0; };
 
+    // A Plan is only meaningful as produced by compute(). Default
+    // construction leaves problem==none but is NOT a valid plan: ok()
+    // also requires the private fromCompute_ stamp, which only compute()
+    // sets (via friendship). Callers must not hand-build Plans.
     struct Plan {
         Problem problem = Problem::none;
         std::vector<Compensation> compensations; // Only joins with a non-zero delay.
         unsigned maxArrival = 0;                 // Frames at the latest join output.
-        bool ok() const noexcept { return problem == Problem::none; }
+        bool ok() const noexcept { return problem == Problem::none && fromCompute_; }
+        // Legal edges of the validated graph, including zero-compensation
+        // edges. Only compute() populates this registry.
+        bool hasLegalEdge(unsigned from, unsigned to) const noexcept {
+            for (const auto& e : legalEdges_) if (e.from == from && e.to == to) return true;
+            return false;
+        }
+    private:
+        friend class LatencyAlignment;
+        bool fromCompute_ = false;
+        std::vector<Edge> legalEdges_;
     };
 
     // Compute a plan, or a rejected Plan carrying the first Problem found.
@@ -154,6 +168,8 @@ public:
         std::sort(plan.compensations.begin(), plan.compensations.end(),
                   [](const Compensation& a, const Compensation& b) {
                       return a.to != b.to ? a.to < b.to : a.from < b.from; });
+        plan.fromCompute_ = true;
+        plan.legalEdges_ = edges;
         return plan;
     }
 
