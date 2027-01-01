@@ -30,6 +30,8 @@ node scripts/build-demo.mjs
 
 The console uses only Node built-ins. Browser tests use the pinned `playwright-core` package and a locally installed Chrome. In PowerShell, set `$env:FW_BROWSER = 'msedge'` to use Edge instead. The tests use an isolated headless browser. They block requests outside the two test origins and the generated demo file.
 
+Run `node tests/desktop/browser.mjs --mute-identity-only` to follow a saved mute binding through template comparison, player source changes, cable undo and device reassignment. Two synthetic microphones share a label. The WebView stub handles every request in memory. Background key registration and sound at the receiving end still need a manual check.
+
 | Test | What it checks |
 | --- | --- |
 | [Routes](../tests/routes.test.mjs) | Signal gates, fader math, independent music, echo example, unique-source selection, graph traversal, geometry and dense layouts. |

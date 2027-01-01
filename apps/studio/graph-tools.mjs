@@ -473,7 +473,7 @@ export function graphTools(options) {
         arc && ['unlink',tr('断开此连接','Remove link'),()=>command('unlink',[scope],wire),'cable'],
         (cable || arc && edge(scope)?.enabled) && ['disconnect',tr('断开发送','Disconnect send'),()=>{
           const route=edge(scope);
-          if (canEdit() && route?.enabled) model.patch(route.sourceNode,route.destinationNode);
+          if (canEdit() && route?.enabled) model.patch(route.sourceNode,route.destinationNode,{canvas:true});
         },'cable'],
         fx && ['delete',tr('删除所选 · Delete','Delete selection · Delete')+count,run('delete'),'close']
       ];
