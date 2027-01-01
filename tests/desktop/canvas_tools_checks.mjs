@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
+import { revisionFilterChecks } from './revision_filter_checks.mjs';
 
 // Offline Studio with synthetic ports only. Exercise capture and relayout
 // through the same DOM, history and compiler as the installed editor.
@@ -159,6 +160,8 @@ export async function canvasToolsChecks(page) {
   // Compare two edits of the actual capture without inserting another group.
   const revised=structuredClone(stored[0].data);
   revised.name='Revised';
+  revised.style={color:'#008899'};
+  revised.parts[0].x+=15;
   const graph=revised.parts[0].graph;
   graph.nodes[0].values[0]=-6;
   const wire=graph.links.pop();
@@ -176,6 +179,7 @@ export async function canvasToolsChecks(page) {
   assert.match(await get('[data-template-fields]').textContent(),/n1.*-6 dB/);
   assert.ok((await get('[data-template-wires]').textContent()).includes(wire.from+' → '+wire.to));
   assert.equal(await get('[data-template-insert],[data-template-delete],[data-template-save]').count(),0);
+  await revisionFilterChecks(page);
   await picker.selectOption('copy');
   assert.equal(await get('.template-preview b').count(),0);
   assert.match(await get('.template-preview [role=status]').textContent(),/0.*0/);

@@ -23,6 +23,10 @@
 .template-preview { overflow-wrap:anywhere; }
 .template-preview h3 { margin:0; font-size:15px; }
 .template-preview label { display:grid; gap:6px; grid-template-columns:minmax(0,1fr); }
+.revision-controls { display:flex; flex-wrap:wrap; align-items:end; gap:8px 16px; }
+.revision-controls label:first-child { flex:1 1 130px; min-width:0; }
+.revision-controls label:last-child { display:flex; align-items:center; min-height:34px; cursor:pointer; }
+.revision-controls input[type=checkbox] { min-height:0; width:18px; height:18px; padding:0; accent-color:var(--a); }
 .template-preview p { color:var(--sub); }
 .template-preview [role=status] { color:var(--a); font-weight:600; }
 .template-preview h4 { margin:16px 0 6px; font-size:13px; }
