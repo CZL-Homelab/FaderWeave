@@ -38,6 +38,8 @@ Wheel zoom holds the point under the pointer. Changing scale or opening channel 
 
 See the [gesture checklist](canvas-verification.md). Pinning a group or moving a bend changes only the layout. Reconnecting a cable changes the mix. Channel mute and recording remain separate controls.
 
+With the canvas focused, Ctrl+Z also undoes a direct send changed by dragging a patch jack or choosing **Disconnect send**. A microphone muted after the cable edit stays muted. Use the mixer undo button for a send changed with the toolbar or matrix.
+
 ### Send one effect output to two destinations
 
 Drag an effect output on a send to another output card, or click the port and then that card. Both destinations follow the same upstream controls. Each retains its own send gain and output mute. This replaces the same input's dry route at the destination. Other inputs stay connected. Existing insert cards remain on the canvas with their terminal cable replaced. Right-click the branch to restore the direct input. Removing or rebinding its upstream processor closes a lost feed.

@@ -48,10 +48,12 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   document.body.append(panel);
   try { scenes = readScenes(localStorage.getItem(sceneKey)); } catch { /* Saving will report errors. */ }
   model.processing = (item,t)=>ui.processing(item,t,state.phase==='running' && !!item.target);
-  model.patch = (source, target) => {
+  model.patch = (source, target, {canvas=false}={}) => {
     if (model.live || !model.mix) return;
     const edge = model.mix.edges.find(e => e.sourceNode === source && e.destinationNode === target);
-    if (edge) apply(() => { edge.enabled = !edge.enabled; });
+    // Cable gestures participate in scoped undo. Keep the toolbar toggle
+    // in mixer history, alongside the other explicit routing controls.
+    if (edge) apply(() => { edge.enabled = !edge.enabled; },false,canvas);
   };
   model.inUse = false;
   changeContext(main, 'in1');
