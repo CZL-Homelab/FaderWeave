@@ -6,7 +6,9 @@
 //
 // Usage: mark a range with data-numeric and data-numeric-format
 // ("db" | "plain" | "pan"), then call bindNumericEntries(root) after
-// the markup is in the document. Disabled ranges get no entry. Rebinding
+// the markup is in the document. An optional data-numeric-hint gives the
+// full aria-label suffix (e.g. " · 编辑数值"); the default is
+// " · edit value". Disabled ranges get no entry. Rebinding
 // an already-bound input is a no-op.
 
 const formats = {
@@ -65,7 +67,8 @@ function enhance(input) {
   entry.type = 'button';
   entry.className = 'numeric-entry';
   entry.dataset.numericEntryFor = '';
-  entry.setAttribute('aria-label', (input.getAttribute('aria-label') ?? '') + ' · edit value');
+  const hint = () => input.getAttribute('data-numeric-hint') || ' · edit value';
+  entry.setAttribute('aria-label', (input.getAttribute('aria-label') ?? '') + hint());
   input.after(entry);
 
   const refresh = () => {
@@ -73,7 +76,7 @@ function enhance(input) {
     entry.hidden = false;
     entry.textContent = format.text(input.valueAsNumber);
     entry.setAttribute('aria-label', (input.getAttribute('aria-label') ?? '') +
-      ' · ' + entry.textContent + ' · edit value');
+      ' · ' + entry.textContent + hint());
   };
   refresh();
   // Keep the entry in sync when the value changes from the slider or from
