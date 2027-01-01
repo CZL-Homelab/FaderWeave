@@ -513,6 +513,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
         break;
       case 'probe': begin(true); break;
       case 'rehearse': begin(true,true); break;
+      case 'mic-sharing': programme.share(); break;
       case 'programme-toggle': programme.command(true); break;
       case 'programme-reset': programme.command(false); break;
       case 'audition-open': case 'audition-close': case 'audition-prepare': case 'audition-select':
