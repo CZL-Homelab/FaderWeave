@@ -1278,6 +1278,145 @@ async function previews() {
   await page.close();
 }
 
+// Numeric entry for range inputs, via the shared helper contract in
+// apps/console/numeric-entry.mjs: a range marked data-numeric gets a
+// sibling .numeric-entry button; activating it swaps in a .numeric-editor
+// text field, and Enter commits through the range's own input/change events.
+// All flows stay on the simulated host with synthetic data.
+async function numericEntryChecks() {
+  // Open the listener draft: rehearsal + a ready audition, then the submix
+  // candidate. Mirrors the setup in audition_checks.mjs.
+  const openDraft = async page => {
+    const button = key=>page.locator('[data-action="'+key+'"]').first();
+    await click(page,'probe');
+    await button('stop-engine').waitFor();
+    await click(page,'stop-engine');
+    await click(page,'rehearse');
+    await button('audition-open').press('Enter');
+    await button('audition-prepare').press('Enter');
+    const run = await page.evaluate(()=>window.activeRun);
+    await page.evaluate(({run})=>window.respond({type:'audition',state:'ready',run,id:1,frames:144000,side:2,
+      rows:[{original:-22,trim:-2.1,matched:-24.1,peak:-5.8,latency:0},
+            {original:-24,trim:-0.1,matched:-24.1,peak:-1.1,latency:37},
+            {original:-18.3,trim:-5.8,matched:-24.098,peak:-4.03,latency:480}],
+      bars:Array.from({length:48},(_,i)=>Math.round(290+180*Math.cos(i/4)))}),{run});
+    const root = page.locator('.audition');
+    await root.locator('[data-candidate]').selectOption('submix');
+    await root.locator('.programme-draft').waitFor();
+    return root;
+  };
+  // Click the entry button for a range, then return the editor field.
+  const openEditor = async scope => {
+    const entry = scope.locator('.numeric-entry').first();
+    await entry.waitFor();
+    await entry.click();
+    const editor = scope.locator('.numeric-editor').first();
+    await editor.waitFor();
+    return editor;
+  };
+  // Submix fader and ambience wet sliders share one draft page.
+  {
+    const page = await create();
+    const root = await openDraft(page);
+    const row = root.locator('[data-fader="0"]');
+    await row.locator('select').selectOption('independent');
+    const range = row.locator('input[type="range"][data-numeric]');
+    await range.waitFor();
+    await range.isEnabled();
+    const initial = await range.inputValue();
+    const editor = await openEditor(row);
+    await editor.fill('-6');
+    await editor.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('[data-fader="0"] input[type="range"]')?.value==='-6');
+    assert.equal(await range.inputValue(),'-6');
+    assert.match(await row.locator('output').innerText(),/→ -6\.0 dB/);
+    // Esc cancels: the typed value never reaches the slider or the output.
+    const editor2 = await openEditor(row);
+    await editor2.fill('-3');
+    await editor2.press('Escape');
+    assert.equal(await range.inputValue(),'-6');
+    assert.match(await row.locator('output').innerText(),/→ -6\.0 dB/);
+    assert.notEqual(initial,'-6');
+    // Ambience wet slider: room pre-delay, committed through the same path.
+    await root.locator('[data-room]').check();
+    const delay = root.locator('[data-room-level="delayMs"]');
+    await delay.waitFor();
+    const delayEditor = await openEditor(delay.locator('xpath=ancestor::label'));
+    await delayEditor.fill('42');
+    await delayEditor.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('[data-room-level="delayMs"]')?.value==='42');
+    assert.equal(await delay.inputValue(),'42');
+    assert.equal(await delay.locator('xpath=preceding-sibling::output[1]').innerText(),'42 ms');
+    await page.close();
+  }
+  // Canvas widget: the existing .fx-value entry still commits on Enter,
+  // and Enter on the XY pad opens an editor for the first parameter.
+  {
+    const page = await create();
+    await click(page,'graph');
+    if (await page.locator('#graph-link').getAttribute('aria-pressed')==='false')
+      await page.locator('#graph-link').click();
+    await page.locator('.graph-route [data-action=workflow]').click();
+    await page.locator('[data-patch=gain]').click();
+    const card = page.locator('.fx-card[data-fx-key$="/n1"]');
+    const field = card.locator('[data-fx-param="0"]');
+    await field.click();
+    const entry = card.locator('[data-fx-number="0"]');
+    await entry.waitFor();
+    await entry.fill('-7');
+    await entry.press('Enter');
+    assert.equal(await field.getAttribute('aria-valuenow'),'-7');
+    // XY pad: add a two-parameter node, focus the pad, Enter opens an editor.
+    await page.locator('.graph-route [data-action=workflow]').click();
+    await page.locator('[data-patch=voiceColor]').click();
+    const xyCard = page.locator('[data-kind=voiceColor]').first();
+    const xy = xyCard.locator('[data-fx-xy]');
+    await xy.waitFor();
+    await xy.focus();
+    await page.keyboard.press('Enter');
+    const xyEntry = xyCard.locator('[data-fx-number="0"]');
+    await xyEntry.waitFor();
+    const before = await xyCard.locator('[data-fx-param="0"]').getAttribute('aria-valuenow');
+    await xyEntry.fill(before === '0' ? '0.25' : '0');
+    await xyEntry.press('Enter');
+    assert.equal(await xyCard.locator('[data-fx-param="0"]').getAttribute('aria-valuenow'),
+      before === '0' ? '0.25' : '0');
+    await page.close();
+  }
+  // Deck gain: typing a value in the pad's numeric entry sends the gain
+  // request through the simulated host and the displayed gain follows.
+  {
+    const context = await browser.newContext({reducedMotion:'reduce',locale:'zh-CN'});
+    const page = await create({context});
+    await click(page,'deck');
+    const pad = await create({context,padOwner:page});
+    await click(page,'rehearse');
+    await pad.waitForSelector('body[data-mode=probe] article[data-id=in1]');
+    await pad.evaluate(()=>{
+      window.deckControlRequests = [];
+      const original = window.control;
+      window.control = message => { window.deckControlRequests.push(message); return original(message); };
+    });
+    const article = pad.locator('article[data-id=in1]');
+    const trim = article.locator('.trim');
+    const entry = trim.locator('.numeric-entry').first();
+    await entry.waitFor();
+    await entry.click();
+    const editor = trim.locator('.numeric-editor').first();
+    await editor.waitFor();
+    await editor.fill('-4');
+    await editor.press('Enter');
+    await pad.waitForFunction(()=>window.deckControlRequests.some(message=>{
+      try { const parsed = JSON.parse(message); return parsed.id==='in1' && parsed.field==='gain' && parsed.value===-4; }
+      catch { return false; }
+    }));
+    await article.locator('output').filter({hasText:'4.0'}).waitFor();
+    assert.match(await article.locator('output').innerText(),/4\.0/);
+    await page.close();
+    await context.close();
+  }
+}
+
 const panelMode = ['--panel-bench','--panel-nodes','--panel-fx','--panel-hosts','--panel-pair','--panel-only'].find(arg=>process.argv.includes(arg));
 async function panels() {
   const fixture = {browser,create,click:(page,key)=>key==='workflow'?legacyWorkflow(page):click(page,key),screenshot,rehearseWithPhone};
@@ -1529,6 +1668,9 @@ async function run() {
   console.log('START signal checks');
   await signalChecks(await create());
   console.log('PASS signal checks');
+  console.log('START numeric entry checks');
+  await numericEntryChecks();
+  console.log('PASS numeric entry checks');
   console.log('START send preview checks');
   await sendPreviewChecks(await create());
   console.log('PASS send preview checks');
@@ -1590,6 +1732,7 @@ async function run() {
 }
 try {
   if (process.argv.includes('--imports-only')) await imports();
+  else if (process.argv.includes('--numeric-only')) await numericEntryChecks();
   else if (process.argv.includes('--audition-only')) await auditionChecks(await create(),screenshot);
   else if (process.argv.includes('--programme-only')) await programmeChecks(await create(),screenshot);
   else await run();
