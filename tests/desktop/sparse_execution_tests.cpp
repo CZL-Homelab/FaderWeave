@@ -415,6 +415,92 @@ void boundaryRejectionsPublishNothing() {
     }
 }
 
+void aliasSweepAtEveryTierRejectsOverlapsAndAcceptsTouching() {
+    for (const int tier : {16, 32, 64, 128}) {
+        Fixture fixture = partialRoster(tier, static_cast<std::size_t>(tier),
+                                        static_cast<std::size_t>(tier));
+        connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[0], 0.0);
+        fixture.state = mustOk(start(fixture.state), "alias: start");
+        Executor executor;
+        const Executor::Ticket ticket = mustInstall(executor, fixture.state, "alias: install");
+        constexpr std::size_t frames = 4;
+
+        // Input-input overlap.
+        {
+            Blocks blocks = makeBlocks(fixture, frames, true);
+            blocks.inputs[1].frames = blocks.inputs[0].frames;
+            checkRejectedByteIdentical(executor, ticket, blocks,
+                                       "input-input overlap rejected at every tier");
+        }
+        // Output-output overlap.
+        {
+            Blocks blocks = makeBlocks(fixture, frames, true);
+            blocks.outputs[1].frames = std::span<Frame>(blocks.outputs[0].frames.data(), frames);
+            checkRejectedByteIdentical(executor, ticket, blocks,
+                                       "output-output overlap rejected at every tier");
+        }
+        // Partial input/output overlap, in both pointer orders. Equal
+        // lengths keep shape validation green so the alias check rejects.
+        for (const bool outputFirst : {false, true}) {
+            Blocks blocks = makeBlocks(fixture, frames, true);
+            blocks.extraStorage =
+                std::make_unique<std::vector<Frame>>(2 * frames, Frame{1.25f, -1.25f});
+            std::vector<Frame>& backing = *blocks.extraStorage;
+            if (outputFirst) {
+                blocks.outputs[0].frames = std::span<Frame>(backing.data(), frames);
+                blocks.inputs[0].frames =
+                    std::span<const Frame>(backing.data() + 1, frames);
+            } else {
+                blocks.inputs[0].frames =
+                    std::span<const Frame>(backing.data(), frames);
+                blocks.outputs[0].frames = std::span<Frame>(backing.data() + 1, frames);
+            }
+            const std::vector<Frame> backingBefore = backing;
+            checkRejectedByteIdentical(executor, ticket, blocks,
+                                       "partial input/output overlap rejected at every tier");
+            check(std::memcmp(backing.data(), backingBefore.data(),
+                              backingBefore.size() * sizeof(Frame)) == 0,
+                  "partial overlap rejection leaves shared backing byte-identical");
+        }
+        // Touching half-open ranges are disjoint. Carve adjacent input
+        // and output ranges from one backing buffer; only input 0 feeds
+        // output 0, so output 0 reproduces input 0 while output 1 is zero.
+        {
+            Blocks blocks = makeBlocks(fixture, frames, true);
+            blocks.extraStorage = std::make_unique<std::vector<Frame>>(4 * frames);
+            std::vector<Frame>& backing = *blocks.extraStorage;
+            for (std::size_t f = 0; f < frames; ++f) {
+                const float v = 0.125f * static_cast<float>(f + 1);
+                backing[f] = Frame{v, -v};
+                backing[frames + f] = Frame{2.0f * v, -2.0f * v};
+                backing[2 * frames + f] = Frame{7.0f, -7.0f};
+                backing[3 * frames + f] = Frame{9.0f, -9.0f};
+            }
+            blocks.inputs[0].frames = std::span<const Frame>(backing.data(), frames);
+            blocks.inputs[1].frames =
+                std::span<const Frame>(backing.data() + frames, frames);
+            blocks.outputs[0].frames =
+                std::span<Frame>(backing.data() + 2 * frames, frames);
+            blocks.outputs[1].frames =
+                std::span<Frame>(backing.data() + 3 * frames, frames);
+            const std::vector<Frame> inputsBefore(backing.begin(), backing.begin() + 2 * frames);
+            check(executor.process(ticket, blocks.inputs, blocks.outputs),
+                  "touching half-open input/output ranges accepted at every tier");
+            for (std::size_t f = 0; f < frames; ++f) {
+                check(backing[2 * frames + f].l == inputsBefore[f].l &&
+                          backing[2 * frames + f].r == inputsBefore[f].r,
+                      "touching output 0 reproduces input 0");
+                check(backing[3 * frames + f].l == 0.0f &&
+                          backing[3 * frames + f].r == 0.0f,
+                      "touching output 1 is zeroed");
+            }
+            check(std::memcmp(backing.data(), inputsBefore.data(),
+                              inputsBefore.size() * sizeof(Frame)) == 0,
+                  "accepted touching ranges leave inputs byte-identical");
+        }
+    }
+}
+
 void extremeFiniteInputsRejectedByUpperBound() {
     // One positive and one negative extreme: each input alone is
     // finite, but |gain| * block peak exceeds float range, so the
@@ -535,6 +621,7 @@ int main() {
     failedInstallKeepsCurrentPlan();
     reorderKeepsIdentity();
     boundaryRejectionsPublishNothing();
+    aliasSweepAtEveryTierRejectsOverlapsAndAcceptsTouching();
     extremeFiniteInputsRejectedByUpperBound();
     normalAboveUnityIsNotClamped();
     floatPeakEnvelopeBoundaryAtEightFanIn();
