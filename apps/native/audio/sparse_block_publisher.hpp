@@ -226,7 +226,7 @@ private:
                               std::vector<std::uint32_t>& outputIds) {
         inputIds.clear();
         outputIds.clear();
-        for (const Channel& channel : state.channels()) {
+        for (const SparseChannel& channel : state.channels()) {
             if (channel.id == 0) return false;
             std::vector<std::uint32_t>& target =
                 channel.kind == ChannelKind::Input ? inputIds : outputIds;
