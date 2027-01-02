@@ -521,6 +521,100 @@ int main() {
         const auto outBAgain = run(b, 1, 3, impulseBlock(64, 0));
         CHECK(firstNonzeroL(outBAgain) == 11);
     }
+    // Estimate/prepare consistency across 0/1/10/11 non-zero edges,
+    // moved-from/invalid plans and injected allocation failure. The
+    // estimate stays read-only and allocation-free, and ok() never implies
+    // that a later allocation-failed prepare() must succeed.
+    {
+        LatencyCompensatorBank b;
+        const auto zero = fanPlan(0, 10);
+        CHECK(zero.ok());
+        const auto fitZero = b.estimatePlan(zero);
+        CHECK(fitZero.ok() && fitZero.nextNonZeroEdges == 0 &&
+              fitZero.nextSteadyBytes == 0 &&
+              fitZero.peakBytes == LatencyCompensatorBank::metadataBudgetBytes);
+        CHECK(b.prepare(zero));
+        CHECK(b.generation() == 1 && b.nonZeroEdgeCount() == 0 &&
+              b.allocatedBytes() == 0 && b.currentTicket().valid());
+
+        const auto one = fanPlan(1, 37);
+        const auto fitOne = b.estimatePlan(one);
+        CHECK(fitOne.ok() && fitOne.currentSteadyBytes == 0 &&
+              fitOne.nextNonZeroEdges == 1 &&
+              fitOne.nextSteadyBytes == LatencyCompensator::storageBytes &&
+              fitOne.peakBytes == LatencyCompensator::storageBytes +
+                                   LatencyCompensatorBank::metadataBudgetBytes);
+        CHECK(b.prepare(one));
+        CHECK(b.generation() == 2 && b.nonZeroEdgeCount() == 1);
+
+        const auto ten = fanPlan(10, 10);
+        const auto fitTen = b.estimatePlan(ten);
+        CHECK(fitTen.ok() &&
+              fitTen.currentSteadyBytes == LatencyCompensator::storageBytes &&
+              fitTen.nextNonZeroEdges == 10 &&
+              fitTen.nextSteadyBytes == 10 * LatencyCompensator::storageBytes &&
+              fitTen.peakBytes == 11 * LatencyCompensator::storageBytes +
+                                   LatencyCompensatorBank::metadataBudgetBytes);
+        CHECK(b.prepare(ten));
+        const auto ticketTen = b.currentTicket();
+        CHECK(b.generation() == 3 && b.nonZeroEdgeCount() == 10);
+        // Pending history on edge 1->12 (delay 10): 5 frames have not emerged.
+        CHECK(firstNonzeroL(run(b, 1, 12, impulseBlock(5, 0))) == -1);
+
+        const auto eleven = fanPlan(11, 10);
+        const auto fitEleven = b.estimatePlan(eleven);
+        CHECK(fitEleven.problem ==
+                  LatencyCompensatorBank::FitProblem::nonzeroEdgesExceeded &&
+              fitEleven.currentSteadyBytes ==
+                  10 * LatencyCompensator::storageBytes &&
+              fitEleven.nextNonZeroEdges == 11 &&
+              fitEleven.nextSteadyBytes == 11 * LatencyCompensator::storageBytes &&
+              fitEleven.peakBytes == 21 * LatencyCompensator::storageBytes +
+                                      LatencyCompensatorBank::metadataBudgetBytes);
+        CHECK(!fitEleven.ok() && !b.prepare(eleven));
+        CHECK(b.generation() == 3 && b.nonZeroEdgeCount() == 10 &&
+              b.currentTicket() == ticketTen &&
+              b.allocatedBytes() == 10 * LatencyCompensator::storageBytes);
+        // Neither the estimate nor the failed prepare touched history: the
+        // stored 5-sample impulse emerges 5 frames into the next block.
+        CHECK(firstNonzeroL(run(b, 1, 12, impulseBlock(16, 999))) == 5);
+
+        auto movedSource = fanPlan(1, 10);
+        LA::Plan movedDestination(std::move(movedSource));
+        const auto fitMoved = b.estimatePlan(movedSource);
+        CHECK(fitMoved.problem == LatencyCompensatorBank::FitProblem::invalidPlan &&
+              !fitMoved.ok() && !b.prepare(movedSource));
+        CHECK(b.generation() == 3 && b.nonZeroEdgeCount() == 10 &&
+              b.currentTicket() == ticketTen);
+        const auto fitDestination = b.estimatePlan(movedDestination);
+        CHECK(fitDestination.ok() &&
+              fitDestination.currentSteadyBytes ==
+                  10 * LatencyCompensator::storageBytes);
+        CHECK(b.prepare(movedDestination));
+        CHECK(b.generation() == 4 && b.nonZeroEdgeCount() == 1);
+        CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(64, 0))) == 10);
+    }
+    {
+        LatencyCompensatorBank b;
+        CHECK(b.prepare(fanPlan(1, 37)));
+        const auto ticket = b.currentTicket();
+        const auto bytesBefore = b.allocatedBytes();
+        CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(20, 0))) == -1);
+        const auto candidate = fanPlan(2, 10);
+        b.armAllocationFailureAfterEntriesForTests(1);
+        const auto fit = b.estimatePlan(candidate);
+        CHECK(fit.ok() &&
+              fit.currentSteadyBytes == LatencyCompensator::storageBytes &&
+              fit.nextNonZeroEdges == 2);
+        CHECK(!b.prepare(candidate));
+        CHECK(b.generation() == 1 && b.nonZeroEdgeCount() == 1 &&
+              b.currentTicket() == ticket && b.allocatedBytes() == bytesBefore);
+        CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(50, 999))) == 17);
+        CHECK(b.estimatePlan(candidate).ok());
+        CHECK(b.prepare(candidate));
+        CHECK(b.generation() == 2 && b.nonZeroEdgeCount() == 2 &&
+              b.currentTicket() != ticket);
+    }
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "latency_bank_tests: ok\n";
     return 0;
