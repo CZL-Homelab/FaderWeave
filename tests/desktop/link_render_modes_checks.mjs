@@ -262,7 +262,7 @@ export async function linkRenderModesChecks(page) {
   await cycleTo('straight');
   await assertDraft('straight');
   assert.equal(await draftHandle.getAttribute('data-draft-id'), draftId, 'draft survives straight cycle');
-  assert.equal(await get('.fx-anchored-draft-anchor').getAttribute('data-from'), 'n1');
+  assert.equal(await get('.fw-anchored-draft-anchor').getAttribute('data-from'), 'n1');
   assert.equal(await get('.fx-arc').count(), arcsBeforeDraft, 'mode cycle adds no wire');
   await cycleTo('linear');
   await assertDraft('linear');
