@@ -552,6 +552,113 @@ void privacy() {
         if (test == 5) check(mixer->readMeters().resyncs > 0, "overrun detected");
     }
 }
+// A zero-wet phaser is an exact dry bypass, but its all-pass state must not
+// leak the pre-bypass signal back into the mix when wet is enabled later.
+void phaserWetBoundary() {
+    const auto route = [](double wet) {
+        Matrix m;
+        m.inputs = m.outputs = 1;
+        m.sends[0][0] = {1, 1};
+        fx::Draft draft;
+        check(append(draft, {L"phaser", 0, 0, {5, 100, wet}}), "valid phaser instruction");
+        check(m.effects.attach(0, 0, draft), "attach phaser rack");
+        return m;
+    };
+    const auto dry = route(0), wet = route(50), wider = route(70);
+    check(fx::rewired(dry.effects.rack(0, 0), wet.effects.rack(0, 0)),
+          "enabling phaser wet is a bypass boundary");
+    check(fx::rewired(wet.effects.rack(0, 0), dry.effects.rack(0, 0)),
+          "zeroing phaser wet is a bypass boundary");
+    check(!fx::rewired(wet.effects.rack(0, 0), wider.effects.rack(0, 0)),
+          "nonzero phaser wet edits preserve running state");
+
+    auto mixer = std::make_unique<Mixer>();
+    mixer->apply(dry);
+    Block input, output, zero{};
+    for (unsigned k = 0; k < period; ++k)
+        input[k] = {float((k % 17) + 1) / 64, -float((k % 13) + 1) / 64};
+    for (int n = 0; n < 10; ++n) {
+        mixer->capture(0, input);
+        mixer->render(0, output);
+    }
+    bool exact = true;
+    for (unsigned k = 0; k < period; ++k)
+        exact = exact && output[k].l == input[k].l && output[k].r == input[k].r;
+    check(exact, "zero-wet phaser bypass is bit-exact");
+
+    mixer->apply(wet);
+    float stale = 0;
+    for (int n = 0; n < 8; ++n) {
+        mixer->capture(0, zero);
+        mixer->render(0, output);
+        for (const auto s : output)
+            stale = std::max(stale, std::max(std::abs(s.l), std::abs(s.r)));
+    }
+    check(stale == 0, "enabling phaser wet emits no stale all-pass tail");
+
+    for (int n = 0; n < 3; ++n) {
+        mixer->capture(0, input);
+        mixer->render(0, output);
+    }
+    mixer->apply(wider);
+    mixer->capture(0, zero);
+    mixer->render(0, output);
+    float tail = 0;
+    for (const auto s : output) {
+        check(std::isfinite(s.l) && std::isfinite(s.r), "edited phaser wet output finite");
+        tail = std::max(tail, std::max(std::abs(s.l), std::abs(s.r)));
+    }
+    check(tail > 0, "nonzero phaser wet edit keeps running all-pass state");
+
+    const auto routes = [](double wetA, double wetB) {
+        Matrix m;
+        m.inputs = m.outputs = 2;
+        m.sends[0][0] = m.sends[1][1] = {1, 1};
+        fx::Draft a, b;
+        check(append(a, {L"phaser", 0, 0, {5, 100, wetA}}), "valid route A phaser");
+        check(append(b, {L"phaser", 0, 0, {5, 100, wetB}}), "valid route B phaser");
+        check(m.effects.attach(0, 0, a) && m.effects.attach(1, 1, b), "attach independent phaser routes");
+        return m;
+    };
+    auto live = std::make_unique<Mixer>(), reference = std::make_unique<Mixer>();
+    const auto start = routes(0, 50);
+    live->apply(start);
+    reference->apply(start);
+    Block inA, inB, outA, refA, outB, refB;
+    for (unsigned k = 0; k < period; ++k) {
+        inA[k] = {float((k % 7) + 1) / 32, 0};
+        inB[k] = {0, -float((k % 11) + 1) / 32};
+    }
+    for (int n = 0; n < 8; ++n) {
+        for (auto* run : {live.get(), reference.get()}) {
+            run->capture(0, inA);
+            run->capture(1, inB);
+            run->render(0, outA);
+            run->render(1, outB);
+        }
+    }
+    live->apply(routes(50, 50));
+    inA.fill({});
+    stale = 0;
+    bool isolated = true;
+    for (int n = 0; n < 8; ++n) {
+        live->capture(0, inA);
+        live->capture(1, inB);
+        live->render(0, outA);
+        live->render(1, outB);
+        reference->capture(0, inA);
+        reference->capture(1, inB);
+        reference->render(0, refA);
+        reference->render(1, refB);
+        for (const auto s : outA)
+            stale = std::max(stale, std::max(std::abs(s.l), std::abs(s.r)));
+        for (unsigned k = 0; k < period; ++k)
+            isolated = isolated && outB[k].l == refB[k].l && outB[k].r == refB[k].r;
+    }
+    check(stale == 0, "route A phaser boundary reset clears its stale tail");
+    check(isolated, "editing route A phaser does not reset route B state");
+}
+
 // FX compressor gain reduction is read-only state from the smoothed gain
 // the engine actually applies, keyed by stable DSP slot. It is unavailable
 // before processing, after clear/plan change, and for racks never rendered;
@@ -625,6 +732,7 @@ int main() {
     reorderFullPlan();
     routing();
     privacy();
+    phaserWetBoundary();
     compressorReadings();
     std::cout << "Bounded stereo racks, topology, sample accuracy, privacy resets and limiting passed. Matrix "
               << sizeof(Matrix) << " bytes.\n";
