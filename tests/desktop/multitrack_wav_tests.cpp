@@ -330,6 +330,165 @@ void checkDeliveryRejections(const std::vector<std::uint8_t>& programme,
     check(!tooFew.ok && tooFew.error == WavDeliveryError::too_few_tracks,
           "delivery-gate: a single track is not a common delivery result");
 }
+
+void checkOrderedDeliveryGate(const std::vector<std::uint8_t>& programme,
+                              const std::vector<std::uint8_t>& host, std::uint32_t origin,
+                              std::uint32_t sampleRate, std::uint32_t bytesPerFrame,
+                              std::uint32_t committedFrames) {
+    using auth::TrackKind;
+    constexpr WavArtifactIdentity programmeId{101};
+    constexpr WavArtifactIdentity hostId{202};
+    const std::array<TrackKind, 2> expected{TrackKind::Programme, TrackKind::Host};
+    const auto spanOf = [](const std::vector<std::uint8_t>& bytes) {
+        return std::span<const std::uint8_t>(bytes);
+    };
+    const std::array<WavDeliveryArtifact, 2> delivered{{
+        WavDeliveryArtifact{TrackKind::Programme, programmeId, spanOf(programme)},
+        WavDeliveryArtifact{TrackKind::Host, hostId, spanOf(host)},
+    }};
+
+    const WavDeliveryResult accepted = validateWavDeliveryRoster(expected, delivered);
+    check(accepted.ok && accepted.error == WavDeliveryError::none &&
+              accepted.info.originFrame == origin &&
+              accepted.info.sampleRate == sampleRate &&
+              accepted.info.bytesPerFrame == bytesPerFrame &&
+              accepted.info.committedFrames == committedFrames,
+          "delivery-gate: ordered roster accepts the two actual distinct artifacts");
+
+    // The legacy gate keeps its old consistency-only contract and does
+    // not claim to know artifact roles or identity.
+    const std::array<std::span<const std::uint8_t>, 2> repeatedSpan{
+        spanOf(programme), spanOf(programme)};
+    check(validateWavDelivery(repeatedSpan).ok,
+          "delivery-gate: legacy gate stays metadata consistency only");
+    const std::array<std::span<const std::uint8_t>, 2> reversedSpans{
+        spanOf(host), spanOf(programme)};
+    check(validateWavDelivery(reversedSpans).ok,
+          "delivery-gate: legacy gate makes no ordered-role claim");
+
+    const auto expectFailure = [&](std::span<const TrackKind> roster,
+                                   std::span<const WavDeliveryArtifact> artifacts,
+                                   WavDeliveryError expectedError, std::size_t index,
+                                   const char* message) {
+        const std::vector<std::uint8_t> programmeSnapshot = programme;
+        const std::vector<std::uint8_t> hostSnapshot = host;
+        const WavDeliveryResult result = validateWavDeliveryRoster(roster, artifacts);
+        check(!result.ok && result.error == expectedError && result.trackIndex == index,
+              message);
+        check(wavDeliveryErrorName(result.error) != "none",
+              "delivery-gate: ordered failure reason has a printable name");
+        check(programme == programmeSnapshot && host == hostSnapshot,
+              "delivery-gate: ordered gate leaves caller bytes untouched");
+    };
+
+    const std::array<WavDeliveryArtifact, 2> repeatedActual{{
+        WavDeliveryArtifact{TrackKind::Programme, programmeId, spanOf(programme)},
+        WavDeliveryArtifact{TrackKind::Host, hostId, spanOf(programme)},
+    }};
+    expectFailure(expected, repeatedActual, WavDeliveryError::artifact_alias, 1,
+                  "delivery-gate: same actual artifact in both roles is rejected");
+
+    const auto overlapping =
+        std::span<const std::uint8_t>(programme.data() + 4, programme.size() - 4);
+    const std::array<WavDeliveryArtifact, 2> aliased{{
+        WavDeliveryArtifact{TrackKind::Programme, programmeId, spanOf(programme)},
+        WavDeliveryArtifact{TrackKind::Host, hostId, overlapping},
+    }};
+    expectFailure(expected, aliased, WavDeliveryError::artifact_alias, 1,
+                  "delivery-gate: overlapping span alias is rejected");
+
+    const std::array<WavDeliveryArtifact, 2> reversed{{
+        WavDeliveryArtifact{TrackKind::Host, hostId, spanOf(host)},
+        WavDeliveryArtifact{TrackKind::Programme, programmeId, spanOf(programme)},
+    }};
+    expectFailure(expected, reversed, WavDeliveryError::artifact_order_mismatch, 0,
+                  "delivery-gate: reversed Programme/Host delivery is rejected");
+    const std::array<TrackKind, 2> reversedExpected{TrackKind::Host, TrackKind::Programme};
+    expectFailure(reversedExpected, delivered, WavDeliveryError::artifact_order_mismatch, 0,
+                  "delivery-gate: delivery must match the ordered expected roster");
+
+    const std::array<TrackKind, 2> duplicateExpected{TrackKind::Programme,
+                                                     TrackKind::Programme};
+    expectFailure(duplicateExpected, delivered, WavDeliveryError::roster_duplicate_role, 1,
+                  "delivery-gate: duplicate expected role is rejected");
+    const std::array<WavDeliveryArtifact, 2> duplicateRole{{
+        WavDeliveryArtifact{TrackKind::Programme, programmeId, spanOf(programme)},
+        WavDeliveryArtifact{TrackKind::Programme, hostId, spanOf(host)},
+    }};
+    expectFailure(expected, duplicateRole, WavDeliveryError::artifact_duplicate_role, 1,
+                  "delivery-gate: duplicate delivered role is rejected");
+
+    const std::array<TrackKind, 2> unknownExpected{TrackKind::Programme,
+                                                   static_cast<TrackKind>(99)};
+    expectFailure(unknownExpected, delivered, WavDeliveryError::roster_unknown_role, 1,
+                  "delivery-gate: unknown expected role is rejected");
+    const std::array<WavDeliveryArtifact, 2> unknownArtifact{{
+        WavDeliveryArtifact{TrackKind::Programme, programmeId, spanOf(programme)},
+        WavDeliveryArtifact{static_cast<TrackKind>(99), hostId, spanOf(host)},
+    }};
+    expectFailure(expected, unknownArtifact, WavDeliveryError::artifact_unknown_role, 1,
+                  "delivery-gate: unknown delivered role is rejected");
+
+    const std::array<TrackKind, 3> threeExpected{TrackKind::Programme, TrackKind::Host,
+                                                 TrackKind::Guest};
+    expectFailure(threeExpected, delivered, WavDeliveryError::artifact_count_mismatch, 2,
+                  "delivery-gate: fewer artifacts than expected roles is rejected");
+    const std::array<WavDeliveryArtifact, 1> oneArtifact{{delivered[0]}};
+    expectFailure(expected, oneArtifact, WavDeliveryError::artifact_count_mismatch, 1,
+                  "delivery-gate: fewer delivered artifacts than expected roles is rejected");
+    const std::array<WavDeliveryArtifact, 3> extraArtifact{
+        {delivered[0], delivered[1], delivered[0]}};
+    expectFailure(expected, extraArtifact, WavDeliveryError::artifact_count_mismatch, 2,
+                  "delivery-gate: extra delivered artifact is rejected");
+
+    const std::array<WavDeliveryArtifact, 2> missingIdentity{{
+        WavDeliveryArtifact{TrackKind::Programme, WavArtifactIdentity{0},
+                            spanOf(programme)},
+        WavDeliveryArtifact{TrackKind::Host, hostId, spanOf(host)},
+    }};
+    expectFailure(expected, missingIdentity, WavDeliveryError::artifact_identity_missing, 0,
+                  "delivery-gate: unissued zero artifact identity is rejected");
+
+    // Distinct spans at different addresses can still be copies of one
+    // artifact; the duplicate opaque token catches that even though the
+    // memory ranges do not overlap.
+    const std::vector<std::uint8_t> hostCopy = host;
+    const std::array<WavDeliveryArtifact, 2> duplicateIdentity{{
+        WavDeliveryArtifact{TrackKind::Programme, programmeId, spanOf(programme)},
+        WavDeliveryArtifact{TrackKind::Host, programmeId, spanOf(hostCopy)},
+    }};
+    expectFailure(expected, duplicateIdentity, WavDeliveryError::artifact_identity_duplicate,
+                  1, "delivery-gate: duplicate caller artifact identity is rejected");
+
+    const std::size_t fwck =
+        44 + static_cast<std::size_t>(committedFrames) * bytesPerFrame;
+    auto differentOrigin = host;
+    differentOrigin[fwck + 8] ^= 1;
+    const std::array<WavDeliveryArtifact, 2> metadataMismatch{{
+        WavDeliveryArtifact{TrackKind::Programme, programmeId, spanOf(programme)},
+        WavDeliveryArtifact{TrackKind::Host, hostId, spanOf(differentOrigin)},
+    }};
+    expectFailure(expected, metadataMismatch, WavDeliveryError::origin_mismatch, 1,
+                  "delivery-gate: ordered gate still enforces shared metadata");
+
+    // Two independent artifacts with byte-identical silent samples are
+    // valid: content equality is not identity, while the tokens differ
+    // and the spans do not overlap.
+    std::vector<std::uint8_t> silentA = programme;
+    std::fill(silentA.begin() + 44, silentA.begin() + static_cast<std::ptrdiff_t>(fwck), 0);
+    const std::vector<std::uint8_t> silentB = silentA;
+    check(silentA == silentB && silentA.data() != silentB.data(),
+          "delivery-gate: silent fixtures are identical but independently allocated");
+    const std::array<WavDeliveryArtifact, 2> silentDelivered{{
+        WavDeliveryArtifact{TrackKind::Programme, WavArtifactIdentity{303}, spanOf(silentA)},
+        WavDeliveryArtifact{TrackKind::Host, WavArtifactIdentity{404}, spanOf(silentB)},
+    }};
+    const WavDeliveryResult silentResult =
+        validateWavDeliveryRoster(expected, silentDelivered);
+    check(silentResult.ok && silentResult.error == WavDeliveryError::none &&
+              silentResult.info.originFrame == origin,
+          "delivery-gate: equal silent data from independent identities is accepted");
+}
 } // namespace assembler_test
 
 void assemblerWriterDisposableWavEndToEnd() {
@@ -431,6 +590,8 @@ void assemblerWriterDisposableWavEndToEnd() {
           "assembler-wav: delivery gate accepts the shared origin/rate/bytes/frames/lengths");
     checkDeliveryRejections(programmeFile, hostFile, f.kOriginFrame, f.kSampleRate,
                             f.kBytesPerFrame, 8);
+    checkOrderedDeliveryGate(programmeFile, hostFile, f.kOriginFrame, f.kSampleRate,
+                             f.kBytesPerFrame, 8);
     check(readFile(f.programme.path()) == programmeFile &&
               readFile(f.host.path()) == hostFile,
           "assembler-wav: delivery gate leaves both temporary wav files byte-for-byte unchanged");
