@@ -1306,6 +1306,144 @@ static bool ownerIssuancePreservesPollEvents() {
     return !bridge.active();
 }
 
+// Host-consent callback end to end: requestOwnerConsent() opens a
+// mock review, runs the scripted host prompt while pending, and
+// decides through the re-issuing path. Approval yields a token
+// the owner-bound gate captures; rejection, cancellation and
+// window loss grant nothing, and a binding, serial or run/epoch
+// change during the prompt fails the approval even when the
+// prompt reports approved. A re-entrant request fails closed.
+static bool hostConsentCallbackContract() {
+    using fw::json::Value;
+    using namespace fw::multitrack_take;
+    using namespace fw::take_authorization;
+    using namespace fw::take_freshness;
+    std::wstring receiptState;
+    TestBridge bridge([&](std::wstring_view text) {
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() == L"planReceipt") receiptState = data[L"state"].string();
+    }, {}, true);
+    auto query = [&](unsigned run, unsigned revision) {
+        receiptState.clear();
+        bridge.request(L"{\"action\":\"planReceipt\",\"run\":" + std::to_wstring(run) +
+                       L",\"revision\":" + std::to_wstring(revision) + L",\"query\":1}");
+        return receiptState;
+    };
+    auto mix = [&](unsigned run, unsigned revision, bool open) {
+        bridge.request(L"{\"action\":\"mix\",\"run\":" + std::to_wstring(run) +
+                       L",\"revision\":" + std::to_wstring(revision) +
+                       L",\"plan\":{\"sends\":[[" + (open ? L"1,1" : L"0,0") +
+                       L"]],\"processing\":[[false,false,false]]}}");
+    };
+    auto waitApplied = [&](unsigned run, unsigned revision) {
+        for (int tick = 0; tick < 400; ++tick) {
+            pause(5);
+            bridge.poll();
+            if (query(run, revision) == L"applied") return true;
+        }
+        return false;
+    };
+    auto startRun = [&](unsigned run) {
+        bridge.request(L"{\"action\":\"start\",\"run\":" + std::to_wstring(run) +
+                       L",\"probe\":true,\"inputs\":[\"x\"],\"outputs\":[\"y\"],"
+                       L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+        for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+        return bridge.running();
+    };
+    const auto request = [&](unsigned run, unsigned revision, unsigned binding) {
+        return fw::Simulation::requestOwnerConsent(bridge, run, revision, binding);
+    };
+    const auto roster = [] {
+        return std::vector<TakeTrack>{TakeTrack::reviewedTrack(TrackKind::Programme),
+                                      TakeTrack::reviewedTrack(TrackKind::Host)};
+    }();
+    if (!startRun(1)) return false;
+    mix(1, 1, true);
+    if (!waitApplied(1, 1)) return false;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, fw::Simulation::session(bridge), fw::Simulation::ownerId(bridge));
+    // Default prompt denies, and a wrong identity never runs it.
+    if (request(1, 1, 0).has_value() || fw::Simulation::consentPending(bridge) ||
+        bridge.consentCalls != 1) return false;
+    if (request(1, 999, 0).has_value() || bridge.consentCalls != 1) return false;
+    // Happy path: pending is visible inside the prompt, approval
+    // yields a token the gate captures and arms.
+    bool pendingSeen = false;
+    bridge.consentOutcome = fw::OwnerConsentOutcome::approved;
+    bridge.consentAction = [&](TestBridge& host) { pendingSeen = fw::Simulation::consentPending(host); };
+    auto token = request(1, 1, 0);
+    bridge.consentAction = nullptr;
+    if (!pendingSeen || !token.has_value() || fw::Simulation::consentPending(bridge)) return false;
+    {
+        auto captured = gate.captureFromIssuedOwner(PlanIdentity{1, 1, 0, 1}, std::move(*token));
+        if (!captured.has_value() ||
+            !gate.armFresh(*captured, PlanIdentity{1, 1, 0, 1},
+                           ArmRequest{TakeSource::LocalForeground, true, roster, "host-1", 1}).ok ||
+            !gate.stop().ok) return false;
+    }
+    // Rejection, cancellation and window loss grant nothing.
+    for (const auto outcome : {fw::OwnerConsentOutcome::rejected,
+                               fw::OwnerConsentOutcome::cancelled,
+                               fw::OwnerConsentOutcome::windowLost}) {
+        bridge.consentOutcome = outcome;
+        if (request(1, 1, 0).has_value() || fw::Simulation::consentPending(bridge)) return false;
+    }
+    // Binding moves during the prompt: an approved report still
+    // fails the re-issuance. Re-mix under the restored binding.
+    bridge.consentOutcome = fw::OwnerConsentOutcome::approved;
+    bridge.consentAction = [](TestBridge& host) { fw::Simulation::setBinding(host, 7); };
+    if (request(1, 1, 0).has_value()) return false;
+    bridge.consentAction = nullptr;
+    fw::Simulation::setBinding(bridge, 0);
+    mix(1, 2, false);
+    if (!waitApplied(1, 2)) return false;
+    // Serial (revision) moves during the prompt: the approval is
+    // for the old plan, so decide fails closed.
+    bridge.consentAction = [&](TestBridge&) { mix(1, 3, false); waitApplied(1, 3); };
+    if (request(1, 2, 0).has_value()) return false;
+    bridge.consentAction = nullptr;
+    // A re-entrant request during the prompt fails closed while
+    // the outer approved prompt still yields a valid token.
+    bool reentered = false;
+    bridge.consentAction = [&](TestBridge& host) {
+        reentered = !fw::Simulation::requestOwnerConsent(host, 1, 3, 0).has_value();
+    };
+    auto reenteredToken = request(1, 3, 0);
+    bridge.consentAction = nullptr;
+    if (!reentered || !reenteredToken.has_value()) return false;
+    {
+        auto captured = gate.captureFromIssuedOwner(PlanIdentity{1, 3, 0, 1}, std::move(*reenteredToken));
+        if (!captured.has_value() ||
+            !gate.armFresh(*captured, PlanIdentity{1, 3, 0, 1},
+                           ArmRequest{TakeSource::LocalForeground, true, roster, "host-2", 2}).ok ||
+            !gate.stop().ok) return false;
+    }
+    // Run/epoch changes during the prompt (stop then start a new
+    // run): the approval is for a dead epoch and fails closed,
+    // but a fresh prompt on the new run approves and captures.
+    bridge.consentAction = [&](TestBridge& host) {
+        host.stop();
+        for (int tick = 0; tick < 400 && host.active(); ++tick) { pause(5); host.poll(); }
+        startRun(2);
+        mix(2, 1, true);
+        waitApplied(2, 1);
+    };
+    if (request(1, 3, 0).has_value()) return false;
+    bridge.consentAction = nullptr;
+    auto fresh = request(2, 1, 0);
+    if (!fresh.has_value()) return false;
+    {
+        auto captured = gate.captureFromIssuedOwner(PlanIdentity{2, 1, 0, 1}, std::move(*fresh));
+        if (!captured.has_value() ||
+            !gate.armFresh(*captured, PlanIdentity{2, 1, 0, 1},
+                           ArmRequest{TakeSource::LocalForeground, true, roster, "host-3", 3}).ok ||
+            !gate.stop().ok) return false;
+    }
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return !bridge.active() && !fw::Simulation::consentPending(bridge);
+}
+
 // No consent request exists: the mock consent contract is
 // reachable only through the owner's private C++ pair, never
 // through the renderer request surface, so such actions are
@@ -1319,7 +1457,9 @@ static bool consentHasNoRequestEntry() {
     bridge.request(LR"({"action":"consent","run":1,"decision":"approved"})");
     bridge.request(LR"({"action":"takeConsent","run":1,"revision":1})");
     bridge.request(LR"({"action":"issueOwnerObservation","run":1})");
-    return rejected == 4 && !bridge.active() && !bridge.running();
+    bridge.request(LR"({"action":"requestOwnerConsent","run":1,"revision":1,"binding":0})");
+    bridge.request(LR"({"action":"reviewConsent","run":1,"revision":1,"binding":0})");
+    return rejected == 6 && !bridge.active() && !bridge.running();
 }
 
 int main() {
@@ -1336,6 +1476,7 @@ int main() {
     if (!issuedTokenFailsClosedAfterStop()) return 33;
     if (!ownerIssuancePreservesPollEvents()) return 26;
     if (!consentHasNoRequestEntry()) return 27;
+    if (!hostConsentCallbackContract()) return 34;
     int rejected = 0, levels = 0, events = 0;
     int measured = 0, inspected = 0;
     if (!fw::panelRequest(std::wstring(256,L'{')) || fw::panelRequest(std::wstring(257,L'{'))) return 90;
