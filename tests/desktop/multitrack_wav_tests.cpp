@@ -1301,6 +1301,44 @@ void captureSeamDisposableWavCompleteAndMetadataClassification() {
                   complete.delivery.info.originFrame == f.kOriginFrame &&
                   complete.delivery.info.committedFrames == 8,
               "capture-seam-wav: complete readback matches ordered roster and sealed files");
+        const TakeReadbackManifest manifest = buildTakeReadbackManifest(
+            status, CaptureSeamWavFixture::kGeneration, expectedRoster, delivered);
+        check(manifest.valid && manifest.complete &&
+                  manifest.outcome == TakeReadbackOutcome::complete &&
+                  manifest.reason == TakeManifestReason::none &&
+                  takeManifestReasonName(manifest.reason) == "none" &&
+                  manifest.generation == CaptureSeamWavFixture::kGeneration &&
+                  manifest.trackCount == 3 &&
+                  manifest.roster[0] == auth::TrackKind::Programme &&
+                  manifest.roster[1] == auth::TrackKind::Host &&
+                  manifest.roster[2] == auth::TrackKind::Guest &&
+                  manifest.originFrame == f.kOriginFrame &&
+                  manifest.sampleRate == f.kSampleRate &&
+                  manifest.bytesPerFrame == f.kBytesPerFrame &&
+                  manifest.metadataRangeStart == f.kOriginFrame &&
+                  manifest.metadataRangeEnd ==
+                      static_cast<std::uint64_t>(f.kOriginFrame) + 8 &&
+                  manifest.committedFrames == 8 && manifest.acceptedFrames == 8,
+              "capture-seam-wav: manifest records generation, ordered roster, origin and prefix");
+        const TakeReadbackManifest wrongGeneration = buildTakeReadbackManifest(
+            status, CaptureSeamWavFixture::kGeneration + 1, expectedRoster, delivered);
+        check(!wrongGeneration.valid && !wrongGeneration.complete &&
+                  wrongGeneration.outcome == TakeReadbackOutcome::rejected &&
+                  wrongGeneration.error == TakeReadbackError::generation_mismatch &&
+                  wrongGeneration.reason == TakeManifestReason::generation_mismatch &&
+                  wrongGeneration.generation == CaptureSeamWavFixture::kGeneration &&
+                  wrongGeneration.trackCount == 3,
+              "capture-seam-wav: manifest rejects a mismatched generation explicitly");
+        mt::CoordinatorStatus forgedStatus = status;
+        std::swap(forgedStatus.boundTracks[0], forgedStatus.boundTracks[1]);
+        const TakeReadbackManifest wrongRoster = buildTakeReadbackManifest(
+            forgedStatus, CaptureSeamWavFixture::kGeneration, expectedRoster, delivered);
+        check(!wrongRoster.valid && !wrongRoster.complete &&
+                  wrongRoster.outcome == TakeReadbackOutcome::rejected &&
+                  wrongRoster.error == TakeReadbackError::roster_mismatch &&
+                  wrongRoster.reason == TakeManifestReason::roster_mismatch &&
+                  wrongRoster.generation == CaptureSeamWavFixture::kGeneration,
+              "capture-seam-wav: manifest rejects a coordinator roster mismatch explicitly");
         const std::array<std::span<const std::uint8_t>, 3> sampleTracks{
             spanOf(programmeFile), spanOf(hostFile), spanOf(guestFile)};
         const WavSampleResult samples = validateWavSampleIntegrity(sampleTracks);
@@ -1446,6 +1484,18 @@ void captureSeamDisposableWavShortWriteRecoversPrefix() {
                   recovered.acceptedFrames == 8 && recovered.committedFrames == 4 &&
                   takeReadbackOutcomeName(recovered.outcome) == "recovered_common_prefix",
               "capture-seam-wav: short-write artifacts classify only as recovered common prefix");
+        const TakeReadbackManifest recoveredManifest = buildTakeReadbackManifest(
+            f.take.status(), CaptureSeamWavFixture::kGeneration, expectedRoster, delivered);
+        check(recoveredManifest.valid && !recoveredManifest.complete &&
+                  recoveredManifest.outcome == TakeReadbackOutcome::recovered_common_prefix &&
+                  recoveredManifest.reason == TakeManifestReason::recovered_common_prefix &&
+                  takeManifestReasonName(recoveredManifest.reason) ==
+                      "recovered_common_prefix" &&
+                  recoveredManifest.generation == CaptureSeamWavFixture::kGeneration &&
+                  recoveredManifest.originFrame == f.kOriginFrame &&
+                  recoveredManifest.committedFrames == CaptureSeamWavFixture::kFramesPerBlock &&
+                  recoveredManifest.acceptedFrames == 8,
+              "capture-seam-wav: recovered prefix manifest keeps explicit incomplete reason");
         checkOnlyExpectedCaptureWavFiles(f.dir.path);
     }
     std::error_code ec;
