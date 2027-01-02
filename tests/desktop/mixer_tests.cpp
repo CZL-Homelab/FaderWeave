@@ -551,6 +551,152 @@ void plannedMergeSplitLimiterIsolation() {
     check(!mixer->readMeters().resyncs, "merge split no native resync");
 }
 
+// Chained-join approved graph projected into real Mixer outputs: a dry edge
+// compensated at the first join lands exactly on the native maxSyncFrames
+// bound; the already-compensated edge at the second join is legal zero and is
+// not delayed twice; an independent return edge uses its own compensation.
+// Re-projecting the same edge/output replaces (never accumulates) the native
+// alignment. One frame beyond maxSyncFrames is refused without changing the
+// caller's Matrix.
+void plannedNativeMaxAndChainedScope() {
+    using LA = LatencyAlignment;
+    using InputId = listener_provenance::InputId;
+    using Binding = ListenerDelaySession::EdgeSourceBinding;
+    using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+    const auto nd = [](unsigned id, LA::NodeClass kind, unsigned proc = 0) {
+        return LA::Node{id, kind, LA::Clock{48000, 1}, proc, 0, false};
+    };
+    const auto chainedPlan = [&](unsigned first) {
+        return LA::compute(
+            {nd(1, LA::NodeClass::passthrough),
+             nd(2, LA::NodeClass::processing, first),
+             nd(3, LA::NodeClass::passthrough),
+             nd(4, LA::NodeClass::processing, 37),
+             nd(5, LA::NodeClass::passthrough)},
+            {{1, 3}, {2, 3}, {3, 5}, {4, 5}});
+    };
+    const std::vector<Binding> bindings{
+        {1, 3, InputId::HostMic}, {2, 3, InputId::HostMic},
+        {3, 5, InputId::HostMic}, {4, 5, InputId::HostMic}};
+    const auto plan = chainedPlan(maxSyncFrames);
+    unsigned frames = 0;
+    check(plan.ok() &&
+          plan.compensationFor(1, 3, frames) == LA::Plan::Lookup::legal &&
+          frames == maxSyncFrames,
+          "chained plan first join at max sync");
+    check(plan.compensationFor(2, 3, frames) == LA::Plan::Lookup::legal &&
+          frames == 0, "chained plan processing branch zero");
+    check(plan.compensationFor(3, 5, frames) == LA::Plan::Lookup::legal &&
+          frames == 0, "chained plan already-compensated edge zero");
+    check(plan.compensationFor(4, 5, frames) == LA::Plan::Lookup::legal &&
+          frames == maxSyncFrames - 37,
+          "chained plan independent return compensation");
+
+    Matrix mix;
+    mix.inputs = 5;
+    mix.outputs = 4;
+    mix.sends[0][0] = {1, 1};
+    mix.sends[0][1] = {1, 1};
+    mix.sends[3][1] = {1, 1};
+    mix.sends[3][2] = {1, 1};
+
+    ObservedListenerDelaySession session;
+    Scope lane(1, session, 0);
+    check(lane.beginClock() &&
+          lane.configureApproved(1, mix, plan, bindings),
+          "chained approved lane");
+    const auto receipt = lane.planReceipt();
+    check(receipt.valid(), "chained receipt");
+    auto bank0 = std::make_unique<SyncBank>();
+    auto bank2 = std::make_unique<SyncBank>();
+    check(lane.projectNativeAlignment(mix, receipt, 0, 1, 3, bank0.get()) &&
+          lane.projectNativeAlignment(mix, receipt, 0, 1, 3, bank0.get()) &&
+          mix.alignment[0].frames == maxSyncFrames &&
+          mix.alignment[0].storage == bank0.get() &&
+          mix.alignment[0].reset,
+          "native max projection is idempotent");
+    // Same output first receives the 12000-frame edge, then the chained zero
+    // edge: replacement must not retain or add the old compensation.
+    auto bankForReplace = std::make_unique<SyncBank>();
+    check(lane.projectNativeAlignment(mix, receipt, 1, 1, 3, bankForReplace.get()) &&
+          lane.projectNativeAlignment(mix, receipt, 1, 3, 5, nullptr) &&
+          lane.projectNativeAlignment(mix, receipt, 1, 3, 5, nullptr) &&
+          mix.alignment[1].frames == 0 &&
+          mix.alignment[1].storage == nullptr &&
+          mix.alignment[1].reset,
+          "chained zero edge replaces prior alignment");
+    check(lane.projectNativeAlignment(mix, receipt, 2, 4, 5, bank2.get()) &&
+          mix.alignment[2].frames == maxSyncFrames - 37 &&
+          mix.alignment[2].storage == bank2.get(),
+          "independent return projection");
+
+    auto mixer = std::make_unique<Mixer>();
+    mixer->apply(mix);
+    constexpr unsigned lookahead = 2 * period;
+    constexpr unsigned hostInput = 4 * period + 17;
+    constexpr unsigned guestInput = 4 * period + 109;
+    const unsigned hostOut0 = hostInput + lookahead + maxSyncFrames;
+    const unsigned hostOut1 = hostInput + lookahead;
+    const unsigned guestOut1 = guestInput + lookahead;
+    const unsigned guestOut2 = guestInput + lookahead + maxSyncFrames - 37;
+    unsigned total = 0;
+    for (unsigned block = 0; block < 36; ++block) {
+        std::vector<Frame> in0(period), in3(period);
+        if (hostInput >= total && hostInput < total + period)
+            in0[hostInput - total] = {0.25f, -0.125f};
+        if (guestInput >= total && guestInput < total + period)
+            in3[guestInput - total] = {0.5f, 0.25f};
+        mixer->capture(0, in0);
+        mixer->capture(3, in3);
+        std::array<std::vector<Frame>, 3> outputs{
+            std::vector<Frame>(period), std::vector<Frame>(period),
+            std::vector<Frame>(period)};
+        for (unsigned output = 0; output < 3; ++output)
+            mixer->render(output, outputs[output]);
+        for (unsigned k = 0; k < period; ++k) {
+            const unsigned pos = total + k;
+            const Frame want0 = pos == hostOut0 ? Frame{0.25f, -0.125f} : Frame{};
+            const Frame want1 = pos == hostOut1 ? Frame{0.25f, -0.125f} :
+                                pos == guestOut1 ? Frame{0.5f, 0.25f} : Frame{};
+            const Frame want2 = pos == guestOut2 ? Frame{0.5f, 0.25f} : Frame{};
+            check(outputs[0][k].l == want0.l && outputs[0][k].r == want0.r,
+                  "max native output exact frame");
+            check(outputs[1][k].l == want1.l && outputs[1][k].r == want1.r,
+                  "chained zero edge merge exact frame");
+            check(outputs[2][k].l == want2.l && outputs[2][k].r == want2.r,
+                  "independent return exact frame");
+        }
+        total += period;
+    }
+    check(total > guestOut2 + period && !mixer->readMeters().resyncs,
+          "chained native coverage and no resync");
+
+    // One frame beyond the native bound is approved by the R&D lane but
+    // refused for projection, leaving the caller's Matrix untouched.
+    const auto overPlan = chainedPlan(maxSyncFrames + 1);
+    check(overPlan.ok() &&
+          overPlan.compensationFor(1, 3, frames) == LA::Plan::Lookup::legal &&
+          frames == maxSyncFrames + 1,
+          "over native bound graph");
+    Matrix over = mix;
+    auto bank3 = std::make_unique<SyncBank>();
+    over.outputs = 4;
+    over.alignment[3] = {7, bank3.get(), false};
+    const auto overBefore = over;
+    ObservedListenerDelaySession overSession;
+    Scope overLane(1, overSession, 0);
+    check(overLane.beginClock() &&
+          overLane.configureApproved(1, over, overPlan, bindings),
+          "over-bound plan approved in r&d");
+    check(!overLane.projectNativeAlignment(over, overLane.planReceipt(), 3, 1, 3,
+                                           bank3.get()),
+          "over native bound projection refused");
+    check(over.alignment[3].frames == overBefore.alignment[3].frames &&
+          over.alignment[3].storage == overBefore.alignment[3].storage &&
+          !over.alignment[3].reset,
+          "over bound refusal left matrix untouched");
+}
+
 // Approved-plan R&D failures classify unsupported graph, unsupported clock,
 // unsupported observed provenance/device and compensation budget distinctly,
 // consume the attempted version and fail the target lane closed. The native
@@ -1661,6 +1807,7 @@ int main(int argc, char** argv) {
     approvedNativeProjectionValidation();
     plannedOutputAlignment();
     plannedMergeSplitLimiterIsolation();
+    plannedNativeMaxAndChainedScope();
     approvedPlanFailureKeepsNativeFallback();
     outputAlignment();
     replacementHistory();
