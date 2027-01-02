@@ -11,6 +11,7 @@
 #include "audio/multitrack_assembler.hpp"
 #include "audio/multitrack_writer.hpp"
 #include "disposable_wav_sink.hpp"
+#include "multitrack_capture_seam.hpp"
 #include "multitrack_take_readback.hpp"
 #include "multitrack_wav_delivery.hpp"
 
@@ -720,6 +721,120 @@ public:
 private:
     DisposableWavSink* sink_;
 };
+
+// Stereo 3-track fixture fed through the new capture seam producer
+// (strict little-endian pack + whole-batch validation -> existing
+// assembler -> staging/writer/coordinator) into disposable WAV files.
+using CaptureSeamProducer = fw::test::SameClockSyntheticBlockProducer;
+
+struct CaptureSeamWavFixture {
+    static constexpr std::uint32_t kBytesPerFrame = 8; // stereo float32
+    static constexpr std::uint32_t kSampleRate = 48000;
+    static constexpr std::uint32_t kFramesPerBlock = 4;
+    static constexpr std::uint32_t kOriginFrame = 480;
+    static constexpr std::uint64_t kGeneration = 1;
+
+    TempDir dir;
+    DisposableWavSink programme;
+    DisposableWavSink host;
+    DisposableWavSink guest;
+    mt::MultiTrackTakeCoordinator take;
+    st::MultiTrackStaging staging;
+    std::array<auth::TakeTrack, 3> roster{
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Host),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Guest)};
+    std::array<mt::SinkBinding, 3> bindings{};
+    ma::ClockDomain domain{31, true};
+    ma::SameClockStemAssembler assembler;
+    CaptureSeamProducer producer;
+    mw::StagingWriterAdapter writer;
+    auth::TakeTicket ticket{};
+
+    explicit CaptureSeamWavFixture(std::string_view destination)
+        : programme(dir.path, "programme.wav", 2, kSampleRate),
+          host(dir.path, "host.wav", 2, kSampleRate),
+          guest(dir.path, "guest.wav", 2, kSampleRate),
+          take(kBytesPerFrame),
+          staging(4, 3, kBytesPerFrame, kFramesPerBlock),
+          assembler(staging, take, kBytesPerFrame, kFramesPerBlock),
+          producer(assembler),
+          writer(staging, take) {
+        check(programme.ok() && host.ok() && guest.ok(),
+              "capture-seam-wav: three disposable stereo wav sinks created");
+        programme.setOriginFrame(kOriginFrame);
+        host.setOriginFrame(kOriginFrame);
+        guest.setOriginFrame(kOriginFrame);
+        bindings[0] = mt::SinkBinding{auth::TrackKind::Programme, &programme};
+        bindings[1] = mt::SinkBinding{auth::TrackKind::Host, &host};
+        bindings[2] = mt::SinkBinding{auth::TrackKind::Guest, &guest};
+        check(take.arm(auth::ArmRequest{auth::TakeSource::LocalForeground, true, roster,
+                                        std::string(destination), kGeneration})
+                  .ok,
+              "capture-seam-wav: reviewed three-track take arms");
+        check(take.bindSinks(bindings, destination, kGeneration).ok,
+              "capture-seam-wav: three sinks bind in plan order");
+        const auto [beginResult, ticketOpt] = take.begin(kGeneration);
+        check(beginResult.ok && ticketOpt.has_value(),
+              "capture-seam-wav: begin issues ticket");
+        ticket = *ticketOpt;
+        check(staging.start(kGeneration, ticket), "capture-seam-wav: staging starts");
+        check(producer.bind(kGeneration, ticket, domain, roster),
+              "capture-seam-wav: capture producer binds exact plan");
+        check(writer.bind(ticket), "capture-seam-wav: writer binds same take");
+    }
+};
+
+std::array<Frame, CaptureSeamWavFixture::kFramesPerBlock> captureFrames(
+    auth::TrackKind kind, std::uint32_t firstFrame) {
+    std::array<Frame, CaptureSeamWavFixture::kFramesPerBlock> out{};
+    const float base = kind == auth::TrackKind::Programme
+                           ? 0.21f
+                           : (kind == auth::TrackKind::Host ? -0.34f : 0.47f);
+    for (std::uint32_t i = 0; i < out.size(); ++i) {
+        const float t = static_cast<float>(firstFrame + i);
+        out[i] = Frame{base + 0.013f * t, -base * 0.5f - 0.007f * t};
+    }
+    return out;
+}
+
+using CaptureFrames = std::array<Frame, CaptureSeamWavFixture::kFramesPerBlock>;
+using CaptureBlocks = std::array<fw::test::CaptureTrackBlock, 3>;
+
+CaptureBlocks captureBatchOf(const CaptureFrames& programme, const CaptureFrames& host,
+                             const CaptureFrames& guest) {
+    return CaptureBlocks{{
+        fw::test::CaptureTrackBlock{auth::TrackKind::Programme, programme},
+        fw::test::CaptureTrackBlock{auth::TrackKind::Host, host},
+        fw::test::CaptureTrackBlock{auth::TrackKind::Guest, guest}}};
+}
+
+std::vector<std::uint8_t> capturePacked(const CaptureFrames& frames) {
+    std::vector<std::uint8_t> bytes(frames.size() * CaptureSeamWavFixture::kBytesPerFrame);
+    const auto packed = packStereoFloat32LE(frames, bytes);
+    check(packed.ok && packed.packedBytes == bytes.size(),
+          "capture-seam-wav: expected frame pack succeeds");
+    return bytes;
+}
+
+std::vector<std::uint8_t> concatBytes(const std::vector<std::uint8_t>& first,
+                                      const std::vector<std::uint8_t>& second) {
+    std::vector<std::uint8_t> out(first);
+    out.insert(out.end(), second.begin(), second.end());
+    return out;
+}
+
+void checkOnlyExpectedCaptureWavFiles(const std::filesystem::path& dir) {
+    std::size_t count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        ++count;
+        const std::string name = entry.path().filename().string();
+        check(name == "programme.wav" || name == "host.wav" || name == "guest.wav",
+              "capture-seam-wav: no stray file in the disposable temp dir");
+    }
+    check(count == 3, "capture-seam-wav: temp dir holds exactly the three expected wav files");
+}
+
 } // namespace assembler_test
 
 void assemblerWriterDisposableWavEndToEnd() {
@@ -1095,6 +1210,248 @@ void assemblerWriterMockSinkFailureRecoversCommonPrefix() {
     checkOnlyExpectedWavFiles(dir.path);
 }
 
+void captureSeamDisposableWavCompleteAndMetadataClassification() {
+    using namespace assembler_test;
+    std::filesystem::path tempPath;
+    {
+        CaptureSeamWavFixture f("capture-seam-wav-complete");
+        tempPath = f.dir.path;
+        CaptureFrames p0 = captureFrames(auth::TrackKind::Programme, 0);
+        CaptureFrames h0 = captureFrames(auth::TrackKind::Host, 0);
+        CaptureFrames g0 = captureFrames(auth::TrackKind::Guest, 0);
+        CaptureFrames p1 = captureFrames(auth::TrackKind::Programme, 4);
+        CaptureFrames h1 = captureFrames(auth::TrackKind::Host, 4);
+        CaptureFrames g1 = captureFrames(auth::TrackKind::Guest, 4);
+        const CaptureBlocks b0 = captureBatchOf(p0, h0, g0);
+        const CaptureBlocks b1 = captureBatchOf(p1, h1, g1);
+        const std::array<bool, 3> unmuted{{false, false, false}};
+        const std::array<bool, 3> guestMuted{{false, false, true}};
+
+        const auto pushed0 =
+            f.producer.pushBlock(f.ticket, f.domain, b0, 0, f.kFramesPerBlock, unmuted);
+        check(pushed0.ok && pushed0.committed,
+              "capture-seam-wav: block 0 commits through capture producer");
+        check(f.writer.pumpOnce().ok, "capture-seam-wav: block 0 pumps to disposable wav sinks");
+        const auto pushed1 = f.producer.pushBlock(f.ticket, f.domain, b1,
+                                                   f.kFramesPerBlock, f.kFramesPerBlock,
+                                                   guestMuted);
+        check(pushed1.ok && pushed1.committed,
+              "capture-seam-wav: block 1 (Guest muted) commits");
+        check(f.writer.pumpOnce().ok, "capture-seam-wav: block 1 pumps");
+        check(f.producer.stop().ok, "capture-seam-wav: producer stop acks drain");
+        check(f.writer.drainAndFinish().ok && f.writer.phase() == mw::WriterPhase::finished,
+              "capture-seam-wav: writer drains and finishes");
+        const mt::CoordinatorStatus status = f.take.status();
+        check(status.phase == mt::CoordinatorPhase::complete &&
+                  status.error == mt::CoordinatorError::none &&
+                  status.acceptedFrames == 8 && status.committedFrames == 8 &&
+                  status.multi.has_value() &&
+                  status.multi->phase == MultiTrackPhase::complete &&
+                  status.multi->accepted == 8 && status.multi->committed == 8 &&
+                  status.multi->recovered,
+              "capture-seam-wav: coordinator completes on the 8-frame common prefix");
+
+        const auto programmeFile = readFile(f.programme.path());
+        const auto hostFile = readFile(f.host.path());
+        const auto guestFile = readFile(f.guest.path());
+        verifyWavHeaderWithOrigin(programmeFile, 2, f.kSampleRate, 8, f.kOriginFrame);
+        verifyWavHeaderWithOrigin(hostFile, 2, f.kSampleRate, 8, f.kOriginFrame);
+        verifyWavHeaderWithOrigin(guestFile, 2, f.kSampleRate, 8, f.kOriginFrame);
+        const auto expectedP = concatBytes(capturePacked(p0), capturePacked(p1));
+        const auto expectedH = concatBytes(capturePacked(h0), capturePacked(h1));
+        const std::vector<std::uint8_t> mutedGuestBlock(
+            CaptureSeamWavFixture::kFramesPerBlock * CaptureSeamWavFixture::kBytesPerFrame, 0);
+        const auto expectedG = concatBytes(capturePacked(g0), mutedGuestBlock);
+        check(programmeFile.size() == 44 + expectedP.size() + 24 &&
+                  hostFile.size() == 44 + expectedH.size() + 24 &&
+                  guestFile.size() == 44 + expectedG.size() + 24,
+              "capture-seam-wav: actual stereo wav files have header + 8 frames + fwck");
+        check(std::equal(expectedP.begin(), expectedP.end(), programmeFile.begin() + 44) &&
+                  std::equal(expectedH.begin(), expectedH.end(), hostFile.begin() + 44) &&
+                  std::equal(expectedG.begin(), expectedG.end(), guestFile.begin() + 44),
+              "capture-seam-wav: sealed files carry exact packed samples and muted Guest zeros");
+        const auto g1Packed = capturePacked(g1);
+        check(expectedP != expectedH && expectedP != expectedG && expectedH != expectedG &&
+                  std::any_of(g1Packed.begin(), g1Packed.end(),
+                              [](std::uint8_t b) { return b != 0; }),
+              "capture-seam-wav: three stereo sources stay visibly distinct");
+        checkOnlyExpectedCaptureWavFiles(f.dir.path);
+
+        const std::array<auth::TrackKind, 3> expectedRoster{
+            auth::TrackKind::Programme, auth::TrackKind::Host, auth::TrackKind::Guest};
+        const auto spanOf = [](const std::vector<std::uint8_t>& bytes) {
+            return std::span<const std::uint8_t>(bytes);
+        };
+        const std::array<WavDeliveryArtifact, 3> delivered{{
+            WavDeliveryArtifact{auth::TrackKind::Programme, WavArtifactIdentity{701},
+                                spanOf(programmeFile)},
+            WavDeliveryArtifact{auth::TrackKind::Host, WavArtifactIdentity{702},
+                                spanOf(hostFile)},
+            WavDeliveryArtifact{auth::TrackKind::Guest, WavArtifactIdentity{703},
+                                spanOf(guestFile)}}};
+        const TakeReadbackResult complete =
+            validateTakeReadback(status, expectedRoster, delivered);
+        check(complete.outcome == TakeReadbackOutcome::complete && complete.complete &&
+                  !complete.recoveredPrefix && complete.artifactsValid && complete.recovered &&
+                  complete.error == TakeReadbackError::none &&
+                  complete.acceptedFrames == 8 && complete.committedFrames == 8 &&
+                  complete.delivery.ok && complete.delivery.info.channels == 2 &&
+                  complete.delivery.info.bytesPerFrame == 8 &&
+                  complete.delivery.info.originFrame == f.kOriginFrame &&
+                  complete.delivery.info.committedFrames == 8,
+              "capture-seam-wav: complete readback matches ordered roster and sealed files");
+        const std::array<std::span<const std::uint8_t>, 3> sampleTracks{
+            spanOf(programmeFile), spanOf(hostFile), spanOf(guestFile)};
+        const WavSampleResult samples = validateWavSampleIntegrity(sampleTracks);
+        check(samples.ok && samples.error == WavSampleError::none &&
+                  samples.scannedTracks == 3 && samples.scannedFrames == 24,
+              "capture-seam-wav: finite sample gate accepts all three actual stereo files");
+
+        // Wrong metadata is classified explicitly as a rejected readback,
+        // not as complete or as a recovered prefix, and never edits the file.
+        const std::size_t fwck = 44 + 8 * 8;
+        auto badOrigin = hostFile;
+        badOrigin[fwck + 8] ^= 1;
+        auto badOriginArtifacts = delivered;
+        badOriginArtifacts[1].bytes = spanOf(badOrigin);
+        const TakeReadbackResult originMismatch =
+            validateTakeReadback(status, expectedRoster, badOriginArtifacts);
+        check(originMismatch.outcome == TakeReadbackOutcome::rejected &&
+                  !originMismatch.complete && !originMismatch.recoveredPrefix &&
+                  !originMismatch.artifactsValid &&
+                  originMismatch.error == TakeReadbackError::artifacts_invalid &&
+                  originMismatch.delivery.error == WavDeliveryError::origin_mismatch,
+              "capture-seam-wav: wrong fwck origin metadata is rejected explicitly");
+        auto badRate = hostFile;
+        const std::uint32_t otherRate = f.kSampleRate + 1;
+        writeU32LE(badRate, 24, otherRate);
+        writeU32LE(badRate, 28, otherRate * CaptureSeamWavFixture::kBytesPerFrame);
+        writeU32LE(badRate, fwck + 12, otherRate);
+        auto badRateArtifacts = delivered;
+        badRateArtifacts[1].bytes = spanOf(badRate);
+        const TakeReadbackResult rateMismatch =
+            validateTakeReadback(status, expectedRoster, badRateArtifacts);
+        check(rateMismatch.outcome == TakeReadbackOutcome::rejected &&
+                  !rateMismatch.artifactsValid &&
+                  rateMismatch.error == TakeReadbackError::artifacts_invalid &&
+                  rateMismatch.delivery.error == WavDeliveryError::rate_mismatch,
+              "capture-seam-wav: wrong sample-rate metadata is rejected explicitly");
+        check(readFile(f.programme.path()) == programmeFile &&
+                  readFile(f.host.path()) == hostFile &&
+                  readFile(f.guest.path()) == guestFile,
+              "capture-seam-wav: readback and metadata classification leave files unchanged");
+        checkOnlyExpectedCaptureWavFiles(f.dir.path);
+    }
+    std::error_code ec;
+    check(!std::filesystem::exists(tempPath, ec) && !ec,
+          "capture-seam-wav: unique temporary fixture directory is cleaned up");
+}
+
+void captureSeamDisposableWavShortWriteRecoversPrefix() {
+    using namespace assembler_test;
+    std::filesystem::path tempPath;
+    {
+        CaptureSeamWavFixture f("capture-seam-wav-short");
+        tempPath = f.dir.path;
+        f.host.setAppendByteBudget(CaptureSeamWavFixture::kFramesPerBlock *
+                                   CaptureSeamWavFixture::kBytesPerFrame);
+        CaptureFrames p0 = captureFrames(auth::TrackKind::Programme, 0);
+        CaptureFrames h0 = captureFrames(auth::TrackKind::Host, 0);
+        CaptureFrames g0 = captureFrames(auth::TrackKind::Guest, 0);
+        CaptureFrames p1 = captureFrames(auth::TrackKind::Programme, 4);
+        CaptureFrames h1 = captureFrames(auth::TrackKind::Host, 4);
+        CaptureFrames g1 = captureFrames(auth::TrackKind::Guest, 4);
+        const CaptureBlocks b0 = captureBatchOf(p0, h0, g0);
+        const CaptureBlocks b1 = captureBatchOf(p1, h1, g1);
+        const std::array<bool, 3> unmuted{{false, false, false}};
+
+        check(f.producer
+                      .pushBlock(f.ticket, f.domain, b0, 0, f.kFramesPerBlock, unmuted)
+                      .committed &&
+                  f.writer.pumpOnce().ok,
+              "capture-seam-wav: short-write first block commits and writes");
+        check(f.producer
+                  .pushBlock(f.ticket, f.domain, b1, f.kFramesPerBlock, f.kFramesPerBlock,
+                             unmuted)
+                  .committed,
+              "capture-seam-wav: second block commits to staging");
+        const mw::WriterResult failed = f.writer.pumpOnce();
+        check(!failed.ok && failed.error == mw::WriterError::sink && failed.hadBlock,
+              "capture-seam-wav: short write is reported as an explicit sink failure");
+        const mt::CoordinatorStatus failedStatus = f.take.status();
+        check(failedStatus.phase == mt::CoordinatorPhase::failed &&
+                  failedStatus.error == mt::CoordinatorError::sink &&
+                  failedStatus.acceptedFrames == 8 && failedStatus.committedFrames == 4 &&
+                  failedStatus.multi.has_value() &&
+                  failedStatus.multi->phase == MultiTrackPhase::failed &&
+                  failedStatus.multi->recovered,
+              "capture-seam-wav: short write fails take and keeps the 4-frame common prefix");
+
+        const auto programmeFile = readFile(f.programme.path());
+        const auto hostFile = readFile(f.host.path());
+        const auto guestFile = readFile(f.guest.path());
+        verifyWavHeaderWithOrigin(programmeFile, 2, f.kSampleRate, 4, f.kOriginFrame);
+        verifyWavHeaderWithOrigin(hostFile, 2, f.kSampleRate, 4, f.kOriginFrame);
+        verifyWavHeaderWithOrigin(guestFile, 2, f.kSampleRate, 4, f.kOriginFrame);
+        const auto expectedP = capturePacked(p0);
+        const auto expectedH = capturePacked(h0);
+        const auto expectedG = capturePacked(g0);
+        check(programmeFile.size() == 44 + expectedP.size() + 24 &&
+                  hostFile.size() == 44 + expectedH.size() + 24 &&
+                  guestFile.size() == 44 + expectedG.size() + 24,
+              "capture-seam-wav: short-write files are truncated to the common prefix");
+        check(std::equal(expectedP.begin(), expectedP.end(), programmeFile.begin() + 44) &&
+                  std::equal(expectedH.begin(), expectedH.end(), hostFile.begin() + 44) &&
+                  std::equal(expectedG.begin(), expectedG.end(), guestFile.begin() + 44),
+              "capture-seam-wav: recovered prefix keeps exactly block-0 packed samples");
+        check(failedStatus.multi->committed == CaptureSeamWavFixture::kFramesPerBlock &&
+                  failedStatus.multi->recovered,
+              "capture-seam-wav: common prefix sealed to the shared 4-frame prefix");
+
+        check(f.writer.requestAbort(st::StagingAbortReason::interrupted),
+              "capture-seam-wav: writer requests abort after sink failure");
+        const auto stopped = f.producer.stop();
+        check(stopped.ok && f.producer.phase() == fw::test::CaptureProducerPhase::stopped,
+              "capture-seam-wav: producer stop acks the pending abort");
+        check(f.writer.completeAbort().ok && f.writer.phase() == mw::WriterPhase::failed &&
+                  f.writer.error() == mw::WriterError::sink,
+              "capture-seam-wav: failed cleanup preserves the original sink failure");
+        check(f.staging.status().phase == st::StagingPhase::aborted &&
+                  f.take.status().phase == mt::CoordinatorPhase::failed &&
+                  f.take.status().committedFrames == 4,
+              "capture-seam-wav: staging aborts without extra seal or rewrite");
+        check(readFile(f.programme.path()) == programmeFile &&
+                  readFile(f.host.path()) == hostFile &&
+                  readFile(f.guest.path()) == guestFile,
+              "capture-seam-wav: abort cleanup leaves retained prefix files unchanged");
+
+        const std::array<auth::TrackKind, 3> expectedRoster{
+            auth::TrackKind::Programme, auth::TrackKind::Host, auth::TrackKind::Guest};
+        const auto spanOf = [](const std::vector<std::uint8_t>& bytes) {
+            return std::span<const std::uint8_t>(bytes);
+        };
+        const std::array<WavDeliveryArtifact, 3> delivered{{
+            WavDeliveryArtifact{auth::TrackKind::Programme, WavArtifactIdentity{711},
+                                spanOf(programmeFile)},
+            WavDeliveryArtifact{auth::TrackKind::Host, WavArtifactIdentity{712},
+                                spanOf(hostFile)},
+            WavDeliveryArtifact{auth::TrackKind::Guest, WavArtifactIdentity{713},
+                                spanOf(guestFile)}}};
+        const TakeReadbackResult recovered =
+            validateTakeReadback(f.take.status(), expectedRoster, delivered);
+        check(recovered.outcome == TakeReadbackOutcome::recovered_common_prefix &&
+                  !recovered.complete && recovered.recoveredPrefix && recovered.artifactsValid &&
+                  recovered.recovered && recovered.error == TakeReadbackError::none &&
+                  recovered.acceptedFrames == 8 && recovered.committedFrames == 4 &&
+                  takeReadbackOutcomeName(recovered.outcome) == "recovered_common_prefix",
+              "capture-seam-wav: short-write artifacts classify only as recovered common prefix");
+        checkOnlyExpectedCaptureWavFiles(f.dir.path);
+    }
+    std::error_code ec;
+    check(!std::filesystem::exists(tempPath, ec) && !ec,
+          "capture-seam-wav: short-write unique temporary fixture directory is cleaned up");
+}
+
 void happyPathThreeTracks() {
     TempDir dir;
     DisposableWavSink programme(dir.path, "programme.wav", 1, 48000);
@@ -1458,6 +1815,8 @@ int main() {
     assemblerWriterShortWriteRejectsPartialAndKeepsCommonPrefix();
     assemblerWriterAbortAfterDeliveredPrefixRecoversCommonPrefix();
     assemblerWriterMockSinkFailureRecoversCommonPrefix();
+    captureSeamDisposableWavCompleteAndMetadataClassification();
+    captureSeamDisposableWavShortWriteRecoversPrefix();
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";
     return 0;
 }
