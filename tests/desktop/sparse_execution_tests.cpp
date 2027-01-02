@@ -415,21 +415,67 @@ void boundaryRejectionsPublishNothing() {
     }
 }
 
-void extremeFiniteInputsAreNotClamped() {
-    // Finite inputs that overflow float follow IEEE arithmetic: the
-    // result is +inf, not a clamped full-scale value, and it matches
-    // the dense reference exactly. Pre-limiter is not a limiter.
-    Fixture fixture = partialRoster(16, 1, 1);
-    connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[0], 12.0);
+void extremeFiniteInputsRejectedByUpperBound() {
+    // One positive and one negative extreme: each input alone is
+    // finite, but |gain| * block peak exceeds float range, so the
+    // whole block is rejected and no non-finite value is published.
+    for (const float extreme : {3.0e38f, -3.0e38f}) {
+        Fixture fixture = partialRoster(16, 1, 1);
+        connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[0], 12.0);
+        fixture.state = mustOk(start(fixture.state), "start");
+        Executor executor;
+        const Executor::Ticket ticket = mustInstall(executor, fixture.state, "install extreme plan");
+        Blocks blocks = makeBlocks(fixture, 4, true);
+        for (Frame& frame : *blocks.inputStorage[0]) frame = Frame{extreme, extreme};
+        checkRejectedByteIdentical(executor, ticket, blocks,
+                                   "over-bound extreme input rejected, outputs untouched");
+    }
+    // Individually in range, jointly over bound: two unity sends of
+    // 2e38 sum to 4e38 > float max. The per-output sum, not each
+    // edge alone, decides.
+    {
+        Fixture fixture = partialRoster(16, 2, 1);
+        connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[0], 0.0);
+        connectOk(fixture.state, fixture.inputIds[1], fixture.outputIds[0], 0.0);
+        fixture.state = mustOk(start(fixture.state), "start");
+        Executor executor;
+        const Executor::Ticket ticket = mustInstall(executor, fixture.state, "install fan-in bound plan");
+        Blocks blocks = makeBlocks(fixture, 4, true);
+        for (Frame& frame : *blocks.inputStorage[0]) frame = Frame{2.0e38f, 2.0e38f};
+        for (Frame& frame : *blocks.inputStorage[1]) frame = Frame{2.0e38f, 2.0e38f};
+        checkRejectedByteIdentical(executor, ticket, blocks, "jointly over-bound fan-in rejected");
+    }
+    // Just inside the bound: 8e37 at +12 dB stays below float max and
+    // processes to a finite value, proving the bound is not a clamp.
+    {
+        Fixture fixture = partialRoster(16, 1, 1);
+        connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[0], 12.0);
+        fixture.state = mustOk(start(fixture.state), "start");
+        Executor executor;
+        const Executor::Ticket ticket = mustInstall(executor, fixture.state, "install in-bound plan");
+        Blocks blocks = makeBlocks(fixture, 4, true);
+        for (Frame& frame : *blocks.inputStorage[0]) frame = Frame{8.0e37f, -8.0e37f};
+        check(executor.process(ticket, blocks.inputs, blocks.outputs), "in-bound extreme processes");
+        check(std::isfinite((*blocks.outputStorage[0])[0].l) &&
+                  (*blocks.outputStorage[0])[0].l > 1.0e38f,
+              "in-bound result is finite and unclamped");
+    }
+}
+
+void normalAboveUnityIsNotClamped() {
+    // Ordinary values above 1.0 are legal and pass through untouched,
+    // exactly as the dense reference computes them.
+    Fixture fixture = partialRoster(16, 2, 1);
+    connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[0], 0.0);
+    connectOk(fixture.state, fixture.inputIds[1], fixture.outputIds[0], -6.0);
     fixture.state = mustOk(start(fixture.state), "start");
     Executor executor;
-    const Executor::Ticket ticket = mustInstall(executor, fixture.state, "install extreme plan");
-    Blocks blocks = makeBlocks(fixture, 4, true);
-    for (Frame& frame : *blocks.inputStorage[0]) frame = Frame{3.0e38f, -3.0e38f};
-    check(executor.process(ticket, blocks.inputs, blocks.outputs), "extreme finite inputs process");
-    check((*blocks.outputStorage[0])[0].l == std::numeric_limits<float>::infinity() &&
-              (*blocks.outputStorage[0])[0].r == -std::numeric_limits<float>::infinity(),
-          "overflow is IEEE inf, not clamped");
+    const Executor::Ticket ticket = mustInstall(executor, fixture.state, "install above-unity plan");
+    Blocks blocks = makeBlocks(fixture, 8, true);
+    for (Frame& frame : *blocks.inputStorage[0]) frame = Frame{2.0f, 1.5f};
+    for (Frame& frame : *blocks.inputStorage[1]) frame = Frame{2.0f, 2.0f};
+    checkMatchesDense(executor, ticket, fixture, blocks);
+    check((*blocks.outputStorage[0])[0].l > 1.0f, "above-unity result is not clamped to 1.0");
 }
 
 void fanInCapIsRespectedByExecution() {
@@ -455,7 +501,8 @@ int main() {
     failedInstallKeepsCurrentPlan();
     reorderKeepsIdentity();
     boundaryRejectionsPublishNothing();
-    extremeFiniteInputsAreNotClamped();
+    extremeFiniteInputsRejectedByUpperBound();
+    normalAboveUnityIsNotClamped();
     fanInCapIsRespectedByExecution();
     std::cout << "Sparse execution passed (device-free, tiers 16/32/64/128, pre-limiter)\n";
     return 0;

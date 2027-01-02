@@ -13,16 +13,22 @@
 // production 8x8 matrix.
 //
 // Ownership and authority -- read before using this header:
-//   * Executor owns exactly one current Plan. There is no free
-//     prepare()/process() entry point and no way to hand process() a
-//     Plan built elsewhere. process() accepts only a Ticket issued by
-//     this Executor for its currently installed generation.
+//   * Executor is the only public entry point. Its Plan type and the
+//     build/run helpers are private nested types and private static
+//     members, so no external code can name a Plan or invoke a build
+//     or run entry point. There is no free prepare()/process() and
+//     no way to hand process() a plan built elsewhere.
+//   * Executor owns exactly one current Plan. process() accepts only
+//     a Ticket issued by this Executor for its currently installed
+//     generation.
 //   * Every successful install() increments this Executor's own
 //     generation by one. The generation never wraps: at UINT64_MAX a
 //     further install fails and the current plan stays installed. The
-//     SparseState revision is recorded on the plan for reference only;
-//     two different states with the same revision are distinct installs
-//     with distinct generations.
+//     instance counter is a saturating CAS: when instance ids run
+//     out, new Executors get id 0 and their installs fail closed
+//     instead of reusing an id. The SparseState revision is recorded
+//     on the plan for reference only; two different states with the
+//     same revision are distinct installs with distinct generations.
 //   * A Ticket's instance id and generation are the authority. Its
 //     fingerprint is a diagnostic FNV-1a digest of the compiled plan;
 //     collisions are possible, so the fingerprint never authorises a
@@ -61,17 +67,28 @@
 // this Executor, input/output blocks must cover exactly the installed
 // roster by stable id (unknown, duplicate or missing ids reject), every
 // block must share one frame count in [1, kMaxBlockFrames], no two
-// spans may alias, and every input sample must be finite. Only then
-// are the outputs zeroed and accumulated edge by edge. Failure returns
-// false with every output byte-identical to its pre-call contents.
+// spans may alias, every input sample must be finite, and the
+// per-output amplitude upper bound (below) must stay within float
+// range. Only then are the outputs zeroed and accumulated edge by
+// edge. Failure returns false with every output byte-identical to its
+// pre-call contents.
 //
-// Sample policy: pre-limiter is not a limiter. Finite input samples
-// are summed exactly as Frame::add does, in float, with no clamping,
-// scaling or NaN masking. A finite sum that overflows float becomes
-// +/-inf (and inf + -inf would become NaN) by IEEE arithmetic --
-// containing that is a downstream limiter's job, not this core's.
-// Non-finite input samples (NaN or +/-inf) are rejected before any
-// output is touched, so a bad source can never quietly poison a bus.
+// Sample and amplitude policy: pre-limiter is not a limiter. Finite
+// input samples are summed exactly as Frame::add does, in float, with
+// no clamping, scaling or NaN masking, and ordinary values above 1.0
+// pass through unchanged. Non-finite input samples (NaN or +/-inf)
+// are rejected before any output is touched. Because a finite input
+// amplified by an Open gain could overflow float and hand a non-finite
+// value to downstream stages, process() first computes, per output,
+// the conservative double upper bound
+//     sum over incoming edges of |gain| * (block max |input|)
+// and rejects the whole block if any bound exceeds
+// numeric_limits<float>::max(). The bound is taken over the whole
+// block, so a single extreme frame anywhere rejects the block; it is
+// an upper bound on every frame's true sum, so passing it guarantees
+// the float accumulation stays finite. A rejected block publishes
+// nothing; a caller that needs such material must reduce gain or
+// amplitude upstream -- this core never silently clamps it.
 //
 // Execution order (the real order, also used by the dense reference in
 // the tests): outputs in roster-slot order; for each output, its
@@ -85,9 +102,10 @@
 //     (roster uniqueness is a bounded C^2 scan; edges are deduplicated
 //     through a fixed 128x128 presence table and per-output fan-in
 //     counters, not pairwise scans), plus levels()' scratch vector.
-//   process: <= edges*frames*2 multiply-adds plus one finite check per
-//     input sample, plus O((I+O)^2) span-overlap checks on the
-//     (<= 256) blocks; no heap, no locks, no I/O.
+//   process: <= edges*frames*2 multiply-adds plus one finite/max scan
+//     per input sample and one O(E) bound accumulation, plus
+//     O((I+O)^2) span-overlap checks on the (<= 256) blocks; no heap,
+//     no locks, no I/O.
 #include "audio/effects.hpp"         // fw::Frame
 #include "audio/sparse_admission.hpp" // fw::SparseState, levels(), GateReason
 #include <algorithm>
@@ -120,287 +138,6 @@ struct ConstChannelBlock {
     std::span<const Frame> frames;
 };
 
-namespace detail {
-
-struct CompiledEdge {
-    std::uint32_t inputSlot = 0;  // Index into the plan's input roster.
-    std::uint32_t outputSlot = 0; // Index into the plan's output roster.
-    float gain = 0.0f;            // Linear stereo gain, precomputed at install.
-};
-
-// The single plan owned by one Executor. Not copyable into process():
-// only the Executor that installed it can play it, via a Ticket.
-class Plan {
-public:
-    bool prepared() const noexcept { return prepared_; }
-    int tier() const noexcept { return tier_; }
-    std::uint64_t sourceRevision() const noexcept { return sourceRevision_; }
-    std::size_t inputCount() const noexcept { return inputCount_; }
-    std::size_t outputCount() const noexcept { return outputCount_; }
-    std::size_t edgeCount() const noexcept { return edgeCount_; }
-    const std::array<std::uint32_t, kMaxInputs>& inputIds() const noexcept { return inputIds_; }
-    const std::array<std::uint32_t, kMaxOutputs>& outputIds() const noexcept { return outputIds_; }
-    const std::array<CompiledEdge, kMaxEdges>& edges() const noexcept { return edges_; }
-
-private:
-    friend bool buildPlan(const SparseState&, Plan&);
-    friend std::uint64_t fingerprintFor(const Plan&) noexcept;
-    friend bool runProcess(const Plan&, std::span<const ConstChannelBlock>,
-                           std::span<ChannelBlock>) noexcept;
-
-    bool prepared_ = false;
-    int tier_ = 0;
-    std::uint64_t sourceRevision_ = 0; // Reference only; never authority.
-    std::size_t inputCount_ = 0;
-    std::size_t outputCount_ = 0;
-    std::size_t edgeCount_ = 0;
-    std::array<std::uint32_t, kMaxInputs> inputIds_{};
-    std::array<std::uint32_t, kMaxOutputs> outputIds_{};
-    std::array<CompiledEdge, kMaxEdges> edges_{};
-};
-
-// Diagnostic FNV-1a digest of the compiled plan. Collisions are
-// possible; this is not an authorisation token on its own.
-inline std::uint64_t fingerprintFor(const Plan& plan) noexcept {
-    std::uint64_t hash = 14695981039346656037ULL;
-    const auto mix = [&hash](std::uint64_t value) noexcept {
-        hash ^= value;
-        hash *= 1099511628211ULL;
-    };
-    const auto mixFloat = [&mix](float value) noexcept {
-        std::uint32_t bits = 0;
-        std::memcpy(&bits, &value, sizeof(bits));
-        mix(bits);
-    };
-    mix(static_cast<std::uint64_t>(plan.tier_));
-    mix(plan.sourceRevision_);
-    mix(static_cast<std::uint64_t>(plan.inputCount_));
-    mix(static_cast<std::uint64_t>(plan.outputCount_));
-    mix(static_cast<std::uint64_t>(plan.edgeCount_));
-    for (std::size_t i = 0; i < plan.inputCount_; ++i) mix(plan.inputIds_[i]);
-    for (std::size_t i = 0; i < plan.outputCount_; ++i) mix(plan.outputIds_[i]);
-    for (std::size_t i = 0; i < plan.edgeCount_; ++i) {
-        mix(plan.edges_[i].inputSlot);
-        mix(plan.edges_[i].outputSlot);
-        mixFloat(plan.edges_[i].gain);
-    }
-    return hash;
-}
-
-struct IdSlot {
-    std::uint32_t id = 0;
-    std::uint32_t slot = 0;
-};
-
-// Half-open interval overlap using std::less<const Frame*> as the
-// total order on pointers. No integer address arithmetic.
-inline bool spansOverlap(const Frame* a, std::size_t aCount, const Frame* b,
-                         std::size_t bCount) noexcept {
-    if (aCount == 0 || bCount == 0 || a == nullptr || b == nullptr) return false;
-    const std::less<const Frame*> less;
-    const Frame* aEnd = a + aCount;
-    const Frame* bEnd = b + bCount;
-    return less(a, bEnd) && less(b, aEnd);
-}
-
-// Build a plan from `state` into `out` only if every validation passes.
-// `out` is a local draft owned by the caller; nothing is published on
-// failure. May throw only through levels()' scratch allocation.
-inline bool buildPlan(const SparseState& state, Plan& out) {
-    const std::optional<TierBudget> budget = tierBudget(state.tier());
-    if (!budget || !(*budget == state.budget())) return false;
-
-    // --- Roster: kinds, capacity, uniqueness (bounded C^2 scan). ---
-    std::array<std::uint32_t, kMaxInputs> inputIds{};
-    std::array<std::uint32_t, kMaxOutputs> outputIds{};
-    std::size_t inputCount = 0;
-    std::size_t outputCount = 0;
-    const auto& channels = state.channels();
-    if (channels.size() > budget->inputs + budget->outputs) return false;
-    for (const Channel& channel : channels) {
-        if (channel.id == 0) return false;
-        if (static_cast<std::uint8_t>(channel.kind) > static_cast<std::uint8_t>(ChannelKind::Output))
-            return false;
-        bool duplicate = false;
-        for (std::size_t i = 0; i < inputCount; ++i) duplicate = duplicate || inputIds[i] == channel.id;
-        for (std::size_t i = 0; i < outputCount; ++i) duplicate = duplicate || outputIds[i] == channel.id;
-        if (duplicate) return false;
-        if (channel.kind == ChannelKind::Input) {
-            if (inputCount >= budget->inputs) return false;
-            inputIds[inputCount++] = channel.id;
-        } else {
-            if (outputCount >= budget->outputs) return false;
-            outputIds[outputCount++] = channel.id;
-        }
-    }
-    // Display must be a permutation of the roster.
-    if (state.display().size() != channels.size()) return false;
-    {
-        std::array<bool, kMaxInputs + kMaxOutputs> seen{};
-        for (const std::uint32_t id : state.display()) {
-            std::size_t slot = channels.size();
-            for (std::size_t i = 0; i < channels.size(); ++i)
-                if (channels[i].id == id) slot = i;
-            if (slot == channels.size() || seen[slot]) return false;
-            seen[slot] = true;
-        }
-    }
-
-    // Sorted (id, slot) tables: every later channel lookup is O(log C).
-    std::array<IdSlot, kMaxInputs> sortedInputs{};
-    std::array<IdSlot, kMaxOutputs> sortedOutputs{};
-    for (std::size_t i = 0; i < inputCount; ++i)
-        sortedInputs[i] = IdSlot{inputIds[i], static_cast<std::uint32_t>(i)};
-    for (std::size_t i = 0; i < outputCount; ++i)
-        sortedOutputs[i] = IdSlot{outputIds[i], static_cast<std::uint32_t>(i)};
-    std::sort(sortedInputs.begin(), sortedInputs.begin() + static_cast<std::ptrdiff_t>(inputCount),
-              [](const IdSlot& a, const IdSlot& b) { return a.id < b.id; });
-    std::sort(sortedOutputs.begin(), sortedOutputs.begin() + static_cast<std::ptrdiff_t>(outputCount),
-              [](const IdSlot& a, const IdSlot& b) { return a.id < b.id; });
-    const auto findSlot = [](const auto& sorted, std::size_t count, std::uint32_t id) -> std::size_t {
-        const auto it = std::lower_bound(
-            sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(count), id,
-            [](const IdSlot& entry, std::uint32_t value) { return entry.id < value; });
-        if (it == sorted.begin() + static_cast<std::ptrdiff_t>(count) || it->id != id)
-            return count; // Sentinel: not found.
-        return it->slot;
-    };
-    // --- Edges: direction, gain, uniqueness and fan-in through a fixed
-    // presence table and per-output counters (no pairwise scans). ---
-    const auto& edges = state.edges();
-    if (edges.size() > budget->edges) return false;
-    std::array<bool, kMaxInputs * kMaxOutputs> edgeSeen{};
-    std::array<std::size_t, kMaxOutputs> fanIn{};
-    std::array<std::uint32_t, kMaxEdges> edgeInputSlots{};
-    std::array<std::uint32_t, kMaxEdges> edgeOutputSlots{};
-    std::array<float, kMaxEdges> edgeGains{};
-    for (std::size_t i = 0; i < edges.size(); ++i) {
-        const Edge& edge = edges[i];
-        const std::size_t inputSlot = findSlot(sortedInputs, inputCount, edge.from);
-        const std::size_t outputSlot = findSlot(sortedOutputs, outputCount, edge.to);
-        if (inputSlot == inputCount || outputSlot == outputCount) return false;
-        // Slot presence implies the right kind: the sorted tables are
-        // partitioned by kind and ids are unique across the roster.
-        if (!std::isfinite(edge.gain) || edge.gain < -60.0 || edge.gain > 12.0) return false;
-        const std::size_t key = inputSlot * kMaxOutputs + outputSlot;
-        if (edgeSeen[key]) return false;
-        edgeSeen[key] = true;
-        if (++fanIn[outputSlot] > budget->fanIn) return false;
-        edgeInputSlots[i] = static_cast<std::uint32_t>(inputSlot);
-        edgeOutputSlots[i] = static_cast<std::uint32_t>(outputSlot);
-        edgeGains[i] = static_cast<float>(std::pow(10.0, edge.gain / 20.0));
-    }
-
-    // --- Compile only edges levels() reports Open. Build a fixed
-    // openness table, then walk the validated edges once. ---
-    std::array<bool, kMaxInputs * kMaxOutputs> open{};
-    for (const GateLevel& level : levels(state)) {
-        if (!level.open) continue;
-        const std::size_t inputSlot = findSlot(sortedInputs, inputCount, level.from);
-        const std::size_t outputSlot = findSlot(sortedOutputs, outputCount, level.to);
-        if (inputSlot == inputCount || outputSlot == outputCount) return false;
-        open[inputSlot * kMaxOutputs + outputSlot] = true;
-    }
-    Plan plan;
-    plan.tier_ = state.tier();
-    plan.sourceRevision_ = state.revision();
-    plan.inputIds_ = inputIds;
-    plan.outputIds_ = outputIds;
-    plan.inputCount_ = inputCount;
-    plan.outputCount_ = outputCount;
-    std::array<CompiledEdge, kMaxEdges> pending{};
-    std::size_t pendingCount = 0;
-    for (std::size_t i = 0; i < edges.size(); ++i) {
-        if (!open[edgeInputSlots[i] * kMaxOutputs + edgeOutputSlots[i]]) continue;
-        if (pendingCount >= kMaxEdges) return false;
-        pending[pendingCount++] = CompiledEdge{edgeInputSlots[i], edgeOutputSlots[i], edgeGains[i]};
-    }
-    std::sort(pending.begin(), pending.begin() + static_cast<std::ptrdiff_t>(pendingCount),
-              [](const CompiledEdge& a, const CompiledEdge& b) {
-                  return a.outputSlot != b.outputSlot ? a.outputSlot < b.outputSlot
-                                                      : a.inputSlot < b.inputSlot;
-              });
-    plan.edges_ = pending;
-    plan.edgeCount_ = pendingCount;
-    plan.prepared_ = true;
-    out = std::move(plan);
-    return true;
-}
-
-// Synthesise one block against an already-installed plan. Validates
-// everything before touching any output; failure returns false and
-// publishes nothing. See the header comment for the sample policy.
-inline bool runProcess(const Plan& plan, std::span<const ConstChannelBlock> inputs,
-                       std::span<ChannelBlock> outputs) noexcept {
-    if (!plan.prepared_) return false;
-    if (inputs.size() != plan.inputCount_ || outputs.size() != plan.outputCount_) return false;
-    if (inputs.empty() && outputs.empty()) return false;
-
-    std::array<std::span<const Frame>, kMaxInputs> inputBySlot{};
-    std::array<std::span<Frame>, kMaxOutputs> outputBySlot{};
-    std::array<bool, kMaxInputs> inputSeen{};
-    std::array<bool, kMaxOutputs> outputSeen{};
-    std::size_t frames = 0;
-    for (const ConstChannelBlock& block : inputs) {
-        if (block.frames.empty() || block.frames.size() > kMaxBlockFrames) return false;
-        std::size_t slot = plan.inputCount_;
-        for (std::size_t i = 0; i < plan.inputCount_; ++i)
-            if (plan.inputIds_[i] == block.id) slot = i;
-        if (slot == plan.inputCount_ || inputSeen[slot]) return false;
-        if (frames == 0) frames = block.frames.size();
-        if (block.frames.size() != frames) return false;
-        inputSeen[slot] = true;
-        inputBySlot[slot] = block.frames;
-    }
-    for (const ChannelBlock& block : outputs) {
-        if (block.frames.empty() || block.frames.size() > kMaxBlockFrames) return false;
-        std::size_t slot = plan.outputCount_;
-        for (std::size_t i = 0; i < plan.outputCount_; ++i)
-            if (plan.outputIds_[i] == block.id) slot = i;
-        if (slot == plan.outputCount_ || outputSeen[slot]) return false;
-        if (frames == 0) frames = block.frames.size();
-        if (block.frames.size() != frames) return false;
-        outputSeen[slot] = true;
-        outputBySlot[slot] = block.frames;
-    }
-    // Finite-input policy: reject before publishing anything.
-    for (const ConstChannelBlock& block : inputs)
-        for (const Frame& frame : block.frames)
-            if (!std::isfinite(frame.l) || !std::isfinite(frame.r)) return false;
-    // Aliasing: no two spans at all may overlap. Overlap would make the
-    // result depend on visit order, so reject instead of guessing.
-    std::array<const Frame*, kMaxInputs + kMaxOutputs> pointers{};
-    std::array<std::size_t, kMaxInputs + kMaxOutputs> counts{};
-    std::size_t pointerCount = 0;
-    for (const ConstChannelBlock& block : inputs) {
-        pointers[pointerCount] = block.frames.data();
-        counts[pointerCount] = block.frames.size();
-        ++pointerCount;
-    }
-    for (const ChannelBlock& block : outputs) {
-        pointers[pointerCount] = block.frames.data();
-        counts[pointerCount] = block.frames.size();
-        ++pointerCount;
-    }
-    for (std::size_t i = 0; i < pointerCount; ++i)
-        for (std::size_t j = i + 1; j < pointerCount; ++j)
-            if (spansOverlap(pointers[i], counts[i], pointers[j], counts[j])) return false;
-
-    for (std::size_t i = 0; i < plan.outputCount_; ++i)
-        for (Frame& frame : outputBySlot[i]) frame = Frame{};
-
-    for (std::size_t i = 0; i < plan.edgeCount_; ++i) {
-        const CompiledEdge& edge = plan.edges_[i];
-        const Frame gainFrame{edge.gain, edge.gain};
-        std::span<Frame> destination = outputBySlot[edge.outputSlot];
-        const std::span<const Frame> source = inputBySlot[edge.inputSlot];
-        for (std::size_t f = 0; f < frames; ++f) destination[f].add(source[f], gainFrame);
-    }
-    return true;
-}
-
-} // namespace detail
-
 // The only public entry point. Owns the current plan; see the header
 // comment for the authority, generation and failure contract.
 class Executor {
@@ -423,10 +160,10 @@ public:
     Ticket currentTicket() const noexcept {
         return Ticket{instanceId_, generation_, installed_ ? fingerprint_ : 0};
     }
-    std::size_t edgeCount() const noexcept { return installed_ ? plan_.edgeCount() : 0; }
-    std::size_t inputCount() const noexcept { return installed_ ? plan_.inputCount() : 0; }
-    std::size_t outputCount() const noexcept { return installed_ ? plan_.outputCount() : 0; }
-    int tier() const noexcept { return installed_ ? plan_.tier() : 0; }
+    std::size_t edgeCount() const noexcept { return installed_ ? plan_.edgeCount : 0; }
+    std::size_t inputCount() const noexcept { return installed_ ? plan_.inputCount : 0; }
+    std::size_t outputCount() const noexcept { return installed_ ? plan_.outputCount : 0; }
+    int tier() const noexcept { return installed_ ? plan_.tier : 0; }
 
     // Build a plan from `state` and, only on success, install it as the
     // current plan, incrementing this Executor's generation and
@@ -437,10 +174,11 @@ public:
     // failed install as permission to keep playing the old plan.
     std::optional<Ticket> install(const SparseState& state) noexcept {
         try {
+            if (instanceId_ == 0) return std::nullopt; // Instance ids exhausted.
             if (generation_ == std::numeric_limits<std::uint64_t>::max()) return std::nullopt;
-            detail::Plan candidate;
-            if (!detail::buildPlan(state, candidate)) return std::nullopt;
-            const std::uint64_t fingerprint = detail::fingerprintFor(candidate);
+            Plan candidate;
+            if (!buildPlan(state, candidate)) return std::nullopt;
+            const std::uint64_t fingerprint = fingerprintFor(candidate);
             plan_ = std::move(candidate);
             fingerprint_ = fingerprint;
             ++generation_;
@@ -459,20 +197,313 @@ public:
         if (!installed_ || expected.instance != instanceId_ ||
             expected.generation != generation_ || expected.fingerprint != fingerprint_)
             return false;
-        return detail::runProcess(plan_, inputs, outputs);
+        return runProcess(plan_, inputs, outputs);
     }
 
 private:
+    // --- Everything below is private to Executor. No Plan type, no
+    // build entry and no run entry is nameable from outside this class.
+
+    struct CompiledEdge {
+        std::uint32_t inputSlot = 0;  // Index into the plan's input roster.
+        std::uint32_t outputSlot = 0; // Index into the plan's output roster.
+        float gain = 0.0f;            // Linear stereo gain, precomputed at install.
+    };
+
+    struct Plan {
+        bool prepared = false;
+        int tier = 0;
+        std::uint64_t sourceRevision = 0; // Reference only; never authority.
+        std::size_t inputCount = 0;
+        std::size_t outputCount = 0;
+        std::size_t edgeCount = 0;
+        std::array<std::uint32_t, kMaxInputs> inputIds{};
+        std::array<std::uint32_t, kMaxOutputs> outputIds{};
+        std::array<CompiledEdge, kMaxEdges> edges{};
+    };
+
+    struct IdSlot {
+        std::uint32_t id = 0;
+        std::uint32_t slot = 0;
+    };
+
+    // Half-open interval overlap using std::less<const Frame*> as the
+    // total order on pointers. No integer address arithmetic.
+    static bool spansOverlap(const Frame* a, std::size_t aCount, const Frame* b,
+                             std::size_t bCount) noexcept {
+        if (aCount == 0 || bCount == 0 || a == nullptr || b == nullptr) return false;
+        const std::less<const Frame*> less;
+        const Frame* aEnd = a + aCount;
+        const Frame* bEnd = b + bCount;
+        return less(a, bEnd) && less(b, aEnd);
+    }
+
+    // Diagnostic FNV-1a digest of the compiled plan. Collisions are
+    // possible; this is not an authorisation token on its own.
+    static std::uint64_t fingerprintFor(const Plan& plan) noexcept {
+        std::uint64_t hash = 14695981039346656037ULL;
+        const auto mix = [&hash](std::uint64_t value) noexcept {
+            hash ^= value;
+            hash *= 1099511628211ULL;
+        };
+        const auto mixFloat = [&mix](float value) noexcept {
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &value, sizeof(bits));
+            mix(bits);
+        };
+        mix(static_cast<std::uint64_t>(plan.tier));
+        mix(plan.sourceRevision);
+        mix(static_cast<std::uint64_t>(plan.inputCount));
+        mix(static_cast<std::uint64_t>(plan.outputCount));
+        mix(static_cast<std::uint64_t>(plan.edgeCount));
+        for (std::size_t i = 0; i < plan.inputCount; ++i) mix(plan.inputIds[i]);
+        for (std::size_t i = 0; i < plan.outputCount; ++i) mix(plan.outputIds[i]);
+        for (std::size_t i = 0; i < plan.edgeCount; ++i) {
+            mix(plan.edges[i].inputSlot);
+            mix(plan.edges[i].outputSlot);
+            mixFloat(plan.edges[i].gain);
+        }
+        return hash;
+    }
+
+    // Build a plan from `state` into `out` only if every validation
+    // passes. `out` is a local draft owned by install(); nothing is
+    // published on failure. May throw only through levels()' scratch
+    // allocation, which install() catches.
+    static bool buildPlan(const SparseState& state, Plan& out) {
+        const std::optional<TierBudget> budget = tierBudget(state.tier());
+        if (!budget || !(*budget == state.budget())) return false;
+
+        // --- Roster: kinds, capacity, uniqueness (bounded C^2 scan). ---
+        std::array<std::uint32_t, kMaxInputs> inputIds{};
+        std::array<std::uint32_t, kMaxOutputs> outputIds{};
+        std::size_t inputCount = 0;
+        std::size_t outputCount = 0;
+        const auto& channels = state.channels();
+        if (channels.size() > budget->inputs + budget->outputs) return false;
+        for (const Channel& channel : channels) {
+            if (channel.id == 0) return false;
+            if (static_cast<std::uint8_t>(channel.kind) > static_cast<std::uint8_t>(ChannelKind::Output))
+                return false;
+            bool duplicate = false;
+            for (std::size_t i = 0; i < inputCount; ++i) duplicate = duplicate || inputIds[i] == channel.id;
+            for (std::size_t i = 0; i < outputCount; ++i) duplicate = duplicate || outputIds[i] == channel.id;
+            if (duplicate) return false;
+            if (channel.kind == ChannelKind::Input) {
+                if (inputCount >= budget->inputs) return false;
+                inputIds[inputCount++] = channel.id;
+            } else {
+                if (outputCount >= budget->outputs) return false;
+                outputIds[outputCount++] = channel.id;
+            }
+        }
+        // Display must be a permutation of the roster.
+        if (state.display().size() != channels.size()) return false;
+        {
+            std::array<bool, kMaxInputs + kMaxOutputs> seen{};
+            for (const std::uint32_t id : state.display()) {
+                std::size_t slot = channels.size();
+                for (std::size_t i = 0; i < channels.size(); ++i)
+                    if (channels[i].id == id) slot = i;
+                if (slot == channels.size() || seen[slot]) return false;
+                seen[slot] = true;
+            }
+        }
+
+        // Sorted (id, slot) tables: every later channel lookup is O(log C).
+        std::array<IdSlot, kMaxInputs> sortedInputs{};
+        std::array<IdSlot, kMaxOutputs> sortedOutputs{};
+        for (std::size_t i = 0; i < inputCount; ++i)
+            sortedInputs[i] = IdSlot{inputIds[i], static_cast<std::uint32_t>(i)};
+        for (std::size_t i = 0; i < outputCount; ++i)
+            sortedOutputs[i] = IdSlot{outputIds[i], static_cast<std::uint32_t>(i)};
+        std::sort(sortedInputs.begin(), sortedInputs.begin() + static_cast<std::ptrdiff_t>(inputCount),
+                  [](const IdSlot& a, const IdSlot& b) { return a.id < b.id; });
+        std::sort(sortedOutputs.begin(), sortedOutputs.begin() + static_cast<std::ptrdiff_t>(outputCount),
+                  [](const IdSlot& a, const IdSlot& b) { return a.id < b.id; });
+        const auto findSlot = [](const auto& sorted, std::size_t count, std::uint32_t id) -> std::size_t {
+            const auto it = std::lower_bound(
+                sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(count), id,
+                [](const IdSlot& entry, std::uint32_t value) { return entry.id < value; });
+            if (it == sorted.begin() + static_cast<std::ptrdiff_t>(count) || it->id != id)
+                return count; // Sentinel: not found.
+            return it->slot;
+        };
+
+        // --- Edges: direction, gain, uniqueness and fan-in through a
+        // fixed presence table and per-output counters. Slot presence
+        // implies the right kind: the sorted tables are partitioned by
+        // kind and ids are unique across the roster. ---
+        const auto& edges = state.edges();
+        if (edges.size() > budget->edges) return false;
+        std::array<bool, kMaxInputs * kMaxOutputs> edgeSeen{};
+        std::array<std::size_t, kMaxOutputs> fanIn{};
+        std::array<std::uint32_t, kMaxEdges> edgeInputSlots{};
+        std::array<std::uint32_t, kMaxEdges> edgeOutputSlots{};
+        std::array<float, kMaxEdges> edgeGains{};
+        for (std::size_t i = 0; i < edges.size(); ++i) {
+            const Edge& edge = edges[i];
+            const std::size_t inputSlot = findSlot(sortedInputs, inputCount, edge.from);
+            const std::size_t outputSlot = findSlot(sortedOutputs, outputCount, edge.to);
+            if (inputSlot == inputCount || outputSlot == outputCount) return false;
+            if (!std::isfinite(edge.gain) || edge.gain < -60.0 || edge.gain > 12.0) return false;
+            const std::size_t key = inputSlot * kMaxOutputs + outputSlot;
+            if (edgeSeen[key]) return false;
+            edgeSeen[key] = true;
+            if (++fanIn[outputSlot] > budget->fanIn) return false;
+            edgeInputSlots[i] = static_cast<std::uint32_t>(inputSlot);
+            edgeOutputSlots[i] = static_cast<std::uint32_t>(outputSlot);
+            edgeGains[i] = static_cast<float>(std::pow(10.0, edge.gain / 20.0));
+        }
+
+        // --- Compile only edges levels() reports Open. Build a fixed
+        // openness table, then walk the validated edges once. ---
+        std::array<bool, kMaxInputs * kMaxOutputs> open{};
+        for (const GateLevel& level : levels(state)) {
+            if (!level.open) continue;
+            const std::size_t inputSlot = findSlot(sortedInputs, inputCount, level.from);
+            const std::size_t outputSlot = findSlot(sortedOutputs, outputCount, level.to);
+            if (inputSlot == inputCount || outputSlot == outputCount) return false;
+            open[inputSlot * kMaxOutputs + outputSlot] = true;
+        }
+        Plan plan;
+        plan.tier = state.tier();
+        plan.sourceRevision = state.revision();
+        plan.inputIds = inputIds;
+        plan.outputIds = outputIds;
+        plan.inputCount = inputCount;
+        plan.outputCount = outputCount;
+        std::array<CompiledEdge, kMaxEdges> pending{};
+        std::size_t pendingCount = 0;
+        for (std::size_t i = 0; i < edges.size(); ++i) {
+            if (!open[edgeInputSlots[i] * kMaxOutputs + edgeOutputSlots[i]]) continue;
+            if (pendingCount >= kMaxEdges) return false;
+            pending[pendingCount++] = CompiledEdge{edgeInputSlots[i], edgeOutputSlots[i], edgeGains[i]};
+        }
+        std::sort(pending.begin(), pending.begin() + static_cast<std::ptrdiff_t>(pendingCount),
+                  [](const CompiledEdge& a, const CompiledEdge& b) {
+                      return a.outputSlot != b.outputSlot ? a.outputSlot < b.outputSlot
+                                                          : a.inputSlot < b.inputSlot;
+                  });
+        plan.edges = pending;
+        plan.edgeCount = pendingCount;
+        plan.prepared = true;
+        out = std::move(plan);
+        return true;
+    }
+
+    // Synthesise one block against an already-installed plan.
+    // Validates everything before touching any output; failure
+    // returns false and publishes nothing. See the header comment
+    // for the sample and amplitude policy.
+    static bool runProcess(const Plan& plan, std::span<const ConstChannelBlock> inputs,
+                           std::span<ChannelBlock> outputs) noexcept {
+        if (!plan.prepared) return false;
+        if (inputs.size() != plan.inputCount || outputs.size() != plan.outputCount) return false;
+        if (inputs.empty() && outputs.empty()) return false;
+
+        std::array<std::span<const Frame>, kMaxInputs> inputBySlot{};
+        std::array<std::span<Frame>, kMaxOutputs> outputBySlot{};
+        std::array<bool, kMaxInputs> inputSeen{};
+        std::array<bool, kMaxOutputs> outputSeen{};
+        std::size_t frames = 0;
+        for (const ConstChannelBlock& block : inputs) {
+            if (block.frames.empty() || block.frames.size() > kMaxBlockFrames) return false;
+            std::size_t slot = plan.inputCount;
+            for (std::size_t i = 0; i < plan.inputCount; ++i)
+                if (plan.inputIds[i] == block.id) slot = i;
+            if (slot == plan.inputCount || inputSeen[slot]) return false;
+            if (frames == 0) frames = block.frames.size();
+            if (block.frames.size() != frames) return false;
+            inputSeen[slot] = true;
+            inputBySlot[slot] = block.frames;
+        }
+        for (const ChannelBlock& block : outputs) {
+            if (block.frames.empty() || block.frames.size() > kMaxBlockFrames) return false;
+            std::size_t slot = plan.outputCount;
+            for (std::size_t i = 0; i < plan.outputCount; ++i)
+                if (plan.outputIds[i] == block.id) slot = i;
+            if (slot == plan.outputCount || outputSeen[slot]) return false;
+            if (frames == 0) frames = block.frames.size();
+            if (block.frames.size() != frames) return false;
+            outputSeen[slot] = true;
+            outputBySlot[slot] = block.frames;
+        }
+        // Finite-input policy and per-input block peaks in one scan:
+        // reject before publishing anything.
+        std::array<double, kMaxInputs> inputPeak{};
+        for (std::size_t slot = 0; slot < plan.inputCount; ++slot) {
+            double peak = 0.0;
+            for (const Frame& frame : inputBySlot[slot]) {
+                if (!std::isfinite(frame.l) || !std::isfinite(frame.r)) return false;
+                peak = std::max(peak, static_cast<double>(std::fabs(frame.l)));
+                peak = std::max(peak, static_cast<double>(std::fabs(frame.r)));
+            }
+            inputPeak[slot] = peak;
+        }
+        // Amplitude upper bound per output, in double: the sum of
+        // |gain| * block peak over incoming edges bounds every frame's
+        // true sum. Reject the whole block if any bound exceeds the
+        // float range, so no non-finite value is ever published.
+        std::array<double, kMaxOutputs> outputBound{};
+        for (std::size_t i = 0; i < plan.edgeCount; ++i) {
+            const CompiledEdge& edge = plan.edges[i];
+            outputBound[edge.outputSlot] += static_cast<double>(edge.gain) * inputPeak[edge.inputSlot];
+        }
+        const double floatMax = static_cast<double>(std::numeric_limits<float>::max());
+        for (std::size_t i = 0; i < plan.outputCount; ++i)
+            if (outputBound[i] > floatMax) return false;
+        // Aliasing: no two spans at all may overlap. Overlap would
+        // make the result depend on visit order, so reject instead.
+        std::array<const Frame*, kMaxInputs + kMaxOutputs> pointers{};
+        std::array<std::size_t, kMaxInputs + kMaxOutputs> counts{};
+        std::size_t pointerCount = 0;
+        for (const ConstChannelBlock& block : inputs) {
+            pointers[pointerCount] = block.frames.data();
+            counts[pointerCount] = block.frames.size();
+            ++pointerCount;
+        }
+        for (const ChannelBlock& block : outputs) {
+            pointers[pointerCount] = block.frames.data();
+            counts[pointerCount] = block.frames.size();
+            ++pointerCount;
+        }
+        for (std::size_t i = 0; i < pointerCount; ++i)
+            for (std::size_t j = i + 1; j < pointerCount; ++j)
+                if (spansOverlap(pointers[i], counts[i], pointers[j], counts[j])) return false;
+
+        for (std::size_t i = 0; i < plan.outputCount; ++i)
+            for (Frame& frame : outputBySlot[i]) frame = Frame{};
+
+        for (std::size_t i = 0; i < plan.edgeCount; ++i) {
+            const CompiledEdge& edge = plan.edges[i];
+            const Frame gainFrame{edge.gain, edge.gain};
+            std::span<Frame> destination = outputBySlot[edge.outputSlot];
+            const std::span<const Frame> source = inputBySlot[edge.inputSlot];
+            for (std::size_t f = 0; f < frames; ++f) destination[f].add(source[f], gainFrame);
+        }
+        return true;
+    }
+
+    // Saturating instance allocation: hands out ids 1..UINT64_MAX via
+    // CAS and returns 0 (the never-install sentinel) once exhausted,
+    // rather than wrapping into ids already in use.
     static std::uint64_t nextInstanceId() noexcept {
         static std::atomic<std::uint64_t> counter{1};
-        return counter.fetch_add(1, std::memory_order_relaxed);
+        std::uint64_t current = counter.load(std::memory_order_relaxed);
+        while (current != std::numeric_limits<std::uint64_t>::max()) {
+            if (counter.compare_exchange_weak(current, current + 1, std::memory_order_relaxed))
+                return current;
+            // `current` now holds the freshly observed value; retry.
+        }
+        return 0;
     }
 
     std::uint64_t instanceId_ = 0;
     std::uint64_t generation_ = 0; // 0 = never installed; never wraps.
     std::uint64_t fingerprint_ = 0;
     bool installed_ = false;
-    detail::Plan plan_;
+    Plan plan_;
 };
 
 } // namespace fw::sparse_exec
