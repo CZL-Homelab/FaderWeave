@@ -21,9 +21,10 @@
 //     pushes the block in ring order with the bound ticket. A
 //     staging overflow is surfaced as an abort request, never
 //     pushed past a frame gap.
-//   * drainAndFinish() calls staging.stopDrain() first, drains
-//     every remaining block, and calls coordinator.finish() only
-//     after the ring itself reports closed. A push failure, an
+//   * drainAndFinish() calls staging.beginDrain() first (a consumer-
+//     side drain that never acknowledges producer quiescence),
+//     drains every remaining block, and calls coordinator.finish()
+//     only after the ring itself reports closed. A push failure, an
 //     abort or a non-closed ring never reaches finish().
 //   * Abort goes through the staging ack: requestAbort() only
 //     requests; completeAbort() finalizes the staging abort and
@@ -39,14 +40,25 @@
 //     sealed the common prefix is never sealed a second time.
 //     The writer thread alone calls requestAbort()/completeAbort();
 //     the producer acks by producerStop(), stopDrain() or a
-//     refused tryEnqueue() under the request. Both calls use the
-//     bound ticket only; an old or foreign ticket is never
-//     accepted, and completeAbort() never implies a request.
+//     refused tryEnqueue() under the request. The writer never
+//     calls the producer-only stopDrain(), so it cannot acknowledge
+//     its own abort handshake. Both calls use the bound ticket only;
+//     an old or foreign ticket is never accepted, and
+//     completeAbort() never implies a request.
+//
+//     Every dequeue, sink mutation and finish is preceded by a
+//     current-ticket check against the coordinator and staging
+//     (running coordinator with this exact ticket; staging bound to
+//     the same generation and serial), so a stale adapter cannot
+//     consume a block, change mute state or finish a newer take.
 //
 // Writer-thread only: bind(), pumpOnce(), drainAndFinish() and the
 // abort calls run on the single consumer thread. phase()/error()/
-// ticket() are writer-thread or quiescent reads. No allocation or
-// locking after bind(); not a lock-free or hard-realtime claim.
+// ticket() are writer-thread or quiescent reads. The staging ring
+// allocates nothing after construction and the adapter adds no
+// locks or heap allocation of its own, but MultiTrack::push may
+// allocate zero-fill storage for a muted batch (audio/multitrack.cpp);
+// this is not a lock-free or hard-realtime claim.
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -131,7 +143,8 @@ public:
     // coordinator.setMuted() calls. Returns false with no state
     // change on any mismatch.
     bool bind(TakeTicket ticket) {
-        if (phase_ != WriterPhase::idle || !ticket.valid()) return fail(WriterError::wrong_state);
+        if (phase_ != WriterPhase::idle) return false; // Preserve terminal diagnostics.
+        if (!ticket.valid()) return fail(WriterError::wrong_state);
         const auto coordStatus = coordinator_.status();
         if (coordStatus.phase != CoordinatorPhase::running || coordStatus.ticket != ticket)
             return fail(WriterError::stale_ticket);
@@ -170,12 +183,9 @@ public:
     // never finishes the take.
     WriterResult pumpOnce() {
         if (phase_ != WriterPhase::bound) return writerFail(WriterError::wrong_state);
-        if (staging_.status().overflowed) {
-            // Do not push past a frame gap. Request the abort;
-            // completeAbort() finalizes it once the producer acks.
-            (void)requestAbort(StagingAbortReason::overflow);
-            return writerFail(WriterError::overflow);
-        }
+        const WriterError active = activeTicketError();
+        if (active != WriterError::none) return failResult(active, false);
+        if (staging_.status().overflowed) return handleOverflow();
         StagedBlockView view;
         if (!staging_.tryDequeue(view)) {
             const StagingPhase phase = staging_.status().phase;
@@ -186,21 +196,24 @@ public:
             // right now" -- drainAndFinish() re-checks closed.
             return writerOk();
         }
+        // Re-check before any sink/mute mutation: overflow may have
+        // landed while the block was dequeued and closed the ring.
+        if (staging_.status().overflowed) return handleOverflow();
         return pushView(view);
     }
 
-    // stopDrain() first, then drain every remaining block, then
-    // finish() only when the ring reports closed and every push
-    // succeeded. If stopDrain() was already effective and the ring
-    // is closed, finish() may still run. Any push failure, abort
-    // or non-closed ring leaves finish() uncalled.
+    // beginDrain() first (consumer-side, never acknowledges producer
+    // quiescence), then drain every remaining block, then finish()
+    // only when the ring reports closed and every push succeeded.
+    // If the producer already stopped and the ring is closed, finish()
+    // may still run. Any push failure, abort or non-closed ring leaves
+    // finish() uncalled.
     WriterResult drainAndFinish() {
         if (phase_ != WriterPhase::bound) return writerFail(WriterError::wrong_state);
-        if (staging_.status().overflowed) {
-            (void)requestAbort(StagingAbortReason::overflow);
-            return writerFail(WriterError::overflow);
-        }
-        if (!staging_.stopDrain()) {
+        const WriterError active = activeTicketError();
+        if (active != WriterError::none) return failResult(active, false);
+        if (staging_.status().overflowed) return handleOverflow();
+        if (!staging_.beginDrain()) {
             const StagingPhase phase = staging_.status().phase;
             if (phase == StagingPhase::aborting || phase == StagingPhase::aborted)
                 return writerFail(WriterError::wrong_state);
@@ -208,14 +221,19 @@ public:
             // Already closed (drained earlier): fall through to finish().
         }
         for (;;) {
+            const WriterError current = activeTicketError();
+            if (current != WriterError::none) return failResult(current, false);
             StagedBlockView view;
             if (!staging_.tryDequeue(view)) break;
+            if (staging_.status().overflowed) return handleOverflow();
             WriterResult pushed = pushView(view);
             if (!pushed.ok) return pushed;
         }
         if (staging_.status().phase != StagingPhase::closed)
             return writerFail(WriterError::wrong_state);
-        if (staging_.status().overflowed) return writerFail(WriterError::overflow);
+        if (staging_.status().overflowed) return handleOverflow();
+        const WriterError beforeFinish = activeTicketError();
+        if (beforeFinish != WriterError::none) return failResult(beforeFinish, false);
         const TakeResult finished = coordinator_.finish();
         if (finished.ok && coordinator_.status().phase == CoordinatorPhase::complete) {
             error_ = WriterError::none;
@@ -329,12 +347,65 @@ private:
         return false;
     }
 
+    // The bound ticket must still be the running coordinator's current
+    // ticket and the staging must still be bound to its exact serial.
+    // Checked before every dequeue, mutation, finish and overflow seal
+    // so a stale adapter cannot act on a newer take.
+    WriterError activeTicketError() const noexcept {
+        const auto coord = coordinator_.status();
+        if (coord.phase != CoordinatorPhase::running) return WriterError::wrong_state;
+        if (coord.ticket != ticket_ || !coord.plan.has_value() ||
+            coord.plan->generation != ticket_.generation)
+            return WriterError::stale_ticket;
+        const auto stagingStatus = staging_.status();
+        if (stagingStatus.generation != ticket_.generation ||
+            stagingStatus.boundSerial != ticket_.serial)
+            return WriterError::stale_ticket;
+        return WriterError::none;
+    }
+
+    // A staging overflow cannot always wait for the request/ack close:
+    // the producer may have called stopDrain() while the ring drained,
+    // closing it before the writer sees the overflow. In that terminal
+    // case seal the running coordinator exactly once so it cannot be
+    // left running, then mark the adapter terminal.
+    WriterResult handleOverflow() {
+        if (staging_.requestAbort(ticket_, StagingAbortReason::overflow))
+            return writerFail(WriterError::overflow);
+        const StagingPhase stagingPhase = staging_.status().phase;
+        const auto coord = coordinator_.status();
+        if ((stagingPhase == StagingPhase::closed || stagingPhase == StagingPhase::aborted) &&
+            coord.phase == CoordinatorPhase::running && coord.ticket == ticket_) {
+            (void)coordinator_.abort(ticket_, AbortReason::overflow);
+            abortCompleted_ = true;
+            const auto after = coordinator_.status();
+            if (after.phase == CoordinatorPhase::failed &&
+                after.error == multitrack_take::CoordinatorError::overflow) {
+                error_ = WriterError::overflow;
+                phase_ = WriterPhase::aborted;
+            } else if (after.phase == CoordinatorPhase::failed) {
+                error_ = WriterError::seal;
+                phase_ = WriterPhase::failed;
+            } else {
+                error_ = WriterError::wrong_state;
+                phase_ = WriterPhase::failed;
+            }
+            return writerFail(error_);
+        }
+        abortCompleted_ = true;
+        error_ = WriterError::overflow;
+        phase_ = WriterPhase::failed;
+        return writerFail(WriterError::overflow);
+    }
+
     // Validate the view against the bound geometry, apply the
     // frozen per-block mute snapshot, then push with the bound
     // ticket. Push failures leave the adapter failed: the core
     // has already sealed the common prefix, so finishing is
     // forbidden.
     WriterResult pushView(const StagedBlockView& view) {
+        const WriterError active = activeTicketError();
+        if (active != WriterError::none) return failResult(active, true);
         if (view.generation != ticket_.generation || view.trackCount != trackCount_ ||
             view.count == 0)
             return failResult(WriterError::frame_range, true);
@@ -345,6 +416,8 @@ private:
         std::array<fw::MultiTrackFrame, kMaxMultiTracks> frames{};
         for (std::size_t i = 0; i < trackCount_; ++i) {
             frames[i] = fw::MultiTrackFrame{view.tracks[i]};
+            const WriterError stillActive = activeTicketError();
+            if (stillActive != WriterError::none) return failResult(stillActive, true);
             if (!coordinator_.setMuted(kinds_[i], view.muted[i]))
                 return failResult(WriterError::wrong_state, true);
         }

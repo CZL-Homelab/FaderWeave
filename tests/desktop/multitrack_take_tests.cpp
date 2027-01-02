@@ -300,6 +300,7 @@ void failedSealForbidsCompleteAndCancelSealsOnce() {
     check(take.push(ticket, framesOf({&p, &h}), 4, 0).ok, "push");
     check(!take.finish().ok, "finish refused when a seal fails");
     check(take.status().phase == CoordinatorPhase::failed, "seal failure reports failed");
+    check(take.status().error == CoordinatorError::seal, "finish seal failure reports seal detail");
     check(!take.status().multi->recovered, "recovered is false when a seal fails");
     check(take.stop().ok, "stop after seal failure");
 

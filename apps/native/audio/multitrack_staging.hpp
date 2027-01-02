@@ -44,8 +44,9 @@
 // MultiTrackTakeCoordinator::abort with the current ticket);
 // staging itself reports it, it does not decide the take's fate.
 //
-// Stop and abort are different outcomes. stopDrain() keeps every
-// queued block deliverable: the consumer drains them all, then
+// Stop and abort are different outcomes. stopDrain() (producer-side
+// quiesce ack) and beginDrain() (consumer-side, never an ack) keep
+// every queued block deliverable: the consumer drains them all, then
 // the phase closes and the coordinator may finish(). A completed
 // abort discards pending blocks and marks the take aborted; the
 // coordinator must seal only what it already committed -- an
@@ -299,6 +300,25 @@ public:
                                            std::memory_order_relaxed);
         }
         return true;
+    }
+
+    // Consumer/writer-side drain request: Open -> draining, or true
+    // if already draining/closed. Unlike stopDrain(), this is not a
+    // producer quiesce ack: producerQuiesced_ is never set here, so a
+    // consumer cannot release its own completeAbort() before the
+    // producer actually stops. Refuses idle/aborting/aborted phases.
+    bool beginDrain() {
+        StagingPhase expected = phase_.load(std::memory_order_acquire);
+        for (;;) {
+            if (expected == StagingPhase::open) {
+                if (phase_.compare_exchange_strong(expected, StagingPhase::draining,
+                                                   std::memory_order_acq_rel,
+                                                   std::memory_order_acquire))
+                    return true;
+                continue;
+            }
+            return expected == StagingPhase::draining || expected == StagingPhase::closed;
+        }
     }
 
     // Producer-side. Open -> draining (or closed at once if the
