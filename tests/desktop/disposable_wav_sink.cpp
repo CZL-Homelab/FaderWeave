@@ -115,11 +115,19 @@ DisposableWavSink::DisposableWavSink(std::filesystem::path directory, std::strin
     if (sampleRate == 0 || sampleRate > std::numeric_limits<std::uint32_t>::max() / bytesPerFrame()) return;
     if (!validBasename(basename)) return;
     std::error_code ec;
-    if (!std::filesystem::is_directory(directory, ec)) return;
+    if (!std::filesystem::is_directory(directory, ec) || ec) return;
     path_ = directory / std::filesystem::path(std::string(basename));
-    // The file must stay inside the caller's directory.
-    if (std::filesystem::weakly_canonical(path_, ec).parent_path() !=
-        std::filesystem::weakly_canonical(directory, ec))
+    // The file must stay inside the caller's directory. Check both
+    // canonicalization errors and empty results explicitly; comparing
+    // two failed empty paths must never be treated as containment.
+    std::error_code dirError;
+    std::error_code fileError;
+    const std::filesystem::path canonicalDir =
+        std::filesystem::weakly_canonical(directory, dirError);
+    const std::filesystem::path canonicalFile =
+        std::filesystem::weakly_canonical(path_, fileError);
+    if (dirError || fileError || canonicalDir.empty() ||
+        canonicalFile.parent_path() != canonicalDir)
         return;
     stream_ = openExclusive(path_);
     if (!stream_) return; // Already exists (or cannot create): never overwrite.

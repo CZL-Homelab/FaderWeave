@@ -215,7 +215,7 @@ inline PreparedTakeResult PreparedWavTake::create(const PreparedWavTakeRequest& 
         *prepared->take_,
         std::span<const TakeTrack>(prepared->roster_.data(), prepared->rosterCount_),
         request.destination, request.generation);
-    if (!armed.ok) return cleanup(PreparedTakeError::arm_rejected, 0);
+    if (!armed.ok) return cleanup(armed.error, armed.trackIndex);
 
     for (std::size_t i = 0; i < prepared->rosterCount_; ++i) {
         const TrackKind kind = prepared->roster_[i].kind;

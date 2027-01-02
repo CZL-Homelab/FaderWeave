@@ -2011,6 +2011,14 @@ void preparedWavTakePreprovisionsAndRollsBackFailedCreation() {
     check(!duplicate.ok && !duplicate.take &&
               duplicate.error == PreparedTakeError::invalid_parameters && directoryEmpty(),
           "prepared-wav: duplicate roster fails before creating any file");
+    PreparedWavTakeRequest badDestination = request;
+    badDestination.destination = "../escape";
+    const auto destination = PreparedWavTake::create(badDestination);
+    check(!destination.ok && !destination.take &&
+              destination.error == PreparedTakeError::destination_rejected &&
+              preparedTakeErrorName(destination.error) == "destination_rejected" &&
+              directoryEmpty(),
+          "prepared-wav: unsafe destination is classified before creating any file");
 
     // A pre-existing file is never overwritten, removed or counted as
     // this attempt's artifact; only the earlier Programme file created

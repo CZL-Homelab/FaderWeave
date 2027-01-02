@@ -40,6 +40,7 @@ using multitrack_take::MultiTrackTakeCoordinator;
 using multitrack_take::SinkBinding;
 using multitrack_writer::StagingWriterAdapter;
 using multitrack_writer::WriterPhase;
+using take_authorization::TakeError;
 using take_authorization::TakeResult;
 using take_authorization::TakeTicket;
 using take_authorization::TakeTrack;
@@ -47,6 +48,7 @@ using take_authorization::TakeTrack;
 enum class PreparedTakeError {
     none = 0,
     invalid_parameters,
+    destination_rejected,
     arm_rejected,
     sink_create_failed,
     bind_rejected,
@@ -60,6 +62,7 @@ inline constexpr std::string_view preparedTakeErrorName(PreparedTakeError error)
     switch (error) {
         case PreparedTakeError::none: return "none";
         case PreparedTakeError::invalid_parameters: return "invalid_parameters";
+        case PreparedTakeError::destination_rejected: return "destination_rejected";
         case PreparedTakeError::arm_rejected: return "arm_rejected";
         case PreparedTakeError::sink_create_failed: return "sink_create_failed";
         case PreparedTakeError::bind_rejected: return "bind_rejected";
@@ -112,9 +115,17 @@ inline PreparedControlResult armPreparedTake(
     const TakeResult armed = take.arm(take_authorization::ArmRequest{
         take_authorization::TakeSource::LocalForeground, true, roster,
         std::string(destination), generation});
-    if (!armed.ok)
-        return {false, PreparedTakeError::arm_rejected, 0, take.phase() ==
-                multitrack_take::CoordinatorPhase::idle};
+    if (!armed.ok) {
+        const bool destinationError =
+            armed.error == TakeError::destination_empty ||
+            armed.error == TakeError::destination_too_long ||
+            armed.error == TakeError::destination_path_like ||
+            armed.error == TakeError::destination_reserved ||
+            armed.error == TakeError::destination_duplicate;
+        return {false, destinationError ? PreparedTakeError::destination_rejected
+                                        : PreparedTakeError::arm_rejected,
+                0, take.phase() == multitrack_take::CoordinatorPhase::idle};
+    }
     return {true, PreparedTakeError::none, 0, false};
 }
 
