@@ -19,6 +19,7 @@ synchronisation or hard-realtime guarantee is claimed.
 | `MultiTrackStaging` (`apps/native/audio/multitrack_staging.hpp`) | Bounded SPSC ring slots + one consumer scratch slot | Producer writes while open and `head - tail < capacity`; consumer copies to scratch then releases `tail`; return explicit `full` and sticky overflow; use `requestAbort()` → producer quiesce → `completeAbort()`; `start()` only from quiescent terminal empty ring | Overwrite an old block, silently drop on full, start a new generation while non-quiescent, or accept a stale/foreign ticket |
 | `StagingWriterAdapter` (`apps/native/audio/multitrack_writer.hpp`) | References to staging and coordinator; single consumer thread | Bind a running coordinator ticket matching the staging binding; dequeue one block per `pumpOnce()`; apply per-block mute by planned kind; surface overflow as non-retryable and finish only after producer ack + closed empty ring | Call producer-only `stopDrain()`/`producerStop()`, seal twice, finish after failure/abort, or rebind a terminal adapter |
 | `MultiTrackTakeCoordinator` / `fw::MultiTrack` | Authorization gate, sink bindings, common committed prefix | Accept only the current ticket; append every track for one shared frame range and seal each sink exactly once to the last common committed prefix; distinguish complete from recovered prefix and explicit failed-seal disposition | Treat a failed/cancelled seal as complete, write after terminal failure, or reuse a generation/ticket |
+| `multitrack_control` prepared helper (`apps/native/audio/multitrack_prepared_control.hpp`) | References to existing controls only; no files, paths or sinks | Validate shape/roster, arm before caller-owned files exist, bind/begin/start owner/writer in order, report the failing stage, roll back started control objects, and expose the allocation-free callback handoff gate | Open/create/rename/delete files, own permissions, leak paths, bypass coordinator authorization, or claim hard realtime |
 
 Ownership/quiescence: the staging and coordinator outlive the assembler,
 owner and writer adapter. One producer thread calls producer entry
@@ -60,8 +61,10 @@ Hot-path notes:
 ## Verification anchors · 验证入口
 
 - `tests/desktop/same_clock_block_owner_tests.cpp`: owner contract,
-  canonical copy for one-source multi-tap, stalled-writer barrier and
-  zero-allocation full rejection.
+  canonical copy for one-source multi-tap, stalled-writer barrier,
+  zero-allocation full rejection, callback handoff gate, failed
+  activation rollback, and producer/writer failure cleanup plus fresh
+  generation retry without touching old artifacts.
 - `tests/desktop/multitrack_capture_producer_tests.cpp`: whole-batch
   validation, zero-allocation push, stale-token isolation, threaded
   drain/abort/full refusal.
@@ -72,22 +75,34 @@ Hot-path notes:
   exclusive 2^32, stop/seal small disposable WAV readback, boundary
   retry, old-token rejection on a newer take, transactional prepared
   take creation/rollback, ordered manifest readback, combined nth-track
-  flush/seal failure disposition, and recyclable reset without
-  overwriting retained files.
+  flush/seal failure disposition, owner/generation-bound manifest
+  rejection of same-layout older-take artifacts, repeated finalization
+  and partial flush/close/seal/patch fault synthesis with retained-file
+  preservation, and recyclable reset without overwriting retained files.
 - `tests/desktop/multitrack_prepared_take.hpp` (test seam): validates
-  geometry and roster before creating disposable sinks, registers only
-  a fully bound take, and rolls back only files created by that failed
-  attempt; a pre-existing file is never overwritten or removed.
+  geometry/roster/destination classification before creating disposable
+  sinks, delegates control sequencing/rollback to the native prepared
+  helper, registers only a fully bound take, and rolls back only files
+  created by that failed attempt; a pre-existing file is never
+  overwritten or removed.
 - `tests/desktop/multitrack_take_readback.hpp`:
   `buildTakeReadbackManifest()` records the observed generation,
   ordered roster, shared origin interval, common committed prefix and
   explicit complete/incomplete reason from a real coordinator snapshot
-  plus readback-validated artifacts. Metadata alone never fabricates a
-  track, file or complete outcome.
+  plus readback-validated artifacts. Its owner/generation-bound overload
+  requires the coordinator status, expected owner and every artifact's
+  owner identity to name the same gate generation. Metadata alone never
+  fabricates a track, file or complete outcome.
 - `tests/desktop/same_clock_block_owner_tests.cpp`: preparation
   allocation fault injection leaves the old take untouched, refuses
   partial owner/producer binding, and requires an explicit fresh token
   before any newer take can produce.
+- Prepared handoff preconditions are all control-period/allocation
+  checks: running coordinator, open fresh staging, open owner, bound
+  writer, same issuer/generation/ticket/trusted domain, plus caller
+  ownership of open exclusive sinks and their permissions. The callback
+  push path remains allocation-free; temporary asynchrony in tests is
+  barrier-simulated and makes no hard-realtime or real-clock claim.
 
 ## Next minimal native callback/worker interface (R&D, unwired) · 下一阶段最小回调/工作线程接口
 
