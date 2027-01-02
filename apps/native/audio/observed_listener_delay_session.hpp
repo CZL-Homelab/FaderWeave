@@ -76,6 +76,28 @@ public:
     using Ticket = ListenerDelaySession::Ticket;
     using ControlVersion = std::uint64_t;
     using EdgeSourceBinding = ListenerDelaySession::EdgeSourceBinding;
+    using ResourceBudget = ListenerDelaySession::ResourceBudget;
+
+    enum class EstimateProblem : std::uint8_t {
+        none,
+        invalidSlot,
+        staleControlVersion,
+        observedMaskRefused,
+        laneRejected,
+    };
+
+    // Read-only estimate of configure(). It never consumes a control
+    // version, records a high-water mark, invalidates a lane, resets history
+    // or changes the owner/source authorization. A stale/duplicate version
+    // is reported without performing the invalidation that configure()
+    // would apply.
+    struct ConfigureEstimate {
+        EstimateProblem problem = EstimateProblem::invalidSlot;
+        ListenerDelaySession::ConfigureEstimate lane{};
+        unsigned slot = 0;
+        ControlVersion controlVersion = 0;
+        bool ok() const noexcept { return problem == EstimateProblem::none; }
+    };
 
     ObservedListenerDelaySession() = default;
     ObservedListenerDelaySession(const ObservedListenerDelaySession&) = delete;
@@ -116,6 +138,48 @@ public:
         }
         invalidate(slot);
         return false;
+    }
+
+    // Actual dual-lane committed ring/metadata budget snapshot; read-only
+    // even while a lane is inactive after invalidation because the underlying
+    // bank may still retain its committed rings.
+    ResourceBudget resourceBudget() const noexcept {
+        return session_.resourceBudget();
+    }
+
+    // Pure read-only estimate of configure() including observed mask,
+    // control-version ordering, per-lane validation and bank fit. It changes
+    // no control version, owner, authorization, epoch, binding or history.
+    ConfigureEstimate estimateConfigure(
+        unsigned slot, ControlVersion controlVersion, const fw::Matrix& matrix,
+        const listener_provenance::ListenerConfig& config,
+        const LatencyAlignment::Plan& plan,
+        std::span<const EdgeSourceBinding> edgeSources) const noexcept {
+        ConfigureEstimate estimate;
+        estimate.slot = slot;
+        estimate.controlVersion = controlVersion;
+        const auto observed =
+            listener_policy_parity::observedAllowedMask(matrix, config);
+        estimate.lane = session_.estimateConfigure(
+            slot, config, observed.value_or(0u), plan, edgeSources);
+        if (slot >= kLaneCount) {
+            estimate.problem = EstimateProblem::invalidSlot;
+            return estimate;
+        }
+        if (controlVersion <= highestControlVersion_[slot]) {
+            estimate.problem = EstimateProblem::staleControlVersion;
+            return estimate;
+        }
+        if (!observed.has_value() || *observed == 0) {
+            estimate.problem = EstimateProblem::observedMaskRefused;
+            return estimate;
+        }
+        if (!estimate.lane.ok()) {
+            estimate.problem = EstimateProblem::laneRejected;
+            return estimate;
+        }
+        estimate.problem = EstimateProblem::none;
+        return estimate;
     }
 
     // Reset one active lane and start a new epoch without changing its
