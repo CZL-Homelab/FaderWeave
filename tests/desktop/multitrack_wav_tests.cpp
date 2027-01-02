@@ -1938,6 +1938,230 @@ void captureRelativeOffsetMapsToNearMaxWavOriginReadback() {
     checkOnlyExpectedWavFiles(dir.path);
 }
 
+// Common block sizes through the real capture producer -> assembler ->
+// bounded staging -> writer -> coordinator -> disposable WAV path, with
+// an fwck origin placed so the two committed blocks end exactly at the
+// 64-bit exclusive 2^32 frame boundary. A block past that boundary is
+// rejected explicitly and the same block retried with the same stable
+// rejection; a wrong/old take token cannot attach to the newer take.
+void variedBlockSizesNearMaxOriginSealAndRejectOldToken() {
+    using namespace assembler_test;
+    constexpr std::uint32_t kBytesPerFrame = 8;
+    constexpr std::uint32_t kSampleRate = 48000;
+    static_assert(kBytesPerFrame == CaptureSeamWavFixture::kBytesPerFrame,
+                  "varied-block fixture matches stereo flight format");
+    const std::array<auth::TrackKind, 2> kinds{auth::TrackKind::Programme,
+                                               auth::TrackKind::Host};
+    const std::array<auth::TakeTrack, 2> roster{
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Host)};
+    const ma::ClockDomain domain{51, true};
+    const auth::TakeTicket noPrevious{};
+    auth::TakeTicket previousTicket = noPrevious;
+    bool hasPrevious = false;
+    for (const std::uint32_t blockFrames : {1u, 3u, 48u, 480u, 4096u}) {
+        const std::string suffix = std::to_string(blockFrames);
+        const std::string destination = "varied-block-" + suffix;
+        TempDir dir;
+        DisposableWavSink programme(dir.path, "programme.wav", 2, kSampleRate);
+        DisposableWavSink host(dir.path, "host.wav", 2, kSampleRate);
+        check(programme.ok() && host.ok(), "varied-block: disposable stereo sinks created");
+        const std::uint32_t totalFrames = 2 * blockFrames;
+        const std::uint32_t origin = 0xFFFFFFFFu - totalFrames + 1u;
+        check(static_cast<std::uint64_t>(origin) + totalFrames == 0x100000000ULL,
+              "varied-block: fixture origin ends exactly at exclusive 2^32");
+        programme.setOriginFrame(origin);
+        host.setOriginFrame(origin);
+        mt::MultiTrackTakeCoordinator take(kBytesPerFrame);
+        st::MultiTrackStaging staging(4, 2, kBytesPerFrame, blockFrames);
+        check(take.arm(auth::ArmRequest{auth::TakeSource::LocalForeground, true, roster,
+                                        destination, 1})
+                  .ok,
+              "varied-block: reviewed take arms");
+        const std::array<mt::SinkBinding, 2> bindings{{
+            mt::SinkBinding{auth::TrackKind::Programme, &programme},
+            mt::SinkBinding{auth::TrackKind::Host, &host}}};
+        check(take.bindSinks(bindings, destination, 1).ok,
+              "varied-block: ordered sinks bind");
+        const auto [beginResult, ticketOpt] = take.begin(1);
+        check(beginResult.ok && ticketOpt.has_value(), "varied-block: begin issues ticket");
+        const auth::TakeTicket ticket = *ticketOpt;
+        check(staging.start(1, ticket), "varied-block: staging starts");
+        ma::SameClockStemAssembler assembler(staging, take, kBytesPerFrame, blockFrames);
+        fw::test::SameClockSyntheticBlockProducer producer(assembler);
+        mw::StagingWriterAdapter writer(staging, take);
+        check(producer.bind(1, ticket, domain, roster),
+              "varied-block: producer binds exact plan and block size");
+        check(producer.framesPerBlock() == blockFrames,
+              "varied-block: producer exposes the varied fixed period");
+        check(producer.setOriginFrame(origin), "varied-block: producer declares near-max origin");
+
+        std::vector<Frame> pFrames(blockFrames), hFrames(blockFrames);
+        const auto fill = [&](std::vector<Frame>& frames, float base, std::uint32_t first) {
+            for (std::uint32_t i = 0; i < blockFrames; ++i) {
+                const float t = static_cast<float>(first + i);
+                frames[i] = Frame{base + 0.001f * t, -base * 0.5f - 0.002f * t};
+            }
+        };
+        fill(pFrames, 0.17f, 0);
+        fill(hFrames, -0.29f, 0);
+        const std::array<fw::test::CaptureTrackBlock, 2> batch0{{
+            {auth::TrackKind::Programme, std::span<const Frame>(pFrames)},
+            {auth::TrackKind::Host, std::span<const Frame>(hFrames)}}};
+
+        if (hasPrevious) {
+            const auto oldPush = producer.pushBlock(previousTicket, domain, batch0, 0,
+                                                    blockFrames);
+            const auto oldBind = writer.bind(previousTicket);
+            check(!oldPush.ok && !oldPush.committed &&
+                      oldPush.error == fw::test::CaptureBlockError::stale_ticket,
+                  "varied-block: previous take token cannot push into the new take");
+            check(!oldBind && writer.error() == mw::WriterError::stale_ticket &&
+                      writer.phase() == mw::WriterPhase::idle,
+                  "varied-block: previous take token cannot bind the new writer");
+            check(producer.phase() == fw::test::CaptureProducerPhase::open &&
+                      producer.expectedFirstFrame() == 0 &&
+                      staging.status().enqueued == 0 && staging.status().pending == 0 &&
+                      programme.writtenFrames() == 0 && host.writtenFrames() == 0,
+                  "varied-block: old token attempts leave the new take untouched");
+        } else {
+            // A wrong serial on the current take is rejected without
+            // consuming the block, so the same block retries cleanly.
+            auth::TakeTicket wrongTicket = ticket;
+            ++wrongTicket.serial;
+            const auto rejected = producer.pushBlock(wrongTicket, domain, batch0, 0,
+                                                     blockFrames);
+            check(!rejected.ok && !rejected.committed &&
+                      rejected.error == fw::test::CaptureBlockError::stale_ticket &&
+                      producer.phase() == fw::test::CaptureProducerPhase::open &&
+                      producer.expectedFirstFrame() == 0 &&
+                      staging.status().enqueued == 0 && programme.writtenFrames() == 0,
+                  "varied-block: wrong ticket is rejected without consuming the block");
+        }
+        check(writer.bind(ticket), "varied-block: writer binds the current take");
+        const auto first = producer.pushBlock(ticket, domain, batch0, 0, blockFrames);
+        check(first.ok && first.committed && writer.pumpOnce().hadBlock,
+              "varied-block: retried block 0 commits and writes");
+        const auto expectedP0 = [&] {
+            std::vector<std::uint8_t> bytes(static_cast<std::size_t>(blockFrames) *
+                                            kBytesPerFrame);
+            const auto packed = fw::test::packStereoFloat32LE(pFrames, bytes);
+            check(packed.ok && packed.packedBytes == bytes.size(),
+                  "varied-block: block 0 expected pack succeeds");
+            return bytes;
+        }();
+        const auto expectedH0 = [&] {
+            std::vector<std::uint8_t> bytes(static_cast<std::size_t>(blockFrames) *
+                                            kBytesPerFrame);
+            const auto packed = fw::test::packStereoFloat32LE(hFrames, bytes);
+            check(packed.ok && packed.packedBytes == bytes.size(),
+                  "varied-block: block 1 expected pack succeeds");
+            return bytes;
+        }();
+
+        fill(pFrames, 0.41f, blockFrames);
+        fill(hFrames, -0.53f, blockFrames);
+        const std::array<fw::test::CaptureTrackBlock, 2> batch1{{
+            {auth::TrackKind::Programme, std::span<const Frame>(pFrames)},
+            {auth::TrackKind::Host, std::span<const Frame>(hFrames)}}};
+        const auto second = producer.pushBlock(ticket, domain, batch1, blockFrames,
+                                               blockFrames);
+        check(second.ok && second.committed && writer.pumpOnce().hadBlock,
+              "varied-block: block 1 commits and writes at the varied period");
+        const auto expectedP1 = [&] {
+            std::vector<std::uint8_t> bytes(static_cast<std::size_t>(blockFrames) *
+                                            kBytesPerFrame);
+            const auto packed = fw::test::packStereoFloat32LE(pFrames, bytes);
+            check(packed.ok && packed.packedBytes == bytes.size(),
+                  "varied-block: block 1 expected pack succeeds");
+            return bytes;
+        }();
+        const auto expectedH1 = [&] {
+            std::vector<std::uint8_t> bytes(static_cast<std::size_t>(blockFrames) *
+                                            kBytesPerFrame);
+            const auto packed = fw::test::packStereoFloat32LE(hFrames, bytes);
+            check(packed.ok && packed.packedBytes == bytes.size(),
+                  "varied-block: block 1 expected pack succeeds");
+            return bytes;
+        }();
+
+        const auto beforeBoundary = staging.status();
+        const auto beyond = producer.pushBlock(ticket, domain, batch1, totalFrames,
+                                               blockFrames);
+        const auto beyondAgain = producer.pushBlock(ticket, domain, batch1, totalFrames,
+                                                    blockFrames);
+        check(!beyond.ok && !beyond.committed &&
+                  beyond.error == fw::test::CaptureBlockError::absolute_range_overflow &&
+                  !beyondAgain.ok && !beyondAgain.committed &&
+                  beyondAgain.error == fw::test::CaptureBlockError::absolute_range_overflow,
+              "varied-block: boundary overflow rejects the same block deterministically");
+        const auto afterBoundary = staging.status();
+        check(producer.phase() == fw::test::CaptureProducerPhase::open &&
+                  producer.expectedFirstFrame() == totalFrames &&
+                  afterBoundary.phase == beforeBoundary.phase &&
+                  afterBoundary.pending == beforeBoundary.pending &&
+                  afterBoundary.enqueued == beforeBoundary.enqueued &&
+                  afterBoundary.nextFrame == beforeBoundary.nextFrame &&
+                  afterBoundary.overflowCount == 0 &&
+                  programme.writtenFrames() == totalFrames &&
+                  host.writtenFrames() == totalFrames,
+              "varied-block: boundary rejection consumes no block or writes");
+
+        check(producer.stop().ok && writer.drainAndFinish().ok &&
+                  writer.phase() == mw::WriterPhase::finished,
+              "varied-block: stop seals the exact committed two-block prefix");
+        const mt::CoordinatorStatus status = take.status();
+        check(status.phase == mt::CoordinatorPhase::complete &&
+                  status.error == mt::CoordinatorError::none &&
+                  status.acceptedFrames == totalFrames &&
+                  status.committedFrames == totalFrames &&
+                  status.multi.has_value() && status.multi->recovered,
+              "varied-block: coordinator completes only the in-range prefix");
+        const auto pFile = readFile(programme.path());
+        const auto hFile = readFile(host.path());
+        verifyWavHeaderWithOrigin(pFile, 2, kSampleRate, totalFrames, origin);
+        verifyWavHeaderWithOrigin(hFile, 2, kSampleRate, totalFrames, origin);
+        const auto pExpected = concatBytes(expectedP0, expectedP1);
+        const auto hExpected = concatBytes(expectedH0, expectedH1);
+        check(pFile.size() == 44 + pExpected.size() + 24 &&
+                  hFile.size() == 44 + hExpected.size() + 24 &&
+                  std::equal(pExpected.begin(), pExpected.end(), pFile.begin() + 44) &&
+                  std::equal(hExpected.begin(), hExpected.end(), hFile.begin() + 44),
+              "varied-block: sealed WAV data reads back byte-exact at every block size");
+        const std::array<std::span<const std::uint8_t>, 2> delivered{
+            std::span<const std::uint8_t>(pFile), std::span<const std::uint8_t>(hFile)};
+        const WavDeliveryResult delivery = validateWavDelivery(delivered);
+        check(delivery.ok && delivery.error == WavDeliveryError::none &&
+                  delivery.info.originFrame == origin &&
+                  delivery.info.committedFrames == totalFrames &&
+                  delivery.info.metadataRangeStart == origin &&
+                  delivery.info.metadataRangeEnd == 0x100000000ULL,
+              "varied-block: 64-bit metadata interval matches the near-max origin");
+        const WavSampleResult samples = validateWavSampleIntegrity(delivered);
+        check(samples.ok && samples.error == WavSampleError::none &&
+                  samples.scannedTracks == 2 &&
+                  samples.scannedFrames == 2u * totalFrames,
+              "varied-block: sample integrity scans both tiny WAV files");
+        const auto spanOf = [](const std::vector<std::uint8_t>& bytes) {
+            return std::span<const std::uint8_t>(bytes);
+        };
+        const std::array<WavDeliveryArtifact, 2> artifacts{{
+            WavDeliveryArtifact{auth::TrackKind::Programme, WavArtifactIdentity{951},
+                                spanOf(pFile)},
+            WavDeliveryArtifact{auth::TrackKind::Host, WavArtifactIdentity{952},
+                                spanOf(hFile)}}};
+        const TakeReadbackResult readback =
+            validateTakeReadback(status, std::span<const auth::TrackKind>(kinds), artifacts);
+        check(readback.outcome == TakeReadbackOutcome::complete && readback.complete &&
+                  readback.artifactsValid && readback.error == TakeReadbackError::none &&
+                  readback.committedFrames == totalFrames,
+              "varied-block: joint take readback stays complete");
+        checkOnlyExpectedWavFiles(dir.path);
+        previousTicket = ticket;
+        hasPrevious = true;
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1960,6 +2184,7 @@ int main() {
     captureSeamDisposableWavCompleteAndMetadataClassification();
     captureSeamDisposableWavShortWriteRecoversPrefix();
     captureRelativeOffsetMapsToNearMaxWavOriginReadback();
+    variedBlockSizesNearMaxOriginSealAndRejectOldToken();
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";
     return 0;
 }
