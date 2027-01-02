@@ -27,6 +27,7 @@
 #include "audio/multitrack_assembler.hpp"
 #include "audio/multitrack_staging.hpp"
 #include "audio/multitrack_take.hpp"
+#include "audio/multitrack_prepared_control.hpp"
 #include "audio/multitrack_writer.hpp"
 #include "audio/same_clock_block_owner.hpp"
 #include "audio/take_authorization.hpp"
@@ -34,32 +35,8 @@
 
 namespace fw::test {
 
-enum class PreparedTakeError {
-    none = 0,
-    invalid_parameters,
-    arm_rejected,
-    sink_create_failed,
-    bind_rejected,
-    begin_rejected,
-    staging_start_failed,
-    owner_bind_failed,
-    writer_bind_failed,
-};
-
-inline constexpr std::string_view preparedTakeErrorName(PreparedTakeError error) noexcept {
-    switch (error) {
-        case PreparedTakeError::none: return "none";
-        case PreparedTakeError::invalid_parameters: return "invalid_parameters";
-        case PreparedTakeError::arm_rejected: return "arm_rejected";
-        case PreparedTakeError::sink_create_failed: return "sink_create_failed";
-        case PreparedTakeError::bind_rejected: return "bind_rejected";
-        case PreparedTakeError::begin_rejected: return "begin_rejected";
-        case PreparedTakeError::staging_start_failed: return "staging_start_failed";
-        case PreparedTakeError::owner_bind_failed: return "owner_bind_failed";
-        case PreparedTakeError::writer_bind_failed: return "writer_bind_failed";
-    }
-    return "unknown";
-}
+using PreparedTakeError = multitrack_control::PreparedTakeError;
+using multitrack_control::preparedTakeErrorName;
 
 struct PreparedWavTakeRequest {
     std::filesystem::path directory;
@@ -177,31 +154,22 @@ inline PreparedTakeResult PreparedWavTake::create(const PreparedWavTakeRequest& 
     using multitrack_staging::kMaxStagingBlocks;
     using multitrack_take::MultiTrackTakeCoordinator;
 
-    if (request.roster.empty() || request.roster.size() > take_authorization::kMaxTakeTracks)
-        return prepared_take_detail::failure(PreparedTakeError::invalid_parameters);
     if (request.channels != 1 && request.channels != 2)
         return prepared_take_detail::failure(PreparedTakeError::invalid_parameters);
     if (request.bytesPerFrame != request.channels * 4 ||
-        request.bytesPerFrame == 0 || request.bytesPerFrame > kMaxBytesPerFrame)
-        return prepared_take_detail::failure(PreparedTakeError::invalid_parameters);
-    if (request.sampleRate == 0 ||
+        request.sampleRate == 0 ||
         static_cast<std::uint64_t>(request.sampleRate) * request.bytesPerFrame >
             std::numeric_limits<std::uint32_t>::max())
         return prepared_take_detail::failure(PreparedTakeError::invalid_parameters);
-    if (request.framesPerBlock == 0 ||
-        request.framesPerBlock > multitrack_staging::kMaxBlockFrames)
-        return prepared_take_detail::failure(PreparedTakeError::invalid_parameters);
-    if (request.capacityBlocks == 0 || request.capacityBlocks > kMaxStagingBlocks)
-        return prepared_take_detail::failure(PreparedTakeError::invalid_parameters);
-    for (std::size_t i = 0; i < request.roster.size(); ++i) {
-        const TakeTrack& track = request.roster[i];
-        if (!isValidTrackKind(track.kind) || !track.reviewed ||
-            prepared_take_detail::basenameFor(track.kind) == nullptr)
+    const multitrack_control::PreparedControlResult geometry =
+        multitrack_control::validatePreparedControl(
+            request.bytesPerFrame, request.framesPerBlock, request.capacityBlocks,
+            request.roster);
+    if (!geometry.ok)
+        return prepared_take_detail::failure(geometry.error, geometry.trackIndex);
+    for (std::size_t i = 0; i < request.roster.size(); ++i)
+        if (prepared_take_detail::basenameFor(request.roster[i].kind) == nullptr)
             return prepared_take_detail::failure(PreparedTakeError::invalid_parameters, i);
-        for (std::size_t j = 0; j < i; ++j)
-            if (request.roster[j].kind == track.kind)
-                return prepared_take_detail::failure(PreparedTakeError::invalid_parameters, i);
-    }
     std::error_code ec;
     if (!std::filesystem::is_directory(request.directory, ec) || ec)
         return prepared_take_detail::failure(PreparedTakeError::invalid_parameters);
@@ -240,11 +208,11 @@ inline PreparedTakeResult PreparedWavTake::create(const PreparedWavTakeRequest& 
         return result;
     };
 
-    const auto arm = prepared->take_->arm(
-        ArmRequest{TakeSource::LocalForeground, true,
-                   std::span<const TakeTrack>(prepared->roster_.data(), prepared->rosterCount_),
-                   request.destination, request.generation});
-    if (!arm.ok) return cleanup(PreparedTakeError::arm_rejected, 0);
+    const auto armed = multitrack_control::armPreparedTake(
+        *prepared->take_,
+        std::span<const TakeTrack>(prepared->roster_.data(), prepared->rosterCount_),
+        request.destination, request.generation);
+    if (!armed.ok) return cleanup(PreparedTakeError::arm_rejected, 0);
 
     for (std::size_t i = 0; i < prepared->rosterCount_; ++i) {
         const TrackKind kind = prepared->roster_[i].kind;
@@ -261,23 +229,19 @@ inline PreparedTakeResult PreparedWavTake::create(const PreparedWavTakeRequest& 
         prepared->bindings_[i] = SinkBinding{kind, prepared->sinks_[i].get()};
     }
 
-    const auto bind = prepared->take_->bindSinks(
+    const multitrack_control::PreparedActivation activation{
+        std::span<const TakeTrack>(prepared->roster_.data(), prepared->rosterCount_),
         std::span<const SinkBinding>(prepared->bindings_.data(), prepared->rosterCount_),
-        request.destination, request.generation);
-    if (!bind.ok) return cleanup(PreparedTakeError::bind_rejected, 0);
-
-    const auto [beginResult, ticket] = prepared->take_->begin(request.generation);
-    if (!beginResult.ok || !ticket.has_value())
-        return cleanup(PreparedTakeError::begin_rejected, 0);
-    prepared->ticket_ = *ticket;
-    if (!prepared->staging_->start(request.generation, prepared->ticket_))
-        return cleanup(PreparedTakeError::staging_start_failed, 0);
-    if (!prepared->owner_->bind(request.generation, prepared->ticket_, request.domain,
-                                std::span<const TakeTrack>(prepared->roster_.data(),
-                                                           prepared->rosterCount_)))
-        return cleanup(PreparedTakeError::owner_bind_failed, 0);
-    if (!prepared->writer_->bind(prepared->ticket_))
-        return cleanup(PreparedTakeError::writer_bind_failed, 0);
+        request.destination,
+        request.generation,
+        request.domain};
+    const auto activated = multitrack_control::activatePreparedTake(
+        *prepared->take_, *prepared->staging_, *prepared->owner_, *prepared->writer_,
+        activation);
+    if (!activated.ok) return cleanup(activated.error, activated.trackIndex);
+    const TakeTicket ticket = prepared->take_->currentTicket();
+    if (!ticket.valid()) return cleanup(PreparedTakeError::begin_rejected, 0);
+    prepared->ticket_ = ticket;
 
     prepared->generation_ = request.generation;
     prepared->originFrame_ = request.originFrame;
