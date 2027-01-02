@@ -81,6 +81,34 @@ static std::vector<Binding> bindJoins(unsigned joins, InputId source) {
     return out;
 }
 
+// 64 nodes in four layers of 16 with 128 unique legal edges. Every node
+// carries the same hard processing latency, so all joins have zero
+// compensation; this exercises the maxEdges binding boundary without
+// stateful edge omissions.
+static std::vector<Node> layerNodes() {
+    std::vector<Node> nodes;
+    nodes.reserve(64);
+    for (unsigned i = 0; i < 64; ++i)
+        nodes.push_back(nd(1000u + i, NodeClass::processing, 7));
+    return nodes;
+}
+static std::vector<LA::Edge> layerEdges() {
+    std::vector<LA::Edge> edges;
+    edges.reserve(LatencyAlignment::maxEdges);
+    const unsigned counts[3] = {43, 43, 42};
+    for (unsigned layer = 0; layer < 3; ++layer) {
+        unsigned emitted = 0;
+        for (unsigned from = 0; from < 16 && emitted < counts[layer]; ++from) {
+            for (unsigned to = 0; to < 16 && emitted < counts[layer]; ++to) {
+                edges.push_back({1000u + layer * 16u + from,
+                                 1000u + (layer + 1u) * 16u + to});
+                ++emitted;
+            }
+        }
+    }
+    return edges;
+}
+
 static bool equalFrames(const std::vector<Frame>& a, const std::vector<Frame>& b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
         [](Frame x, Frame y) { return x.l == y.l && x.r == y.r; });
@@ -445,6 +473,80 @@ int main() {
             run(session, 1, ticket1, InputId::HostMic, std::vector<Frame>(64, Frame{0.0f, 0.0f}));
         CHECK(firstNonzero(tail1) == 6);
         CHECK(tail1[6].l == 1.0f && tail1[6].r == 0.5f);
+    }
+
+    // Full maxEdges binding validation: a complete sorted/indexed set of
+    // 128 unique legal bindings is accepted; max-boundary duplicate,
+    // unknown-edge, invalid-source, disallowed-source and oversized sets
+    // are rejected without touching the lane's prior ticket/history.
+    {
+        const auto edges = layerEdges();
+        CHECK(edges.size() == LatencyAlignment::maxEdges);
+        auto fullPlan = LA::compute(layerNodes(), edges);
+        CHECK(fullPlan.ok() && fullPlan.compensations().empty());
+        CHECK(fullPlan.maxArrival() == 28);
+        std::vector<Binding> all;
+        all.reserve(edges.size());
+        for (std::size_t i = 0; i < edges.size(); ++i)
+            all.push_back({edges[i].from, edges[i].to,
+                           static_cast<InputId>(i % listener_provenance::kInputCount)});
+        CHECK(all.size() == LatencyAlignment::maxEdges);
+
+        ListenerDelaySession guard;
+        CHECK(guard.configure(0, trusted(1), 31, delayPlan(37),
+                              bindings(InputId::HostMic, InputId::HostMic)));
+        const auto epoch = guard.epoch(0);
+        const auto ticket = guard.currentTicket(0);
+        std::vector<Frame> half(20, Frame{0.0f, 0.0f});
+        half[0] = Frame{1.0f, 0.5f};
+        CHECK(guard.process(0, ticket, InputId::HostMic, 1, 3,
+                            std::span<const Frame>(half.data(), half.size()),
+                            std::span<Frame>(half.data(), half.size())));
+        CHECK(firstNonzero(half) == -1);
+
+        auto duplicate = all;
+        duplicate.back() = duplicate.front();
+        auto unknownEdge = all;
+        unknownEdge.back().from = 999999u;
+        unknownEdge.back().to = 1000u;
+        auto badSource = all;
+        badSource.back().source = static_cast<InputId>(99);
+        auto tooMany = all;
+        tooMany.push_back(all.front());
+        CHECK(tooMany.size() > LatencyAlignment::maxEdges);
+        CHECK(!guard.configure(0, trusted(1), 31, fullPlan, duplicate));
+        CHECK(!guard.configure(0, trusted(1), 31, fullPlan, unknownEdge));
+        CHECK(!guard.configure(0, trusted(1), 31, fullPlan, badSource));
+        CHECK(!guard.configure(0, trusted(1), 31, fullPlan, tooMany));
+        // Allowed mask excluding one bound source rejects the whole set.
+        CHECK(!guard.configure(0, trusted(1), 15, fullPlan, all));
+        // Missing stateful edge binding still rejects (empty non-zero edge
+        // plan has no omission; the delayed plan binds only the zero edge).
+        const std::vector<Binding> onlyZero = {{2, 3, InputId::HostMic}};
+        CHECK(!guard.configure(0, trusted(1), 31, delayPlan(37), onlyZero));
+
+        CHECK(guard.epoch(0) == epoch && guard.currentTicket(0) == ticket);
+        const auto tail = run(guard, 0, ticket, InputId::HostMic, impulse(64));
+        CHECK(firstNonzero(tail) == 17); // Prior pending history survived.
+
+        // A legal full-size zero-compensation binding set installs cleanly,
+        // advances only this lane and binds its zero edge to its source.
+        CHECK(guard.configure(0, trusted(1), 31, fullPlan, all));
+        CHECK(guard.epoch(0) == epoch + 1);
+        CHECK(guard.currentTicket(0) != ticket);
+        const auto fresh = guard.currentTicket(0);
+        const auto in = impulse(8);
+        std::vector<Frame> out(in.size(), Frame{9.0f, 9.0f});
+        CHECK(guard.process(0, fresh, all.front().source,
+                            all.front().from, all.front().to, in, out));
+        CHECK(equalFrames(out, in));
+        std::vector<Frame> refused(8, Frame{9.0f, 9.0f});
+        const auto wrongSource = static_cast<InputId>(
+            (static_cast<unsigned>(all.front().source) + 1u) %
+            listener_provenance::kInputCount);
+        CHECK(!guard.process(0, fresh, wrongSource,
+                             all.front().from, all.front().to, in, refused));
+        CHECK(refused[0].l == 9.0f && refused[7].r == 9.0f);
     }
 
     // Compound rejected replacements (invalid, moved-from, over-budget)
