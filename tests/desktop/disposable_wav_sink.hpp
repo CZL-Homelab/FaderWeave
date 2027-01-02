@@ -58,8 +58,13 @@ public:
     void setAppendByteBudget(std::uint64_t budget) { appendBudget_ = budget; }
     // Make seal() fail at the flush stage (data stays on disk).
     void setFailFlush(bool fail) { failFlush_ = fail; }
+    // Make seal() report a close failure after the handle is closed.
+    void setFailClose(bool fail) { failClose_ = fail; }
     // Make seal() fail at the truncate/header-patch stage.
     void setFailSeal(bool fail) { failSeal_ = fail; }
+    // Make patchHeader() fail after writing the optional fwck chunk,
+    // exercising partial-seal cleanup/restoration.
+    void setFailPatch(bool fail) { failPatch_ = fail; }
 
     bool append(std::span<const std::uint8_t> bytes, std::uint32_t firstFrame) noexcept override;
     // Truncate the file to `committed` frames and patch the WAV header.
@@ -84,8 +89,11 @@ private:
     bool streamOpen_ = false;
     bool ok_ = false;
     bool sealed_ = false;
+    bool sealFailed_ = false; // Terminal finalization failure on this sink.
     bool failFlush_ = false;
+    bool failClose_ = false;
     bool failSeal_ = false;
+    bool failPatch_ = false;
     std::uint64_t appendBudget_ = 0; // 0 means unlimited.
     std::uint64_t writtenBytes_ = 0;
     std::uint32_t nextFirstFrame_ = 0; // Appends must be contiguous and in order.

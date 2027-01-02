@@ -186,6 +186,10 @@ bool DisposableWavSink::patchHeader(std::uint64_t dataBytes, std::uint32_t commi
         ok = std::fseek(stream, static_cast<long>(kHeaderBytes + dataBytes), SEEK_SET) == 0 &&
              std::fwrite(chunk, 1, kFwckChunkBytes, stream) == kFwckChunkBytes;
     }
+    // Simulated partial patch: the optional fwck bytes were written but
+    // the header fields were not; the failure path below must restore
+    // both sides before closing the stream.
+    ok = ok && !failPatch_;
     const std::uint32_t riffSize =
         36U + static_cast<std::uint32_t>(dataBytes) + static_cast<std::uint32_t>(extraBytes);
     std::uint8_t field[4];
@@ -230,27 +234,45 @@ bool DisposableWavSink::append(std::span<const std::uint8_t> bytes, std::uint32_
 }
 
 bool DisposableWavSink::seal(std::uint32_t committed) noexcept {
-    if (!ok_ || sealed_) return false;
-    // Flush and close first, checking both: a failed seal means the
+    if (!ok_ || sealed_ || sealFailed_) return false;
+    // Flush and close, checking both: a failed finalization means the
     // sink could not truncate or patch, not that written bytes are
     // lost, and never counts as recovered.
     if (streamOpen_) {
         const bool flushed = std::fflush(stream_) == 0;
-        const bool closed = std::fclose(stream_) == 0;
+        const bool closed = std::fclose(stream_) == 0 && !failClose_;
         stream_ = nullptr;
         streamOpen_ = false;
-        if (!flushed || !closed || failFlush_) return false;
+        if (!flushed || !closed || failFlush_) {
+            sealFailed_ = true;
+            return false;
+        }
     }
-    if (failSeal_) return false;
+    // A rejected prefix/range is a validation refusal, not a failed
+    // finalization: no frame is fabricated and a corrected seal() may
+    // still patch the already written bytes. It leaves the header
+    // unpatched exactly as a failed seal does.
     const std::uint64_t dataBytes =
         static_cast<std::uint64_t>(committed) * bytesPerFrame();
     if (dataBytes > writtenBytes_) return false; // Never fabricate frames.
     if (dataBytes > std::numeric_limits<std::uint32_t>::max() - 36 - (hasOrigin_ ? 24 : 0))
         return false; // RIFF range, including any fwck chunk.
+    // From here the sink is terminal on failure: a repeated seal can
+    // neither claim completion nor patch the file a second time.
+    if (failSeal_) {
+        sealFailed_ = true;
+        return false;
+    }
     std::error_code ec;
     std::filesystem::resize_file(path_, kHeaderBytes + dataBytes, ec);
-    if (ec) return false;
-    if (!patchHeader(dataBytes, committed)) return false;
+    if (ec) {
+        sealFailed_ = true;
+        return false;
+    }
+    if (!patchHeader(dataBytes, committed)) {
+        sealFailed_ = true;
+        return false;
+    }
     sealed_ = true;
     return true;
 }
