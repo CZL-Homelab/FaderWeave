@@ -272,6 +272,101 @@ void twoThreadSpscDeliversInOrder(std::size_t capacity) {
     check(staging.status().phase == StagingPhase::closed, "threaded drain closed the ring");
 }
 
+void ackPermanentlyEndsAcceptance() {
+    // producerStop() is an ack: even with the phase still open,
+    // tryEnqueue must refuse forever after it.
+    MultiTrackStaging staging(2, 2, 2, 4);
+    const TakeTicket ticket{1, 1};
+    check(staging.start(1, ticket), "start");
+    const auto p = pattern(2, 2, 0x11), h = pattern(2, 2, 0x77);
+    check(staging.tryEnqueue(ticket, framesOf({&p, &h}), 2, 0, noMute) == StagingError::none, "enqueue before ack");
+    staging.producerStop();
+    check(staging.tryEnqueue(ticket, framesOf({&p, &h}), 2, 2, noMute) == StagingError::wrong_state,
+          "no acceptance after producerStop ack");
+    checkEq(staging.status().pending, 1, "acked enqueue wrote nothing");
+    check(staging.status().producerQuiesced, "quiesce visible in status");
+    // stopDrain() is also an ack.
+    MultiTrackStaging second(2, 2, 2, 4);
+    check(second.start(1, ticket), "start second");
+    check(second.stopDrain(), "stopDrain");
+    check(second.tryEnqueue(ticket, framesOf({&p, &h}), 2, 0, noMute) == StagingError::wrong_state,
+          "no acceptance after stopDrain ack");
+    check(second.status().producerQuiesced, "stopDrain sets the ack");
+    // start() resets the ack for the next generation.
+    check(second.start(2, TakeTicket{2, 1}), "reopen generation 2");
+    check(second.tryEnqueue(TakeTicket{2, 1}, framesOf({&p, &h}), 2, 0, noMute) == StagingError::none,
+          "acceptance resumes only after start resets the ack");
+}
+
+void abortReasonIsAtomicAndTakeScoped() {
+    MultiTrackStaging staging(2, 2, 2, 4);
+    const TakeTicket ticket{1, 1};
+    check(staging.start(1, ticket), "start");
+    check(!staging.status().abortReason.has_value(), "no reason before any request");
+    check(staging.requestAbort(ticket, StagingAbortReason::overflow), "request overflow");
+    check(staging.status().abortReason.has_value() &&
+              *staging.status().abortReason == StagingAbortReason::overflow,
+          "reason visible once the request is released");
+    check(staging.requestAbort(ticket, StagingAbortReason::interrupted), "repeat request overwrites atomically");
+    check(*staging.status().abortReason == StagingAbortReason::interrupted, "latest reason wins");
+    staging.producerStop();
+    check(staging.completeAbort(ticket), "complete abort");
+    check(staging.start(2, TakeTicket{2, 1}), "reopen");
+    check(!staging.status().abortReason.has_value(), "reason does not leak into the next take");
+}
+
+void twoThreadAbortInterleavingDiscardsSafely() {
+    // Producer retries on full while the consumer aborts after
+    // 10 blocks. Bounded by the abort handshake, no sleep.
+    MultiTrackStaging staging(2, 2, 2, 4);
+    const TakeTicket ticket{1, 1};
+    check(staging.start(1, ticket), "start threaded abort");
+    std::atomic<bool> ok{true};
+    std::thread producer([&] {
+        for (std::uint32_t i = 0;; ++i) {
+            const auto p = pattern(2, 2, static_cast<std::uint8_t>(0x10 + i));
+            const auto h = pattern(2, 2, static_cast<std::uint8_t>(0x80 + i));
+            const StagingError error =
+                staging.tryEnqueue(ticket, framesOf({&p, &h}), 2, i * 2, noMute);
+            if (error == StagingError::full) {
+                std::this_thread::yield();
+                --i; // Retry the same block; frame counter did not move.
+                continue;
+            }
+            if (error != StagingError::none) break; // Ack/refusal ends acceptance.
+        }
+    });
+    std::thread consumer([&] {
+        StagedBlockView view;
+        std::uint32_t received = 0;
+        while (received < 10) {
+            // Concurrent status reads must be safe; values may be
+            // transient, so only exercise them here.
+            (void)staging.status();
+            if (staging.tryDequeue(view)) {
+                const auto wantP = pattern(2, 2, static_cast<std::uint8_t>(0x10 + received));
+                if (view.firstFrame != received * 2 || toVec(view.tracks[0]) != wantP) ok = false;
+                ++received;
+            } else {
+                std::this_thread::yield();
+            }
+        }
+        check(staging.requestAbort(ticket, StagingAbortReason::overflow), "consumer requests abort");
+        // Wait only for the producer's ack; bounded by the
+        // producer's refusal of its next enqueue, not by time.
+        while (!staging.completeAbort(ticket)) std::this_thread::yield();
+    });
+    producer.join();
+    consumer.join();
+    check(ok.load(), "blocks received before abort were intact and in order");
+    const StagingStatus status = staging.status();
+    check(status.phase == StagingPhase::aborted, "threaded abort completed, not closed");
+    checkEq(status.dequeued + status.dropped, status.enqueued,
+          "every published block was either delivered or discarded");
+    check(status.abortReason.has_value() && *status.abortReason == StagingAbortReason::overflow,
+          "threaded abort reason recorded");
+}
+
 void invalidConstructionThrows() {
     bool threw = false;
     try {
@@ -303,6 +398,9 @@ int main() {
         capacityOneViewSurvivesProducerOverwrite();
         twoThreadSpscDeliversInOrder(1);
         twoThreadSpscDeliversInOrder(2);
+        ackPermanentlyEndsAcceptance();
+        abortReasonIsAtomicAndTakeScoped();
+        twoThreadAbortInterleavingDiscardsSafely();
         restartBindsNextGenerationOnly();
         invalidConstructionThrows();
         std::cout << "multitrack_staging: bounded SPSC ring + generation/ticket ok\n";
