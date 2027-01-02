@@ -759,6 +759,178 @@ void phaserEngineBypass() {
     check(neighborExact, "zero-wet phaser bypass preserves neighboring node state");
 }
 
+// Direct Engine calls do not pass through Mixer::apply or fx::rewired. Every
+// history effect must therefore treat its own zero-wet boundary as a local
+// bypass, clearing only that node's state and history once without touching
+// neighboring processors or other routes.
+void historyWetEngineBypass() {
+    struct Case {
+        std::wstring_view name;
+        std::vector<double> params;
+    };
+    const std::array<Case, 6> cases{{
+        {L"delay", {5, 60, 50}},
+        {L"reverb", {50, 50, 50}},
+        {L"chorus", {2, 6, 50}},
+        {L"flanger", {1, 2, 60, 50}},
+        {L"dualEcho", {20, 35, 30, 15, 50}},
+        {L"shortIR", {50}}
+    }};
+    const auto withWet = [](const std::vector<double>& params, double wet) {
+        auto next = params;
+        if (!next.empty()) next.back() = wet;
+        return next;
+    };
+    Block input;
+    for (unsigned k = 0; k < period; ++k)
+        input[k] = {float((k % 17) + 1) / 64, -float((k % 13) + 1) / 64};
+
+    for (const auto& c : cases) {
+        const auto verify = [&](bool pass, const char* what) {
+            if (!pass) {
+                std::cerr << "history effect case " << (&c - cases.data()) << ": " << what << '\n';
+                std::exit(1);
+            }
+        };
+        const auto route = [&](double wet) {
+            Matrix m;
+            m.inputs = m.outputs = 1;
+            m.sends[0][0] = {1, 1};
+            fx::Draft draft;
+            const Op op{c.name, 0, 0, withWet(c.params, wet)};
+            check(append(draft, op), "valid direct history instruction");
+            check(m.effects.attach(0, 0, draft), "attach direct history rack");
+            return m;
+        };
+        const auto dry = route(0), wet = route(50), wider = route(70);
+        const auto dryRack = dry.effects.rack(0, 0), wetRack = wet.effects.rack(0, 0);
+        const auto widerRack = wider.effects.rack(0, 0);
+
+        auto cold = std::make_unique<fx::Engine>();
+        bool exact = true;
+        for (int n = 0; n < 8; ++n) {
+            Block output = input;
+            cold->process(dryRack, output);
+            for (unsigned k = 0; k < period; ++k)
+                exact = exact && output[k].l == input[k].l && output[k].r == input[k].r;
+        }
+        verify(exact, "direct engine zero-wet history bypass is bit-exact");
+
+        auto engine = std::make_unique<fx::Engine>();
+        for (int n = 0; n < 8; ++n) {
+            Block block = input;
+            engine->process(wetRack, block);
+        }
+        for (int n = 0; n < 4; ++n) {
+            Block block = input;
+            engine->process(dryRack, block);
+            for (unsigned k = 0; k < period; ++k)
+                verify(block[k].l == input[k].l && block[k].r == input[k].r,
+                       "active history zero-wet bypass is bit-exact");
+        }
+        float stale = 0;
+        for (int n = 0; n < 10; ++n) {
+            Block block{};
+            engine->process(wetRack, block);
+            for (const auto s : block)
+                stale = std::max(stale, std::max(std::abs(s.l), std::abs(s.r)));
+        }
+        verify(stale == 0, "zero-wet history bypass emits no stale tail");
+
+        auto reopened = std::make_unique<fx::Engine>();
+        for (int n = 0; n < 8; ++n) {
+            Block block = input;
+            reopened->process(wetRack, block);
+        }
+        for (int n = 0; n < 4; ++n) {
+            Block block = input;
+            reopened->process(dryRack, block);
+        }
+        auto fresh = std::make_unique<fx::Engine>();
+        bool matchesFresh = true;
+        for (int n = 0; n < 10; ++n) {
+            Block liveBlock = input, freshBlock = input;
+            reopened->process(wetRack, liveBlock);
+            fresh->process(wetRack, freshBlock);
+            for (unsigned k = 0; k < period; ++k)
+                matchesFresh = matchesFresh &&
+                    liveBlock[k].l == freshBlock[k].l && liveBlock[k].r == freshBlock[k].r;
+        }
+        verify(matchesFresh, "history bypass reopens from a fresh baseline");
+
+        auto continuous = std::make_unique<fx::Engine>();
+        for (int n = 0; n < 8; ++n) {
+            Block block = input;
+            continuous->process(wetRack, block);
+        }
+        bool finite = true;
+        float tail = 0;
+        for (int n = 0; n < 2; ++n) {
+            Block block{};
+            continuous->process(widerRack, block);
+            for (const auto s : block) {
+                finite = finite && std::isfinite(s.l) && std::isfinite(s.r);
+                tail = std::max(tail, std::max(std::abs(s.l), std::abs(s.r)));
+            }
+        }
+        verify(finite, "nonzero history wet edit stays finite");
+        verify(tail > 0, "nonzero history wet edit keeps running state");
+
+        Matrix hp, hpWet, hpDry;
+        attach(hp, 0, 0, {{L"highpass", 0, 0, {1000}}});
+        attach(hpWet, 0, 0, {{L"highpass", 0, 0, {1000}},
+                             Op{c.name, 1, 0, withWet(c.params, 50)}});
+        attach(hpDry, 0, 0, {{L"highpass", 0, 0, {1000}},
+                             Op{c.name, 1, 0, withWet(c.params, 0)}});
+        auto neighbor = std::make_unique<fx::Engine>(), reference = std::make_unique<fx::Engine>();
+        for (int n = 0; n < 8; ++n) {
+            Block liveBlock = input, referenceBlock = input;
+            neighbor->process(hpWet.effects.rack(0, 0), liveBlock);
+            reference->process(hp.effects.rack(0, 0), referenceBlock);
+        }
+        bool neighborExact = true;
+        for (int n = 0; n < 4; ++n) {
+            Block liveBlock = input, referenceBlock = input;
+            neighbor->process(hpDry.effects.rack(0, 0), liveBlock);
+            reference->process(hp.effects.rack(0, 0), referenceBlock);
+            for (unsigned k = 0; k < period; ++k)
+                neighborExact = neighborExact &&
+                    liveBlock[k].l == referenceBlock[k].l && liveBlock[k].r == referenceBlock[k].r;
+        }
+        verify(neighborExact, "zero-wet history bypass preserves neighboring node state");
+
+        const auto routes = [&](double wetA) {
+            Matrix m;
+            m.inputs = m.outputs = 2;
+            m.sends[0][0] = m.sends[1][1] = {1, 1};
+            fx::Draft a, b;
+            const Op opA{c.name, 0, 0, withWet(c.params, wetA)};
+            const Op opB{c.name, 0, 0, withWet(c.params, 50)};
+            check(append(a, opA) && append(b, opB), "valid independent history routes");
+            check(m.effects.attach(0, 0, a) && m.effects.attach(1, 1, b),
+                  "attach independent history routes");
+            return m;
+        };
+        const auto twoWet = routes(50), twoDry = routes(0);
+        auto live = std::make_unique<fx::Engine>(), routeReference = std::make_unique<fx::Engine>();
+        Block inputB;
+        for (unsigned k = 0; k < period; ++k)
+            inputB[k] = {0, -float((k % 11) + 1) / 32};
+        bool routeExact = true;
+        for (int n = 0; n < 16; ++n) {
+            Block outputA = input, outputB = inputB, expectedB = inputB;
+            if (n < 5 || n >= 9) live->process(twoWet.effects.rack(0, 0), outputA);
+            else live->process(twoDry.effects.rack(0, 0), outputA);
+            live->process(twoWet.effects.rack(1, 1), outputB);
+            routeReference->process(twoWet.effects.rack(1, 1), expectedB);
+            for (unsigned k = 0; k < period; ++k)
+                routeExact = routeExact &&
+                    outputB[k].l == expectedB[k].l && outputB[k].r == expectedB[k].r;
+        }
+        verify(routeExact, "zero-wet history bypass preserves another route");
+    }
+}
+
 // FX compressor gain reduction is read-only state from the smoothed gain
 // the engine actually applies, keyed by stable DSP slot. It is unavailable
 // before processing, after clear/plan change, and for racks never rendered;
@@ -834,6 +1006,7 @@ int main() {
     privacy();
     phaserWetBoundary();
     phaserEngineBypass();
+    historyWetEngineBypass();
     compressorReadings();
     std::cout << "Bounded stereo racks, topology, sample accuracy, privacy resets and limiting passed. Matrix "
               << sizeof(Matrix) << " bytes.\n";
