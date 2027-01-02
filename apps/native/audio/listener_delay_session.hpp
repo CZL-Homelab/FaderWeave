@@ -92,7 +92,8 @@ public:
         none,
         invalidSlot,
         ownerExhausted,
-        invalidPlan,
+        invalidPlan,        // Unsupported graph/topology or moved-from plan.
+        unsupportedClock,   // Plan badClock/clockMismatch cannot bind this lane.
         invalidConfigMask,
         epochExhausted,
         invalidBindings,
@@ -308,7 +309,12 @@ private:
             return estimate;
         }
         if (!plan.ok()) {
-            estimate.problem = ConfigureProblem::invalidPlan;
+            const auto planProblem = plan.problem();
+            estimate.problem =
+                (planProblem == LatencyAlignment::Problem::badClock ||
+                 planProblem == LatencyAlignment::Problem::clockMismatch)
+                    ? ConfigureProblem::unsupportedClock
+                    : ConfigureProblem::invalidPlan;
             return estimate;
         }
         const auto allowed = listener_provenance::verifiedAllowedMask(config, openMask);

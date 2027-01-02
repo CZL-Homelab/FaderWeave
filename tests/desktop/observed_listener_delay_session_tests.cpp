@@ -1449,6 +1449,166 @@ int main() {
         CHECK(l2.planReceipt() == peerReceipt);
     }
 
+    // Explicit failure codes for unsupported graph, unsupported plan clock,
+    // unsupported observed provenance/device shape and compensation budget.
+    // The read-only estimate reports the blocking code without mutating
+    // state; the real observed configure consumes the new version and fails
+    // closed only the target lane. No real device or device authorization
+    // exists in this R&D path: untrusted config or wrong Matrix shape is the
+    // fail-closed provenance refusal, never a fake authorization.
+    {
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        open(matrix, InputId::HostMic, 2);
+        ObservedListenerDelaySession session;
+        CHECK(session.configure(0, 1, matrix, trusted(1), delayPlan(37),
+                                bindBoth(InputId::HostMic)));
+        CHECK(session.configure(1, 1, matrix, trusted(2), delayPlan(11),
+                                bindBoth(InputId::HostMic)));
+        const auto peerTicket = session.currentTicket(1);
+        const auto peerEpoch = session.epoch(1);
+        CHECK(peerTicket.valid());
+        std::vector<Frame> peerPending(5, Frame{0.0f, 0.0f});
+        peerPending[0] = Frame{-0.75f, 0.25f};
+        CHECK(session.process(1, peerTicket, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(peerPending.data(), peerPending.size()),
+                              std::span<Frame>(peerPending.data(), peerPending.size())));
+        CHECK(firstNonzero(peerPending) == -1);
+
+        const auto reactivate = [&](unsigned version) {
+            CHECK(session.configure(0, version, matrix, trusted(1), delayPlan(37),
+                                    bindBoth(InputId::HostMic)));
+            CHECK(session.configured(0));
+            return session.currentTicket(0);
+        };
+
+        // Unsupported graph (cycle) -> invalidPlan, graph's own reason kept.
+        {
+            const auto cycle = LA::compute(
+                {nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)},
+                {{1, 2}, {2, 1}});
+            CHECK(!cycle.ok() && cycle.problem() == LA::Problem::cycle);
+            const auto old0 = reactivate(2);
+            const auto epoch0 = session.epoch(0);
+            const auto estimate = session.estimateConfigure(
+                0, 3, matrix, trusted(1), cycle, bindBoth(InputId::HostMic));
+            CHECK(!estimate.ok() &&
+                  estimate.problem ==
+                      ObservedListenerDelaySession::EstimateProblem::laneRejected &&
+                  estimate.lane.problem ==
+                      ListenerDelaySession::ConfigureProblem::invalidPlan &&
+                  estimate.lane.bank.problem ==
+                      LatencyCompensatorBank::FitProblem::invalidPlan);
+            CHECK(session.configured(0) && session.currentTicket(0) == old0 &&
+                  session.epoch(0) == epoch0 && session.highestControlVersion(0) == 2);
+            CHECK(!session.configure(0, 3, matrix, trusted(1), cycle,
+                                     bindBoth(InputId::HostMic)));
+            CHECK(!session.configured(0) &&
+                  session.highestControlVersion(0) == 3 &&
+                  session.epoch(0) == epoch0 + 1);
+            expectRefused(session, 0, old0, InputId::HostMic);
+        }
+
+        // Unsupported clock (mixed domains) -> distinct unsupportedClock code.
+        {
+            const auto mismatch = LA::compute(
+                {LA::Node{1, NodeClass::passthrough, LA::Clock{48000, 1}, 0, 0, false},
+                 LA::Node{2, NodeClass::passthrough, LA::Clock{44100, 1}, 0, 0, false}},
+                {{1, 2}});
+            CHECK(!mismatch.ok() &&
+                  mismatch.problem() == LA::Problem::clockMismatch);
+            const auto old0 = reactivate(4);
+            const auto epoch0 = session.epoch(0);
+            const auto estimate = session.estimateConfigure(
+                0, 5, matrix, trusted(1), mismatch, bindBoth(InputId::HostMic));
+            CHECK(!estimate.ok() &&
+                  estimate.problem ==
+                      ObservedListenerDelaySession::EstimateProblem::laneRejected &&
+                  estimate.lane.problem ==
+                      ListenerDelaySession::ConfigureProblem::unsupportedClock);
+            CHECK(session.configured(0) && session.currentTicket(0) == old0 &&
+                  session.epoch(0) == epoch0 && session.highestControlVersion(0) == 4);
+            CHECK(!session.configure(0, 5, matrix, trusted(1), mismatch,
+                                     bindBoth(InputId::HostMic)));
+            CHECK(!session.configured(0) &&
+                  session.highestControlVersion(0) == 5 &&
+                  session.epoch(0) == epoch0 + 1);
+            expectRefused(session, 0, old0, InputId::HostMic);
+        }
+
+        // Unsupported observed provenance/device: untrusted config and wrong
+        // Matrix shape both fail closed as observedMaskRefused, with the
+        // inner lane reason invalidConfigMask.
+        {
+            const auto old0 = reactivate(6);
+            const auto epoch0 = session.epoch(0);
+            const auto untrusted = session.estimateConfigure(
+                0, 7, matrix, ListenerConfig{1, false, true}, delayPlan(37),
+                bindBoth(InputId::HostMic));
+            CHECK(!untrusted.ok() &&
+                  untrusted.problem ==
+                      ObservedListenerDelaySession::EstimateProblem::observedMaskRefused &&
+                  untrusted.lane.problem ==
+                      ListenerDelaySession::ConfigureProblem::invalidConfigMask);
+            Matrix wrongShape = matrix;
+            wrongShape.inputs = 4;
+            const auto badShape = session.estimateConfigure(
+                0, 7, wrongShape, trusted(1), delayPlan(37),
+                bindBoth(InputId::HostMic));
+            CHECK(!badShape.ok() &&
+                  badShape.problem ==
+                      ObservedListenerDelaySession::EstimateProblem::observedMaskRefused &&
+                  badShape.lane.problem ==
+                      ListenerDelaySession::ConfigureProblem::invalidBindings);
+            CHECK(session.configured(0) && session.currentTicket(0) == old0 &&
+                  session.highestControlVersion(0) == 6);
+            CHECK(!session.configure(0, 7, matrix, ListenerConfig{1, false, true},
+                                     delayPlan(37), bindBoth(InputId::HostMic)));
+            CHECK(!session.configured(0) &&
+                  session.highestControlVersion(0) == 7 &&
+                  session.epoch(0) == epoch0 + 1);
+            expectRefused(session, 0, old0, InputId::HostMic);
+        }
+
+        // Compensation budget exceeded -> bankRejected + structured reason.
+        {
+            const auto overBudget = fanPlan(11, 10);
+            CHECK(overBudget.ok() && overBudget.compensations().size() == 11);
+            const auto old0 = reactivate(8);
+            const auto epoch0 = session.epoch(0);
+            const auto estimate = session.estimateConfigure(
+                0, 9, matrix, trusted(1), overBudget,
+                bindJoins(11, InputId::HostMic));
+            CHECK(!estimate.ok() &&
+                  estimate.problem ==
+                      ObservedListenerDelaySession::EstimateProblem::laneRejected &&
+                  estimate.lane.problem ==
+                      ListenerDelaySession::ConfigureProblem::bankRejected &&
+                  estimate.lane.bank.problem ==
+                      LatencyCompensatorBank::FitProblem::nonzeroEdgesExceeded);
+            CHECK(session.configured(0) && session.currentTicket(0) == old0 &&
+                  session.epoch(0) == epoch0 && session.highestControlVersion(0) == 8);
+            CHECK(!session.configure(0, 9, matrix, trusted(1), overBudget,
+                                     bindJoins(11, InputId::HostMic)));
+            CHECK(!session.configured(0) &&
+                  session.highestControlVersion(0) == 9 &&
+                  session.epoch(0) == epoch0 + 1);
+            expectRefused(session, 0, old0, InputId::HostMic);
+        }
+
+        // Every rejection left the peer lane's control, ticket, epoch and
+        // pending history responsible and intact.
+        CHECK(session.configured(1) && session.currentTicket(1) == peerTicket &&
+              session.epoch(1) == peerEpoch &&
+              session.highestControlVersion(1) == 1);
+        auto peerTail = std::vector<Frame>(64, Frame{0.0f, 0.0f});
+        std::vector<Frame> peerTailOut(64, Frame{0.0f, 0.0f});
+        CHECK(session.process(1, peerTicket, InputId::HostMic, 1, 3,
+                              peerTail, peerTailOut));
+        CHECK(firstNonzero(peerTailOut) == 6);
+        CHECK(peerTailOut[6].l == -0.75f && peerTailOut[6].r == 0.25f);
+    }
+
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "observed_listener_delay_session_tests: ok\n";
     return 0;
