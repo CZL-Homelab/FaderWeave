@@ -27,6 +27,23 @@ static_assert([] {
     return meters.watching(true) && meters.receive(L"deck-watch:on",true) && meters.interval(250,false)==250;
 }(), "Only visible meter consumers can increase the background poll rate");
 
+// Compile-time isolation: the owner-issuance and mock-consent
+// pair are private StudioBridge members, reachable only through
+// the Simulation test seam below. The public R&D gate
+// capture() is likewise linked into no host target (see
+// apps/native/CMakeLists.txt), so no production or renderer
+// path can call either. If any of these becomes public, this
+// file stops compiling instead of silently widening the seam.
+template <class T> concept CanBeginMockConsent = requires(T& host) { host.beginMockConsent(1, 1, 0); };
+template <class T> concept CanDecideMockConsent =
+    requires(T& host, fw::MockConsent consent) { host.decideMockConsent(std::move(consent), fw::MockConsentDecision::approved); };
+template <class T> concept CanIssueOwnerObservation = requires(T& host) { host.issueOwnerObservation(); };
+template <class T> concept CanObserveOwner = requires(T& host) { host.ownerObservation(); };
+static_assert(!CanBeginMockConsent<fw::StudioBridge>, "beginMockConsent must stay private");
+static_assert(!CanDecideMockConsent<fw::StudioBridge>, "decideMockConsent must stay private");
+static_assert(!CanIssueOwnerObservation<fw::StudioBridge>, "issueOwnerObservation must stay private");
+static_assert(!CanObserveOwner<fw::StudioBridge>, "ownerObservation must stay private");
+
 static void pause(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
 // Test-only seam over the bridge's private receipt update: feed a
