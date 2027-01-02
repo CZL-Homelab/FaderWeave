@@ -308,52 +308,52 @@ void duckKeysUseOnlyEligibleVoices() {
 void clockAccept() {
     ListenerClock clock(3, true, true);
     check(!clock.active(), "clock inactive before begin");
-    check(!clock.accept(0, 4, 31), "accept before begin refused");
-    const auto generation = clock.begin();
+    check(!clock.accept(ListenerClock::Ticket{}, 0, 4, 31), "accept before begin refused");
+    const auto ticket = clock.begin();
+    check(ticket.valid(), "begin issues a valid owner-bound ticket");
     check(clock.active(), "clock active after begin");
     checkEq(clock.nextFrame(), 0, "begin resets nextFrame to 0");
-    check(clock.accept(0, 4, 31), "contiguous first range accepted");
+    check(clock.accept(ticket, 0, 4, 31), "contiguous first range accepted");
     checkEq(clock.nextFrame(), 4, "accept advances nextFrame");
     check(clock.hasAccepted() && clock.lastAcceptedMask() == 31, "accepted mask recorded");
     checkEq(clock.acceptedRanges(), 1, "one accepted range");
-    check(clock.accept(4, 4, 0), "contiguous second range accepted");
+    check(clock.accept(ticket, 4, 4, 0), "contiguous second range accepted");
     checkEq(clock.nextFrame(), 8, "second range advances");
     // Gap, duplicate and backward ranges are refused without advancing.
-    check(!clock.accept(9, 1, 31), "gap refused");
-    check(!clock.accept(4, 4, 31), "duplicate refused");
-    check(!clock.accept(0, 1, 31), "backward refused");
-    check(!clock.accept(8, 0, 31), "empty range refused");
-    check(!clock.accept(8, 1, 32), "wide input mask refused");
+    check(!clock.accept(ticket, 9, 1, 31), "gap refused");
+    check(!clock.accept(ticket, 4, 4, 31), "duplicate refused");
+    check(!clock.accept(ticket, 0, 1, 31), "backward refused");
+    check(!clock.accept(ticket, 8, 0, 31), "empty range refused");
+    check(!clock.accept(ticket, 8, 1, 32), "wide input mask refused");
     checkEq(clock.nextFrame(), 8, "refusals do not advance");
     checkEq(clock.acceptedRanges(), 2, "refusals do not record ranges");
     checkEq(clock.lastAcceptedMask(), 0, "refusals do not overwrite mask");
-    check(clock.accept(8, 2, 7), "clock still accepts after refusals");
-    (void)generation;
+    check(clock.accept(ticket, 8, 2, 7), "clock still accepts after refusals");
     // Overflow: a range ending past the frame space is refused.
     ListenerClock overflow(1, true, true);
-    overflow.begin();
-    check(overflow.accept(0, std::numeric_limits<std::uint64_t>::max(), 31), "max-size first range");
-    check(!overflow.accept(std::numeric_limits<std::uint64_t>::max(), 1, 31), "overflow past max refused");
+    const auto overflowTicket = overflow.begin();
+    check(overflow.accept(overflowTicket, 0, std::numeric_limits<std::uint64_t>::max(), 31), "max-size first range");
+    check(!overflow.accept(overflowTicket, std::numeric_limits<std::uint64_t>::max(), 1, 31), "overflow past max refused");
     checkEq(overflow.nextFrame(), std::numeric_limits<std::uint64_t>::max(), "overflow refusal does not advance");
     ListenerClock overflow2(1, true, true);
-    overflow2.begin();
-    check(overflow2.accept(0, 10, 31), "overflow2 seed");
-    check(!overflow2.accept(10, std::numeric_limits<std::uint64_t>::max() - 9, 31), "summing overflow refused");
+    const auto overflow2Ticket = overflow2.begin();
+    check(overflow2.accept(overflow2Ticket, 0, 10, 31), "overflow2 seed");
+    check(!overflow2.accept(overflow2Ticket, 10, std::numeric_limits<std::uint64_t>::max() - 9, 31), "summing overflow refused");
     checkEq(overflow2.nextFrame(), 10, "summing overflow does not advance");
     // Untrusted clocks never accept.
     ListenerClock untrusted(3, true, false);
-    untrusted.begin();
-    check(!untrusted.accept(0, 1, 31), "non-rehearsal clock refuses");
+    const auto untrustedTicket = untrusted.begin();
+    check(!untrusted.accept(untrustedTicket, 0, 1, 31), "non-rehearsal clock refuses");
     ListenerClock badListener(5, true, true);
-    badListener.begin();
-    check(!badListener.accept(0, 1, 31), "bad listener clock refuses");
+    const auto badListenerTicket = badListener.begin();
+    check(!badListener.accept(badListenerTicket, 0, 1, 31), "bad listener clock refuses");
 }
 
 void clockResetAndGeneration() {
     const Graph graph = preview();
     ListenerClock clock(3, true, true);
     const auto oldGeneration = clock.begin();
-    check(clock.accept(0, 4, 31), "old generation accepts");
+    check(clock.accept(oldGeneration, 0, 4, 31), "old generation accepts");
     const auto traced = clock.query(oldGeneration, graph, 31, 6);
     check(traced.valid && traced.closedCount == 1, "current generation query records closed");
     checkEq(clock.closedHistoryCount(), 1, "closed history has shared node");
@@ -375,9 +375,11 @@ void clockResetAndGeneration() {
     checkEq(stale.closedCount, 0, "stale generation returns no closed list");
     checkEq(clock.closedHistoryCount(), 0, "stale query records no history");
 
-    // Old frame positions are no longer acceptable; frame 0 is.
-    check(!clock.accept(4, 4, 31), "pre-reset frame position refused");
-    check(clock.accept(0, 4, 31), "new generation accepts from frame 0");
+    // Old ticket and old frame positions are no longer acceptable; the
+    // fresh ticket accepts from frame 0.
+    check(!clock.accept(oldGeneration, 0, 4, 31), "stale ticket refused even at frame 0");
+    check(!clock.accept(newGeneration, 4, 4, 31), "pre-reset frame position refused");
+    check(clock.accept(newGeneration, 0, 4, 31), "new generation accepts from frame 0");
     const auto fresh = clock.query(newGeneration, graph, 31, 6);
     check(fresh.valid, "new generation query valid");
     checkEq(clock.closedHistoryCount(), 1, "new generation records closed again");
@@ -391,8 +393,49 @@ void clockResetAndGeneration() {
 
     // Querying before any begin fails closed.
     ListenerClock cold(3, true, true);
-    check(!cold.query(0, graph, 31, 6).valid, "unbegun clock query fails closed");
-    check(!cold.query(1, graph, 31, 6).valid, "unbegun clock rejects any generation");
+    check(!cold.query(ListenerClock::Ticket{}, graph, 31, 6).valid, "unbegun clock query fails closed");
+    check(!cold.query(ListenerClock::Ticket{1, 1}, graph, 31, 6).valid,
+          "unbegun clock rejects any generation");
+}
+
+void clockOwnerBoundTickets() {
+    const Graph graph = preview();
+    ListenerClock a(3, true, true), b(3, true, true);
+    const auto ticketA = a.begin();
+    const auto ticketB = b.begin();
+    check(ticketA.valid() && ticketB.valid(), "independent clocks issue valid tickets");
+    checkEq(ticketA.generation, 1, "clock A starts at generation 1");
+    checkEq(ticketB.generation, 1, "clock B also starts at generation 1");
+    check(ticketA.owner != 0 && ticketB.owner != 0 && ticketA.owner != ticketB.owner,
+          "independent clocks have distinct non-zero owners");
+    check(ticketA != ticketB, "owner makes same-generation tickets distinct");
+
+    // Foreign owner tickets are refused and record or advance nothing.
+    const auto foreign = b.query(ticketA, graph, 31, 6);
+    check(!foreign.valid && foreign.audio == 0 && foreign.triggers == 0 &&
+              foreign.closedCount == 0,
+          "foreign ticket query fails closed with empty result");
+    checkEq(b.closedHistoryCount(), 0, "foreign query records no history");
+    check(!b.accept(ticketA, 0, 4, 31), "foreign ticket accept refused");
+    checkEq(b.nextFrame(), 0, "foreign accept does not advance");
+    check(!b.hasAccepted(), "foreign accept records nothing");
+
+    // Both owners continue normally with their own tickets.
+    check(b.accept(ticketB, 0, 2, 31), "owner B own accept works after foreign refusal");
+    check(b.query(ticketB, graph, 31, 6).valid, "owner B own query works");
+    checkEq(b.closedHistoryCount(), 1, "owner B records its own closed history");
+    check(a.accept(ticketA, 0, 4, 31), "owner A own accept works");
+    check(a.query(ticketA, graph, 31, 6).valid, "owner A own query works");
+
+    // Same owner reset keeps the owner but retires the old ticket.
+    const auto oldTicket = ticketA;
+    const auto freshTicket = a.reset();
+    check(freshTicket != oldTicket && freshTicket.owner == oldTicket.owner,
+          "reset keeps owner and changes generation");
+    check(!a.query(oldTicket, graph, 31, 6).valid, "old ticket query refused");
+    check(!a.accept(oldTicket, 0, 1, 31), "old ticket accept refused even at frame 0");
+    check(a.query(freshTicket, graph, 31, 6).valid, "fresh ticket query valid");
+    check(a.accept(freshTicket, 0, 1, 31), "fresh ticket accepts");
 }
 
 } // namespace
@@ -405,6 +448,7 @@ int main() {
         duckKeysUseOnlyEligibleVoices();
         clockAccept();
         clockResetAndGeneration();
+        clockOwnerBoundTickets();
         std::cout << "listener provenance: exclusions, duck, graph rejection, clock/reset ok\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

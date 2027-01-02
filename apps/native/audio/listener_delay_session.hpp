@@ -3,7 +3,8 @@
 // Thin session adapter between per-listener provenance and hard latency
 // compensation. It owns exactly two independent listener lanes; each lane
 // has its own LatencyCompensatorBank, monotonic epoch and verified allowed
-// input mask. There is no device, clock, file or allocation on process().
+// input mask. There is no device, clock, file, lock, atomic, I/O or
+// allocation on process().
 //
 // A lane's allowed mask is derived only from a trusted ListenerConfig and
 // a 5-bit caller mask: openMask & ~excludedMaskFor(listener). Every plan
@@ -11,13 +12,22 @@
 // (never a display name) at configure time. process() accepts an edge only
 // when the caller's source matches that edge's binding, so an allowed
 // source cannot drive another source's edge or consume its history. An
-// excluded source, mismatched/unbound edge, old epoch or unconfigured lane
-// is refused before the bank is called, so no output is published on refusal.
+// excluded source, mismatched/unbound edge, foreign/stale ticket or
+// unconfigured lane is refused before the bank is called, so no output is
+// published on refusal.
 //
 // Updating one lane (configure, setOpenMask, beginEpoch) never touches the
 // other lane's bank or history. Successful configure/setOpenMask/beginEpoch
 // advance that lane's epoch and clear only that lane's bank history; failed
 // updates leave its previous state and history untouched.
+//
+// A raw epoch number is not a ticket: two independent sessions can both
+// configure lane 0 at epoch 1, and two lanes of one session can share an
+// epoch. Each session therefore owns a process-wide, never-reused owner id
+// (saturating allocation; exhaustion fails closed), and currentTicket(slot)
+// binds (owner, lane, epoch). process() requires that exact ticket; a
+// foreign session's ticket, a stale epoch ticket or another lane's ticket
+// is refused before the bank is called, with only scalar comparisons.
 #include "latency_bank.hpp"
 #include "listener_provenance.hpp"
 
@@ -50,10 +60,22 @@ public:
     static constexpr std::size_t kLaneCount = 2;
     using Epoch = std::uint64_t;
 
-    // Single-owner state: copying or moving would duplicate the per-lane
-    // epochs, allowed masks and pending delay history (or leave a moved-from
-    // object still advertising the old ticket), so clones are refused.
-    ListenerDelaySession() = default;
+    struct Ticket {
+        std::uint64_t owner = 0; // Issuing session; 0 = unissued/exhausted.
+        unsigned lane = 0;       // Bound listener lane, 0..kLaneCount-1.
+        Epoch epoch = 0;         // 0 = never configured.
+        bool valid() const noexcept {
+            return owner != 0 && epoch != 0 && lane < kLaneCount;
+        }
+        bool operator==(const Ticket&) const = default;
+    };
+
+    // Single-owner state: copying or moving would duplicate the owner id,
+    // per-lane epochs, allowed masks and pending delay history (or leave a
+    // moved-from object still advertising the old ticket), so clones are
+    // refused.
+    ListenerDelaySession() noexcept
+        : owner_(listener_provenance::detail::nextOwnerId()) {}
     ListenerDelaySession(const ListenerDelaySession&) = delete;
     ListenerDelaySession& operator=(const ListenerDelaySession&) = delete;
     ListenerDelaySession(ListenerDelaySession&&) = delete;
@@ -80,7 +102,7 @@ public:
                    unsigned openMask, const LatencyAlignment::Plan& plan,
                    std::span<const EdgeSourceBinding> edgeSources) {
         Lane* lane = laneFor(slot);
-        if (!lane || !plan.ok()) return false;
+        if (!lane || owner_ == 0 || !plan.ok()) return false;
         const auto allowed = listener_provenance::verifiedAllowedMask(config, openMask);
         if (!allowed.has_value()) return false;
         if (lane->epoch == std::numeric_limits<Epoch>::max()) return false; // Fail closed.
@@ -103,7 +125,7 @@ public:
     // mask is accepted as a no-op without clearing history.
     bool setOpenMask(unsigned slot, unsigned openMask) {
         Lane* lane = laneFor(slot);
-        if (!lane || !lane->configured) return false;
+        if (!lane || !lane->configured || owner_ == 0) return false;
         if (openMask == lane->openMask) return true;
         const auto allowed = listener_provenance::verifiedAllowedMask(lane->config, openMask);
         if (!allowed.has_value()) return false;
@@ -120,7 +142,7 @@ public:
     // its previous epoch. The other lane is untouched.
     bool beginEpoch(unsigned slot) {
         Lane* lane = laneFor(slot);
-        if (!lane || !lane->configured) return false;
+        if (!lane || !lane->configured || owner_ == 0) return false;
         if (lane->epoch == std::numeric_limits<Epoch>::max()) return false; // Fail closed.
         lane->bank.reset();
         ++lane->epoch;
@@ -128,15 +150,20 @@ public:
     }
 
     // Process one edge of this listener's plan. The call is accepted only
-    // for a configured lane, the current epoch, a source bit present in the
-    // verified allowed mask, and an edge explicitly bound to that same
-    // source. Refusals publish nothing.
-    bool process(unsigned slot, Epoch expectedEpoch,
+    // for a configured lane, its current (owner, lane, epoch) ticket, a
+    // source bit present in the verified allowed mask, and an edge
+    // explicitly bound to that same source. A foreign session ticket, stale
+    // ticket or ticket for the other lane is refused before the bank is
+    // called. Only scalar comparisons run here; no lock or allocation.
+    // Refusals publish nothing.
+    bool process(unsigned slot, const Ticket& expectedTicket,
                  listener_provenance::InputId source, unsigned from, unsigned to,
                  std::span<const Frame> input, std::span<Frame> output) noexcept {
         Lane* lane = laneFor(slot);
         if (!lane || !lane->configured) return false;
-        if (lane->epoch != expectedEpoch) return false; // Stale, future or unbegun epoch.
+        if (!expectedTicket.valid() || expectedTicket.owner != owner_ ||
+            expectedTicket.lane != slot || expectedTicket.epoch != lane->epoch)
+            return false;
         if (!sourceAllowed(*lane, source)) return false; // Excluded or unknown source.
         if (!edgeBoundToSource(*lane, from, to, source)) return false; // Mismatched/unbound edge.
         return lane->bank.process(lane->bank.generation(), from, to, input, output);
@@ -146,9 +173,18 @@ public:
         const Lane* lane = laneFor(slot);
         return lane && lane->configured;
     }
+    // Diagnostic epoch value only; process() accepts only currentTicket().
     Epoch epoch(unsigned slot) const noexcept {
         const Lane* lane = laneFor(slot);
         return lane ? lane->epoch : 0;
+    }
+    // Owner-bound ticket for the current lane generation. An unconfigured
+    // lane, exhausted owner id or out-of-range slot returns an invalid
+    // default ticket that process() refuses.
+    Ticket currentTicket(unsigned slot) const noexcept {
+        const Lane* lane = laneFor(slot);
+        if (!lane || !lane->configured || owner_ == 0 || lane->epoch == 0) return Ticket{};
+        return Ticket{owner_, slot, lane->epoch};
     }
     unsigned openMask(unsigned slot) const noexcept {
         const Lane* lane = laneFor(slot);
@@ -215,6 +251,7 @@ private:
         return (lane.allowedMask & (1u << raw)) != 0;
     }
 
+    std::uint64_t owner_ = 0; // Assigned once; never reused; 0 = exhausted.
     std::array<Lane, kLaneCount> lanes_{};
 };
 
