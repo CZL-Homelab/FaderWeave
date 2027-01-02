@@ -163,6 +163,18 @@ struct TakeTicket {
     bool operator==(const TakeTicket&) const = default;
 };
 
+// Stable name of the gate/generation that owns one take: the issuer
+// identity distinguishes independent gates that both allocate the same
+// generation number. This is an observation label, not a file
+// provenance proof or a hardware clock.
+struct TakeOwnerIdentity {
+    std::uint64_t issuer = 0;
+    std::uint64_t generation = 0;
+
+    bool valid() const noexcept { return issuer != 0 && generation != 0; }
+    bool operator==(const TakeOwnerIdentity&) const = default;
+};
+
 struct TakeResult {
     bool ok = false;
     TakeError error = TakeError::none;

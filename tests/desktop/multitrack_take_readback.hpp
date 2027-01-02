@@ -60,6 +60,7 @@ enum class TakeReadbackError {
     not_terminal,
     generation_mismatch,
     roster_mismatch,
+    owner_mismatch,
 };
 
 inline constexpr std::string_view takeReadbackErrorName(
@@ -73,6 +74,7 @@ inline constexpr std::string_view takeReadbackErrorName(
         case TakeReadbackError::not_terminal: return "not_terminal";
         case TakeReadbackError::generation_mismatch: return "generation_mismatch";
         case TakeReadbackError::roster_mismatch: return "roster_mismatch";
+        case TakeReadbackError::owner_mismatch: return "owner_mismatch";
     }
     return "unknown";
 }
@@ -209,6 +211,7 @@ enum class TakeManifestReason {
     artifact_prefix_mismatch,
     generation_mismatch,
     roster_mismatch,
+    owner_mismatch,
 };
 
 inline constexpr std::string_view takeManifestReasonName(
@@ -223,6 +226,7 @@ inline constexpr std::string_view takeManifestReasonName(
         case TakeManifestReason::artifact_prefix_mismatch: return "artifact_prefix_mismatch";
         case TakeManifestReason::generation_mismatch: return "generation_mismatch";
         case TakeManifestReason::roster_mismatch: return "roster_mismatch";
+        case TakeManifestReason::owner_mismatch: return "owner_mismatch";
     }
     return "unknown";
 }
@@ -260,13 +264,17 @@ inline TakeManifestReason manifestReasonFromError(TakeReadbackError error) noexc
         case TakeReadbackError::generation_mismatch:
             return TakeManifestReason::generation_mismatch;
         case TakeReadbackError::roster_mismatch: return TakeManifestReason::roster_mismatch;
+        case TakeReadbackError::owner_mismatch: return TakeManifestReason::owner_mismatch;
     }
     return TakeManifestReason::coordinator_inconsistent;
 }
 
-inline TakeReadbackManifest buildTakeReadbackManifest(
+namespace take_readback_detail {
+
+inline TakeReadbackManifest buildManifest(
     const multitrack_take::CoordinatorStatus& status,
     std::uint64_t expectedGeneration,
+    const take_authorization::TakeOwnerIdentity* expectedOwner,
     std::span<const take_authorization::TrackKind> expectedRoster,
     std::span<const WavDeliveryArtifact> artifacts) noexcept {
     TakeReadbackManifest manifest;
@@ -277,13 +285,24 @@ inline TakeReadbackManifest buildTakeReadbackManifest(
                               : manifest.roster.size();
     for (std::size_t i = 0; i < manifest.trackCount; ++i)
         manifest.roster[i] = expectedRoster[i];
-    if (expectedGeneration == 0 || status.generation != expectedGeneration) {
+    const auto reject = [&](TakeReadbackError error) {
         manifest.valid = false;
         manifest.complete = false;
         manifest.outcome = TakeReadbackOutcome::rejected;
-        manifest.error = TakeReadbackError::generation_mismatch;
-        manifest.reason = TakeManifestReason::generation_mismatch;
+        manifest.error = error;
+        manifest.reason = manifestReasonFromError(error);
         return manifest;
+    };
+    if (expectedGeneration == 0 || status.generation != expectedGeneration)
+        return reject(TakeReadbackError::generation_mismatch);
+    if (expectedOwner != nullptr) {
+        if (!expectedOwner->valid() || status.issuer != expectedOwner->issuer ||
+            status.generation != expectedOwner->generation)
+            return reject(TakeReadbackError::owner_mismatch);
+        for (const WavDeliveryArtifact& artifact : artifacts) {
+            if (!(artifact.owner == *expectedOwner))
+                return reject(TakeReadbackError::owner_mismatch);
+        }
     }
     const TakeReadbackResult result =
         validateTakeReadback(status, expectedRoster, artifacts);
@@ -315,4 +334,27 @@ inline TakeReadbackManifest buildTakeReadbackManifest(
     return manifest;
 }
 
+} // namespace take_readback_detail
+
+inline TakeReadbackManifest buildTakeReadbackManifest(
+    const multitrack_take::CoordinatorStatus& status,
+    std::uint64_t expectedGeneration,
+    std::span<const take_authorization::TrackKind> expectedRoster,
+    std::span<const WavDeliveryArtifact> artifacts) noexcept {
+    return take_readback_detail::buildManifest(
+        status, expectedGeneration, nullptr, expectedRoster, artifacts);
+}
+
+// Generation/owner-bound form: the expected owner must match the real
+// coordinator owner, and every artifact must declare the same owner
+// (issuer + generation), so an old take's same-layout files cannot be
+// recombined into a newer take's manifest.
+inline TakeReadbackManifest buildTakeReadbackManifest(
+    const multitrack_take::CoordinatorStatus& status,
+    const take_authorization::TakeOwnerIdentity& expectedOwner,
+    std::span<const take_authorization::TrackKind> expectedRoster,
+    std::span<const WavDeliveryArtifact> artifacts) noexcept {
+    return take_readback_detail::buildManifest(
+        status, expectedOwner.generation, &expectedOwner, expectedRoster, artifacts);
+}
 } // namespace fw::test

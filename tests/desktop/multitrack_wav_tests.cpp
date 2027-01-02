@@ -2449,6 +2449,108 @@ void variedBlockSizesNearMaxOriginSealAndRejectOldToken() {
     }
 }
 
+void preparedTakeManifestRequiresSameOwnerGenerationAndLayout() {
+    using namespace assembler_test;
+    const std::array<auth::TakeTrack, 2> roster{
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Host)};
+    const std::array<auth::TrackKind, 2> kinds{auth::TrackKind::Programme,
+                                               auth::TrackKind::Host};
+    const std::array<std::uint8_t, 16> programmeBlock{
+        0x11, 0x12, 0x13, 0x14, 0x21, 0x22, 0x23, 0x24,
+        0x31, 0x32, 0x33, 0x34, 0x41, 0x42, 0x43, 0x44};
+    const std::array<std::uint8_t, 16> hostBlock{
+        0xA1, 0xA2, 0xA3, 0xA4, 0xB1, 0xB2, 0xB3, 0xB4,
+        0xC1, 0xC2, 0xC3, 0xC4, 0xD1, 0xD2, 0xD3, 0xD4};
+    const auto createAndComplete = [&](const std::filesystem::path& path) {
+        PreparedWavTakeRequest request;
+        request.directory = path;
+        request.destination = "prepared-owner-layout";
+        request.roster = roster;
+        request.channels = 1;
+        request.sampleRate = 48000;
+        request.bytesPerFrame = 4;
+        request.framesPerBlock = 4;
+        request.originFrame = 640;
+        request.capacityBlocks = 4;
+        request.generation = 1;
+        request.domain = ma::ClockDomain{141, true};
+        auto created = PreparedWavTake::create(request);
+        check(created.ok && created.take && created.owner.valid() &&
+                  created.owner == created.take->identity() &&
+                  created.owner.generation == request.generation &&
+                  created.owner.issuer == created.take->take().issuer(),
+              "manifest-owner: prepared result carries its gate/generation owner identity");
+        const std::array<fw::block_owner::OutputBlock, 2> outputs{{
+            fw::block_owner::OutputBlock{auth::TrackKind::Programme,
+                                         std::span<const std::uint8_t>(programmeBlock)},
+            fw::block_owner::OutputBlock{auth::TrackKind::Host,
+                                         std::span<const std::uint8_t>(hostBlock)}}};
+        check(created.take->owner().submit(created.take->ticket(), created.take->domain(),
+                                           outputs, 0, 4).committed &&
+                  created.take->writer().pumpOnce().hadBlock &&
+                  created.take->owner().stop().ok &&
+                  created.take->writer().drainAndFinish().ok &&
+                  created.take->take().status().phase == mt::CoordinatorPhase::complete,
+              "manifest-owner: prepared take completes one same-layout block");
+        return created;
+    };
+
+    TempDir firstDir;
+    TempDir secondDir;
+    auto first = createAndComplete(firstDir.path);
+    auto second = createAndComplete(secondDir.path);
+    check(first.owner.issuer != second.owner.issuer &&
+              first.owner.generation == second.owner.generation,
+          "manifest-owner: independent takes have distinct owner ids with the same layout");
+
+    const auto firstProgramme = readFile(first.take->sink(auth::TrackKind::Programme)->path());
+    const auto firstHost = readFile(first.take->sink(auth::TrackKind::Host)->path());
+    const auto secondProgramme = readFile(second.take->sink(auth::TrackKind::Programme)->path());
+    const auto secondHost = readFile(second.take->sink(auth::TrackKind::Host)->path());
+    check(firstProgramme == secondProgramme && firstHost == secondHost,
+          "manifest-owner: same layout and payload produce identical artifact bytes");
+    const auto spanOf = [](const std::vector<std::uint8_t>& bytes) {
+        return std::span<const std::uint8_t>(bytes);
+    };
+    const std::array<WavDeliveryArtifact, 2> oldArtifacts{{
+        WavDeliveryArtifact{auth::TrackKind::Programme, WavArtifactIdentity{1201},
+                            spanOf(firstProgramme), first.owner},
+        WavDeliveryArtifact{auth::TrackKind::Host, WavArtifactIdentity{1202},
+                            spanOf(firstHost), first.owner}}};
+    const mt::CoordinatorStatus secondStatus = second.take->take().status();
+    const TakeReadbackManifest unbound =
+        buildTakeReadbackManifest(secondStatus, second.owner, kinds, oldArtifacts);
+    check(!unbound.valid && !unbound.complete &&
+              unbound.outcome == TakeReadbackOutcome::rejected &&
+              unbound.error == TakeReadbackError::owner_mismatch &&
+              unbound.reason == TakeManifestReason::owner_mismatch &&
+              takeManifestReasonName(unbound.reason) == "owner_mismatch",
+          "manifest-owner: old take artifacts cannot be synthesized into the new take manifest");
+    const TakeReadbackManifest wrongStatusOwner =
+        buildTakeReadbackManifest(secondStatus, first.owner, kinds, oldArtifacts);
+    check(!wrongStatusOwner.valid && !wrongStatusOwner.complete &&
+              wrongStatusOwner.error == TakeReadbackError::owner_mismatch &&
+              wrongStatusOwner.reason == TakeManifestReason::owner_mismatch,
+          "manifest-owner: coordinator status owner must match the prepared owner result");
+    const std::array<WavDeliveryArtifact, 2> newArtifacts{{
+        WavDeliveryArtifact{auth::TrackKind::Programme, WavArtifactIdentity{1203},
+                            spanOf(secondProgramme), second.owner},
+        WavDeliveryArtifact{auth::TrackKind::Host, WavArtifactIdentity{1204},
+                            spanOf(secondHost), second.owner}}};
+    const TakeReadbackManifest good =
+        buildTakeReadbackManifest(secondStatus, second.owner, kinds, newArtifacts);
+    check(good.valid && good.complete && good.reason == TakeManifestReason::none &&
+              good.issuer == second.owner.issuer &&
+              good.generation == second.owner.generation,
+          "manifest-owner: same-generation bound manifest accepts its own real readback");
+    check(readFile(first.take->sink(auth::TrackKind::Programme)->path()) == firstProgramme &&
+              readFile(first.take->sink(auth::TrackKind::Host)->path()) == firstHost &&
+              readFile(second.take->sink(auth::TrackKind::Programme)->path()) == secondProgramme &&
+              readFile(second.take->sink(auth::TrackKind::Host)->path()) == secondHost,
+          "manifest-owner: rejected cross-generation manifest leaves old and new artifacts unchanged");
+}
+
 } // namespace
 
 int main() {
@@ -2472,6 +2574,7 @@ int main() {
     captureSeamDisposableWavShortWriteRecoversPrefix();
     combinedNthTrackFlushAndSealFailuresKeepExplicitDisposition();
     preparedWavTakePreprovisionsAndRollsBackFailedCreation();
+    preparedTakeManifestRequiresSameOwnerGenerationAndLayout();
     captureRelativeOffsetMapsToNearMaxWavOriginReadback();
     variedBlockSizesNearMaxOriginSealAndRejectOldToken();
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";

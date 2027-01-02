@@ -196,6 +196,10 @@ struct WavDeliveryArtifact {
     take_authorization::TrackKind role = take_authorization::TrackKind::Programme;
     WavArtifactIdentity identity{};
     std::span<const std::uint8_t> bytes{};
+    // Prepare/owner identity this artifact was actually read from
+    // (issuer + generation). Default zero means unbound and is refused
+    // by generation-bound manifest checks.
+    take_authorization::TakeOwnerIdentity owner{};
 };
 
 namespace wav_delivery_detail {
