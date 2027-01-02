@@ -22,6 +22,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -836,6 +837,99 @@ void lateGapAndMixedClockRejectedWithoutFabricatingFrames() {
           "late-gap: only the two real 4-frame blocks are sealed; no fabricated metadata");
 }
 
+
+// Minimal, deterministic copy-byte count for the existing owner ->
+// assembler -> staging -> writer -> coordinator path at 1, 2 and 3
+// tracks. This is a bounded synthetic byte-count check only: it uses no
+// timers, makes no scheduling or hard-realtime claim and opens no
+// device or file.
+void boundedSyntheticCopyByteCountForOneTwoThreeTracks() {
+    struct CountingSink final : MultiTrackSink {
+        std::uint64_t bytes = 0;
+        std::uint64_t calls = 0;
+        std::uint64_t sealed = 0;
+        std::uint64_t sealCalls = 0;
+        bool append(std::span<const std::uint8_t> payload, std::uint32_t) noexcept override {
+            bytes += payload.size();
+            ++calls;
+            return true;
+        }
+        bool seal(std::uint32_t committed) noexcept override {
+            sealed = committed;
+            ++sealCalls;
+            return true;
+        }
+    };
+    constexpr std::uint32_t kFrames = 4;
+    constexpr std::uint32_t kBytesPerFrame = 8;
+    constexpr std::uint32_t kBlocks = 16;
+    const std::array<TrackKind, 3> kinds{TrackKind::Programme, TrackKind::Host,
+                                         TrackKind::Guest};
+    for (std::size_t tracks = 1; tracks <= 3; ++tracks) {
+        std::array<TakeTrack, 3> roster{};
+        std::array<std::unique_ptr<CountingSink>, 3> sinks{};
+        std::array<SinkBinding, 3> bindings{};
+        for (std::size_t t = 0; t < tracks; ++t) {
+            roster[t] = TakeTrack::reviewedTrack(kinds[t]);
+            sinks[t] = std::make_unique<CountingSink>();
+            bindings[t] = SinkBinding{kinds[t], sinks[t].get()};
+        }
+        const std::string destination = "owner-byte-count-" + std::to_string(tracks);
+        MultiTrackTakeCoordinator take(kBytesPerFrame);
+        MultiTrackStaging staging(4, tracks, kBytesPerFrame, kFrames);
+        const auto rosterSpan = std::span<const TakeTrack>(roster.data(), tracks);
+        check(take.arm(ArmRequest{TakeSource::LocalForeground, true, rosterSpan,
+                                  destination, 1})
+                  .ok,
+              "byte-count: reviewed take arms");
+        check(take.bindSinks(std::span<const SinkBinding>(bindings.data(), tracks),
+                             destination, 1)
+                  .ok,
+              "byte-count: sinks bind in plan order");
+        const auto [beginResult, ticketOpt] = take.begin(1);
+        check(beginResult.ok && ticketOpt.has_value(), "byte-count: begin issues ticket");
+        const TakeTicket ticket = *ticketOpt;
+        check(staging.start(1, ticket), "byte-count: staging starts");
+        SameClockStemAssembler assembler(staging, take, kBytesPerFrame, kFrames);
+        SameClockBlockOwner owner(assembler);
+        const ClockDomain domain{81, true};
+        check(owner.bind(1, ticket, domain, rosterSpan), "byte-count: owner binds");
+        StagingWriterAdapter writer(staging, take);
+        check(writer.bind(ticket), "byte-count: writer binds");
+
+        std::array<std::array<std::uint8_t, kFrames * kBytesPerFrame>, 3> source{};
+        for (std::uint32_t block = 0; block < kBlocks; ++block) {
+            std::array<OutputBlock, 3> outputs{};
+            for (std::size_t t = 0; t < tracks; ++t) {
+                for (std::size_t i = 0; i < source[t].size(); ++i)
+                    source[t][i] = static_cast<std::uint8_t>((block * 17 + t * 31 + i) & 0xFF);
+                outputs[t] = OutputBlock{
+                    kinds[t], std::span<const std::uint8_t>(source[t].data(), source[t].size())};
+            }
+            const OwnerResult pushed =
+                owner.submit(ticket, domain, std::span<const OutputBlock>(outputs.data(), tracks),
+                             block * kFrames, kFrames);
+            check(pushed.ok && pushed.committed, "byte-count: complete block commits");
+            check(writer.pumpOnce().ok, "byte-count: committed block pumps");
+        }
+        check(owner.stop().ok && writer.drainAndFinish().ok &&
+                  writer.phase() == WriterPhase::finished &&
+                  take.status().phase == CoordinatorPhase::complete,
+              "byte-count: bounded take finishes cleanly");
+        const std::uint64_t perTrackBytes =
+            static_cast<std::uint64_t>(kBlocks) * kFrames * kBytesPerFrame;
+        for (std::size_t t = 0; t < tracks; ++t) {
+            check(sinks[t]->bytes == perTrackBytes && sinks[t]->calls == kBlocks &&
+                      sinks[t]->sealCalls == 1 && sinks[t]->sealed == kBlocks * kFrames,
+                  "byte-count: each track sees exactly its bounded payload bytes once");
+        }
+        check(static_cast<std::uint64_t>(take.status().committedFrames) == kBlocks * kFrames &&
+                  take.status().acceptedFrames == perTrackBytes / kBytesPerFrame &&
+                  owner.status().expectedFirstFrame == kBlocks * kFrames,
+              "byte-count: frame and byte accounting stay linear and bounded");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -844,6 +938,7 @@ int main() {
         structuralRejectionsPreserveRetryAndAcceptIndependentSilence();
         ownerStopAbortFullAndReadbackStateMapping();
         lateGapAndMixedClockRejectedWithoutFabricatingFrames();
+        boundedSyntheticCopyByteCountForOneTwoThreeTracks();
         std::cout << "same_clock_block_owner: one-callback coherent block facade ok\n";
         return 0;
     } catch (const std::exception& error) {
