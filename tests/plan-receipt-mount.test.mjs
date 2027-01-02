@@ -125,4 +125,18 @@ test('mountStudio plan-receipt diagnostic uses the live revision and withdraws o
   receive({ type: 'engine', run, state: 'stopped' });
   assert.equal(studio.planReceiptDiagnostic.latest(), null, 'stop withdraws the cached receipt');
   assert.equal(studio.planReceiptDiagnostic.query(), null);
+  // Restart into a fresh run: revision resets and the query sequence
+  // does not. A late response carrying the old run must not confirm
+  // the new run's first revision.
+  studio.action('probe');
+  const nextRun = last('start').run;
+  assert.notEqual(nextRun, run);
+  receive({ type: 'engine', run: nextRun, state: 'running', buffer: 480 });
+  apply(() => { model.mix.edges[0].enabled = !model.mix.edges[0].enabled; });
+  assert.equal(last('mix').revision, 1, 'new run revision resets to 1');
+  assert.deepEqual(studio.planReceiptDiagnostic.query(), { query: 7, run: nextRun, revision: 1, binding: 0 });
+  receive({ type: 'planReceipt', run, revision: 1, query: 7, state: 'applied' });
+  assert.equal(studio.planReceiptDiagnostic.latest(), null, 'old-run response must not confirm the new run');
+  receive({ type: 'planReceipt', run: nextRun, revision: 1, query: 7, state: 'applied' });
+  assert.equal(studio.planReceiptDiagnostic.latest().confirmed, true);
 });
