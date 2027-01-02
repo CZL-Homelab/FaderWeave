@@ -2511,8 +2511,12 @@ void preparedTakeManifestRequiresSameOwnerGenerationAndLayout() {
         check(created.ok && created.take && created.owner.valid() &&
                   created.owner == created.take->identity() &&
                   created.owner.generation == request.generation &&
-                  created.owner.issuer == created.take->take().issuer(),
-              "manifest-owner: prepared result carries its gate/generation owner identity");
+                  created.owner.issuer == created.take->take().issuer() &&
+                  created.take->sink(auth::TrackKind::Programme)->ok() &&
+                  created.take->sink(auth::TrackKind::Host)->ok() &&
+                  created.take->sink(auth::TrackKind::Programme)->writtenFrames() == 0 &&
+                  created.take->sink(auth::TrackKind::Host)->writtenFrames() == 0,
+              "manifest-owner: prepared result carries its owner identity and ready sinks");
         const std::array<fw::block_owner::OutputBlock, 2> outputs{{
             fw::block_owner::OutputBlock{auth::TrackKind::Programme,
                                          std::span<const std::uint8_t>(programmeBlock)},
@@ -2565,6 +2569,17 @@ void preparedTakeManifestRequiresSameOwnerGenerationAndLayout() {
               wrongStatusOwner.error == TakeReadbackError::owner_mismatch &&
               wrongStatusOwner.reason == TakeManifestReason::owner_mismatch,
           "manifest-owner: coordinator status owner must match the prepared owner result");
+    const mt::CoordinatorStatus secondAfterReject = second.take->take().status();
+    check(secondAfterReject.phase == secondStatus.phase &&
+              secondAfterReject.error == secondStatus.error &&
+              secondAfterReject.acceptedFrames == secondStatus.acceptedFrames &&
+              secondAfterReject.committedFrames == secondStatus.committedFrames &&
+              secondAfterReject.boundDestination == secondStatus.boundDestination &&
+              secondAfterReject.boundTrackCount == secondStatus.boundTrackCount &&
+              secondAfterReject.ticket == secondStatus.ticket &&
+              second.take->sink(auth::TrackKind::Programme)->ok() &&
+              second.take->sink(auth::TrackKind::Host)->ok(),
+          "manifest-owner: rejected stale readback leaves current take state and sinks unchanged");
     const std::array<WavDeliveryArtifact, 2> newArtifacts{{
         WavDeliveryArtifact{auth::TrackKind::Programme, WavArtifactIdentity{1203},
                             spanOf(secondProgramme), second.owner},
@@ -2645,6 +2660,115 @@ void fileFinalizationFaultsAreTerminalAndPreserveExistingArtifacts() {
     }
     check(readFile(dir.path / "existing.wav") == oldArtifact,
           "file-fault: pre-existing artifact is never overwritten or removed");
+}
+
+void preparedTakeCaptureAbortPrefixAndReadFailureClassification() {
+    using namespace assembler_test;
+    const std::array<auth::TakeTrack, 2> roster{
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Host)};
+    const std::array<auth::TrackKind, 2> kinds{auth::TrackKind::Programme,
+                                               auth::TrackKind::Host};
+    TempDir dir;
+    PreparedWavTakeRequest request;
+    request.directory = dir.path;
+    request.destination = "prepared-capture-abort-prefix";
+    request.roster = roster;
+    request.channels = 1;
+    request.sampleRate = 48000;
+    request.bytesPerFrame = 4;
+    request.framesPerBlock = 4;
+    request.originFrame = 720;
+    request.capacityBlocks = 4;
+    request.generation = 1;
+    request.domain = ma::ClockDomain{171, true};
+    auto created = PreparedWavTake::create(request);
+    check(created.ok && created.take && created.take->sink(auth::TrackKind::Programme)->ok() &&
+              created.take->sink(auth::TrackKind::Host)->ok(),
+          "capture-abort: prepared sinks are ready for the bounded synthetic take");
+    std::array<std::uint8_t, 16> pBytes{}, hBytes{};
+    for (std::size_t i = 0; i < pBytes.size(); ++i) {
+        pBytes[i] = static_cast<std::uint8_t>(0x61u + i);
+        hBytes[i] = static_cast<std::uint8_t>(0xB1u + i * 3u);
+    }
+    const std::array<fw::block_owner::OutputBlock, 2> outputs{{
+        fw::block_owner::OutputBlock{auth::TrackKind::Programme,
+                                     std::span<const std::uint8_t>(pBytes)},
+        fw::block_owner::OutputBlock{auth::TrackKind::Host,
+                                     std::span<const std::uint8_t>(hBytes)}}};
+    check(created.take->owner().submit(created.take->ticket(), created.take->domain(),
+                                       outputs, 0, 4).committed &&
+              created.take->writer().pumpOnce().hadBlock &&
+              created.take->sink(auth::TrackKind::Programme)->writtenFrames() == 4 &&
+              created.take->sink(auth::TrackKind::Host)->writtenFrames() == 4,
+          "capture-abort: one coherent block reaches both independent sinks");
+    const ma::AssemblerResult pending =
+        created.take->owner().abort();
+    check(!pending.ok && pending.error == ma::AssemblerError::abort_pending &&
+              created.take->owner().status().phase == fw::block_owner::OwnerPhase::aborted &&
+              created.take->staging().status().producerQuiesced &&
+              created.take->take().phase() == mt::CoordinatorPhase::running,
+          "capture-abort: producer quiesce is pending until the writer completes abort");
+    check(created.take->writer().requestAbort(st::StagingAbortReason::interrupted) &&
+              created.take->writer().completeAbort().ok &&
+              created.take->writer().phase() == mw::WriterPhase::aborted &&
+              created.take->writer().error() == mw::WriterError::interrupted,
+          "capture-abort: writer request/ack handshake completes the interrupted abort");
+    const mt::CoordinatorStatus status = created.take->take().status();
+    check(status.phase == mt::CoordinatorPhase::failed &&
+              status.error == mt::CoordinatorError::interrupted &&
+              status.committedFrames == 4 && status.acceptedFrames == 4 &&
+              status.multi.has_value() && status.multi->recovered &&
+              created.take->sink(auth::TrackKind::Programme)->ok() &&
+              created.take->sink(auth::TrackKind::Host)->ok(),
+          "capture-abort: coordinator seals only the delivered prefix and stays failed");
+    const auto pFile = readFile(dir.path / "programme.wav");
+    const auto hFile = readFile(dir.path / "host.wav");
+    verifyWavHeaderWithOrigin(pFile, 1, 48000, 4, 720);
+    verifyWavHeaderWithOrigin(hFile, 1, 48000, 4, 720);
+    const auto spanOf = [](const std::vector<std::uint8_t>& bytes) {
+        return std::span<const std::uint8_t>(bytes);
+    };
+    const std::array<WavDeliveryArtifact, 2> delivered{{
+        WavDeliveryArtifact{auth::TrackKind::Programme, WavArtifactIdentity{1301}, spanOf(pFile),
+                            created.owner},
+        WavDeliveryArtifact{auth::TrackKind::Host, WavArtifactIdentity{1302}, spanOf(hFile),
+                            created.owner}}};
+    const TakeReadbackManifest abortedManifest =
+        buildTakeReadbackManifest(status, created.owner, kinds, delivered);
+    check(abortedManifest.valid && !abortedManifest.complete &&
+              abortedManifest.outcome == TakeReadbackOutcome::recovered_common_prefix &&
+              abortedManifest.reason == TakeManifestReason::recovered_common_prefix &&
+              abortedManifest.issuer == created.owner.issuer &&
+              abortedManifest.generation == created.owner.generation &&
+              abortedManifest.committedFrames == 4 && abortedManifest.acceptedFrames == 4,
+          "capture-abort: owner-bound manifest classifies real aborted files as recovered prefix");
+
+    // A failed artifact read (truncated host readback) must be rejected,
+    // never recovered, and must not change the current take state or files.
+    const std::vector<std::uint8_t> truncatedHost(hFile.begin(), hFile.begin() + 43);
+    std::array<WavDeliveryArtifact, 2> unreadable = delivered;
+    unreadable[1].bytes = spanOf(truncatedHost);
+    const TakeReadbackManifest readFailed =
+        buildTakeReadbackManifest(status, created.owner, kinds, unreadable);
+    check(!readFailed.valid && !readFailed.complete &&
+              readFailed.outcome == TakeReadbackOutcome::rejected &&
+              readFailed.error == TakeReadbackError::artifacts_invalid &&
+              readFailed.reason == TakeManifestReason::artifacts_invalid,
+          "capture-abort: failed artifact read is rejected as artifacts_invalid");
+    const mt::CoordinatorStatus afterReadFailure = created.take->take().status();
+    check(afterReadFailure.phase == status.phase &&
+              afterReadFailure.error == status.error &&
+              afterReadFailure.acceptedFrames == status.acceptedFrames &&
+              afterReadFailure.committedFrames == status.committedFrames &&
+              afterReadFailure.boundTrackCount == status.boundTrackCount &&
+              afterReadFailure.boundDestination == status.boundDestination &&
+              afterReadFailure.ticket == status.ticket &&
+              readFile(dir.path / "programme.wav") == pFile &&
+              readFile(dir.path / "host.wav") == hFile &&
+              created.take->sink(auth::TrackKind::Programme)->ok() &&
+              created.take->sink(auth::TrackKind::Host)->ok(),
+          "capture-abort: rejected read failure leaves current state and files unchanged");
 }
 
 void disposableSinkAndPreparedCleanupRespectOwnedFilesAndPaths() {
@@ -2885,6 +3009,7 @@ int main() {
     combinedNthTrackFlushAndSealFailuresKeepExplicitDisposition();
     preparedWavTakePreprovisionsAndRollsBackFailedCreation();
     preparedTakeManifestRequiresSameOwnerGenerationAndLayout();
+    preparedTakeCaptureAbortPrefixAndReadFailureClassification();
     fileFinalizationFaultsAreTerminalAndPreserveExistingArtifacts();
     preparedTakeFailedCreatePreservesExistingCompletedArtifacts();
     disposableSinkAndPreparedCleanupRespectOwnedFilesAndPaths();
