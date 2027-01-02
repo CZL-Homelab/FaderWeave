@@ -345,28 +345,35 @@ public:
     // (current ticket only). Delivers nothing further and discards
     // nothing yet. Returns false with no state change for a stale
     // ticket or a non-open/draining phase.
+    //
+    // The reason is frozen by the first successful phase CAS:
+    // only the thread that wins open/draining -> aborting publishes
+    // the code, and only then, before the abortRequested_ release
+    // store. A repeat request that observes aborting, a request
+    // that loses the CAS, and every failed request (stale ticket,
+    // idle/closed/aborted) write nothing, so a later same-ticket
+    // call can never rewrite a pending or sealed reason.
     bool requestAbort(TakeTicket ticket, StagingAbortReason reason) {
         if (ticket.generation != boundGeneration_.load(std::memory_order_acquire) ||
             ticket.serial != boundSerial_.load(std::memory_order_acquire))
             return false;
-        // Publish the reason first, then win the phase CAS:
-        // a reader that sees aborting also sees this code.
-        abortReasonCode_.store(static_cast<std::uint8_t>(reason) + 1,
-                               std::memory_order_relaxed);
         StagingPhase expected = phase_.load(std::memory_order_acquire);
         for (;;) {
-            if (expected == StagingPhase::aborting) {
-                abortRequested_.store(true, std::memory_order_release);
-                return true; // Idempotent repeat request.
-            }
+            if (expected == StagingPhase::aborting)
+                return true; // Idempotent repeat; the CAS winner owns the reason.
             if (expected != StagingPhase::open && expected != StagingPhase::draining)
-                return false;
+                return false; // Terminal/idle: no state change.
             if (phase_.compare_exchange_strong(expected, StagingPhase::aborting,
                                                std::memory_order_acq_rel,
                                                std::memory_order_acquire)) {
+                abortReasonCode_.store(static_cast<std::uint8_t>(reason) + 1,
+                                       std::memory_order_release);
                 abortRequested_.store(true, std::memory_order_release);
                 return true;
             }
+            // CAS failed: expected was refreshed. Loop and re-check
+            // whether aborting (winner owns the reason) or a
+            // terminal phase (no state change).
         }
     }
 
@@ -460,9 +467,11 @@ private:
     std::atomic<bool> abortRequested_{false};
     std::atomic<bool> producerQuiesced_{false};
     // Atomic reason encoding: 0 = none, 1.. = StagingAbortReason + 1.
-    // Written only by requestAbort() (after the ticket check and
-    // before the abortRequested_ release store); read only by
-    // status(), gated on abortRequested_.
+    // Written only by the requestAbort() caller that wins the
+    // open/draining -> aborting CAS, before the abortRequested_
+    // release store; repeats and failures never write it. Read
+    // only by status(), gated on abortRequested_, so a torn
+    // snapshot may omit the reason but never report a wrong one.
     std::atomic<std::uint8_t> abortReasonCode_{0};
 };
 
