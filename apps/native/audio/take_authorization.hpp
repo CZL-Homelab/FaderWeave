@@ -15,13 +15,20 @@
 // all validation runs before any mutation, and no partial arm is
 // ever recorded. Generations and ticket serials are monotonic and
 // are never reused, even for an armed take that is stopped before
-// it runs, and even after a failure.
+// it runs, and even after a failure. They are only unique per
+// gate, though: two independent TakeAuthorization instances both
+// issue generation 1 / serial 1 for their first take. Every issued
+// ticket therefore also carries the issuer identity of the gate
+// that issued it (non-zero, never reused in this process), so a
+// ticket from a foreign gate can never satisfy this gate's
+// (generation, serial) check by coincidence.
 //
 // Approval source is exactly one value: LocalForeground. Scene,
 // Phone, Macro and Reconnect are distinct sources and are always
 // rejected. A take is bound to the generation allocated when it was
 // armed; begin() and every accept() must present that binding.
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -138,10 +145,19 @@ struct TakePlan {
 };
 
 // Ticket issued only by a successful begin(). It binds one running
-// take to (generation, serial); neither value is ever reused.
+// take to (issuer, generation, serial); neither generation nor
+// serial is ever reused by the issuing gate, and the issuer is
+// unique per TakeAuthorization instance, so the triple uniquely
+// names one take among independent gates that happen to share a
+// generation and serial. Equality (and therefore every accept()
+// check) compares all three fields. valid() still only requires
+// generation and serial: a fabricated ticket with issuer 0 is
+// structurally valid for staging-only use, but it can never equal
+// a gate-issued ticket, whose issuer is always non-zero.
 struct TakeTicket {
     std::uint64_t generation = 0;
     std::uint64_t serial = 0;
+    std::uint64_t issuer = 0; // Issuing TakeAuthorization; 0 = unissued.
 
     bool valid() const noexcept { return generation != 0 && serial != 0; }
     bool operator==(const TakeTicket&) const = default;
@@ -161,6 +177,7 @@ struct BeginResult {
 struct TakeStatus {
     TakeState state = TakeState::Stopped;
     TakeError lastError = TakeError::none;
+    std::uint64_t issuer = 0;          // This gate's issuer identity.
     std::uint64_t generation = 0;      // Last issued generation; 0 = none.
     std::uint64_t nextGeneration = 1;  // Generation the next arm expects.
     std::uint64_t acceptedFrames = 0;  // Frames accepted by the current take.
@@ -233,14 +250,28 @@ inline bool isSafeDestinationId(std::string_view destination, TakeError& error) 
 
 class TakeAuthorization {
 public:
-    TakeAuthorization() = default;
+    TakeAuthorization() : issuerId_(nextIssuerId()) {}
+    // Exclusive ownership of one issuer identity. Copying or
+    // moving a gate would duplicate issuerId_ (and the live ticket,
+    // armed plan and destination history it names), so two
+    // supposedly independent gates would issue tickets that are
+    // indistinguishable from one another and the issuer uniqueness
+    // above would silently fail. No caller copies or moves a gate:
+    // the coordinator holds one in place and tests default-construct
+    // their own. A replacement gate must be freshly constructed, so
+    // it gets a new issuer and starts Stopped with no authorization.
+    TakeAuthorization(const TakeAuthorization&) = delete;
+    TakeAuthorization& operator=(const TakeAuthorization&) = delete;
+    TakeAuthorization(TakeAuthorization&&) = delete;
+    TakeAuthorization& operator=(TakeAuthorization&&) = delete;
 
     TakeState state() const noexcept { return state_; }
     TakeStatus status() const noexcept {
-        return TakeStatus{state_, lastError_, lastIssuedGeneration_, nextGeneration_,
-                          acceptedFrames_, armedPlan_.has_value(),
+        return TakeStatus{state_, lastError_, issuerId_, lastIssuedGeneration_,
+                          nextGeneration_, acceptedFrames_, armedPlan_.has_value(),
                           lastFinishedPlan_.has_value()};
     }
+    std::uint64_t issuer() const noexcept { return issuerId_; }
     std::uint64_t generation() const noexcept { return lastIssuedGeneration_; }
     std::uint64_t nextGeneration() const noexcept { return nextGeneration_; }
     std::uint64_t acceptedFrames() const noexcept { return acceptedFrames_; }
@@ -251,6 +282,17 @@ public:
     // Valid while Armed or Running.
     std::optional<TakePlan> currentPlan() const {
         return (state_ == TakeState::Armed || state_ == TakeState::Running) ? armedPlan_ : std::nullopt;
+    }
+    // Non-allocating counterpart of currentPlan(): reads only the
+    // generation field of the armed plan while Armed or Running,
+    // and never copies a TakePlan (and its destination string).
+    // Safe from noexcept / per-block paths where a bad_alloc from
+    // a plan copy would terminate.
+    std::optional<std::uint64_t> currentPlanGeneration() const noexcept {
+        return (state_ == TakeState::Armed || state_ == TakeState::Running) &&
+                       armedPlan_.has_value()
+                   ? std::optional<std::uint64_t>(armedPlan_->generation)
+                   : std::nullopt;
     }
     // Read-only history of the last successfully finished take. A
     // failed take never overwrites it and it is never re-armed.
@@ -322,18 +364,20 @@ public:
             return {false, TakeError::not_armed, {}};
         if (expectedGeneration != armedPlan_->generation)
             return {false, TakeError::wrong_generation, {}};
-        if (nextSerial_ == std::numeric_limits<std::uint64_t>::max())
+        if (issuerId_ == 0 || nextSerial_ == std::numeric_limits<std::uint64_t>::max())
             return {false, TakeError::generation_exhausted, {}};
         ++nextSerial_;
-        currentTicket_ = TakeTicket{armedPlan_->generation, nextSerial_};
+        currentTicket_ = TakeTicket{armedPlan_->generation, nextSerial_, issuerId_};
         acceptedFrames_ = 0;
         lastError_ = TakeError::none;
         state_ = TakeState::Running;
         return {true, TakeError::none, currentTicket_};
     }
 
-    // Running only. A ticket that is not the current (generation,
-    // serial) ticket is refused and the frame counter does not move.
+    // Running only. A ticket that is not the current (issuer,
+    // generation, serial) ticket -- including a foreign gate's
+    // ticket with the same generation and serial -- is refused and
+    // the frame counter does not move.
     // Zero frames and frames past kMaxTakeFrames are likewise
     // refused without changing state.
     TakeResult accept(TakeTicket ticket, std::uint32_t count) {
@@ -397,6 +441,23 @@ private:
         destinationHistory_[kDestinationHistoryCapacity - 1] = destination;
     }
 
+    static std::uint64_t nextIssuerId() noexcept {
+        // Process-wide, never reused: the first gate gets 1. The
+        // counter stops at numeric_limits::max() without issuing
+        // it, so it can never wrap into an id already in use. On
+        // exhaustion returns 0 (unissued, never issued to a gate),
+        // and begin() refuses for such a gate.
+        static std::atomic<std::uint64_t> counter{1};
+        std::uint64_t current = counter.load(std::memory_order_relaxed);
+        while (current != std::numeric_limits<std::uint64_t>::max()) {
+            if (counter.compare_exchange_weak(current, current + 1, std::memory_order_relaxed))
+                return current;
+            // `current` now holds the freshly observed value; retry.
+        }
+        return 0;
+    }
+
+    std::uint64_t issuerId_ = 0;
     TakeState state_ = TakeState::Stopped;
     TakeError lastError_ = TakeError::none;
     std::uint64_t lastIssuedGeneration_ = 0;
