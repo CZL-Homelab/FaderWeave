@@ -573,6 +573,8 @@ void Mixer::renderBlock(unsigned output, std::span<Frame> frames, Preview* contr
                 path.clearDelay();
                 effects.clear(send);
                 effects.clear(bus);
+                clearFxCompressor(send);
+                clearFxCompressor(bus);
                 ++meters.resyncs;
                 continue;
             }
@@ -589,6 +591,8 @@ void Mixer::renderBlock(unsigned output, std::span<Frame> frames, Preview* contr
                 path.clearDelay();
                 effects.clear(send);
                 effects.clear(bus);
+                clearFxCompressor(send);
+                clearFxCompressor(bus);
             }
             if (!path.cursor.primed) continue;
             if (!send.empty()) {

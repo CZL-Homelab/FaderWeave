@@ -1103,6 +1103,17 @@ void compressorReadings() {
     check(reading(send.front().slot).live && std::abs(reading(send.front().slot).gain - 0.5f) < 1e-6f,
           "no stale history after clear");
 
+    Matrix reused;
+    attach(reused, 0, 0, {Op{L"delay", 0, 0, {25, 30, 100}}});
+    const auto reusedRack = reused.effects.rack(0, 0);
+    check(reusedRack.front().slot == send.front().slot, "reused node keeps a shared slot id");
+    engine->clear(reusedRack);
+    check(!reading(reusedRack.front().slot).live && reading(reusedRack.front().slot).gain == 1,
+          "clear drops a reused slot reading");
+    Block quiet{};
+    engine->process(reusedRack, quiet);
+    for (const auto s : quiet) check(s.l == 0 && s.r == 0, "reused slot starts without stale history");
+
     // Through the Mixer: apply() invalidates, renders repopulate, removal
     // leaves the slot unavailable.
     auto mixer = std::make_unique<Mixer>();
@@ -1129,6 +1140,82 @@ void compressorReadings() {
     mixer->readMeters();
     tick();
     check(!mixer->readMeters().fxCompressor[slot].live, "removed compressor stays unavailable");
+
+    // A coalesced replace deletes one compressor, replaces a history node
+    // and reuses the old slot for a fresh compressor. No old tail or gain
+    // reading may survive on the new node.
+    Matrix before;
+    before.inputs = 2;
+    before.outputs = 1;
+    before.sends[0][0] = before.sends[1][0] = {1, 1};
+    attach(before, 0, 0, {comp});
+    attach(before, 1, 0, {Op{L"delay", 0, 0, {25, 30, 100}}});
+    Matrix after;
+    after.inputs = 2;
+    after.outputs = 1;
+    after.sends[0][0] = after.sends[1][0] = {1, 1};
+    attach(after, 1, 0, {comp});
+    auto reusedMixer = std::make_unique<Mixer>();
+    reusedMixer->apply(before);
+    Block first, second, rendered;
+    first.fill({0.4f, 0});
+    second.fill({0, 0.4f});
+    for (int i = 0; i < 6; ++i) {
+        reusedMixer->capture(0, first);
+        reusedMixer->capture(1, second);
+        reusedMixer->render(0, rendered);
+    }
+    const auto warm = reusedMixer->readMeters();
+    check(warm.fxCompressor[0].live && std::abs(warm.fxCompressor[0].gain - 0.5f) < 1e-6f,
+          "replacement source compressor is live");
+    auto pending = before;
+    pending.replace(after);
+    reusedMixer->apply(pending);
+    check(!reusedMixer->readMeters().fxCompressor[0].live, "reused slot reading drops on replace");
+    first.fill({});
+    for (int i = 0; i < 8; ++i) {
+        reusedMixer->capture(0, first);
+        reusedMixer->capture(1, second);
+        reusedMixer->render(0, rendered);
+    }
+    const auto reusedMeters = reusedMixer->readMeters();
+    check(reusedMeters.fxCompressor[0].live &&
+          std::abs(reusedMeters.fxCompressor[0].gain - 0.5f) < 1e-6f &&
+          near(rendered.back(), {0, 0.2f}),
+          "new compressor owns the reused slot from a clean state");
+
+    // A timeline resync clears the same engine state as other resets, so
+    // the retained meter snapshot must not keep the pre-clear reading.
+    auto resyncMixer = std::make_unique<Mixer>();
+    Matrix resyncPlan;
+    resyncPlan.inputs = resyncPlan.outputs = 1;
+    resyncPlan.sends[0][0] = {1, 1};
+    attach(resyncPlan, 0, 0, {comp});
+    attach(resyncPlan, fx::bus, 0, {comp});
+    const auto resyncSend = resyncPlan.effects.rack(0, 0).front().slot;
+    const auto resyncBus = resyncPlan.effects.rack(fx::bus, 0).front().slot;
+    check(resyncSend != resyncBus, "resync fixture has distinct send and bus slots");
+    resyncMixer->apply(resyncPlan);
+    signal.fill({0.4f, 0});
+    for (int i = 0; i < 6; ++i) {
+        resyncMixer->capture(0, signal);
+        resyncMixer->render(0, out);
+    }
+    auto live = resyncMixer->readMeters();
+    check(live.fxCompressor[resyncSend].live && live.fxCompressor[resyncBus].live,
+          "resync fixture compressors are live");
+    for (int i = 0; i < 5; ++i) {
+        resyncMixer->capture(0, signal);
+        resyncMixer->render(0, out);
+    }
+    for (int i = 0; i < 12; ++i) resyncMixer->render(0, out);
+    auto cleared = resyncMixer->readMeters();
+    check(cleared.resyncs > 0, "resync fixture actually resynchronized");
+    check(!cleared.fxCompressor[resyncSend].live,
+          "resync clear drops the stale send compressor reading");
+    check(!cleared.fxCompressor[resyncBus].live ||
+          std::abs(cleared.fxCompressor[resyncBus].gain - 1) < 1e-6f,
+          "resync clear drops the stale bus compressor reduction");
 }
 
 } // namespace
