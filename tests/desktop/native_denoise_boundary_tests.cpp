@@ -318,6 +318,88 @@ void routeIsolationAndMute() {
     check(outB.back().r > 0.0025f, "reopening muted route A did not reset route B");
 }
 
+
+void coalescedMuteWithLocalBypass() {
+    const auto build = [](double rangeA, bool openA) {
+        Matrix m;
+        m.inputs = m.outputs = 2;
+        if (openA) m.sends[0][0] = {1, 1};
+        m.sends[1][1] = {1, 1};
+        fx::Draft a, b;
+        const std::array<double, 2> noiseA{-40, rangeA};
+        const std::array<double, 6> comp{-12, 4, 0, 100, 0, 0};
+        check(a.append(L"denoise", 0, 0, noiseA) && a.append(L"compressor", 1, 0, comp),
+              "valid A denoise and compressor");
+        check(b.append(L"compressor", 0, 0, comp), "valid B compressor");
+        check(m.effects.attach(0, 0, a) && m.effects.attach(1, 1, b),
+              "attach independent denoise/meter routes");
+        return m;
+    };
+    const auto active = build(20, true), bypass = build(0, true), closed = build(20, false);
+    const auto compA = active.effects.rack(0, 0)[1].slot;
+    const auto compB = active.effects.rack(1, 1)[0].slot;
+    check(compA != compB, "independent compressor slots");
+    auto mixer = std::make_unique<Mixer>(), reference = std::make_unique<Mixer>();
+    Matrix control = active;
+    mixer->apply(active);
+    reference->apply(active);
+    Block inA, inB, outA, outB, refA, refB, zero{};
+    inA.fill({0.4f, 0});
+    inB.fill({0, 0.4f});
+    const auto tick = [&](Mixer& run, const Block& a, const Block& b, Block& out, Block& other) {
+        run.capture(0, a);
+        run.capture(1, b);
+        run.render(0, out);
+        run.render(1, other);
+    };
+    for (int i = 0; i < 6; ++i) tick(*mixer, inA, inB, outA, outB);
+    const auto warm = mixer->readMeters();
+    check(warm.fxCompressor[compA].live && warm.fxCompressor[compB].live,
+          "both compressor readings warm before coalesced boundary");
+    const float expectedB = warm.fxCompressor[compB].gain;
+    // Refill the last-block meter snapshot before applying without a render.
+    for (int i = 0; i < 2; ++i) tick(*mixer, inA, inB, outA, outB);
+
+    // Close/reopen A and toggle its local denoise bypass in one update. The
+    // route privacy boundary must still flush A's FIFO, compressor state and
+    // meter while B's live reading survives exactly.
+    auto pending = control;
+    pending.replace(closed);
+    pending.replace(bypass);
+    mixer->apply(pending);
+    control = pending;
+    control.restart = {};
+    auto after = mixer->readMeters();
+    check(!after.fxCompressor[compA].live,
+          "coalesced close/reopen plus local bypass clears A compressor reading");
+    check(after.fxCompressor[compB].live &&
+          std::bit_cast<std::uint32_t>(after.fxCompressor[compB].gain) ==
+              std::bit_cast<std::uint32_t>(expectedB),
+          "coalesced A boundary preserves B compressor reading bit-exactly");
+    mixer->capture(0, zero);
+    mixer->capture(1, inB);
+    mixer->render(0, outA);
+    mixer->render(1, outB);
+    for (const auto s : outA) check(s.l == 0 && s.r == 0,
+        "coalesced close/reopen plus local bypass emits no stale FIFO audio");
+    reference->capture(0, inA);
+    reference->capture(1, inB);
+    reference->render(0, refA);
+    reference->render(1, refB);
+
+    // A plain local bypass on the reopened route keeps its own neighboring
+    // compressor reading and the independent route reading live.
+    for (int i = 0; i < 6; ++i) tick(*mixer, inA, inB, outA, outB);
+    auto reopened = control;
+    reopened.replace(bypass);
+    mixer->apply(reopened);
+    control = reopened;
+    control.restart = {};
+    after = mixer->readMeters();
+    check(after.fxCompressor[compA].live && after.fxCompressor[compB].live,
+          "local denoise bypass preserves neighboring and remote compressor readings");
+}
+
 void nonFiniteInputRecovery() {
     const auto active = plan(20);
     const auto rack = active.effects.rack(0, 0);
@@ -354,6 +436,7 @@ int main() {
     bypassContinuity();
     oneSidedStereo();
     routeIsolationAndMute();
+    coalescedMuteWithLocalBypass();
     nonFiniteInputRecovery();
     std::cout << "native denoise boundary: ok\n";
     return 0;

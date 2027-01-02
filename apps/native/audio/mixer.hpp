@@ -47,6 +47,25 @@ struct Alignment {
     bool valid() const noexcept { return frames <= maxSyncFrames && (!frames || storage); }
 };
 
+// One route's coalesced state transitions since the last audio-thread apply.
+// Local wet/bypass boundaries are tracked separately from route restarts so
+// a closed/reopened path still flushes while a neighboring processor survives.
+struct RestartCell {
+    std::uint16_t local = 0; // rack node bits whose dry/bypass boundary changed
+    bool hard = false;       // close/reopen, structural or explicit restart
+    constexpr operator bool() const noexcept { return hard || local != 0; }
+    RestartCell& operator=(bool value) noexcept { hard = value; local = 0; return *this; }
+    bool operator==(const RestartCell&) const = default;
+};
+
+struct RestartFlags {
+    std::array<std::array<RestartCell, maxOutputs>, maxInputs> routes{};
+    std::array<std::uint16_t, maxOutputs> localBus{};
+    auto& operator[](unsigned input) noexcept { return routes[input]; }
+    const auto& operator[](unsigned input) const noexcept { return routes[input]; }
+    bool operator==(const RestartFlags&) const = default;
+};
+
 struct Matrix {
     // Input-major coefficients. Zero on both sides closes a path immediately.
     std::array<std::array<Frame, maxOutputs>, maxInputs> sends{};
@@ -56,7 +75,7 @@ struct Matrix {
     std::array<Alignment,maxOutputs> alignment{};
     // Preserve a closed gate even when a later update reopens it before the
     // audio thread has consumed the first one.
-    std::array<std::array<bool, maxOutputs>, maxInputs> restart{};
+    RestartFlags restart{};
     void replace(const Matrix& next) noexcept;
     unsigned inputs = 0, outputs = 0;
 };
