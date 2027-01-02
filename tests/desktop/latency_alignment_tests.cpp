@@ -4,10 +4,12 @@
 // branch buffers are accumulated at the join. CHECK (not assert) so the
 // tests still run and fail under -DNDEBUG / Release.
 #include "audio/latency_alignment.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <iostream>
+#include <limits>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -65,6 +67,92 @@ static std::size_t nonzeroCount(const std::array<float, kBuf>& buf) {
 static std::array<float, kBuf> branch(const LA::Plan& p, unsigned from, unsigned to, unsigned hard) {
     return renderImpulse(hard + findComp(p, from, to));
 }
+// Independent O(n^2 * edges) reference: linear node lookup and full edge
+// rescans, matching the direct definition of arrival and compensation.
+struct RefPlan {
+    bool ok = false;
+    std::vector<unsigned> arrival;
+    std::vector<LA::Compensation> compensations;
+    unsigned maxArrival = 0;
+};
+static RefPlan referencePlan(const std::vector<Node>& nodes,
+                             const std::vector<LA::Edge>& edges) {
+    RefPlan out;
+    const auto indexOf = [&](unsigned id) -> std::size_t {
+        for (std::size_t i = 0; i < nodes.size(); ++i) if (nodes[i].id == id) return i;
+        return nodes.size();
+    };
+    std::vector<unsigned> indegree(nodes.size(), 0);
+    for (const auto& e : edges) ++indegree[indexOf(e.to)];
+    std::vector<std::size_t> order;
+    std::vector<std::size_t> ready;
+    for (std::size_t i = 0; i < nodes.size(); ++i) if (!indegree[i]) ready.push_back(i);
+    while (!ready.empty()) {
+        const auto v = ready.back(); ready.pop_back();
+        order.push_back(v);
+        for (const auto& e : edges) {
+            if (indexOf(e.from) != v) continue;
+            const auto to = indexOf(e.to);
+            if (--indegree[to] == 0) ready.push_back(to);
+        }
+    }
+    if (order.size() != nodes.size()) return out;
+    out.ok = true;
+    out.arrival.assign(nodes.size(), 0);
+    for (const auto v : order) {
+        unsigned best = 0;
+        for (const auto& e : edges) if (indexOf(e.to) == v) {
+            best = std::max(best, out.arrival[indexOf(e.from)]);
+        }
+        const auto own = (nodes[v].bypassed || nodes[v].kind == NodeClass::passthrough)
+                             ? 0u : nodes[v].processingLatency;
+        out.arrival[v] = best + own;
+        out.maxArrival = std::max(out.maxArrival, out.arrival[v]);
+    }
+    for (std::size_t v = 0; v < nodes.size(); ++v) {
+        unsigned best = 0;
+        std::size_t inputs = 0;
+        for (const auto& e : edges) if (indexOf(e.to) == v) {
+            ++inputs;
+            best = std::max(best, out.arrival[indexOf(e.from)]);
+        }
+        if (inputs < 2) continue;
+        for (const auto& e : edges) if (indexOf(e.to) == v) {
+            const unsigned c = best - out.arrival[indexOf(e.from)];
+            if (c) out.compensations.push_back({e.from, e.to, c});
+        }
+    }
+    std::sort(out.compensations.begin(), out.compensations.end(),
+              [](const LA::Compensation& a, const LA::Compensation& b) {
+                  return a.to != b.to ? a.to < b.to : a.from < b.from;
+              });
+    return out;
+}
+static void checkPlanAgainstReference(const LA::Plan& plan,
+                                      const std::vector<LA::Edge>& edges,
+                                      const RefPlan& ref) {
+    CHECK(plan.ok() && ref.ok);
+    CHECK(plan.maxArrival() == ref.maxArrival);
+    const auto comps = plan.compensations();
+    CHECK(comps.size() == ref.compensations.size());
+    const auto common = std::min(comps.size(), ref.compensations.size());
+    for (std::size_t i = 0; i < common; ++i) {
+        CHECK(comps[i].from == ref.compensations[i].from);
+        CHECK(comps[i].to == ref.compensations[i].to);
+        CHECK(comps[i].frames == ref.compensations[i].frames);
+    }
+    for (const auto& e : edges) {
+        unsigned expected = 0;
+        for (const auto& c : ref.compensations)
+            if (c.from == e.from && c.to == e.to) expected = c.frames;
+        unsigned frames = std::numeric_limits<unsigned>::max();
+        const auto lookup = plan.compensationFor(e.from, e.to, frames);
+        CHECK(lookup == LA::Plan::Lookup::legal);
+        if (lookup == LA::Plan::Lookup::legal) CHECK(frames == expected);
+        CHECK(plan.hasLegalEdge(e.from, e.to));
+    }
+}
+
 // Every branch must land on the same sample (deviation 0, within the <=1
 // requirement) and the summed join must contain exactly one nonzero sample
 // whose amplitude equals the branch count.
@@ -186,6 +274,165 @@ int main() {
         std::vector<LA::Edge> edges;
         for (unsigned i = 0; i < 129; ++i) edges.push_back({1, 2});
         expectBad(LA::compute({nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)}, edges), LA::Problem::tooLarge);
+    }
+    // Full-size graph: 64 nodes and 128 edge DAG with hard processing,
+    // creative-only and creative+hard nodes, bypassed contributions and
+    // legal zero-compensation edges. Compare every legal edge lookup and
+    // the sorted compensation list/max arrival to the simple reference.
+    {
+        constexpr unsigned kNodeCount = LA::maxNodes;
+        constexpr unsigned kEdgeCount = LA::maxEdges;
+        const auto idOf = [](unsigned i) { return 1000u + i * 7u; };
+        std::vector<Node> nodes;
+        nodes.reserve(kNodeCount);
+        for (unsigned i = 0; i < kNodeCount; ++i) {
+            Node n{};
+            n.id = idOf(i);
+            n.clock = LA::Clock{48000, 1};
+            switch (i % 4) {
+                case 0:
+                    n.kind = NodeClass::passthrough;
+                    break;
+                case 1:
+                    n.kind = NodeClass::processing;
+                    n.processingLatency = 5u + (i * 11u) % 113u;
+                    n.bypassed = (i % 16u == 5u);
+                    break;
+                case 2:
+                    n.kind = NodeClass::creative;
+                    n.processingLatency = 7u + (i * 17u) % 71u;
+                    n.creativeDelay = 100u + (i * 29u) % 2000u;
+                    n.bypassed = (i % 16u == 6u);
+                    break;
+                default:
+                    n.kind = NodeClass::processing;
+                    n.processingLatency = 3u + (i * 19u) % 131u;
+                    break;
+            }
+            nodes.push_back(n);
+        }
+        std::vector<LA::Edge> edges;
+        edges.reserve(kEdgeCount);
+        for (unsigned i = 0; i + 1 < kNodeCount; ++i)
+            edges.push_back({idOf(i), idOf(i + 1)});
+        for (unsigned i = 0; i + 3 < kNodeCount; ++i)
+            edges.push_back({idOf(i), idOf(i + 3)});
+        for (unsigned i = 0; i < 4; ++i)
+            edges.push_back({idOf(i), idOf(i + 5)});
+        CHECK(nodes.size() == 64 && edges.size() == 128);
+
+        auto plan = LA::compute(nodes, edges);
+        const auto ref = referencePlan(nodes, edges);
+        CHECK(plan.ok() && ref.ok);
+        checkPlanAgainstReference(plan, edges, ref);
+
+        // Every node 0..62 feeds a multi-input join (so its reference
+        // arrival is checked through edge compensation), and node 63 is the
+        // terminal node whose arrival is maxArrival.
+        for (unsigned i = 0; i + 1 < kNodeCount; ++i) {
+            bool feedsJoin = false;
+            for (const auto& e : edges) if (e.from == idOf(i)) {
+                unsigned incoming = 0;
+                for (const auto& in : edges) if (in.to == e.to) ++incoming;
+                if (incoming >= 2) feedsJoin = true;
+            }
+            CHECK(feedsJoin);
+        }
+        CHECK(ref.arrival.back() == ref.maxArrival);
+
+        std::size_t zeroLegal = 0, nonzeroLegal = 0;
+        for (const auto& e : edges) {
+            unsigned frames = 0;
+            const auto lookup = plan.compensationFor(e.from, e.to, frames);
+            CHECK(lookup == LA::Plan::Lookup::legal);
+            if (lookup == LA::Plan::Lookup::legal) {
+                if (frames == 0) ++zeroLegal;
+                else ++nonzeroLegal;
+            }
+        }
+        CHECK(zeroLegal > 0 && nonzeroLegal > 0);
+        unsigned unknownFrames = 999;
+        CHECK(plan.compensationFor(idOf(63), idOf(0), unknownFrames) ==
+              LA::Plan::Lookup::unknownEdge);
+        CHECK(!plan.hasLegalEdge(idOf(63), idOf(0)));
+        CHECK(plan.compensationFor(idOf(63), idOf(63), unknownFrames) ==
+              LA::Plan::Lookup::unknownEdge);
+
+        // Changing creative delay alone must not alter hard alignment.
+        auto creativeNodes = nodes;
+        for (auto& n : creativeNodes)
+            if (n.kind == NodeClass::creative) n.creativeDelay += 1234u;
+        auto creativePlan = LA::compute(creativeNodes, edges);
+        CHECK(creativePlan.ok() && creativePlan.maxArrival() == plan.maxArrival());
+        CHECK(creativePlan.compensations().size() == plan.compensations().size());
+
+        // Reordered nodes/edges produce the same public plan contents.
+        std::vector<Node> permNodes = nodes;
+        std::reverse(permNodes.begin(), permNodes.end());
+        std::vector<LA::Edge> permEdges = edges;
+        std::reverse(permEdges.begin(), permEdges.end());
+        std::rotate(permEdges.begin(), permEdges.begin() + 45, permEdges.end());
+        auto permPlan = LA::compute(permNodes, permEdges);
+        const auto permRef = referencePlan(permNodes, permEdges);
+        CHECK(permPlan.ok() && permRef.ok);
+        checkPlanAgainstReference(permPlan, permEdges, permRef);
+        CHECK(permPlan.maxArrival() == plan.maxArrival());
+        CHECK(permPlan.compensations().size() == plan.compensations().size());
+        const auto baseComps = plan.compensations();
+        const auto permComps = permPlan.compensations();
+        const auto commonComps = std::min(baseComps.size(), permComps.size());
+        for (std::size_t i = 0; i < commonComps; ++i) {
+            CHECK(baseComps[i].from == permComps[i].from);
+            CHECK(baseComps[i].to == permComps[i].to);
+            CHECK(baseComps[i].frames == permComps[i].frames);
+        }
+
+        // Full-size rejection variants keep the first-error categories:
+        // cycles, duplicate/dangling edges, limits, node/clock/latency errors.
+        auto cycleEdges = edges;
+        cycleEdges.back() = {idOf(63), idOf(0)};
+        expectBad(LA::compute(nodes, cycleEdges), LA::Problem::cycle);
+        auto dupEdges = edges;
+        dupEdges.back() = edges.front();
+        expectBad(LA::compute(nodes, dupEdges), LA::Problem::duplicateEdge);
+        auto danglingEdges = edges;
+        danglingEdges.back() = {idOf(0), 999999u};
+        expectBad(LA::compute(nodes, danglingEdges), LA::Problem::danglingEdge);
+        auto tooManyEdges = edges;
+        tooManyEdges.push_back(edges.front());
+        expectBad(LA::compute(nodes, tooManyEdges), LA::Problem::tooLarge);
+        auto dupNodes = nodes;
+        dupNodes.back().id = nodes.front().id;
+        expectBad(LA::compute(dupNodes, edges), LA::Problem::duplicateNode);
+        auto badClockNodes = nodes;
+        badClockNodes.back().clock.domain = 0;
+        expectBad(LA::compute(badClockNodes, edges), LA::Problem::badClock);
+        auto mismatchNodes = nodes;
+        mismatchNodes.back().clock.sampleRate = 44100;
+        expectBad(LA::compute(mismatchNodes, edges), LA::Problem::clockMismatch);
+        auto unknownNodes = nodes;
+        unknownNodes.back().kind = NodeClass::unknown;
+        expectBad(LA::compute(unknownNodes, edges), LA::Problem::unknownNode);
+        auto contradictoryNodes = nodes;
+        contradictoryNodes.back().creativeDelay = 1;
+        expectBad(LA::compute(contradictoryNodes, edges), LA::Problem::invalidLatency);
+        auto overflowNodes = nodes;
+        overflowNodes.back().processingLatency = LA::maxProcessingLatency;
+        expectBad(LA::compute(overflowNodes, edges), LA::Problem::invalidLatency);
+    }
+    // First-error priority across node and edge validation stages.
+    {
+        expectBad(LA::compute({nd(1, NodeClass::unknown), nd(2, NodeClass::passthrough)},
+                             {{1, 9}}), LA::Problem::unknownNode);
+        expectBad(LA::compute({nd(1, NodeClass::passthrough, 0, 0, 48000),
+                              nd(2, NodeClass::passthrough, 0, 0, 44100)},
+                             {{1, 2}, {1, 2}}), LA::Problem::clockMismatch);
+        expectBad(LA::compute({nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)},
+                             {{1, 2}, {1, 2}, {1, 9}}), LA::Problem::duplicateEdge);
+        expectBad(LA::compute({nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)},
+                             {{1, 9}, {1, 2}, {1, 2}}), LA::Problem::danglingEdge);
+        expectBad(LA::compute({nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)},
+                             {{1, 2}, {1, 2}, {2, 1}}), LA::Problem::duplicateEdge);
     }
     // Holder: a failed update keeps the previous valid plan untouched.
     {
