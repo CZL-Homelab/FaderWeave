@@ -34,9 +34,14 @@
 namespace {
 bool g_countAllocations = false;
 std::size_t g_allocationCount = 0;
+bool g_failNextAllocation = false;
 } // namespace
 
 void* operator new(std::size_t size) {
+    if (g_failNextAllocation) {
+        g_failNextAllocation = false;
+        throw std::bad_alloc();
+    }
     if (g_countAllocations) ++g_allocationCount;
     if (void* const block = std::malloc(size == 0 ? 1 : size)) return block;
     throw std::bad_alloc();
@@ -1012,6 +1017,128 @@ void lateGapAndMixedClockRejectedWithoutFabricatingFrames() {
 }
 
 
+// One-shot allocation failure during owner/producer preparation must
+// fail closed without touching the old take and must not let any probe
+// produce into a newer take before that take issues its own token.
+void preparationAllocationFailurePreservesOldTakeAndNeedsNewToken() {
+    OwnerFixture f(4, "owner-alloc-failure-preserve-take-state");
+    const auto roster = programmeHost();
+    auto probeAssembler = std::make_unique<SameClockStemAssembler>(
+        *f.staging, *f.take, OwnerFixture::kBytesPerFrame, OwnerFixture::kFrames);
+    auto ownerProbe = std::make_unique<SameClockBlockOwner>(*probeAssembler);
+    fw::test::SameClockSyntheticBlockProducer producerProbe(*probeAssembler);
+    std::array<Frame, OwnerFixture::kFrames> pFrames{};
+    std::array<Frame, OwnerFixture::kFrames> hFrames{};
+    for (std::size_t i = 0; i < OwnerFixture::kFrames; ++i) {
+        pFrames[i] = {0.11f + 0.01f * static_cast<float>(i),
+                      -0.07f - 0.01f * static_cast<float>(i)};
+        hFrames[i] = {-0.23f - 0.01f * static_cast<float>(i),
+                      0.19f + 0.01f * static_cast<float>(i)};
+    }
+    const std::array<fw::test::CaptureTrackBlock, 2> batch{{
+        {TrackKind::Programme, std::span<const Frame>(pFrames)},
+        {TrackKind::Host, std::span<const Frame>(hFrames)}}};
+
+    // The long destination forces coordinator.status() to allocate
+    // while copying the plan. Both owner and producer bind() must fail
+    // closed without publishing a half-bound object.
+    g_failNextAllocation = true;
+    const bool ownerBound = ownerProbe->bind(1, f.ticket, f.domain, roster);
+    check(!ownerBound && !g_failNextAllocation,
+          "alloc-prep: owner bind fails on the injected allocation");
+    check(ownerProbe->status().phase == OwnerPhase::idle &&
+              ownerProbe->status().generation == 0 &&
+              ownerProbe->status().expectedFirstFrame == 0 &&
+              ownerProbe->status().lastError == OwnerError::none &&
+              probeAssembler->status().phase == AssemblerPhase::idle,
+          "alloc-prep: failed owner bind publishes no partial owner or assembler state");
+    g_failNextAllocation = true;
+    const bool producerBound = producerProbe.bind(1, f.ticket, f.domain, roster);
+    check(!producerBound && !g_failNextAllocation &&
+              producerProbe.phase() == fw::test::CaptureProducerPhase::idle &&
+              producerProbe.roster().empty() &&
+              producerProbe.expectedFirstFrame() == 0,
+          "alloc-prep: producer bind fails on the injected allocation");
+    const auto early = producerProbe.pushBlock(f.ticket, f.domain, batch, 0,
+                                               OwnerFixture::kFrames);
+    check(!early.ok && !early.committed &&
+              early.error == fw::test::CaptureBlockError::wrong_state &&
+              f.take->status().phase == CoordinatorPhase::running &&
+              f.take->status().generation == 1 &&
+              f.owner->status().phase == OwnerPhase::open &&
+              f.staging->status().phase == StagingPhase::open &&
+              f.staging->status().nextFrame == 0 &&
+              f.programme->appends.empty() && f.host->appends.empty() &&
+              f.programme->seals.empty() && f.host->seals.empty(),
+          "alloc-prep: old take state is preserved and no probe can produce while idle");
+
+    const auto makeBytes = [](std::uint8_t seed) {
+        std::array<std::uint8_t, 4 * 8> bytes{};
+        for (std::size_t i = 0; i < bytes.size(); ++i)
+            bytes[i] = static_cast<std::uint8_t>(seed ^ static_cast<std::uint8_t>(i * 9));
+        return bytes;
+    };
+    const auto asSpan = [](const auto& bytes) {
+        return std::span<const std::uint8_t>(bytes.data(), bytes.size());
+    };
+    const auto p0 = makeBytes(0x19), h0 = makeBytes(0x73);
+    const std::array<OutputBlock, 2> block0{{
+        OutputBlock{TrackKind::Programme, asSpan(p0)},
+        OutputBlock{TrackKind::Host, asSpan(h0)}}};
+    check(f.owner->submit(f.ticket, f.domain, block0, 0, OwnerFixture::kFrames).committed &&
+              f.writer->pumpOnce().hadBlock &&
+              f.owner->stop().ok && f.writer->drainAndFinish().ok &&
+              f.take->status().phase == CoordinatorPhase::complete &&
+              f.take->stop().ok && f.take->phase() == CoordinatorPhase::idle,
+          "alloc-prep: old take keeps producing and completes after failed preparation");
+
+    auto p2 = std::make_unique<MemorySink>();
+    auto h2 = std::make_unique<MemorySink>();
+    check(f.take->arm(ArmRequest{TakeSource::LocalForeground, true, roster,
+                                 "owner-alloc-new-take", 2})
+              .ok,
+          "alloc-prep: generation 2 arms");
+    const std::array<SinkBinding, 2> bindings2{{
+        SinkBinding{TrackKind::Programme, p2.get()},
+        SinkBinding{TrackKind::Host, h2.get()}}};
+    check(f.take->bindSinks(bindings2, "owner-alloc-new-take", 2).ok,
+          "alloc-prep: generation 2 sinks bind");
+    check(!producerProbe.bind(2, f.ticket, f.domain, roster) &&
+              producerProbe.phase() == fw::test::CaptureProducerPhase::idle &&
+              f.staging->status().phase == StagingPhase::closed &&
+              f.staging->status().nextFrame == OwnerFixture::kFrames &&
+              p2->appends.empty() && h2->appends.empty(),
+          "alloc-prep: no new-take production before a fresh token is issued");
+    const auto [begin2, ticket2Opt] = f.take->begin(2);
+    check(begin2.ok && ticket2Opt.has_value(), "alloc-prep: generation 2 begins");
+    const TakeTicket ticket2 = *ticket2Opt;
+    check(f.staging->start(2, ticket2), "alloc-prep: generation 2 staging starts");
+    check(!producerProbe.bind(2, f.ticket, f.domain, roster) &&
+              producerProbe.phase() == fw::test::CaptureProducerPhase::idle &&
+              f.take->status().generation == 2 &&
+              f.take->status().phase == CoordinatorPhase::running &&
+              f.staging->status().generation == 2 &&
+              f.staging->status().nextFrame == 0,
+          "alloc-prep: old token cannot bind or produce into the new take");
+    check(producerProbe.bind(2, ticket2, f.domain, roster),
+          "alloc-prep: explicit new token allows producer bind");
+    const auto fresh = producerProbe.pushBlock(ticket2, f.domain, batch, 0,
+                                               OwnerFixture::kFrames);
+    check(fresh.ok && fresh.committed, "alloc-prep: new take commits with its own token");
+    StagingWriterAdapter writer2(*f.staging, *f.take);
+    check(writer2.bind(ticket2) && writer2.pumpOnce().hadBlock &&
+              producerProbe.stop().ok && writer2.drainAndFinish().ok &&
+              writer2.phase() == WriterPhase::finished &&
+              f.take->status().phase == CoordinatorPhase::complete &&
+              f.take->status().generation == 2 &&
+              f.take->status().committedFrames == OwnerFixture::kFrames &&
+              p2->appends.size() == 1 && h2->appends.size() == 1 &&
+              p2->seals.size() == 1 && h2->seals.size() == 1 &&
+              f.programme->appends.size() == 1 && f.host->appends.size() == 1 &&
+              f.programme->seals.size() == 1 && f.host->seals.size() == 1,
+          "alloc-prep: new take artifacts stay separate from the preserved old take");
+}
+
 void stalledWriterKeepsOwnerSubmitAllocationFreeAndExplicitlyFull() {
     auto programme = std::make_unique<StallingMemorySink>();
     auto host = std::make_unique<MemorySink>();
@@ -1221,6 +1348,7 @@ int main() {
         ownerStopAbortFullAndReadbackStateMapping();
         oneSourceMultiTapRequiresExplicitBoundedCanonicalCopy();
         lateGapAndMixedClockRejectedWithoutFabricatingFrames();
+        preparationAllocationFailurePreservesOldTakeAndNeedsNewToken();
         stalledWriterKeepsOwnerSubmitAllocationFreeAndExplicitlyFull();
         boundedSyntheticCopyByteCountForOneTwoThreeTracks();
         std::cout << "same_clock_block_owner: one-callback coherent block facade ok\n";
