@@ -276,7 +276,19 @@ static bool planReceiptDiagnostic() {
     if (!badReply.empty()) return false;
     bridge.stop();
     for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
-    return !bridge.active() && badReply.empty();
+    if (bridge.active()) return false;
+    // An unsupported mix (syncMs past the 250 ms bound) is rejected by
+    // decode before updateAudio, so the run fail-stops and the receipt
+    // withdraws instead of confirming a plan that was never applied.
+    if (!startRun(3)) return false;
+    mix(3, 1, true);
+    if (!waitApplied(3, 1)) return false;
+    const int unsupportedRejected = rejected;
+    bridge.request(LR"({"action":"mix","run":3,"revision":2,"plan":{"sends":[[1,1]],"processing":[[false,false,false]],"syncMs":[251]}})");
+    if (rejected != unsupportedRejected + 1) return false;
+    if (query(3, 1) != L"unknown") return false;
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return !bridge.active() && query(3, 1) == L"unknown" && badReply.empty();
 }
 
 int main() {
