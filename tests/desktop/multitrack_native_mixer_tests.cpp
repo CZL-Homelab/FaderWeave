@@ -20,10 +20,15 @@
 // Each rendered period block is serialized as stereo float32
 // (bytesPerFrame = 8) exactly as render() produced it -- post
 // Timeline FIFO, gain slew and per-output limiter -- and pushed
-// through the real staging/writer/coordinator path. This is a
-// device-independent, single-threaded synthetic check: it does not
-// claim cross-device clock synchronisation or hard-realtime safety.
+// through the real staging/writer/coordinator path. The assembler
+// cases at the end feed the same rendered blocks to the real
+// SameClockStemAssembler in varying chunk order under one
+// explicitly asserted shared (synthetic) clock domain; that is a
+// single-shared-clock synthetic check only and claims no
+// cross-device / cross-clock synchronisation or hard-realtime
+// safety.
 #include "audio/mixer.hpp"
+#include "audio/multitrack_assembler.hpp"
 #include "audio/multitrack_writer.hpp"
 
 #include <algorithm>
@@ -40,6 +45,7 @@
 namespace {
 
 using namespace fw;
+using namespace fw::multitrack_assembler;
 using namespace fw::multitrack_staging;
 using namespace fw::multitrack_take;
 using namespace fw::multitrack_writer;
@@ -549,6 +555,233 @@ void threeTrackSecondBlockFailureSealsCommonPrefix(TrackKind failingKind, const 
           "no second seal from duplicate attempts");
 }
 
+
+// One explicitly asserted shared synthetic clock domain for the
+// assembler cases. The chunks below all claim it; the assembler
+// only compares the id/trusted flag and cannot verify a real clock.
+const ClockDomain kAssemblerDomain{42, true};
+
+// Real Mixer -> SameClockStemAssembler -> StagingWriterAdapter ->
+// coordinator -> three in-memory sinks. The three rendered blocks
+// are fed in different chunk orders; an incomplete interval and
+// wrong/untrusted-domain chunks must never submit, a per-chunk
+// Guest/Host mute must zero-fill only that track at full length,
+// and assembler->stop() must give the real producer ack that
+// drainAndFinish() relies on.
+void threeTrackAssemblerOutOfOrderBitExactMutedFinish() {
+    auto render = std::make_unique<ThreeOutputRender>();
+    const Rendered3 pre = render->tick(0);
+    check(peakOf(pre.programme) == 0 && peakOf(pre.host) == 0 && peakOf(pre.guest) == 0,
+          "assembler case silent FIFO pre-roll");
+    for (std::uint64_t n = 1; n <= 4; ++n) (void)render->tick(n * period);
+    (void)render->readMeters();
+
+    auto programme = std::make_unique<MemorySink>();
+    auto host = std::make_unique<MemorySink>();
+    auto guest = std::make_unique<MemorySink>();
+    auto take = std::make_unique<MultiTrackTakeCoordinator>(8);
+    auto staging = std::make_unique<MultiTrackStaging>(8, 3, 8, period);
+    const TakeTicket ticket =
+        runningThreeTake(*take, *staging, *programme, *host, *guest, "native-mixer-assembler-3", 1);
+    StagingWriterAdapter adapter(*staging, *take);
+    check(adapter.bind(ticket), "assembler-case writer binds the authorized take");
+    auto assembler = std::make_unique<SameClockStemAssembler>(*staging, *take, 8, period);
+    check(assembler->bind(ticket.generation, ticket, kAssemblerDomain, programmeHostGuest()),
+          "assembler binds the running coordinator plan, not a caller roster alone");
+
+    std::vector<std::vector<std::uint8_t>> wantP, wantH, wantG;
+    const auto collect = [&](const Rendered3& r) {
+        check(peakOf(r.programme) <= 0.89125094f + 1e-6f && peakOf(r.host) <= 0.89125094f + 1e-6f &&
+                  peakOf(r.guest) <= 0.89125094f + 1e-6f,
+              "assembler-case post-limiter block never exceeds the ceiling");
+        const auto pBytes = serialize(r.programme), hBytes = serialize(r.host), gBytes = serialize(r.guest);
+        check(pBytes != hBytes && pBytes != gBytes && hBytes != gBytes &&
+                  !allZero(pBytes) && !allZero(hBytes) && !allZero(gBytes),
+              "assembler-case rendered blocks are three distinct non-zero signals");
+        wantP.push_back(pBytes);
+        wantH.push_back(hBytes);
+        wantG.push_back(gBytes);
+        return std::array<std::vector<std::uint8_t>, 3>{pBytes, hBytes, gBytes};
+    };
+
+    // Block 0: Guest, Programme, Host -- with wrong-domain,
+    // untrusted-domain and duplicate attempts that must not mutate
+    // the pending interval or submit anything.
+    const std::array<std::vector<std::uint8_t>, 3> b0 = collect(render->tick(5 * period));
+    const std::uint32_t f0 = 0;
+    const auto guestFirst = assembler->accept(ticket, kAssemblerDomain, TrackKind::Guest, b0[2], f0, period);
+    check(guestFirst.ok && !guestFirst.committed, "assembler block 0: Guest first, incomplete");
+    check(assembler->status().presentTracks == 1 && staging->status().pending == 0 &&
+              staging->status().enqueued == 0,
+          "assembler block 0: one chunk enqueues nothing");
+    const auto wrongDomain = assembler->accept(ticket, ClockDomain{43, true}, TrackKind::Host, b0[1], f0, period);
+    check(!wrongDomain.ok && wrongDomain.error == AssemblerError::wrong_clock_domain && !wrongDomain.committed,
+          "assembler block 0: wrong clock domain rejected");
+    const auto untrusted = assembler->accept(ticket, ClockDomain{42, false}, TrackKind::Host, b0[1], f0, period);
+    check(!untrusted.ok && untrusted.error == AssemblerError::untrusted_clock_domain && !untrusted.committed,
+          "assembler block 0: untrusted domain rejected");
+    const auto duplicate = assembler->accept(ticket, kAssemblerDomain, TrackKind::Guest, b0[2], f0, period);
+    check(!duplicate.ok && duplicate.error == AssemblerError::duplicate_track && !duplicate.committed,
+          "assembler block 0: duplicate chunk rejected");
+    check(assembler->status().presentTracks == 1 && staging->status().pending == 0 &&
+              staging->status().enqueued == 0,
+          "assembler block 0: rejections stored and submitted nothing");
+    const auto programmeSecond = assembler->accept(ticket, kAssemblerDomain, TrackKind::Programme, b0[0], f0, period);
+    check(programmeSecond.ok && !programmeSecond.committed && staging->status().pending == 0,
+          "assembler block 0: two of three chunks still enqueue nothing");
+    const auto hostLast = assembler->accept(ticket, kAssemblerDomain, TrackKind::Host, b0[1], f0, period);
+    check(hostLast.ok && hostLast.committed && staging->status().pending == 1 &&
+              staging->status().enqueued == 1 && assembler->status().expectedFirstFrame == period,
+          "assembler block 0: completing chunk commits exactly once");
+    const WriterResult pumped0 = adapter.pumpOnce();
+    check(pumped0.ok && pumped0.hadBlock, "assembler block 0 pumped");
+
+    // Block 1: Host (muted), Guest, Programme.
+    const std::array<std::vector<std::uint8_t>, 3> b1 = collect(render->tick(6 * period));
+    const std::uint32_t f1 = period;
+    check(assembler->accept(ticket, kAssemblerDomain, TrackKind::Host, b1[1], f1, period, true).ok &&
+              !assembler->accept(ticket, kAssemblerDomain, TrackKind::Guest, b1[2], f1, period).committed,
+          "assembler block 1: Host muted first, Guest second, still incomplete");
+    check(staging->status().pending == 0 && staging->status().enqueued == 1,
+          "assembler block 1: incomplete interval submits nothing");
+    check(assembler->accept(ticket, kAssemblerDomain, TrackKind::Programme, b1[0], f1, period).committed,
+          "assembler block 1 commits on the last chunk");
+    const WriterResult pumped1 = adapter.pumpOnce();
+    check(pumped1.ok && pumped1.hadBlock, "assembler block 1 pumped");
+
+    // Block 2: Programme, Guest, Host.
+    const std::array<std::vector<std::uint8_t>, 3> b2 = collect(render->tick(7 * period));
+    const std::uint32_t f2 = 2 * period;
+    check(assembler->accept(ticket, kAssemblerDomain, TrackKind::Programme, b2[0], f2, period).ok &&
+              assembler->accept(ticket, kAssemblerDomain, TrackKind::Guest, b2[2], f2, period).ok,
+          "assembler block 2: Programme then Guest");
+    check(assembler->accept(ticket, kAssemblerDomain, TrackKind::Host, b2[1], f2, period).committed,
+          "assembler block 2 commits on the last chunk");
+    check(adapter.pumpOnce().ok, "assembler block 2 pumped");
+
+    // The producer ack is the assembler's own stop(), not a manual
+    // staging call: drainAndFinish() must succeed only after it.
+    const auto stopped = assembler->stop();
+    check(stopped.ok && !stopped.committed && assembler->status().phase == AssemblerPhase::stopped,
+          "assembler stop reports the real producer ack");
+    // All blocks were already pumped, so the empty ring closes at
+    // once on the ack; with a pending block it would stay draining.
+    check((staging->status().phase == StagingPhase::draining ||
+           staging->status().phase == StagingPhase::closed) &&
+              staging->status().producerQuiesced,
+          "assembler stop quiesced the producer via stopDrain");
+    check(adapter.drainAndFinish().ok, "assembler-case drain and finish after the real producer ack");
+    check(adapter.phase() == WriterPhase::finished && take->status().phase == CoordinatorPhase::complete &&
+              staging->status().phase == StagingPhase::closed &&
+              take->status().committedFrames == 3 * period && staging->status().enqueued == 3,
+          "assembler case completes exactly the three committed blocks");
+
+    check(programme->appends.size() == 3 && host->appends.size() == 3 && guest->appends.size() == 3,
+          "assembler case: all three sinks saw all three blocks");
+    for (std::size_t b = 0; b < 3; ++b) {
+        const std::uint32_t frame = static_cast<std::uint32_t>(b * period);
+        check(programme->appends[b].firstFrame == frame && host->appends[b].firstFrame == frame &&
+                  guest->appends[b].firstFrame == frame,
+              "assembler case: all tracks share the identical frame prefix per block");
+        check(programme->appends[b].bytes == wantP[b] && guest->appends[b].bytes == wantG[b],
+              "assembler case: Programme and Guest receive their rendered bytes bit-exactly");
+        if (b == 1) {
+            check(host->appends[b].bytes.size() == wantH[b].size() && allZero(host->appends[b].bytes),
+                  "assembler case: independently muted Host is same-length zero");
+        } else {
+            check(host->appends[b].bytes == wantH[b], "assembler case: Host receives its bytes bit-exactly");
+        }
+    }
+    check(programme->seals.size() == 1 && programme->seals[0] == 3 * period &&
+              host->seals.size() == 1 && host->seals[0] == 3 * period &&
+              guest->seals.size() == 1 && guest->seals[0] == 3 * period,
+          "assembler case: every sink sealed exactly once to the common 3-block prefix");
+    check(!allZero(wantH[2]) && host->appends[2].bytes == wantH[2],
+          "assembler case: Host mute does not leak into the following block");
+}
+
+// Two complete assembler intervals, then a partial third interval
+// and assembler->stop(): only the completed intervals are real,
+// the partial chunk is discarded, and the common prefix sealed by
+// the writer is exactly the two completed blocks.
+void threeTrackAssemblerPartialStopSealsCompletedPrefixOnly() {
+    auto render = std::make_unique<ThreeOutputRender>();
+    for (std::uint64_t n = 0; n < 5; ++n) (void)render->tick(n * period);
+    (void)render->readMeters();
+
+    auto programme = std::make_unique<MemorySink>();
+    auto host = std::make_unique<MemorySink>();
+    auto guest = std::make_unique<MemorySink>();
+    auto take = std::make_unique<MultiTrackTakeCoordinator>(8);
+    auto staging = std::make_unique<MultiTrackStaging>(8, 3, 8, period);
+    const TakeTicket ticket = runningThreeTake(*take, *staging, *programme, *host, *guest,
+                                               "native-mixer-assembler-partial", 1);
+    StagingWriterAdapter adapter(*staging, *take);
+    check(adapter.bind(ticket), "partial-stop writer binds");
+    auto assembler = std::make_unique<SameClockStemAssembler>(*staging, *take, 8, period);
+    check(assembler->bind(ticket.generation, ticket, kAssemblerDomain, programmeHostGuest()),
+          "partial-stop assembler binds");
+
+    const Rendered3 r0 = render->tick(5 * period);
+    const auto p0 = serialize(r0.programme), h0 = serialize(r0.host), g0 = serialize(r0.guest);
+    check(assembler->accept(ticket, kAssemblerDomain, TrackKind::Host, h0, 0, period).ok &&
+              assembler->accept(ticket, kAssemblerDomain, TrackKind::Guest, g0, 0, period).ok &&
+              assembler->accept(ticket, kAssemblerDomain, TrackKind::Programme, p0, 0, period).committed,
+          "partial-stop block 0 completes via the assembler");
+    const WriterResult pumped0 = adapter.pumpOnce();
+    check(pumped0.ok && pumped0.hadBlock, "partial-stop block 0 pumped");
+
+    const Rendered3 r1 = render->tick(6 * period);
+    const auto p1 = serialize(r1.programme), h1 = serialize(r1.host), g1 = serialize(r1.guest);
+    check(assembler->accept(ticket, kAssemblerDomain, TrackKind::Programme, p1, period, period).ok &&
+              assembler->accept(ticket, kAssemblerDomain, TrackKind::Host, h1, period, period).ok &&
+              assembler->accept(ticket, kAssemblerDomain, TrackKind::Guest, g1, period, period).committed,
+          "partial-stop block 1 completes via the assembler (left unpumped)");
+    check(staging->status().pending == 1 && staging->status().enqueued == 2,
+          "partial-stop: one complete block still staged, two enqueued");
+
+    // Partial third interval: only Programme arrives. It must never
+    // be zero-filled or submitted, whatever stop() does next.
+    const Rendered3 r2 = render->tick(7 * period);
+    const auto p2 = serialize(r2.programme);
+    check(!allZero(p2), "partial-stop partial chunk is real data, not silence");
+    const auto partial = assembler->accept(ticket, kAssemblerDomain, TrackKind::Programme, p2,
+                                           2 * period, period);
+    check(partial.ok && !partial.committed && assembler->status().presentTracks == 1,
+          "partial-stop: partial third interval is pending only");
+    check(staging->status().pending == 1 && staging->status().enqueued == 2,
+          "partial-stop: partial interval enqueued nothing");
+
+    const auto stopped = assembler->stop();
+    check(stopped.ok && assembler->status().phase == AssemblerPhase::stopped,
+          "partial-stop: assembler stop gives the real producer ack");
+    check(staging->status().phase == StagingPhase::draining && staging->status().producerQuiesced &&
+              staging->status().pending == 1,
+          "partial-stop: only the complete block remains staged after stop");
+    check(!assembler->accept(ticket, kAssemblerDomain, TrackKind::Host, serialize(r2.host),
+                             2 * period, period).ok,
+          "partial-stop: no chunk is accepted after stop");
+    check(!assembler->stop().ok, "partial-stop: second stop fails explicitly");
+
+    check(adapter.drainAndFinish().ok, "partial-stop: writer drains the complete block and finishes");
+    check(adapter.phase() == WriterPhase::finished && take->status().phase == CoordinatorPhase::complete &&
+              staging->status().phase == StagingPhase::closed &&
+              take->status().committedFrames == 2 * period,
+          "partial-stop: take completes to exactly the two completed blocks");
+    check(programme->appends.size() == 2 && host->appends.size() == 2 && guest->appends.size() == 2,
+          "partial-stop: sinks received exactly the two complete blocks");
+    check(programme->appends[0].bytes == p0 && programme->appends[0].firstFrame == 0 &&
+              host->appends[0].bytes == h0 && guest->appends[0].bytes == g0 &&
+              programme->appends[1].bytes == p1 && programme->appends[1].firstFrame == period &&
+              host->appends[1].bytes == h1 && guest->appends[1].bytes == g1,
+          "partial-stop: completed blocks arrive bit-exactly on their own kinds");
+    check(programme->seals.size() == 1 && programme->seals[0] == 2 * period &&
+              host->seals.size() == 1 && host->seals[0] == 2 * period &&
+              guest->seals.size() == 1 && guest->seals[0] == 2 * period,
+          "partial-stop: every sink sealed exactly once to the 2-block common prefix");
+    check(staging->status().enqueued == 2, "partial-stop: partial interval was never enqueued");
+}
+
 } // namespace
 
 int main() {
@@ -558,12 +791,17 @@ int main() {
         threeTrackHappyPathGuestIndependentSameFrame();
         threeTrackSecondBlockFailureSealsCommonPrefix(TrackKind::Host, "native-mixer-3-host-fail");
         threeTrackSecondBlockFailureSealsCommonPrefix(TrackKind::Guest, "native-mixer-3-guest-fail");
+        threeTrackAssemblerOutOfOrderBitExactMutedFinish();
+        threeTrackAssemblerPartialStopSealsCompletedPrefixOnly();
     } catch (const std::exception& e) {
         std::cerr << "Failed: " << e.what() << '\n';
         return 1;
     }
     std::cout << "Multitrack native mixer passed: real Mixer post-limiter blocks through staging/writer/coordinator, "
                  "muted zero-fill, stale-ticket and stop isolation, three-track Guest independence and "
-                 "second/third-sink second-block failure sealing to the common prefix.\n";
+                 "second/third-sink second-block failure sealing to the common prefix, plus the "
+                 "SameClockStemAssembler end-to-end cases (varying chunk order, wrong-domain and "
+                 "incomplete intervals never submit, independent mute, partial-stop common prefix, "
+                 "real producer ack) under one synthetic shared clock.\n";
     return 0;
 }
