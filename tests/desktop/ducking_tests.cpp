@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "audio/audition.hpp"
 #include "audio/interview.hpp"
+#include "audio/sparse_matrix_shadow.hpp"
 #include <chrono>
 #include <cstring>
 #include <iomanip>
@@ -94,6 +95,55 @@ struct Rig {
 
 void pressure(unsigned guest, DuckMode mode, Wet wet) {
     const auto plan = interview();
+    // Synthetic boundary: this pressure fixture builds only in-memory synthetic
+    // matrices, taps and test threads. It opens no device, file, host or real
+    // audio path. The shadow conversion below is a read-only configuration
+    // check that must reject this plan without mutating it; it is never a
+    // fallback for the real native Mixer path exercised by the pressure run.
+    const auto before = plan;
+    sparse_shadow::ShadowRequest shadowRequest;
+    shadowRequest.matrix = &plan;
+    const auto asymmetric = sparse_shadow::convertShadow(shadowRequest);
+    check(!asymmetric.ok && asymmetric.error == sparse_shadow::ShadowError::asymmetric &&
+          asymmetric.state.channels().empty(), "asymmetric native plan entered shadow");
+    auto symmetric = plan;
+    for (unsigned i=0; i<plan.inputs; ++i)
+        for (unsigned j=0; j<plan.outputs; ++j)
+            symmetric.sends[i][j].r = symmetric.sends[i][j].l;
+    shadowRequest.matrix = &symmetric;
+    const auto dsp = sparse_shadow::convertShadow(shadowRequest);
+    check(!dsp.ok && dsp.error == sparse_shadow::ShadowError::dsp &&
+          dsp.state.channels().empty(), "DSP native plan entered shadow");
+    bool untouched = plan.inputs == before.inputs && plan.outputs == before.outputs &&
+                     plan.modes == before.modes && plan.restart == before.restart;
+    for (unsigned i=0; i<maxInputs; ++i) {
+        for (unsigned j=0; j<maxOutputs; ++j)
+            untouched = untouched && plan.sends[i][j].l == before.sends[i][j].l &&
+                        plan.sends[i][j].r == before.sends[i][j].r;
+        const auto& a = plan.processing[i], &b = before.processing[i];
+        untouched = untouched && a.highPass == b.highPass && a.gate == b.gate &&
+                    a.compressor == b.compressor && a.mono == b.mono && a.invert == b.invert &&
+                    a.shape == b.shape;
+    }
+    for (unsigned j=0; j<maxOutputs; ++j)
+        untouched = untouched && plan.alignment[j].frames == before.alignment[j].frames &&
+                    plan.alignment[j].storage == before.alignment[j].storage &&
+                    plan.alignment[j].reset == before.alignment[j].reset;
+    for (unsigned i=0; i<=maxInputs; ++i)
+        for (unsigned j=0; j<maxOutputs; ++j) {
+            const auto a = plan.effects.rack(i,j), b = before.effects.rack(i,j);
+            untouched = untouched && a.size() == b.size();
+            for (std::size_t k=0; k<a.size(); ++k) {
+                untouched = untouched && a[k].kind == b[k].kind && a[k].a == b[k].a &&
+                            a[k].b == b[k].b && a[k].slot == b[k].slot &&
+                            a[k].history == b[k].history;
+                if (a[k].kind == fx::Kind::compressor && b[k].kind == fx::Kind::compressor)
+                    untouched = untouched && std::memcmp(&a[k].comp,&b[k].comp,sizeof a[k].comp)==0;
+                if (a[k].kind == fx::Kind::delay && b[k].kind == fx::Kind::delay)
+                    untouched = untouched && std::memcmp(&a[k].echo,&b[k].echo,sizeof a[k].echo)==0;
+            }
+        }
+    check(untouched, "shadow conversion mutated plan");
     Rig fixed(plan,mode,wet), hot(plan,mode,wet), alone(plan,mode,wet);
     const bool enabled=mode!=DuckMode::off;
     ProgrammeLimiter baseline, programme, soloProgramme;
