@@ -1275,6 +1275,96 @@ void dynamicsStateIsolation() {
     }
 }
 
+// A neutral voiceColor (both color gains zero) passes bounded dry samples
+// bit-for-bit, including signed zero and subnormals, while its two split
+// filters keep tracking input so a later nonzero edit stays continuous.
+void neutralVoiceColor() {
+    const auto exact = [](Frame a, Frame b) {
+        return std::bit_cast<std::uint32_t>(a.l) == std::bit_cast<std::uint32_t>(b.l) &&
+               std::bit_cast<std::uint32_t>(a.r) == std::bit_cast<std::uint32_t>(b.r);
+    };
+    const auto bounded = [](float x) {
+        if (std::abs(x) <= 65536.f) return x;
+        if (!std::isfinite(x)) return 0.f;
+        return x < 0 ? -65536.f : 65536.f;
+    };
+    Matrix neutral, neutralNegZero, colored, tilt, bright;
+    attach(neutral, 0, 0, {{L"voiceColor", 0, 0, {0, 0}}});
+    attach(neutralNegZero, 0, 0, {{L"voiceColor", 0, 0, {-0.0, 0.0}}});
+    attach(colored, 0, 0, {{L"voiceColor", 0, 0, {0.25, 0.75}}});
+    attach(tilt, 0, 0, {{L"voiceColor", 0, 0, {0.25, 0}}});
+    attach(bright, 0, 0, {{L"voiceColor", 0, 0, {0, 0.4}}});
+    const auto neutralRack = neutral.effects.rack(0, 0);
+    const auto neutralNegRack = neutralNegZero.effects.rack(0, 0);
+    const auto coloredRack = colored.effects.rack(0, 0);
+    const auto tiltRack = tilt.effects.rack(0, 0);
+    const auto brightRack = bright.effects.rack(0, 0);
+
+    auto engine = std::make_unique<fx::Engine>();
+    const Frame edge[]{
+        {0.f, 0.f}, {-0.f, 0.f}, {0.f, -0.f}, {-0.f, -0.f},
+        {std::numeric_limits<float>::denorm_min(), -std::numeric_limits<float>::denorm_min()},
+        {65536.f, -65536.f}, {1e30f, -1e30f},
+        {std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest()},
+        {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()},
+        {-std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}
+    };
+    for (const auto in : edge) {
+        Frame out = in;
+        engine->process(neutralRack, {&out, 1});
+        check(exact(out, {bounded(in.l), bounded(in.r)}),
+              "neutral voiceColor preserves sanitized extremes bit-for-bit");
+        Frame neg = in;
+        engine->process(neutralNegRack, {&neg, 1});
+        check(exact(neg, {bounded(in.l), bounded(in.r)}),
+              "neutral negative-zero control preserves sanitized extremes");
+    }
+    std::uint32_t seed = 0x5eed1234u;
+    const auto random = [&] {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>(seed >> 8) / 16777216.f * 1.8f - 0.9f;
+    };
+    Block block;
+    for (unsigned n = 0; n < period; ++n) block[n] = {random(), random()};
+    Block randomOut = block;
+    engine->process(neutralRack, randomOut);
+    for (unsigned n = 0; n < period; ++n)
+        check(exact(randomOut[n], block[n]), "neutral voiceColor preserves random samples bit-for-bit");
+
+    Frame probe{0.4f, -0.2f};
+    Frame changed = probe;
+    engine->process(tiltRack, {&changed, 1});
+    check(!exact(changed, probe), "tilt-only voiceColor still acts");
+    changed = probe;
+    engine->process(brightRack, {&changed, 1});
+    check(!exact(changed, probe), "brightness-only voiceColor still acts");
+
+    auto live = std::make_unique<fx::Engine>();
+    auto reference = std::make_unique<fx::Engine>();
+    bool phaseOne = true;
+    for (int n = 0; n < 60; ++n) {
+        Frame in{random(), random()}, a = in, b = in;
+        live->process(coloredRack, {&a, 1});
+        reference->process(coloredRack, {&b, 1});
+        phaseOne = phaseOne && exact(a, b);
+    }
+    check(phaseOne, "colored voiceColor baseline is deterministic");
+    for (int n = 0; n < 80; ++n) {
+        Frame in{random(), random()}, a = in, b = in;
+        live->process(neutralRack, {&a, 1});
+        reference->process(coloredRack, {&b, 1});
+        check(exact(a, in), "neutral phase stays dry while history runs");
+    }
+    bool continuous = true;
+    for (int n = 0; n < 60; ++n) {
+        Frame in{random(), random()}, a = in, b = in;
+        live->process(coloredRack, {&a, 1});
+        reference->process(coloredRack, {&b, 1});
+        continuous = continuous && exact(a, b);
+    }
+    check(continuous, "returning from neutral voiceColor keeps filter history continuous");
+}
+
 // FX compressor gain reduction is read-only state from the smoothed gain
 // the engine actually applies, keyed by stable DSP slot. It is unavailable
 // before processing, after clear/plan change, and for racks never rendered;
@@ -1522,6 +1612,7 @@ int main() {
     historyWetEngineBypass();
     historyWetContinuity();
     dynamicsStateIsolation();
+    neutralVoiceColor();
     compressorReadings();
     std::cout << "Bounded stereo racks, topology, sample accuracy, privacy resets and limiting passed. Matrix "
               << sizeof(Matrix) << " bytes.\n";
