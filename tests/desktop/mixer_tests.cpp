@@ -291,6 +291,32 @@ void channelModes() {
     check(near(swapped.back().l, -0.2f) && near(swapped.back().r, -0.1f), "mode reset on live edit");
 }
 
+void channelRemapResetsDynamics() {
+    Channel compressor;
+    Processing active{false, false, true};
+    compressor.configure(active);
+    const Frame loud{0.8f, 0.8f};
+    for (int i = 0; i < 4000; ++i) compressor.process(loud);
+    const Frame reduced = compressor.process(loud);
+    check(reduced.l < 0.4f, "compressor gain engages before remap");
+
+    // Changing the channel remap clears the detector; the old reduction
+    // envelope must not suppress the remapped quiet signal.
+    for (bool mono : {false, true}) {
+        Channel strip;
+        strip.configure(active);
+        for (int i = 0; i < 4000; ++i) strip.process(loud);
+        Processing remapped = active;
+        if (mono) remapped.mono = true;
+        else remapped.invert = true;
+        strip.configure(remapped);
+        const Frame quiet{0.05f, 0};
+        const float expected = mono ? 0.025f : 0.05f;
+        check(near(std::abs(strip.process(quiet).l), expected),
+              "channel remap clears stale compressor gain");
+    }
+}
+
 void gateSettings() {
     Channel input;
     Processing controls{false, true, false};
@@ -1097,6 +1123,7 @@ int main(int argc, char** argv) {
     outputAlignment();
     replacementHistory();
     channelModes();
+    channelRemapResetsDynamics();
     gateSettings();
     gateShapeContinuity();
     gateRestartRecovery();
