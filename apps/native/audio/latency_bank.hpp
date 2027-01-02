@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <type_traits>
 #include <memory>
 #include <new>
 #include <optional>
@@ -57,21 +58,30 @@ public:
     static constexpr std::size_t maxNonZeroEdges =
         steadyBudgetBytes / LatencyCompensator::storageBytes; // 10
     static_assert(maxNonZeroEdges == 10);
-    // Metadata a prepare() can stage: one Plan copy (legal-edge and
-    // compensation vectors), the replacement entries vector and the
-    // fixed staging array of unique_ptrs, sized from actual sizeofs.
+    // Conservative metadata upper bound for a prepare(): full
+    // sizeof(LatencyCompensator) objects for BOTH the old committed
+    // state and the new staging build, plus old and new Plan copies
+    // (legal-edge and compensation vectors), both entries vectors and
+    // the staging unique_ptr array. Rings are therefore counted twice
+    // (once in the steady/peak ring budgets, once inside the full
+    // object sizeof) on purpose. This is a budget bound, not RSS.
     static constexpr std::size_t metadataBudgetBytes =
-        LatencyAlignment::maxEdges * (sizeof(LatencyAlignment::Edge) +
-                                      sizeof(LatencyAlignment::Compensation)) +
-        maxNonZeroEdges * sizeof(Entry) +
+        2 * maxNonZeroEdges * sizeof(LatencyCompensator) +
+        2 * LatencyAlignment::maxEdges * (sizeof(LatencyAlignment::Edge) +
+                                          sizeof(LatencyAlignment::Compensation)) +
+        2 * maxNonZeroEdges * sizeof(Entry) +
         LatencyAlignment::maxEdges * sizeof(std::unique_ptr<LatencyCompensator>) + 128;
     static constexpr std::size_t maxPeakBytes =
         2 * steadyBudgetBytes + metadataBudgetBytes;
     using Generation = unsigned;
 
-    // Test seam: arm a single deterministic bad_alloc in the next
-    // prepare() build. Quiesced control thread only; default off.
-    static void armAllocationFailureForTests() noexcept { allocationFaultArmed_ = true; }
+    // Test seam (instance state, not a process-wide global): arm a
+    // single deterministic bad_alloc in this instance's next
+    // prepare() after `after` new entries have been allocated.
+    // Quiesced control thread only; default disarmed.
+    void armAllocationFailureAfterEntriesForTests(unsigned after) noexcept {
+        allocationFaultAfterEntries_ = after;
+    }
 
     bool prepare(const LatencyAlignment::Plan& plan) {
         if (!plan.ok()) return false;
@@ -87,32 +97,43 @@ public:
         std::optional<LatencyAlignment::Plan> nextPlan;
         std::vector<Entry> next;
         try {
-            if (allocationFaultArmed_) {
-                allocationFaultArmed_ = false;
-                throw std::bad_alloc{};
-            }
             nextPlan.emplace(plan);
             next.reserve(nonZero);
+            std::size_t builtCount = 0;
             for (const auto& c : plan.compensations()) {
                 if (!c.frames) continue;
                 auto comp = std::make_unique<LatencyCompensator>();
                 if (!comp->configure(plan, c.from, c.to)) return false;
                 next.push_back(Entry{c.from, c.to, std::move(comp)});
+                if (++builtCount == allocationFaultAfterEntries_) {
+                    allocationFaultAfterEntries_ = std::numeric_limits<unsigned>::max();
+                    throw std::bad_alloc{};
+                }
             }
         } catch (const std::bad_alloc&) {
             return false;
         } catch (...) {
             return false;
         }
-        // Commit: noexcept moves only.
+        // Commit: noexcept moves only (asserted below).
         currentPlan_ = std::move(nextPlan);
         entries_ = std::move(next);
         ++generation_;
         return true;
     }
 
-    bool process(unsigned from, unsigned to, std::span<const Frame> input,
-                 std::span<Frame> output) noexcept {
+    // The only public processing entry. The caller must expect the
+    // generation installed by the prepare() it intends to run against;
+    // a stale or future generation is rejected even for a known edge.
+    bool process(Generation expected, unsigned from, unsigned to,
+                 std::span<const Frame> input, std::span<Frame> output) noexcept {
+        if (expected != generation_ || !currentPlan_) return false;
+        return processUnchecked(from, to, input, output);
+    }
+
+private:
+    bool processUnchecked(unsigned from, unsigned to, std::span<const Frame> input,
+                          std::span<Frame> output) noexcept {
         if (!currentPlan_) return false;
         unsigned frames = 0;
         if (currentPlan_->compensationFor(from, to, frames) !=
@@ -128,15 +149,7 @@ public:
         return false; // Unreachable after a successful prepare().
     }
 
-    // Generation-checked entry: the caller must expect the generation
-    // installed by the prepare() it intends to run against. A stale or
-    // future generation is rejected even for a known (from,to) edge.
-    bool process(Generation expected, unsigned from, unsigned to,
-                 std::span<const Frame> input, std::span<Frame> output) noexcept {
-        if (expected != generation_ || !currentPlan_) return false;
-        return process(from, to, input, output);
-    }
-
+public:
     void reset() noexcept {
         for (auto& e : entries_) e.compensator->reset();
     }
@@ -159,10 +172,14 @@ private:
         return true;
     }
 
+    static_assert(std::is_nothrow_move_assignable_v<std::optional<LatencyAlignment::Plan>>);
+    static_assert(std::is_nothrow_move_assignable_v<std::vector<Entry>>);
+    static_assert(std::is_nothrow_move_constructible_v<LatencyCompensator>);
+
     std::optional<LatencyAlignment::Plan> currentPlan_;
     std::vector<Entry> entries_;
     Generation generation_ = 0;
-    inline static bool allocationFaultArmed_ = false;
+    unsigned allocationFaultAfterEntries_ = std::numeric_limits<unsigned>::max();
 };
 
 } // namespace fw

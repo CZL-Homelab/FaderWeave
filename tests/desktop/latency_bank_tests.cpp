@@ -50,7 +50,7 @@ static long firstNonzeroL(const std::vector<Frame>& v) {
 static std::vector<Frame> run(LatencyCompensatorBank& b, unsigned from, unsigned to,
                               const std::vector<Frame>& in) {
     std::vector<Frame> out(in.size());
-    CHECK(b.process(from, to, in, out));
+    CHECK(b.process(b.generation(), from, to, in, out));
     return out;
 }
 
@@ -59,7 +59,7 @@ int main() {
     {
         LatencyCompensatorBank b;
         std::vector<Frame> out(4, Frame{9.0f, 9.0f});
-        CHECK(!b.process(1, 3, impulseBlock(4, 0), out));
+        CHECK(!b.process(b.generation(), 1, 3, impulseBlock(4, 0), out));
         CHECK(out[0].l == 9.0f && out[3].r == 9.0f);
         CHECK(b.generation() == 0 && b.nonZeroEdgeCount() == 0);
     }
@@ -86,18 +86,18 @@ int main() {
         CHECK(framesEqual(run(b, 2, 3, in), in));
         // Unknown edge / size mismatch: false, output untouched.
         std::vector<Frame> out(4, Frame{9.0f, 9.0f});
-        CHECK(!b.process(1, 9, impulseBlock(4, 0), out));
+        CHECK(!b.process(b.generation(), 1, 9, impulseBlock(4, 0), out));
         CHECK(out[0].l == 9.0f && out[3].r == 9.0f);
-        CHECK(!b.process(1, 3, impulseBlock(8, 0), out));
+        CHECK(!b.process(b.generation(), 1, 3, impulseBlock(8, 0), out));
         CHECK(out[0].l == 9.0f && out[3].r == 9.0f);
         // Partial overlap rejected; in-place is safe.
         std::vector<Frame> shared(16, Frame{9.0f, 9.0f});
         shared[0] = Frame{1.0f, 0.0f};
-        CHECK(!b.process(1, 3, std::span<const Frame>(shared.data(), 8),
+        CHECK(!b.process(b.generation(), 1, 3, std::span<const Frame>(shared.data(), 8),
                               std::span<Frame>(shared.data() + 4, 8)));
         CHECK(shared[4].l == 9.0f);
         std::vector<Frame> inplace = impulseBlock(64, 0);
-        CHECK(b.process(1, 3, std::span<const Frame>(inplace.data(), inplace.size()),
+        CHECK(b.process(b.generation(), 1, 3, std::span<const Frame>(inplace.data(), inplace.size()),
                              std::span<Frame>(inplace.data(), inplace.size())));
         CHECK(firstNonzeroL(inplace) == 37);
     }
@@ -151,24 +151,21 @@ int main() {
         CHECK(LatencyCompensatorBank::maxPeakBytes >=
               2 * 10 * LatencyCompensator::storageBytes);
     }
-    // Allocation failure during prepare() returns false (no exception
-    // escapes) and preserves the previous configuration and history.
+    // Allocation failure after the first new entry is allocated:
+    // prepare() returns false, no exception escapes, and the previous
+    // generation, edge count, history and resources are all intact.
     {
         LatencyCompensatorBank b;
-        CHECK(b.prepare(fanPlan(1, 37))); // join 3
+        CHECK(b.prepare(fanPlan(1, 37))); // join 3, one non-zero edge
         CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(20, 0))) == -1);
-        LatencyCompensatorBank::armAllocationFailureForTests();
-        CHECK(!b.prepare(fanPlan(1, 10)));
-        CHECK(b.generation() == 1);
+        const auto bytesBefore = b.allocatedBytes();
+        b.armAllocationFailureAfterEntriesForTests(1);
+        CHECK(!b.prepare(fanPlan(2, 10))); // Fails after 1 of 2 entries.
+        CHECK(b.generation() == 1 && b.nonZeroEdgeCount() == 1);
+        CHECK(b.allocatedBytes() == bytesBefore);
         CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(50, 999))) == 17); // History intact.
-        CHECK(b.prepare(fanPlan(1, 10))); // Fault was single-shot.
-        CHECK(b.generation() == 2);
-        // Fault also fires before any compensator is built (zero edges).
-        LatencyCompensatorBank c;
-        LatencyCompensatorBank::armAllocationFailureForTests();
-        CHECK(!c.prepare(LA::compute({nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)},
-                                     {{1, 2}})));
-        CHECK(c.generation() == 0 && !c.prepare(LA::compute({}, {})));
+        CHECK(b.prepare(fanPlan(2, 10))); // Fault was single-shot; recovery works.
+        CHECK(b.generation() == 2 && b.nonZeroEdgeCount() == 2);
     }
     // Generation-checked process: stale or future generations are
     // rejected for the same edge; reset() keeps generation and plan.
