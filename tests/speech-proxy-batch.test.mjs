@@ -290,3 +290,38 @@ test('rejects malformed batch structure and bounds candidate count', () => {
     windows
   }), 'tooManyCandidates');
 });
+
+test('bounds aggregate batch work at the exact sample budget boundary', () => {
+  const maxCandidates = SPEECH_PROXY_BATCH_LIMITS.maxCandidates;
+  const half = SPEECH_PROXY_BATCH_LIMITS.maxTotalSamples / (maxCandidates * 2);
+  assert.ok(Number.isSafeInteger(half) && half > 0);
+  // Sparse arrays carry declared lengths without allocating sample storage.
+  const sparseReference = new Array(half);
+  const sparseCandidate = new Array(half);
+
+  const exact = compareSpeechProxyBatch({
+    reference: sparseReference,
+    candidates: Array.from({ length: maxCandidates },
+      () => ({ candidate: sparseCandidate })),
+    sampleRate: SAMPLE_RATE,
+    windows
+  });
+  assert.equal(exact.ok, true);
+  assert.equal(exact.candidates.length, maxCandidates);
+  // The budget passes, so each candidate still gets compareSpeechProxy validation.
+  assert.ok(exact.candidates.every(entry =>
+    !entry.ok && entry.rejected[0].code === 'nonFiniteSample'));
+
+  const over = compareSpeechProxyBatch({
+    reference: sparseReference,
+    candidates: [
+      ...Array.from({ length: maxCandidates - 1 },
+        () => ({ candidate: sparseCandidate })),
+      { label: 'one-sample-over', candidate: new Array(half + 1) }
+    ],
+    sampleRate: SAMPLE_RATE,
+    windows
+  });
+  expectRejected(over, 'batchWorkLimit');
+  expectJsonSafe(over);
+});

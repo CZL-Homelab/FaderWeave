@@ -10,7 +10,9 @@ import {
 
 export const SPEECH_PROXY_BATCH_LIMITS = Object.freeze({
   maxCandidates: 64,
-  maxLabelLength: 64
+  maxLabelLength: 64,
+  // Aggregate (reference.length + candidate.length) sample work across all candidates.
+  maxTotalSamples: 64 * 1024 * 1024
 });
 const BATCH_OPTION_KEYS = new Set([
   'reference',
@@ -85,6 +87,30 @@ function validateBatch(options) {
   return { entries };
 }
 
+function waveformLength(value) {
+  if (!Array.isArray(value) &&
+      !(ArrayBuffer.isView(value) && !(value instanceof DataView)))
+    return 0;
+  const length = value.length;
+  if (!Number.isSafeInteger(length) || length < 0) return 0;
+  return Math.min(length, SPEECH_PROXY_BATCH_LIMITS.maxTotalSamples + 1);
+}
+
+function validateBatchWork(options, entries) {
+  const limit = SPEECH_PROXY_BATCH_LIMITS.maxTotalSamples;
+  const referenceLength = waveformLength(options.reference);
+  let total = 0;
+  for (const entry of entries) {
+    const candidateLength = waveformLength(entry.candidate);
+    const pairLength = referenceLength + candidateLength;
+    if (!Number.isSafeInteger(pairLength) || pairLength > limit - total)
+      return reject('batchWorkLimit',
+        `Aggregate speech-proxy sample work exceeds the limit of ${limit}`);
+    total += pairLength;
+  }
+  return null;
+}
+
 function median(values) {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -139,6 +165,8 @@ function summarizeWindow(name, candidateResults) {
 export function compareSpeechProxyBatch(options) {
   const checked = validateBatch(options);
   if (checked.error) return checked.error;
+  const workError = validateBatchWork(options, checked.entries);
+  if (workError) return workError;
   const shared = {
     reference: options.reference,
     sampleRate: options.sampleRate ?? 48000,
