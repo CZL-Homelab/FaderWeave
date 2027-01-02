@@ -13,6 +13,7 @@
 #include "audio/multitrack_writer.hpp"
 #include "audio/same_clock_block_owner.hpp"
 #include "multitrack_capture_seam.hpp"
+#include "multitrack_take_readback.hpp"
 
 #include <algorithm>
 #include <array>
@@ -402,12 +403,331 @@ void structuralRejectionsPreserveRetryAndAcceptIndependentSilence() {
           "structural: only the three accepted coherent blocks complete and seal once");
 }
 
+
+// Synthetic valid fwck WAV artifact bytes in memory for the readback
+// classification only. No file, path or real recording is created.
+std::vector<std::uint8_t> syntheticWav(std::uint32_t frames, std::uint32_t origin) {
+    constexpr std::uint32_t kChannels = 2;
+    constexpr std::uint32_t kBytesPerFrame = kChannels * 4;
+    constexpr std::uint32_t kRate = 48000;
+    const std::size_t dataBytes = static_cast<std::size_t>(frames) * kBytesPerFrame;
+    std::vector<std::uint8_t> out(44 + dataBytes + 24, 0);
+    auto put16 = [&](std::size_t off, std::uint16_t v) {
+        out[off] = static_cast<std::uint8_t>(v & 0xFF);
+        out[off + 1] = static_cast<std::uint8_t>((v >> 8) & 0xFF);
+    };
+    auto put32 = [&](std::size_t off, std::uint32_t v) {
+        for (int b = 0; b < 4; ++b)
+            out[off + static_cast<std::size_t>(b)] = static_cast<std::uint8_t>((v >> (8 * b)) & 0xFF);
+    };
+    auto tag = [&](std::size_t off, const char* t) {
+        for (int i = 0; i < 4; ++i) out[off + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(t[i]);
+    };
+    tag(0, "RIFF");
+    put32(4, static_cast<std::uint32_t>(36 + dataBytes + 24));
+    tag(8, "WAVE");
+    tag(12, "fmt ");
+    put32(16, 16);
+    put16(20, 3); // IEEE float
+    put16(22, kChannels);
+    put32(24, kRate);
+    put32(28, kRate * kBytesPerFrame);
+    put16(32, kBytesPerFrame);
+    put16(34, 32);
+    tag(36, "data");
+    put32(40, static_cast<std::uint32_t>(dataBytes));
+    const std::size_t fwck = 44 + dataBytes;
+    tag(fwck, "fwck");
+    put32(fwck + 4, 16);
+    put32(fwck + 8, origin);
+    put32(fwck + 12, kRate);
+    put32(fwck + 16, kBytesPerFrame);
+    put32(fwck + 20, frames);
+    return out;
+}
+
+fw::test::TakeReadbackResult readbackFor(const CoordinatorStatus& status,
+                                         const std::vector<std::uint8_t>& pFile,
+                                         const std::vector<std::uint8_t>& hFile,
+                                         std::uint64_t tokenBase) {
+    const std::array<TrackKind, 2> roster{TrackKind::Programme, TrackKind::Host};
+    const std::array<fw::test::WavDeliveryArtifact, 2> artifacts{{
+        fw::test::WavDeliveryArtifact{TrackKind::Programme,
+                                      fw::test::WavArtifactIdentity{tokenBase},
+                                      std::span<const std::uint8_t>(pFile)},
+        fw::test::WavDeliveryArtifact{TrackKind::Host,
+                                      fw::test::WavArtifactIdentity{tokenBase + 1},
+                                      std::span<const std::uint8_t>(hFile)}}};
+    return fw::test::validateTakeReadback(status, roster, artifacts);
+}
+
+struct OwnerFixture {
+    std::unique_ptr<MemorySink> programme;
+    std::unique_ptr<MemorySink> host;
+    std::unique_ptr<MultiTrackTakeCoordinator> take;
+    std::unique_ptr<MultiTrackStaging> staging;
+    std::unique_ptr<SameClockStemAssembler> assembler;
+    std::unique_ptr<SameClockBlockOwner> owner;
+    std::unique_ptr<StagingWriterAdapter> writer;
+    TakeTicket ticket{};
+    ClockDomain domain{71, true};
+    static constexpr std::uint32_t kFrames = 4;
+    static constexpr std::uint32_t kBytesPerFrame = 8;
+
+    explicit OwnerFixture(std::size_t capacityBlocks, const char* destination) {
+        programme = std::make_unique<MemorySink>();
+        host = std::make_unique<MemorySink>();
+        take = std::make_unique<MultiTrackTakeCoordinator>(kBytesPerFrame);
+        staging = std::make_unique<MultiTrackStaging>(capacityBlocks, 2, kBytesPerFrame, kFrames);
+        const auto roster = programmeHost();
+        check(take->arm(ArmRequest{TakeSource::LocalForeground, true, roster, destination, 1}).ok,
+              "state-map: arm reviewed take");
+        const std::array<SinkBinding, 2> bindings{{
+            SinkBinding{TrackKind::Programme, programme.get()},
+            SinkBinding{TrackKind::Host, host.get()}}};
+        check(take->bindSinks(bindings, destination, 1).ok, "state-map: bind sinks");
+        const auto [beginResult, ticketOpt] = take->begin(1);
+        check(beginResult.ok && ticketOpt.has_value(), "state-map: begin issues ticket");
+        ticket = *ticketOpt;
+        check(staging->start(1, ticket), "state-map: staging starts");
+        assembler = std::make_unique<SameClockStemAssembler>(*staging, *take, kBytesPerFrame, kFrames);
+        owner = std::make_unique<SameClockBlockOwner>(*assembler);
+        writer = std::make_unique<StagingWriterAdapter>(*staging, *take);
+        check(owner->bind(1, ticket, domain, roster), "state-map: owner binds");
+        check(writer->bind(ticket), "state-map: writer binds");
+    }
+};
+
+void ownerStopAbortFullAndReadbackStateMapping() {
+    const auto makeBytes = [](std::uint8_t seed) {
+        std::array<std::uint8_t, 4 * 8> bytes{};
+        for (std::size_t i = 0; i < bytes.size(); ++i)
+            bytes[i] = static_cast<std::uint8_t>(seed ^ static_cast<std::uint8_t>(i * 7));
+        return bytes;
+    };
+    const auto asSpan = [](const auto& bytes) {
+        return std::span<const std::uint8_t>(bytes.data(), bytes.size());
+    };
+    const auto p0 = makeBytes(0x21), h0 = makeBytes(0x67);
+    const auto p1 = makeBytes(0x42), h1 = makeBytes(0x9B);
+    const auto p2 = makeBytes(0x63), h2 = makeBytes(0xAD);
+    const std::array<OutputBlock, 2> b0{{
+        OutputBlock{TrackKind::Programme, asSpan(p0)},
+        OutputBlock{TrackKind::Host, asSpan(h0)}}};
+    const std::array<OutputBlock, 2> b1{{
+        OutputBlock{TrackKind::Programme, asSpan(p1)},
+        OutputBlock{TrackKind::Host, asSpan(h1)}}};
+    const std::array<OutputBlock, 2> b2{{
+        OutputBlock{TrackKind::Programme, asSpan(p2)},
+        OutputBlock{TrackKind::Host, asSpan(h2)}}};
+
+    // Normal stop/drain: two complete blocks commit, stop gives the real
+    // producer ack, writer drains and finishes, readback is complete.
+    {
+        OwnerFixture f(4, "owner-state-normal");
+        check(f.owner->submit(f.ticket, f.domain, b0, 0, OwnerFixture::kFrames).committed &&
+                  f.owner->submit(f.ticket, f.domain, b1, OwnerFixture::kFrames,
+                                  OwnerFixture::kFrames).committed,
+              "state-normal: two complete blocks commit");
+        const AssemblerResult stopped = f.owner->stop();
+        check(stopped.ok && f.owner->status().phase == OwnerPhase::stopped &&
+                  f.staging->status().phase == StagingPhase::draining &&
+                  f.staging->status().producerQuiesced,
+              "state-normal: owner stop forwards the producer drain ack");
+        check(f.writer->drainAndFinish().ok && f.writer->phase() == WriterPhase::finished &&
+                  f.take->status().phase == CoordinatorPhase::complete &&
+                  f.take->status().committedFrames == 2 * OwnerFixture::kFrames &&
+                  f.programme->seals.size() == 1 && f.host->seals.size() == 1 &&
+                  f.programme->seals[0] == 2 * OwnerFixture::kFrames &&
+                  f.host->seals[0] == 2 * OwnerFixture::kFrames,
+              "state-normal: writer drains and finishes with one seal per sink");
+        const auto status = f.take->status();
+        const auto pFile = syntheticWav(2 * OwnerFixture::kFrames, 0);
+        const auto hFile = syntheticWav(2 * OwnerFixture::kFrames, 0);
+        const auto readback = readbackFor(status, pFile, hFile, 901);
+        check(readback.outcome == fw::test::TakeReadbackOutcome::complete &&
+                  readback.complete && !readback.recoveredPrefix &&
+                  readback.artifactsValid && readback.recovered &&
+                  readback.error == fw::test::TakeReadbackError::none,
+              "state-normal: complete status maps to complete readback");
+    }
+
+    // Full ring: a complete block rejected as full fails the owner closed
+    // without advancing the interval; the writer overflow abort seals the
+    // delivered prefix, and readback classifies it as recovered prefix,
+    // never complete even though the seal itself passed.
+    {
+        OwnerFixture f(1, "owner-state-full");
+        check(f.owner->submit(f.ticket, f.domain, b0, 0, OwnerFixture::kFrames).committed &&
+                  f.writer->pumpOnce().hadBlock,
+              "state-full: block 0 is delivered and frees the ring");
+        check(f.owner->submit(f.ticket, f.domain, b1, OwnerFixture::kFrames,
+                              OwnerFixture::kFrames).committed,
+              "state-full: block 1 fills the single ring slot");
+        const OwnerResult full = f.owner->submit(f.ticket, f.domain, b2,
+                                                 2 * OwnerFixture::kFrames,
+                                                 OwnerFixture::kFrames);
+        check(!full.ok && !full.committed && full.error == OwnerError::staging_full &&
+                  f.owner->status().phase == OwnerPhase::failed &&
+                  f.owner->status().expectedFirstFrame == 2 * OwnerFixture::kFrames &&
+                  f.owner->status().lastError == OwnerError::staging_full &&
+                  f.staging->status().overflowed && f.staging->status().producerQuiesced &&
+                  f.staging->status().pending == 1 &&
+                  f.programme->appends.size() == 1 && f.host->appends.size() == 1,
+              "state-full: overflow fails closed, records quiesce and leaves prefix only");
+        check(!f.owner->stop().ok && f.owner->status().phase == OwnerPhase::failed,
+              "state-full: failed owner refuses revival through stop");
+        check(f.writer->requestAbort(StagingAbortReason::overflow) &&
+                  f.writer->completeAbort().ok &&
+                  f.writer->phase() == WriterPhase::aborted &&
+                  f.writer->error() == WriterError::overflow,
+              "state-full: writer completes the overflow abort through the quiesce ack");
+        const auto status = f.take->status();
+        check(status.phase == CoordinatorPhase::failed &&
+                  status.error == CoordinatorError::overflow &&
+                  status.committedFrames == OwnerFixture::kFrames &&
+                  status.multi.has_value() && status.multi->recovered &&
+                  f.programme->seals.size() == 1 && f.host->seals.size() == 1 &&
+                  f.programme->seals[0] == OwnerFixture::kFrames &&
+                  f.host->seals[0] == OwnerFixture::kFrames,
+              "state-full: delivered 1-block prefix sealed once, take failed not complete");
+        const auto pFile = syntheticWav(OwnerFixture::kFrames, 0);
+        const auto hFile = syntheticWav(OwnerFixture::kFrames, 0);
+        const auto readback = readbackFor(status, pFile, hFile, 911);
+        check(readback.outcome == fw::test::TakeReadbackOutcome::recovered_common_prefix &&
+                  !readback.complete && readback.recoveredPrefix &&
+                  readback.artifactsValid && readback.recovered &&
+                  readback.error == fw::test::TakeReadbackError::none,
+              "state-full: passed-seal failed take is recovered prefix, never complete");
+    }
+
+    // Producer abort quiesce only: abort() reports abort_pending; the
+    // writer must still request and complete the abort, dropping the
+    // undelivered block and sealing only the delivered prefix.
+    {
+        OwnerFixture f(4, "owner-state-abort");
+        check(f.owner->submit(f.ticket, f.domain, b0, 0, OwnerFixture::kFrames).committed &&
+                  f.writer->pumpOnce().hadBlock &&
+                  f.owner->submit(f.ticket, f.domain, b1, OwnerFixture::kFrames,
+                                  OwnerFixture::kFrames).committed,
+              "state-abort: block 0 delivered, block 1 staged");
+        const AssemblerResult aborted = f.owner->abort();
+        check(!aborted.ok && aborted.error == AssemblerError::abort_pending &&
+                  !aborted.committed && f.owner->status().phase == OwnerPhase::aborted &&
+                  f.owner->status().lastError == OwnerError::abort_pending &&
+                  f.staging->status().phase == StagingPhase::open &&
+                  f.staging->status().producerQuiesced &&
+                  f.staging->status().pending == 1 &&
+                  f.take->status().phase == CoordinatorPhase::running &&
+                  f.programme->seals.empty() && f.host->seals.empty(),
+              "state-abort: abort quiesces producer only and never fakes writer seal");
+        check(!f.owner->submit(f.ticket, f.domain, b2, 2 * OwnerFixture::kFrames,
+                               OwnerFixture::kFrames).ok &&
+                  f.owner->status().phase == OwnerPhase::aborted,
+              "state-abort: aborted owner accepts no further block");
+        check(f.writer->requestAbort(StagingAbortReason::interrupted) &&
+                  f.writer->completeAbort().ok &&
+                  f.writer->phase() == WriterPhase::aborted &&
+                  f.writer->error() == WriterError::interrupted &&
+                  f.staging->status().phase == StagingPhase::aborted &&
+                  f.staging->status().dropped == 1,
+              "state-abort: writer completes abort and drops the staged block only");
+        const auto status = f.take->status();
+        check(status.phase == CoordinatorPhase::failed &&
+                  status.error == CoordinatorError::interrupted &&
+                  status.committedFrames == OwnerFixture::kFrames &&
+                  status.multi.has_value() && status.multi->recovered &&
+                  f.programme->appends.size() == 1 && f.host->appends.size() == 1 &&
+                  f.programme->seals.size() == 1 && f.programme->seals[0] == OwnerFixture::kFrames &&
+                  f.host->seals.size() == 1 && f.host->seals[0] == OwnerFixture::kFrames,
+              "state-abort: only delivered block reaches sinks and seals once");
+        const auto pFile = syntheticWav(OwnerFixture::kFrames, 0);
+        const auto hFile = syntheticWav(OwnerFixture::kFrames, 0);
+        const auto readback = readbackFor(status, pFile, hFile, 921);
+        check(readback.outcome == fw::test::TakeReadbackOutcome::recovered_common_prefix &&
+                  !readback.complete && readback.recoveredPrefix &&
+                  readback.error == fw::test::TakeReadbackError::none,
+              "state-abort: structurally valid aborted artifacts stay recovered prefix");
+    }
+
+    // Old retained owner/token cannot push, stop or quiesce a newer take.
+    {
+        OwnerFixture f(4, "owner-state-old-token");
+        check(f.owner->submit(f.ticket, f.domain, b0, 0, OwnerFixture::kFrames).committed &&
+                  f.writer->pumpOnce().hadBlock,
+              "state-old: generation 1 commits and delivers block 0");
+        const TakeTicket ticket1 = f.ticket;
+        // Finish generation 1 without telling the retained old owner.
+        check(f.staging->stopDrain() && f.writer->drainAndFinish().ok &&
+                  f.take->status().phase == CoordinatorPhase::complete &&
+                  f.take->stop().ok && f.take->phase() == CoordinatorPhase::idle,
+              "state-old: generation 1 finishes and resets");
+        auto p2 = std::make_unique<MemorySink>();
+        auto h2 = std::make_unique<MemorySink>();
+        const auto roster = programmeHost();
+        check(f.take->arm(ArmRequest{TakeSource::LocalForeground, true, roster,
+                                     "owner-state-new-take", 2})
+                  .ok,
+              "state-old: generation 2 arms");
+        const std::array<SinkBinding, 2> bindings2{{
+            SinkBinding{TrackKind::Programme, p2.get()},
+            SinkBinding{TrackKind::Host, h2.get()}}};
+        check(f.take->bindSinks(bindings2, "owner-state-new-take", 2).ok,
+              "state-old: generation 2 sinks bind");
+        const auto [begin2, ticket2Opt] = f.take->begin(2);
+        check(begin2.ok && ticket2Opt.has_value(), "state-old: generation 2 begins");
+        const TakeTicket ticket2 = *ticket2Opt;
+        check(f.staging->start(2, ticket2), "state-old: generation 2 staging starts");
+        auto assembler2 = std::make_unique<SameClockStemAssembler>(*f.staging, *f.take, 8,
+                                                                  OwnerFixture::kFrames);
+        auto owner2 = std::make_unique<SameClockBlockOwner>(*assembler2);
+        check(owner2->bind(2, ticket2, f.domain, roster),
+              "state-old: generation 2 owner binds");
+        StagingWriterAdapter writer2(*f.staging, *f.take);
+        check(writer2.bind(ticket2), "state-old: generation 2 writer binds");
+        check(f.owner->status().phase == OwnerPhase::open,
+              "state-old: retained old owner still believes it is open");
+
+        const OwnerResult stale =
+            f.owner->submit(ticket1, f.domain, b0, OwnerFixture::kFrames,
+                            OwnerFixture::kFrames);
+        check(!stale.ok && stale.error == OwnerError::stale_ticket && !stale.committed &&
+                  f.owner->status().phase == OwnerPhase::failed,
+              "state-old: stale old owner submission is refused and fails closed");
+        check(!f.owner->stop().ok && !f.owner->abort().ok &&
+                  f.staging->status().phase == StagingPhase::open &&
+                  !f.staging->status().producerQuiesced &&
+                  f.staging->status().pending == 0 && f.staging->status().enqueued == 0 &&
+                  f.staging->status().nextFrame == 0 && p2->appends.empty() &&
+                  h2->appends.empty() && p2->seals.empty() && h2->seals.empty(),
+              "state-old: stale push/stop/abort never touches the new take");
+        check(!owner2->submit(ticket1, f.domain, b0, 0, OwnerFixture::kFrames).ok &&
+                  owner2->status().lastError == OwnerError::stale_ticket &&
+                  owner2->status().phase == OwnerPhase::open,
+              "state-old: new owner rejects the old ticket before mutation");
+        const OwnerResult fresh =
+            owner2->submit(ticket2, f.domain, b1, 0, OwnerFixture::kFrames);
+        check(fresh.ok && fresh.committed && writer2.pumpOnce().ok && p2->appends.size() == 1 &&
+                  h2->appends.size() == 1 && p2->appends[0].bytes ==
+                      std::vector<std::uint8_t>(p1.begin(), p1.end()) &&
+                  h2->appends[0].bytes == std::vector<std::uint8_t>(h1.begin(), h1.end()),
+              "state-old: new owner still commits and delivers its own take");
+        check(owner2->stop().ok && writer2.drainAndFinish().ok &&
+                  f.take->status().phase == CoordinatorPhase::complete &&
+                  f.take->status().committedFrames == OwnerFixture::kFrames &&
+                  p2->seals.size() == 1 && h2->seals.size() == 1 &&
+                  f.programme->appends.size() == 1,
+              "state-old: new take completes and old take/sinks untouched");
+    }
+}
+
 } // namespace
 
 int main() {
     try {
         mixerCallbackSubmitsOneCompleteCoherentBlock();
         structuralRejectionsPreserveRetryAndAcceptIndependentSilence();
+        ownerStopAbortFullAndReadbackStateMapping();
         std::cout << "same_clock_block_owner: one-callback coherent block facade ok\n";
         return 0;
     } catch (const std::exception& error) {
