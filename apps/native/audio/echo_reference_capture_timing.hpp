@@ -38,6 +38,8 @@ enum class Reason : std::uint8_t {
     OffsetTooLarge,
     TimestampMismatch,
     TimestampOverflow,
+    CaptureDisconnected,
+    CaptureTimestampOverflow,
 };
 
 struct Offset {
@@ -60,9 +62,14 @@ inline constexpr Result bypass(Reason reason) noexcept {
 namespace detail {
 
 // Pure timing alignment. Callers must only use this after the same reference
-// block has been admitted by Admission::submit().
+// block has been admitted by Admission::submit(). The capture block comes
+// from a separate device: its connection and bounded tail are checked here,
+// but its speakerId is intentionally not compared with the reference speaker
+// and its identity is not authenticated by this check. A capture rejection
+// never rolls back the already submitted reference or its continuity.
 inline Result checkAdmittedTiming(const Block& reference, const Block& capture,
                                   const Offset& offset) noexcept {
+    if (!capture.connected) return bypass(Reason::CaptureDisconnected);
     if (!(reference.clock == capture.clock)) return bypass(Reason::ClockMismatch);
     if (reference.generation != capture.generation) {
         return bypass(Reason::GenerationMismatch);
@@ -79,6 +86,9 @@ inline Result checkAdmittedTiming(const Block& reference, const Block& capture,
     }
     const auto expected = reference.timestamp + shift;
     if (expected != capture.timestamp) return bypass(Reason::TimestampMismatch);
+    if (capture.timestamp > std::numeric_limits<std::uint64_t>::max() - capture.frames) {
+        return bypass(Reason::CaptureTimestampOverflow);
+    }
     return Result{false, Reason::None, expected};
 }
 

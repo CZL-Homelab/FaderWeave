@@ -84,6 +84,15 @@ void identityMustMatch() {
         check(check(a, ref, cap, offset(0)).reason == Reason::FrameCountMismatch,
               "frame count mismatch");
     }
+
+    cap = block(0);
+    cap.speakerId = 99;
+    {
+        auto a = boundAdmission();
+        const auto other = check(a, ref, cap, offset(0));
+        check(!other.bypass && other.reason == Reason::None,
+              "capture speaker id is a separate device and is not compared");
+    }
 }
 
 void offsetMustBeKnownNonNegativeBounded() {
@@ -141,6 +150,28 @@ void timestampsMustMatchWithoutOverflow() {
         check(overflow.bypass && overflow.reason == Reason::TimestampOverflow,
               "large offset overflow");
     }
+    {
+        auto a = boundAdmission();
+        const auto tailRef = lastAligned - 128;
+        const auto tailOverflow = check(a, block(tailRef), block(lastAligned), offset(128));
+        check(tailOverflow.bypass
+                  && tailOverflow.reason == Reason::CaptureTimestampOverflow
+                  && !tailOverflow,
+              "capture tail overflow");
+        check(a.state() == State::Active, "tail overflow keeps submitted reference active");
+
+        Binding newer = binding();
+        newer.generation = 4;
+        check(a.bind(newer) == Reject::None, "newer generation bind after tail overflow");
+        Block nextRef = block(0);
+        nextRef.generation = 4;
+        Block nextCap = block(0);
+        nextCap.generation = 4;
+        const auto recovered = check(a, nextRef, nextCap, offset(0));
+        check(!recovered.bypass && recovered.reason == Reason::None
+                  && recovered.alignedTimestamp == 0,
+              "normal reference recovers after tail overflow");
+    }
 }
 
 void oldDecisionReplayCannotAuthorize() {
@@ -183,6 +214,20 @@ void disconnectFailsClosed() {
           "old decision cannot recover after disconnect");
 }
 
+void disconnectedCaptureKeepsSubmittedReference() {
+    auto a = boundAdmission();
+    Block lostCap = block(0);
+    lostCap.connected = false;
+    const auto d = check(a, block(0), lostCap, offset(0));
+    check(d.bypass && d.reason == Reason::CaptureDisconnected && !d,
+          "disconnected capture bypasses");
+    check(a.state() == State::Active, "capture disconnect does not fault reference admission");
+
+    const auto next = check(a, block(128), block(128), offset(0));
+    check(!next.bypass && next.reason == Reason::None && next.alignedTimestamp == 128,
+          "normal reference recovers after capture disconnect");
+}
+
 void duplicateTimestampFailsClosed() {
     auto a = boundAdmission();
     const auto first = check(a, block(0), block(0), offset(0));
@@ -215,6 +260,7 @@ int main() {
     timestampsMustMatchWithoutOverflow();
     oldDecisionReplayCannotAuthorize();
     disconnectFailsClosed();
+    disconnectedCaptureKeepsSubmittedReference();
     duplicateTimestampFailsClosed();
     normalAlignmentThroughAdmission();
     std::cout << "echo_reference_capture_timing_tests: ok\n";
