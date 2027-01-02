@@ -144,6 +144,116 @@ void rejectsInexpressiblePlans() {
     expectError(busDsp, ShadowError::dsp, "bus DSP rejected");
 }
 
+
+ShadowResult convertExternal(const Matrix& m, ExternalRosterIdentity identity, bool stopped = false) {
+    ShadowRequest request;
+    request.matrix = &m;
+    request.stopped = stopped;
+    request.externalIdentity = std::move(identity);
+    return convertShadow(request);
+}
+void expectExternalError(const Matrix& m, ExternalRosterIdentity identity, const char* message) {
+    ShadowResult r = convertExternal(m, identity);
+    check(!r.ok && r.error == ShadowError::externalIdentity && !r.hasExternalIdentity &&
+          r.state.channels().empty() && r.inputExternalIds[0] == 0 && r.outputExternalIds[0] == 0, message);
+    check(!localInputIdFor(r, 0xA1) && !localOutputIdFor(r, 0xA1) &&
+          !externalInputIdFor(r, 1) && !externalOutputIdFor(r, 3), "rejected mapping yields no lookups");
+}
+
+void externalIdentityRoundTrips() {
+    Matrix m = baseMatrix(2, 2);
+    setSend(m, 0, 0, 1.0f);
+    setSend(m, 1, 1, 0.5f);
+    // 0xA1 names both an input and an output: namespaces are independent.
+    ExternalRosterIdentity identity;
+    identity.inputIds = {0xA1, 0xA2, 0, 0, 0, 0, 0, 0};
+    identity.outputIds = {0xA1, 0xB2, 0, 0, 0, 0, 0, 0};
+    ShadowResult r = convertExternal(m, identity);
+    check(r.ok && r.hasExternalIdentity, "external identity accepted");
+    check(r.inputExternalIds == identity.inputIds && r.outputExternalIds == identity.outputIds,
+          "result echoes the supplied external mapping verbatim");
+    check(localInputIdFor(r, 0xA1) == std::optional<std::uint32_t>{1} &&
+          localInputIdFor(r, 0xA2) == std::optional<std::uint32_t>{2}, "external -> local input ids");
+    check(localOutputIdFor(r, 0xA1) == std::optional<std::uint32_t>{3} &&
+          localOutputIdFor(r, 0xB2) == std::optional<std::uint32_t>{4}, "external -> local output ids");
+    check(externalInputIdFor(r, 1) == std::optional<std::uint32_t>{0xA1} &&
+          externalOutputIdFor(r, 4) == std::optional<std::uint32_t>{0xB2}, "local -> external ids");
+    check(!localInputIdFor(r, 0x99) && !localInputIdFor(r, 0) && !externalInputIdFor(r, 3) &&
+          !externalOutputIdFor(r, 1) && !localOutputIdFor(r, 0xA2),
+          "unknown, zero and cross-direction lookups miss");
+    // No mapping supplied: local ids only, nothing inherited or invented.
+    ShadowResult plain = mustConvert(m);
+    check(!plain.hasExternalIdentity && plain.inputExternalIds[0] == 0 &&
+          !localInputIdFor(plain, 0xA1), "unmapped conversion carries no external identity");
+}
+
+void externalIdentityRejectsMissingDuplicateAndStray() {
+    Matrix m = baseMatrix(2, 2);
+    setSend(m, 0, 0, 1.0f);
+    ExternalRosterIdentity good;
+    good.inputIds = {0xA1, 0xA2, 0, 0, 0, 0, 0, 0};
+    good.outputIds = {0xA1, 0xB2, 0, 0, 0, 0, 0, 0};
+    ExternalRosterIdentity missing = good; missing.inputIds[1] = 0;
+    expectExternalError(m, missing, "missing active input external id rejected");
+    ExternalRosterIdentity missingOut = good; missingOut.outputIds[0] = 0;
+    expectExternalError(m, missingOut, "missing active output external id rejected");
+    ExternalRosterIdentity dupIn = good; dupIn.inputIds[1] = 0xA1;
+    expectExternalError(m, dupIn, "duplicate input external id rejected");
+    ExternalRosterIdentity dupOut = good; dupOut.outputIds[1] = 0xA1;
+    expectExternalError(m, dupOut, "duplicate output external id rejected");
+    ExternalRosterIdentity stray = good; stray.inputIds[2] = 0xC3; // Inactive slot.
+    expectExternalError(m, stray, "non-zero inactive slot rejected");
+    expectExternalError(m, ExternalRosterIdentity{}, "all-zero mapping rejected as missing");
+}
+
+void externalIdentityDoesNotCarryOverRosterChanges() {
+    Matrix m = baseMatrix(2, 2);
+    setSend(m, 0, 0, 1.0f);
+    setSend(m, 0, 1, 0.5f);
+    setSend(m, 1, 1, 2.0f);
+    auto identityFor = [](std::uint32_t in0, std::uint32_t in1, std::uint32_t out0, std::uint32_t out1) {
+        ExternalRosterIdentity id;
+        id.inputIds = {in0, in1, 0, 0, 0, 0, 0, 0};
+        id.outputIds = {out0, out1, 0, 0, 0, 0, 0, 0};
+        return id;
+    };
+    // Same-label replacement: identical slot/gain profile, but slot 0 is a
+    // different channel, so the caller supplies a fresh external id. The
+    // local id is still 1 in both snapshots -- it is not persistent.
+    ShadowResult first = convertExternal(m, identityFor(1001, 1002, 2001, 2002));
+    ShadowResult replaced = convertExternal(m, identityFor(3001, 1002, 2001, 2002));
+    check(first.ok && replaced.ok && first.inputIds[0] == 1 && replaced.inputIds[0] == 1,
+          "replacement reuses the same local id");
+    check(localInputIdFor(first, 1001) == std::optional<std::uint32_t>{1} &&
+          !localInputIdFor(replaced, 1001) &&
+          localInputIdFor(replaced, 3001) == std::optional<std::uint32_t>{1},
+          "replacement needs a fresh mapping; old result resolves only itself");
+
+    // Reorder: the same two external input ids swap slots. Local ids
+    // follow slots, not channels, so 1001 moves from local 1 to local 2.
+    ShadowResult reordered = convertExternal(m, identityFor(1002, 1001, 2001, 2002));
+    check(reordered.ok && localInputIdFor(reordered, 1001) == std::optional<std::uint32_t>{2} &&
+          localInputIdFor(first, 1001) == std::optional<std::uint32_t>{1},
+          "reorder remaps external ids to new local ids in a fresh snapshot");
+
+    // Shape change: adding an input shifts every output local id, while
+    // the external output ids stay put. The old 2-input mapping cannot
+    // cover the new shape and must be replaced, not carried over.
+    Matrix grown = baseMatrix(3, 2);
+    setSend(grown, 0, 0, 1.0f);
+    setSend(grown, 1, 1, 2.0f);
+    expectExternalError(grown, identityFor(1001, 1002, 2001, 2002), "grown shape rejects stale mapping");
+    ExternalRosterIdentity grownId = identityFor(1001, 1002, 2001, 2002);
+    grownId.inputIds[2] = 1003;
+    ShadowResult g = convertExternal(grown, grownId);
+    check(g.ok && g.inputIds[2] == 3 && localOutputIdFor(g, 2001) == std::optional<std::uint32_t>{4} &&
+          localOutputIdFor(first, 2001) == std::optional<std::uint32_t>{3} &&
+          localInputIdFor(g, 1003) == std::optional<std::uint32_t>{3},
+          "shape change shifts output local ids under unchanged external ids");
+    // And a later unmapped conversion inherits nothing from the mapped ones.
+    check(!mustConvert(grown).hasExternalIdentity, "no carry-over into unmapped conversion");
+}
+
 struct SpySink final : BlockSink {
     int calls = 0;
     std::vector<std::vector<std::vector<Frame>>> history;
@@ -200,6 +310,9 @@ int main() {
     acceptsSymmetric8x8();
     stopAndMuteAreExplicit();
     rejectsInexpressiblePlans();
+    externalIdentityRoundTrips();
+    externalIdentityRejectsMissingDuplicateAndStray();
+    externalIdentityDoesNotCarryOverRosterChanges();
     denseComparisonThroughPublisher();
     return 0;
 }
