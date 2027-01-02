@@ -791,7 +791,13 @@ export function mountAnchoredDraftLayer(board, options = {}) {
     const win = typeof globalThis.window === 'object' && globalThis.window
       ? globalThis.window : null;
     if (win && typeof win.addEventListener === 'function') {
-      win.addEventListener('blur', () => cancelDraft('blur'), { capture: true, signal: session.signal });
+      // Capture is needed to see the window blur itself, but it also sees
+      // descendant element blur events (focus moving to a toolbar button).
+      // Only losing the window cancels; moving focus between controls keeps
+      // an armed draft and its anchor intact.
+      win.addEventListener('blur', event => {
+        if (event?.target === win || event?.target === doc) cancelDraft('blur');
+      }, { capture: true, signal: session.signal });
     }
     render();
     onStateChange?.();
