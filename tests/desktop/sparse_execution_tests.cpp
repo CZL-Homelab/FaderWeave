@@ -478,6 +478,40 @@ void normalAboveUnityIsNotClamped() {
     check((*blocks.outputStorage[0])[0].l > 1.0f, "above-unity result is not clamped to 1.0");
 }
 
+void floatPeakEnvelopeBoundaryAtEightFanIn() {
+    // The envelope replays float accumulation exactly, so at the
+    // float boundary it answers exactly: eight unity sends of
+    // FLT_MAX/8 accumulate to FLT_MAX with no rounding, and the
+    // block is accepted at full scale (not clamped, not rejected).
+    // One ulp above that peak, the eighth float addition overflows
+    // and the whole block is rejected byte-identically.
+    const float floatMax = std::numeric_limits<float>::max();
+    const float quarter = floatMax / 8.0f;
+    check(quarter * 8.0f == floatMax, "FLT_MAX/8 is exactly representable");
+    Fixture fixture = partialRoster(16, 8, 1);
+    for (std::size_t i = 0; i < 8; ++i) connectOk(fixture.state, fixture.inputIds[i], fixture.outputIds[0], 0.0);
+    fixture.state = mustOk(start(fixture.state), "start");
+    Executor executor;
+    const Executor::Ticket ticket = mustInstall(executor, fixture.state, "install fan-in envelope plan");
+    {
+        Blocks blocks = makeBlocks(fixture, 4, true);
+        for (auto& storage : blocks.inputStorage)
+            for (Frame& frame : *storage) frame = Frame{quarter, -quarter};
+        check(executor.process(ticket, blocks.inputs, blocks.outputs),
+              "exact FLT_MAX envelope is accepted");
+        check((*blocks.outputStorage[0])[0].l == floatMax && (*blocks.outputStorage[0])[0].r == -floatMax,
+              "exact FLT_MAX result is published unclamped");
+    }
+    {
+        const float above = std::nextafter(quarter, floatMax);
+        Blocks blocks = makeBlocks(fixture, 4, true);
+        for (auto& storage : blocks.inputStorage)
+            for (Frame& frame : *storage) frame = Frame{above, above};
+        checkRejectedByteIdentical(executor, ticket, blocks,
+                                   "one ulp over the FLT_MAX envelope is rejected");
+    }
+}
+
 void fanInCapIsRespectedByExecution() {
     Fixture fixture = partialRoster(16, 9, 1);
     for (std::size_t i = 0; i < 8; ++i) connectOk(fixture.state, fixture.inputIds[i], fixture.outputIds[0]);
@@ -503,6 +537,7 @@ int main() {
     boundaryRejectionsPublishNothing();
     extremeFiniteInputsRejectedByUpperBound();
     normalAboveUnityIsNotClamped();
+    floatPeakEnvelopeBoundaryAtEightFanIn();
     fanInCapIsRespectedByExecution();
     std::cout << "Sparse execution passed (device-free, tiers 16/32/64/128, pre-limiter)\n";
     return 0;
