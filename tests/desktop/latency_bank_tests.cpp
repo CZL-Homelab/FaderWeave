@@ -6,12 +6,22 @@
 #include <cmath>
 #include <cstddef>
 #include <iostream>
+#include <type_traits>
 #include <vector>
 
 using namespace fw;
 using LA = LatencyAlignment;
 using Node = LA::Node;
 using NodeClass = LA::NodeClass;
+
+static_assert(!std::is_copy_constructible_v<LatencyCompensatorBank>,
+              "bank cannot be copied");
+static_assert(!std::is_copy_assignable_v<LatencyCompensatorBank>,
+              "bank cannot be copy-assigned");
+static_assert(!std::is_move_constructible_v<LatencyCompensatorBank>,
+              "bank cannot be moved");
+static_assert(!std::is_move_assignable_v<LatencyCompensatorBank>,
+              "bank cannot be move-assigned");
 
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { ++failures; \
@@ -50,7 +60,7 @@ static long firstNonzeroL(const std::vector<Frame>& v) {
 static std::vector<Frame> run(LatencyCompensatorBank& b, unsigned from, unsigned to,
                               const std::vector<Frame>& in) {
     std::vector<Frame> out(in.size());
-    CHECK(b.process(b.generation(), from, to, in, out));
+    CHECK(b.process(b.currentTicket(), from, to, in, out));
     return out;
 }
 
@@ -59,7 +69,7 @@ int main() {
     {
         LatencyCompensatorBank b;
         std::vector<Frame> out(4, Frame{9.0f, 9.0f});
-        CHECK(!b.process(b.generation(), 1, 3, impulseBlock(4, 0), out));
+        CHECK(!b.process(b.currentTicket(), 1, 3, impulseBlock(4, 0), out));
         CHECK(out[0].l == 9.0f && out[3].r == 9.0f);
         CHECK(b.generation() == 0 && b.nonZeroEdgeCount() == 0);
     }
@@ -86,18 +96,18 @@ int main() {
         CHECK(framesEqual(run(b, 2, 3, in), in));
         // Unknown edge / size mismatch: false, output untouched.
         std::vector<Frame> out(4, Frame{9.0f, 9.0f});
-        CHECK(!b.process(b.generation(), 1, 9, impulseBlock(4, 0), out));
+        CHECK(!b.process(b.currentTicket(), 1, 9, impulseBlock(4, 0), out));
         CHECK(out[0].l == 9.0f && out[3].r == 9.0f);
-        CHECK(!b.process(b.generation(), 1, 3, impulseBlock(8, 0), out));
+        CHECK(!b.process(b.currentTicket(), 1, 3, impulseBlock(8, 0), out));
         CHECK(out[0].l == 9.0f && out[3].r == 9.0f);
         // Partial overlap rejected; in-place is safe.
         std::vector<Frame> shared(16, Frame{9.0f, 9.0f});
         shared[0] = Frame{1.0f, 0.0f};
-        CHECK(!b.process(b.generation(), 1, 3, std::span<const Frame>(shared.data(), 8),
+        CHECK(!b.process(b.currentTicket(), 1, 3, std::span<const Frame>(shared.data(), 8),
                               std::span<Frame>(shared.data() + 4, 8)));
         CHECK(shared[4].l == 9.0f);
         std::vector<Frame> inplace = impulseBlock(64, 0);
-        CHECK(b.process(b.generation(), 1, 3, std::span<const Frame>(inplace.data(), inplace.size()),
+        CHECK(b.process(b.currentTicket(), 1, 3, std::span<const Frame>(inplace.data(), inplace.size()),
                              std::span<Frame>(inplace.data(), inplace.size())));
         CHECK(firstNonzeroL(inplace) == 37);
     }
@@ -122,23 +132,32 @@ int main() {
     {
         LatencyCompensatorBank b;
         CHECK(b.prepare(fanPlan(1, 37))); // join 3
+        const auto ticket = b.currentTicket();
         CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(20, 0))) == -1);
         auto bad = LA::compute({nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)},
                                {{1, 2}, {2, 1}});
         CHECK(!b.prepare(bad));
+        CHECK(b.currentTicket() == ticket);
         CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(50, 999))) == 17); // History survived.
         CHECK(b.prepare(fanPlan(1, 10))); // Same edges, new delay.
         CHECK(b.generation() == 2);
         CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(64, 0))) == 10); // Not stale 17.
     }
-    // reset() clears history but keeps the configuration.
+    // reset() clears history but keeps the configuration, generation and
+    // current owner-bound ticket.
     {
         LatencyCompensatorBank b;
         CHECK(b.prepare(fanPlan(1, 37)));
+        const auto ticket = b.currentTicket();
+        CHECK(ticket.valid());
         CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(20, 0))) == -1);
         b.reset();
-        CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(64, 0))) == 37);
         CHECK(b.generation() == 1);
+        CHECK(b.currentTicket() == ticket);
+        CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(64, 0))) == 37);
+        std::vector<Frame> out(64);
+        CHECK(b.process(ticket, 1, 3, impulseBlock(64, 0), out));
+        CHECK(firstNonzeroL(out) == 37);
     }
     // Peak budget: steady ring budget plus a full replacement staging
     // build; this is a ring+metadata budget, not RSS.
@@ -157,36 +176,96 @@ int main() {
     {
         LatencyCompensatorBank b;
         CHECK(b.prepare(fanPlan(1, 37))); // join 3, one non-zero edge
+        const auto ticket = b.currentTicket();
         CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(20, 0))) == -1);
         const auto bytesBefore = b.allocatedBytes();
         b.armAllocationFailureAfterEntriesForTests(1);
         CHECK(!b.prepare(fanPlan(2, 10))); // Fails after 1 of 2 entries.
         CHECK(b.generation() == 1 && b.nonZeroEdgeCount() == 1);
+        CHECK(b.currentTicket() == ticket);
         CHECK(b.allocatedBytes() == bytesBefore);
         CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(50, 999))) == 17); // History intact.
         CHECK(b.prepare(fanPlan(2, 10))); // Fault was single-shot; recovery works.
         CHECK(b.generation() == 2 && b.nonZeroEdgeCount() == 2);
     }
-    // Generation-checked process: stale or future generations are
-    // rejected for the same edge; reset() keeps generation and plan.
+    // Owner-bound ticket-checked process: invalid, stale or future tickets
+    // are rejected for the same edge; reset() keeps generation and ticket.
     {
         LatencyCompensatorBank b;
+        CHECK(!b.currentTicket().valid());
+        std::vector<Frame> cold(4, Frame{9.0f, 9.0f});
+        CHECK(!b.process(LatencyCompensatorBank::Ticket{1, 1}, 1, 3,
+                         impulseBlock(4, 0), cold));
+        CHECK(cold[0].l == 9.0f && cold[3].r == 9.0f);
         CHECK(b.prepare(fanPlan(1, 37)));
         const auto gen = b.generation();
-        CHECK(gen == 1);
+        const auto ticket = b.currentTicket();
+        CHECK(gen == 1 && ticket.valid() && ticket.generation == 1 && ticket.owner != 0);
+        using Ticket = LatencyCompensatorBank::Ticket;
         std::vector<Frame> out(4, Frame{9.0f, 9.0f});
-        CHECK(!b.process(gen - 1, 1, 3, impulseBlock(4, 0), out));
+        CHECK(!b.process(Ticket{0, 0}, 1, 3, impulseBlock(4, 0), out));
+        CHECK(!b.process(Ticket{0, 1}, 1, 3, impulseBlock(4, 0), out));
+        CHECK(!b.process(Ticket{ticket.owner, 0}, 1, 3, impulseBlock(4, 0), out));
+        CHECK(!b.process(Ticket{ticket.owner, gen - 1}, 1, 3, impulseBlock(4, 0), out));
         CHECK(out[0].l == 9.0f && out[3].r == 9.0f); // Not published.
-        CHECK(!b.process(gen + 1, 1, 3, impulseBlock(4, 0), out));
-        CHECK(b.process(gen, 1, 3, impulseBlock(64, 0), out) == false); // Size mismatch, still false.
+        CHECK(!b.process(Ticket{ticket.owner, gen + 1}, 1, 3, impulseBlock(4, 0), out));
+        CHECK(b.process(ticket, 1, 3, impulseBlock(64, 0), out) == false); // Size mismatch, still false.
         auto in64 = impulseBlock(64, 0);
         std::vector<Frame> out64(64);
-        CHECK(b.process(gen, 1, 3, in64, out64));
+        CHECK(b.process(ticket, 1, 3, in64, out64));
         CHECK(b.prepare(fanPlan(1, 10)));
-        CHECK(!b.process(gen, 1, 3, in64, out64)); // Stale generation.
-        CHECK(b.process(2, 1, 3, in64, out64));
+        const auto fresh = b.currentTicket();
+        CHECK(fresh.valid() && fresh != ticket && fresh.owner == ticket.owner &&
+              fresh.generation == 2);
+        CHECK(!b.process(ticket, 1, 3, in64, out64)); // Stale ticket.
+        CHECK(b.process(fresh, 1, 3, in64, out64));
         b.reset();
-        CHECK(b.generation() == 2);
+        CHECK(b.generation() == 2 && b.currentTicket() == fresh);
+    }
+    // Independent banks both prepare at generation 1 but have distinct
+    // owners: foreign tickets are refused without consuming history, while
+    // each owner's ticket runs its own distinct delay and pulse normally.
+    {
+        LatencyCompensatorBank a, b;
+        CHECK(a.prepare(fanPlan(1, 37)));
+        CHECK(b.prepare(fanPlan(1, 11)));
+        const auto ticketA = a.currentTicket();
+        const auto ticketB = b.currentTicket();
+        CHECK(ticketA.valid() && ticketB.valid());
+        CHECK(a.generation() == 1 && b.generation() == 1);
+        CHECK(ticketA.generation == 1 && ticketB.generation == 1);
+        CHECK(ticketA.owner != 0 && ticketB.owner != 0 &&
+              ticketA.owner != ticketB.owner);
+        CHECK(ticketA != ticketB);
+
+        std::vector<Frame> untouched(8, Frame{9.0f, 9.0f});
+        CHECK(!a.process(ticketB, 1, 3, impulseBlock(8, 0), untouched));
+        CHECK(untouched[0].l == 9.0f && untouched[7].r == 9.0f);
+        CHECK(!b.process(ticketA, 1, 3, impulseBlock(8, 0), untouched));
+        CHECK(untouched[0].l == 9.0f && untouched[7].r == 9.0f);
+
+        const auto outA = run(a, 1, 3, impulseBlock(64, 0));
+        CHECK(firstNonzeroL(outA) == 37);
+        std::vector<Frame> pulseB(64, Frame{0.0f, 0.0f});
+        pulseB[0] = Frame{-0.75f, 0.25f};
+        std::vector<Frame> rawB(64);
+        CHECK(b.process(ticketB, 1, 3, pulseB, rawB));
+        CHECK(firstNonzeroL(rawB) == 11);
+        CHECK(rawB[11].l == -0.75f && rawB[11].r == 0.25f);
+
+        // Same bank: new prepare retires the old ticket; the other bank's
+        // ticket and pending history stay valid and untouched.
+        CHECK(a.prepare(fanPlan(1, 10)));
+        const auto freshA = a.currentTicket();
+        CHECK(freshA.valid() && freshA != ticketA &&
+              freshA.owner == ticketA.owner);
+        std::vector<Frame> stale(8, Frame{9.0f, 9.0f});
+        CHECK(!a.process(ticketA, 1, 3, impulseBlock(8, 0), stale));
+        CHECK(stale[0].l == 9.0f && stale[7].r == 9.0f);
+        const auto freshOutA = run(a, 1, 3, impulseBlock(64, 0));
+        CHECK(firstNonzeroL(freshOutA) == 10);
+        const auto outBAgain = run(b, 1, 3, impulseBlock(64, 0));
+        CHECK(firstNonzeroL(outBAgain) == 11);
     }
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "latency_bank_tests: ok\n";

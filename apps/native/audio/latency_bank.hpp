@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "latency_compensator.hpp"
+#include "listener_provenance.hpp"
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <type_traits>
@@ -40,17 +42,36 @@ namespace fw {
 // compensators, clears old history and advances generation(); edge
 // identity is the (from,to) pair, never a slot index. Generation
 // never wraps: at the unsigned maximum prepare() fails closed.
-// reset() clears history only; it changes neither plan nor generation.
+// reset() clears history only; it changes neither plan nor generation,
+// so the current ticket stays valid across reset().
 //
-// process() is realtime-safe: no allocation, no I/O, O(maxNonZeroEdges)
-// lookup. It returns false (and publishes nothing) for unknown edges,
-// size mismatches and partially overlapping spans; callers must not
-// publish on false. Fully in-place spans are safe.
+// A generation scalar alone is not a ticket: two independent banks can
+// both prepare at generation 1. Each bank therefore owns a process-wide,
+// never-reused owner id (saturating allocation; exhaustion fails closed)
+// assigned once at construction, and currentTicket() binds (owner,
+// generation). process() requires that exact ticket; a foreign bank's
+// ticket, a stale generation ticket or an invalid ticket is refused with
+// scalar-only checks before any stateful lookup. Copying or moving would
+// duplicate the owner id and pending delay history (or leave a moved-from
+// object still advertising the old ticket), so the bank is single-owner
+// and cannot be cloned or moved.
+//
+// process() is realtime-safe: no lock, allocation or I/O, O(maxNonZeroEdges)
+// lookup. It returns false (and publishes nothing) for foreign/stale
+// tickets, unknown edges, size mismatches and partially overlapping spans;
+// callers must not publish on false. Fully in-place spans are safe.
 class LatencyCompensatorBank {
 public:
     struct Entry {
         unsigned from = 0, to = 0;
         std::unique_ptr<LatencyCompensator> compensator;
+    };
+
+    struct Ticket {
+        std::uint64_t owner = 0; // Issuing bank; 0 = unissued/exhausted.
+        unsigned generation = 0; // 0 = never successfully prepared.
+        bool valid() const noexcept { return owner != 0 && generation != 0; }
+        bool operator==(const Ticket&) const = default;
     };
 
     static constexpr std::size_t steadyBudgetBytes = 4u * 1024u * 1024u;
@@ -75,6 +96,13 @@ public:
         2 * steadyBudgetBytes + metadataBudgetBytes;
     using Generation = unsigned;
 
+    LatencyCompensatorBank() noexcept
+        : owner_(listener_provenance::detail::nextOwnerId()) {}
+    LatencyCompensatorBank(const LatencyCompensatorBank&) = delete;
+    LatencyCompensatorBank& operator=(const LatencyCompensatorBank&) = delete;
+    LatencyCompensatorBank(LatencyCompensatorBank&&) = delete;
+    LatencyCompensatorBank& operator=(LatencyCompensatorBank&&) = delete;
+
     // Test seam (instance state, not a process-wide global): arm a
     // single deterministic bad_alloc in this instance's next
     // prepare() after `after` new entries have been allocated.
@@ -85,6 +113,7 @@ public:
 
     bool prepare(const LatencyAlignment::Plan& plan) {
         if (!plan.ok()) return false;
+        if (owner_ == 0) return false; // Owner id exhausted.
         if (generation_ == std::numeric_limits<Generation>::max()) return false; // Fail closed.
         // Capacity pre-check before allocating anything.
         std::size_t nonZero = 0;
@@ -122,12 +151,15 @@ public:
         return true;
     }
 
-    // The only public processing entry. The caller must expect the
-    // generation installed by the prepare() it intends to run against;
-    // a stale or future generation is rejected even for a known edge.
-    bool process(Generation expected, unsigned from, unsigned to,
+    // The only public processing entry. The caller must present this
+    // bank's current owner-bound ticket, as issued by the prepare() it
+    // intends to run against; a foreign bank's ticket, a stale generation
+    // or an invalid ticket is rejected even for a known edge.
+    bool process(const Ticket& expectedTicket, unsigned from, unsigned to,
                  std::span<const Frame> input, std::span<Frame> output) noexcept {
-        if (expected != generation_ || !currentPlan_) return false;
+        if (!currentPlan_ || !expectedTicket.valid() ||
+            expectedTicket.owner != owner_ ||
+            expectedTicket.generation != generation_) return false;
         return processUnchecked(from, to, input, output);
     }
 
@@ -154,7 +186,16 @@ public:
         for (auto& e : entries_) e.compensator->reset();
     }
 
-    unsigned generation() const noexcept { return generation_; }
+    // Diagnostic generation value only; process() accepts only
+    // currentTicket(). Successful prepare() advances it; reset() does not.
+    Generation generation() const noexcept { return generation_; }
+    // Owner-bound ticket for the current successful prepare(). Unprepared,
+    // exhausted or out-of-range state yields an invalid default ticket that
+    // process() refuses.
+    Ticket currentTicket() const noexcept {
+        if (!currentPlan_ || owner_ == 0 || generation_ == 0) return Ticket{};
+        return Ticket{owner_, generation_};
+    }
     std::size_t nonZeroEdgeCount() const noexcept { return entries_.size(); }
     std::size_t allocatedBytes() const noexcept {
         return entries_.size() * LatencyCompensator::storageBytes;
@@ -176,6 +217,7 @@ private:
     static_assert(std::is_nothrow_move_assignable_v<std::vector<Entry>>);
     static_assert(std::is_nothrow_move_constructible_v<LatencyCompensator>);
 
+    std::uint64_t owner_ = 0; // Assigned once; never reused; 0 = exhausted.
     std::optional<LatencyAlignment::Plan> currentPlan_;
     std::vector<Entry> entries_;
     Generation generation_ = 0;
