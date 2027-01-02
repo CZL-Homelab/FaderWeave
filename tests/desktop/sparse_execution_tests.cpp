@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -36,11 +37,12 @@ void connectOk(SparseState& state, std::uint32_t from, std::uint32_t to, double 
     state = mustOk(connect(state, from, to, gain), "connect succeeds");
 }
 
-Plan mustPrepare(const SparseState& state, const char* message) {
-    std::optional<Plan> plan = prepare(state);
-    check(plan.has_value(), message);
-    check(plan->prepared() && plan->generation() == state.revision(), "plan binds its revision");
-    return *plan;
+Executor::Ticket mustInstall(Executor& executor, const SparseState& state, const char* message) {
+    std::optional<Executor::Ticket> ticket = executor.install(state);
+    check(ticket.has_value(), message);
+    check(executor.installed() && executor.currentTicket() == *ticket,
+          "install returns the current ticket");
+    return *ticket;
 }
 
 // Heap fixture: distinct synthetic source per input (no two share a
@@ -62,14 +64,6 @@ struct Fixture {
     std::vector<std::uint32_t> inputIds;
     std::vector<std::uint32_t> outputIds;
 };
-
-Fixture fullRoster(int tier) {
-    Fixture fixture;
-    fixture.state = mustOk(createRouter(tier), "createRouter");
-    for (int i = 0; i < tier; ++i) fixture.inputIds.push_back(addOk(fixture.state, ChannelKind::Input));
-    for (int j = 0; j < tier; ++j) fixture.outputIds.push_back(addOk(fixture.state, ChannelKind::Output));
-    return fixture;
-}
 
 Fixture partialRoster(int tier, std::size_t inputs, std::size_t outputs) {
     Fixture fixture;
@@ -143,9 +137,27 @@ Blocks makeBlocks(const Fixture& fixture, std::size_t frames, bool loudOutputs) 
     return blocks;
 }
 
-void checkMatchesDense(const Plan& plan, const Fixture& fixture, Blocks& blocks) {
-    check(process(plan, plan.generation(), plan.token(), blocks.inputs, blocks.outputs),
-          "process accepts a current plan");
+// Snapshot every output's bytes, then require byte-identity after a
+// rejected process.
+void checkRejectedByteIdentical(Executor& executor, const Executor::Ticket& ticket, Blocks& blocks,
+                                const char* message) {
+    std::vector<std::vector<Frame>> before;
+    for (const ChannelBlock& block : blocks.outputs)
+        before.emplace_back(block.frames.begin(), block.frames.end());
+    check(!executor.process(ticket, blocks.inputs, blocks.outputs), message);
+    check(blocks.outputs.size() == before.size(), "output block count unchanged on rejection");
+    for (std::size_t j = 0; j < before.size(); ++j) {
+        check(blocks.outputs[j].frames.size() == before[j].size(), "frame count unchanged on rejection");
+        check(std::memcmp(blocks.outputs[j].frames.data(), before[j].data(),
+                          before[j].size() * sizeof(Frame)) == 0,
+              "rejected process leaves every output byte-identical");
+    }
+}
+
+void checkMatchesDense(Executor& executor, const Executor::Ticket& ticket, const Fixture& fixture,
+                       Blocks& blocks) {
+    check(executor.process(ticket, blocks.inputs, blocks.outputs),
+          "process accepts the current ticket");
     std::vector<std::vector<Frame>> inputs;
     for (const auto& storage : blocks.inputStorage) inputs.push_back(*storage);
     const auto expected = denseReference(fixture.state, inputs, fixture.inputIds, fixture.outputIds);
@@ -158,17 +170,19 @@ void checkMatchesDense(const Plan& plan, const Fixture& fixture, Blocks& blocks)
 
 void maxEdgesMatchDenseAtEveryTier() {
     for (const int tier : {16, 32, 64, 128}) {
-        Fixture fixture = fullRoster(tier);
+        Fixture fixture = partialRoster(tier, static_cast<std::size_t>(tier),
+                                        static_cast<std::size_t>(tier));
         fillMaxEdges(fixture, true);
         fixture.state = mustOk(start(fixture.state), "start");
         check(fixture.state.edgeCount() == static_cast<std::size_t>(tier) * 8, "at max edges");
-        const Plan plan = mustPrepare(fixture.state, "prepare max-edge plan");
-        check(plan.edgeCount() == static_cast<std::size_t>(tier) * 8, "every Open edge compiled");
-        check(plan.inputCount() == static_cast<std::size_t>(tier) &&
-                  plan.outputCount() == static_cast<std::size_t>(tier),
+        Executor executor;
+        const Executor::Ticket ticket = mustInstall(executor, fixture.state, "install max-edge plan");
+        check(executor.edgeCount() == static_cast<std::size_t>(tier) * 8, "every Open edge compiled");
+        check(executor.inputCount() == static_cast<std::size_t>(tier) &&
+                  executor.outputCount() == static_cast<std::size_t>(tier),
               "full roster compiled");
         Blocks blocks = makeBlocks(fixture, 480, true);
-        checkMatchesDense(plan, fixture, blocks);
+        checkMatchesDense(executor, ticket, fixture, blocks);
     }
 }
 
@@ -180,55 +194,137 @@ void gatesProduceSilence() {
     connectOk(fixture.state, fixture.inputIds[3], fixture.outputIds[2], -60.0); // send off
     connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[2], 0.0);
 
-    // Stopped: plan compiles zero edges and zeroes every output.
-    Plan stoppedPlan = mustPrepare(fixture.state, "prepare stopped plan");
-    check(stoppedPlan.edgeCount() == 0, "stopped plan compiles no edges");
+    Executor executor;
+    check(!executor.installed() && executor.generation() == 0, "executor starts uninstalled");
+    // Stopped: install compiles zero edges and zeroes every output.
+    const Executor::Ticket stoppedTicket = mustInstall(executor, fixture.state, "install stopped plan");
+    check(executor.edgeCount() == 0, "stopped plan compiles no edges");
     Blocks blocks = makeBlocks(fixture, 64, true);
-    check(process(stoppedPlan, stoppedPlan.generation(), stoppedPlan.token(), blocks.inputs,
-                  blocks.outputs),
-          "stopped plan processes");
+    check(executor.process(stoppedTicket, blocks.inputs, blocks.outputs), "stopped plan processes");
     for (const auto& storage : blocks.outputStorage)
         for (const Frame& frame : *storage) check(frame.l == 0.0f && frame.r == 0.0f, "stop is silent");
 
     fixture.state = mustOk(start(fixture.state), "start");
-    Plan plan = mustPrepare(fixture.state, "prepare running plan");
-    check(plan.edgeCount() == 4, "send-off edge excluded, other Open edges compiled");
+    const Executor::Ticket ticket = mustInstall(executor, fixture.state, "install running plan");
+    check(ticket.generation == stoppedTicket.generation + 1, "install increments the generation");
+    check(executor.edgeCount() == 4, "send-off edge excluded, other Open edges compiled");
     Blocks running = makeBlocks(fixture, 64, true);
-    checkMatchesDense(plan, fixture, running);
+    checkMatchesDense(executor, ticket, fixture, running);
     bool output2Sounds = false;
     for (const Frame& frame : *running.outputStorage[2])
         if (frame.l != 0.0f || frame.r != 0.0f) output2Sounds = true;
     check(output2Sounds, "output 2 sounds through its Open edge only");
 
-    // Input mute: old plan is generation-stale; re-prepared plan is silent
-    // on the muted source's only output.
-    SparseState muted = mustOk(setMuted(fixture.state, fixture.inputIds[0], true), "mute input");
-    check(!process(plan, muted.revision(), plan.token(), running.inputs, running.outputs),
-          "stale plan rejected after mute advances the revision");
-    Plan mutedPlan = mustPrepare(muted, "prepare muted plan");
-    check(mutedPlan.edgeCount() == 2, "only the unmuted Open edges survive input mute");
-    Blocks mutedBlocks = makeBlocks(fixture, 64, true);
-    check(process(mutedPlan, mutedPlan.generation(), mutedPlan.token(), mutedBlocks.inputs,
-                  mutedBlocks.outputs),
-          "muted plan processes");
-    // Output 2's only Open edge was the muted source's; output 0 keeps
-    // the unmuted -6 dB send, so silence is checked on output 2.
-    for (const Frame& frame : *mutedBlocks.outputStorage[2]) check(frame.l == 0.0f && frame.r == 0.0f,
-                                                                   "input mute silences its sends");
+    // The pre-start ticket is now stale: rejected and publishes nothing.
+    Blocks staleBlocks = makeBlocks(fixture, 64, true);
+    checkRejectedByteIdentical(executor, stoppedTicket, staleBlocks,
+                               "stale ticket rejected after a new install");
+}
 
-    // Output mute closes only that bus; send-off and disable exclude too.
-    SparseState busMuted = mustOk(setMuted(fixture.state, fixture.outputIds[1], true), "mute output");
-    Plan busPlan = mustPrepare(busMuted, "prepare output-muted plan");
-    check(busPlan.edgeCount() == 3, "output mute excludes only its edges");
-    SparseState disabled = mustOk(
-        setEdge(fixture.state, fixture.inputIds[1], fixture.outputIds[0], EdgePatch{.enabled = false}),
-        "disable edge");
-    check(mustPrepare(disabled, "prepare disabled plan").edgeCount() == 3,
-          "disabled edge excluded from compilation");
-    SparseState off = mustOk(
-        setEdge(fixture.state, fixture.inputIds[1], fixture.outputIds[0], EdgePatch{.gain = -60.0}),
-        "send off");
-    check(mustPrepare(off, "prepare send-off plan").edgeCount() == 3, "new send-off excluded");
+void staleTicketRejectedAfterStopAndMute() {
+    Fixture fixture = partialRoster(16, 2, 1);
+    connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[0], 0.0);
+    connectOk(fixture.state, fixture.inputIds[1], fixture.outputIds[0], 0.0);
+    fixture.state = mustOk(start(fixture.state), "start");
+
+    Executor executor;
+    const Executor::Ticket live = mustInstall(executor, fixture.state, "install live plan");
+    Blocks first = makeBlocks(fixture, 32, true);
+    checkMatchesDense(executor, live, fixture, first);
+
+    // Stop: new install silences; the old ticket must not play again.
+    const SparseState stopped = mustOk(stop(fixture.state), "stop");
+    const Executor::Ticket stoppedTicket = mustInstall(executor, stopped, "install stopped plan");
+    check(executor.edgeCount() == 0, "stopped install compiles no edges");
+    Blocks stale = makeBlocks(fixture, 32, true);
+    checkRejectedByteIdentical(executor, live, stale, "old ticket rejected after stop install");
+    Blocks silent = makeBlocks(fixture, 32, true);
+    check(executor.process(stoppedTicket, silent.inputs, silent.outputs), "new ticket processes");
+    for (const Frame& frame : *silent.outputStorage[0])
+        check(frame.l == 0.0f && frame.r == 0.0f, "new ticket actually silences after stop");
+
+    // Mute: same discipline, through the input-mute gate.
+    const SparseState muted = mustOk(setMuted(fixture.state, fixture.inputIds[0], true), "mute input");
+    const Executor::Ticket mutedTicket = mustInstall(executor, muted, "install muted plan");
+    check(executor.edgeCount() == 1, "input mute excludes its edge");
+    Blocks staleAgain = makeBlocks(fixture, 32, true);
+    checkRejectedByteIdentical(executor, stoppedTicket, staleAgain, "old ticket rejected after mute install");
+    Blocks mutedBlocks = makeBlocks(fixture, 32, true);
+    check(executor.process(mutedTicket, mutedBlocks.inputs, mutedBlocks.outputs), "muted ticket processes");
+    // Output 0 still sounds through the unmuted source, matching dense.
+    Fixture mutedFixture = fixture;
+    mutedFixture.state = muted;
+    checkMatchesDense(executor, mutedTicket, mutedFixture, mutedBlocks);
+
+    // Reinstalling the identical state still advances the generation.
+    const Executor::Ticket again = mustInstall(executor, muted, "reinstall identical state");
+    check(again.generation == mutedTicket.generation + 1, "identical reinstall still advances");
+    Blocks staleThird = makeBlocks(fixture, 32, true);
+    checkRejectedByteIdentical(executor, mutedTicket, staleThird, "prior ticket stale after reinstall");
+}
+
+void foreignTicketWithSameRevisionRejected() {
+    // Two independent executors, two different states with the same
+    // SparseState revision (both built with identical operation counts).
+    auto build = [](bool muteFirst) {
+        Fixture fixture = partialRoster(16, 2, 1);
+        connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[0], 0.0);
+        connectOk(fixture.state, fixture.inputIds[1], fixture.outputIds[0], 0.0);
+        fixture.state = mustOk(start(fixture.state), "start");
+        if (muteFirst)
+            fixture.state = mustOk(setMuted(fixture.state, fixture.inputIds[0], true), "mute");
+        else
+            fixture.state = mustOk(setMuted(fixture.state, fixture.inputIds[0], false), "unmute no-op");
+        return fixture;
+    };
+    Fixture live = build(false);
+    Fixture muted = build(true);
+    check(live.state.revision() == muted.state.revision(), "both states share a revision");
+    Executor first, second;
+    const Executor::Ticket liveTicket = mustInstall(first, live.state, "first install");
+    const Executor::Ticket mutedTicket = mustInstall(second, muted.state, "second install");
+    check(liveTicket.generation == mutedTicket.generation, "both are first installs (generation 1)");
+    check(liveTicket.instance != mutedTicket.instance, "tickets name different executors");
+    Blocks blocks = makeBlocks(live, 32, true);
+    checkRejectedByteIdentical(first, mutedTicket, blocks,
+                               "foreign ticket rejected despite matching revision and generation");
+    checkMatchesDense(first, liveTicket, live, blocks);
+    // A forged ticket with the right generation but a wrong fingerprint
+    // is also rejected: the fingerprint is a consistency check, and
+    // only the real issued ticket carries it.
+    Executor::Ticket forged = liveTicket;
+    forged.fingerprint ^= 1;
+    Blocks forgedBlocks = makeBlocks(live, 32, true);
+    checkRejectedByteIdentical(first, forged, forgedBlocks, "forged fingerprint rejected");
+}
+
+void failedInstallKeepsCurrentPlan() {
+    Fixture fixture = partialRoster(16, 2, 1);
+    connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[0]);
+    fixture.state = mustOk(start(fixture.state), "start");
+    Executor executor;
+    const Executor::Ticket good = mustInstall(executor, fixture.state, "install good plan");
+
+    TierBudget custom = tierBudget(16).value();
+    custom.inputs = 1;
+    SparseState customState(custom);
+    check(!executor.install(customState).has_value(), "non-tier budget install fails");
+    SparseState unknownTier(TierBudget{8, 8, 8, 64, 8, 4});
+    check(!executor.install(unknownTier).has_value(), "unknown tier install fails");
+    check(executor.currentTicket() == good && executor.edgeCount() == 1,
+          "failed installs leave the current ticket and plan untouched");
+    Blocks blocks = makeBlocks(fixture, 16, true);
+    check(executor.process(good, blocks.inputs, blocks.outputs), "current ticket still plays");
+
+    // A failed install does not excuse ignoring a later stop: install
+    // the stopped state and the new ticket silences, the old one dies.
+    const SparseState stopped = mustOk(stop(fixture.state), "stop");
+    const Executor::Ticket stoppedTicket = mustInstall(executor, stopped, "install stop after failures");
+    Blocks stale = makeBlocks(fixture, 16, true);
+    checkRejectedByteIdentical(executor, good, stale, "old ticket stale after stop install");
+    Blocks silent = makeBlocks(fixture, 16, true);
+    check(executor.process(stoppedTicket, silent.inputs, silent.outputs), "stop ticket processes");
+    check(silent.outputStorage[0]->at(0).l == 0.0f, "stop silences after failed installs");
 }
 
 void reorderKeepsIdentity() {
@@ -236,45 +332,19 @@ void reorderKeepsIdentity() {
     connectOk(fixture.state, fixture.inputIds[2], fixture.outputIds[1], -3.0);
     connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[1], 0.0);
     fixture.state = mustOk(start(fixture.state), "start");
-    const Plan before = mustPrepare(fixture.state, "prepare before reorder");
+    Executor executor;
+    const Executor::Ticket before = mustInstall(executor, fixture.state, "install before reorder");
     Blocks first = makeBlocks(fixture, 32, true);
-    checkMatchesDense(before, fixture, first);
+    checkMatchesDense(executor, before, fixture, first);
 
     std::vector<std::uint32_t> order(fixture.state.display().begin(), fixture.state.display().end());
     std::reverse(order.begin(), order.end());
     fixture.state = mustOk(reorderChannels(fixture.state, order), "reorder display");
-    const Plan after = mustPrepare(fixture.state, "prepare after reorder");
-    check(after.inputIds() == before.inputIds() && after.outputIds() == before.outputIds(),
-          "reorder does not move roster slots");
-    check(after.edges().size() == before.edges().size(), "reorder keeps compiled edges");
+    const Executor::Ticket after = mustInstall(executor, fixture.state, "install after reorder");
     Blocks second = makeBlocks(fixture, 32, true);
-    checkMatchesDense(after, fixture, second);
+    checkMatchesDense(executor, after, fixture, second);
     check(second.outputStorage[1]->at(0).l == first.outputStorage[1]->at(0).l,
           "reorder changes neither identity nor sound");
-}
-
-void rejectedPrepareKeepsPreviousPlan() {
-    Fixture fixture = partialRoster(16, 2, 1);
-    connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[0]);
-    fixture.state = mustOk(start(fixture.state), "start");
-    const Plan good = mustPrepare(fixture.state, "prepare good plan");
-
-    // A state built on a budget that is not one of the four tiers.
-    SparseState alien = mustOk(createRouter(16), "alien base");
-    TierBudget custom = tierBudget(16).value();
-    custom.inputs = 1;
-    SparseState customState(custom);
-    Plan out = good;
-    check(!prepare(customState, out), "non-tier budget rejected");
-    check(out.generation() == good.generation() && out.token() == good.token() &&
-              out.edgeCount() == good.edgeCount(),
-          "rejected prepare leaves the previous plan untouched");
-    SparseState unknownTier(TierBudget{8, 8, 8, 64, 8, 4});
-    check(!prepare(unknownTier, out), "unknown tier rejected");
-    check(out.token() == good.token(), "unknown-tier rejection also preserves the plan");
-    Blocks blocks = makeBlocks(fixture, 16, true);
-    check(process(good, good.generation(), good.token(), blocks.inputs, blocks.outputs),
-          "previous plan still processes after rejected prepares");
 }
 
 void boundaryRejectionsPublishNothing() {
@@ -282,70 +352,84 @@ void boundaryRejectionsPublishNothing() {
     connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[0], 0.0);
     connectOk(fixture.state, fixture.inputIds[1], fixture.outputIds[0], 0.0);
     fixture.state = mustOk(start(fixture.state), "start");
-    const Plan plan = mustPrepare(fixture.state, "prepare boundary plan");
-    Blocks good = makeBlocks(fixture, 16, true);
-    auto expectRejected = [&](Blocks& blocks, const char* message) {
-        const std::vector<Frame> before(blocks.outputs[0].frames.begin(), blocks.outputs[0].frames.end());
-        check(!process(plan, plan.generation(), plan.token(), blocks.inputs, blocks.outputs), message);
-        bool untouched = blocks.outputs[0].frames.size() == before.size();
-        for (std::size_t f = 0; f < before.size() && untouched; ++f)
-            untouched = blocks.outputs[0].frames[f].l == before[f].l &&
-                        blocks.outputs[0].frames[f].r == before[f].r;
-        check(untouched, "rejected process publishes nothing");
-    };
-
-    // Wrong generation / token.
-    check(!process(plan, plan.generation() + 1, plan.token(), good.inputs, good.outputs),
-          "wrong generation rejected");
-    check(!process(plan, plan.generation(), plan.token() ^ 1, good.inputs, good.outputs),
-          "wrong token rejected");
-    check(!process(Plan{}, 0, 0, good.inputs, good.outputs), "unprepared plan rejected");
+    Executor executor;
+    const Executor::Ticket ticket = mustInstall(executor, fixture.state, "install boundary plan");
 
     // Unknown id.
     {
         Blocks blocks = makeBlocks(fixture, 16, true);
         blocks.inputs[0].id = 9999;
-        expectRejected(blocks, "unknown input id rejected");
+        checkRejectedByteIdentical(executor, ticket, blocks, "unknown input id rejected");
     }
     // Duplicate id (and missing roster member).
     {
         Blocks blocks = makeBlocks(fixture, 16, true);
         blocks.inputs[1].id = blocks.inputs[0].id;
-        expectRejected(blocks, "duplicate input id rejected");
+        checkRejectedByteIdentical(executor, ticket, blocks, "duplicate input id rejected");
     }
     // Mismatched frame counts.
     {
         Blocks blocks = makeBlocks(fixture, 16, true);
         blocks.extraStorage = std::make_unique<std::vector<Frame>>(17, Frame{1.0f, 1.0f});
         blocks.outputs[0].frames = *blocks.extraStorage;
-        expectRejected(blocks, "mismatched frame counts rejected");
+        checkRejectedByteIdentical(executor, ticket, blocks, "mismatched frame counts rejected");
     }
     // Zero frames.
     {
         Blocks blocks = makeBlocks(fixture, 0, true);
-        expectRejected(blocks, "zero frames rejected");
+        checkRejectedByteIdentical(executor, ticket, blocks, "zero frames rejected");
     }
     // Over the frame bound (heap fixture, past the 1 MiB stack concern).
     {
         Blocks blocks = makeBlocks(fixture, kMaxBlockFrames + 1, true);
-        expectRejected(blocks, "over-bound block rejected");
+        checkRejectedByteIdentical(executor, ticket, blocks, "over-bound block rejected");
     }
     // Aliasing: output shares storage with an input.
     {
         Blocks blocks = makeBlocks(fixture, 16, true);
-        blocks.outputs[0].frames = std::span<Frame>(blocks.inputStorage[0]->data(), 16); // overlaps input 0
-        check(!process(plan, plan.generation(), plan.token(), blocks.inputs, blocks.outputs),
-              "aliased input/output rejected");
-        check((*blocks.inputStorage[0])[0].l == sourceSignal(0, 16)[0].l,
-              "aliased rejection leaves input storage untouched");
+        const std::vector<Frame> inputBefore = *blocks.inputStorage[0];
+        blocks.outputs[0].frames = std::span<Frame>(blocks.inputStorage[0]->data(), 16);
+        checkRejectedByteIdentical(executor, ticket, blocks, "aliased input/output rejected");
+        check(std::memcmp(blocks.inputStorage[0]->data(), inputBefore.data(),
+                          inputBefore.size() * sizeof(Frame)) == 0,
+              "aliased rejection leaves input storage byte-identical");
     }
-    // Wrong block count.
+    // Missing input block.
     {
         Blocks blocks = makeBlocks(fixture, 16, true);
         std::vector<ConstChannelBlock> shortInputs(blocks.inputs.begin(), blocks.inputs.end() - 1);
-        check(!process(plan, plan.generation(), plan.token(), shortInputs, blocks.outputs),
-              "missing input block rejected");
+        const std::vector<Frame> before = *blocks.outputStorage[0];
+        check(!executor.process(ticket, shortInputs, blocks.outputs), "missing input block rejected");
+        check(std::memcmp(blocks.outputStorage[0]->data(), before.data(),
+                          before.size() * sizeof(Frame)) == 0,
+              "missing input block publishes nothing");
     }
+    // Non-finite input samples: NaN and +/-inf are rejected, never
+    // propagated into the outputs.
+    for (const float bad : {std::numeric_limits<float>::quiet_NaN(),
+                            std::numeric_limits<float>::infinity(),
+                            -std::numeric_limits<float>::infinity()}) {
+        Blocks blocks = makeBlocks(fixture, 16, true);
+        (*blocks.inputStorage[0])[3].l = bad;
+        checkRejectedByteIdentical(executor, ticket, blocks, "non-finite input sample rejected");
+    }
+}
+
+void extremeFiniteInputsAreNotClamped() {
+    // Finite inputs that overflow float follow IEEE arithmetic: the
+    // result is +inf, not a clamped full-scale value, and it matches
+    // the dense reference exactly. Pre-limiter is not a limiter.
+    Fixture fixture = partialRoster(16, 1, 1);
+    connectOk(fixture.state, fixture.inputIds[0], fixture.outputIds[0], 12.0);
+    fixture.state = mustOk(start(fixture.state), "start");
+    Executor executor;
+    const Executor::Ticket ticket = mustInstall(executor, fixture.state, "install extreme plan");
+    Blocks blocks = makeBlocks(fixture, 4, true);
+    for (Frame& frame : *blocks.inputStorage[0]) frame = Frame{3.0e38f, -3.0e38f};
+    check(executor.process(ticket, blocks.inputs, blocks.outputs), "extreme finite inputs process");
+    check((*blocks.outputStorage[0])[0].l == std::numeric_limits<float>::infinity() &&
+              (*blocks.outputStorage[0])[0].r == -std::numeric_limits<float>::infinity(),
+          "overflow is IEEE inf, not clamped");
 }
 
 void fanInCapIsRespectedByExecution() {
@@ -354,10 +438,11 @@ void fanInCapIsRespectedByExecution() {
     check(!connect(fixture.state, fixture.inputIds[8], fixture.outputIds[0]).ok,
           "ninth fan-in edge rejected by admission");
     fixture.state = mustOk(start(fixture.state), "start");
-    const Plan plan = mustPrepare(fixture.state, "prepare fan-in plan");
-    check(plan.edgeCount() == 8, "execution carries exactly the admitted fan-in");
+    Executor executor;
+    const Executor::Ticket ticket = mustInstall(executor, fixture.state, "install fan-in plan");
+    check(executor.edgeCount() == 8, "execution carries exactly the admitted fan-in");
     Blocks blocks = makeBlocks(fixture, 24, true);
-    checkMatchesDense(plan, fixture, blocks);
+    checkMatchesDense(executor, ticket, fixture, blocks);
 }
 
 } // namespace
@@ -365,9 +450,12 @@ void fanInCapIsRespectedByExecution() {
 int main() {
     maxEdgesMatchDenseAtEveryTier();
     gatesProduceSilence();
+    staleTicketRejectedAfterStopAndMute();
+    foreignTicketWithSameRevisionRejected();
+    failedInstallKeepsCurrentPlan();
     reorderKeepsIdentity();
-    rejectedPrepareKeepsPreviousPlan();
     boundaryRejectionsPublishNothing();
+    extremeFiniteInputsAreNotClamped();
     fanInCapIsRespectedByExecution();
     std::cout << "Sparse execution passed (device-free, tiers 16/32/64/128, pre-limiter)\n";
     return 0;

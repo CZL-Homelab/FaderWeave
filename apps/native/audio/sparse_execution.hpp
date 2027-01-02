@@ -6,61 +6,98 @@
 // What this is: the sample-execution half that sparse_admission.hpp
 // deliberately omits. Admission decides whether a configured plan may
 // exist; this header compiles an *already admitted, already Open* plan
-// into a fixed, generation-bound table and synthesises stereo blocks
-// from it. It is pre-limiter synthesis only: no limiter, no bus mode,
-// no delay, no input processing, no devices, no I/O and no persistence.
-// It is not linked into fw_mix or any host, and it does not change the
+// into a fixed table and synthesises stereo blocks from it. It is
+// pre-limiter synthesis only: no limiter, no bus mode, no delay, no
+// input processing, no devices, no I/O and no persistence. It is not
+// linked into fw_mix or any host, and it does not change the
 // production 8x8 matrix.
 //
+// Ownership and authority -- read before using this header:
+//   * Executor owns exactly one current Plan. There is no free
+//     prepare()/process() entry point and no way to hand process() a
+//     Plan built elsewhere. process() accepts only a Ticket issued by
+//     this Executor for its currently installed generation.
+//   * Every successful install() increments this Executor's own
+//     generation by one. The generation never wraps: at UINT64_MAX a
+//     further install fails and the current plan stays installed. The
+//     SparseState revision is recorded on the plan for reference only;
+//     two different states with the same revision are distinct installs
+//     with distinct generations.
+//   * A Ticket's instance id and generation are the authority. Its
+//     fingerprint is a diagnostic FNV-1a digest of the compiled plan;
+//     collisions are possible, so the fingerprint never authorises a
+//     process by itself (a matching instance+generation already names
+//     exactly one install, and the fingerprint is checked as a second
+//     consistency test).
+//   * This is NOT live permission control. A gate change in the
+//     caller's SparseState does nothing until that state is installed
+//     successfully. A failed install keeps the previous plan -- that
+//     is not permission to ignore a later stop or mute: the caller
+//     must install the newest trusted state again. The only guarantee
+//     here is that process() never plays a plan whose ticket is no
+//     longer current for this Executor.
+//
 // Gate contract (reused, not redefined): an edge is compiled only when
-// fw::levels(state) reports GateReason::Open for it at prepare time --
+// fw::levels(state) reports GateReason::Open for it at install time --
 // stopped, disabled, input-muted, gain-at--60 (send off) and
 // output-muted edges are excluded, never carried as quiet edges. A
-// prepared plan therefore cannot leak through any gate that was closed
-// when it was compiled. Gates that change afterwards advance the
-// SparseState revision, so the plan's generation/token stop matching:
-// process() rejects a stale plan instead of playing it, and the caller
-// must re-prepare from the new state. Mute and stop never remove
-// configured edges in admission; here they simply produce a plan with
-// fewer (or zero) compiled edges.
+// freshly installed plan therefore cannot leak through any gate that
+// was closed when it was installed. Mute and stop never remove
+// configured edges in admission; here they produce a plan with fewer
+// (or zero) compiled edges.
 //
-// Prepare (control thread): validates the complete
+// Install (control thread, transactional): validates the complete
 // roster as presented -- the tier is one of the four kTierBudgets,
 // channel kinds and uniqueness, display as a permutation of the roster,
 // every edge input->output, unique, finite gain in [-60, 12] dB,
 // fan-in <= budget.fanIn and total edges <= budget.edges -- then builds
-// a fresh plan in a local fixed table and publishes it into the caller's
-// plan only when every check passed. A rejected prepare leaves the
-// previous plan untouched.
+// a fresh plan in local fixed tables and publishes it only when every
+// check passed. levels() may allocate its scratch vector; any
+// exception during install is caught and reported as a failed install
+// with the previous plan untouched.
 //
 // Process (audio-path shape, allocation-free, no I/O): validates first
-// and publishes nothing on failure -- the generation and token must
-// match, input/output blocks must cover exactly the prepared roster by
-// stable id (unknown, duplicate or missing ids reject), every block
-// must share one frame count in [1, kMaxBlockFrames], and no input
-// span may alias any output span or another span. Only then are the
-// outputs zeroed and accumulated edge by edge. Failure returns false
-// with every output byte untouched.
+// and publishes nothing on failure -- the ticket must be current for
+// this Executor, input/output blocks must cover exactly the installed
+// roster by stable id (unknown, duplicate or missing ids reject), every
+// block must share one frame count in [1, kMaxBlockFrames], no two
+// spans may alias, and every input sample must be finite. Only then
+// are the outputs zeroed and accumulated edge by edge. Failure returns
+// false with every output byte-identical to its pre-call contents.
+//
+// Sample policy: pre-limiter is not a limiter. Finite input samples
+// are summed exactly as Frame::add does, in float, with no clamping,
+// scaling or NaN masking. A finite sum that overflows float becomes
+// +/-inf (and inf + -inf would become NaN) by IEEE arithmetic --
+// containing that is a downstream limiter's job, not this core's.
+// Non-finite input samples (NaN or +/-inf) are rejected before any
+// output is touched, so a bad source can never quietly poison a bus.
 //
 // Execution order (the real order, also used by the dense reference in
 // the tests): outputs in roster-slot order; for each output, its
 // incoming edges in input-roster-slot order; for each edge, frames in
 // order. Each frame does out.add(in, {gain, gain}) with the linear
-// gain precomputed once at prepare as float(pow(10, dB/20)).
+// gain precomputed once at install as float(pow(10, dB/20)).
 //
 // Resource bounds (no throughput is claimed or measured here):
 //   roster <= 256 channels, edges <= 1024, block <= 8192 frames.
-//   prepare: O(C*E + E log E) comparisons; the plan itself lives in
-//     fixed arrays, with only levels()' scratch vector allocated.
-//   process: <= edges*frames*2 multiply-adds, plus O((I+O)^2) span
-//   overlap checks on the (<= 256) blocks; no heap, no locks, no I/O.
+//   install: O(C^2 + E log C + E log E) comparisons on fixed arrays
+//     (roster uniqueness is a bounded C^2 scan; edges are deduplicated
+//     through a fixed 128x128 presence table and per-output fan-in
+//     counters, not pairwise scans), plus levels()' scratch vector.
+//   process: <= edges*frames*2 multiply-adds plus one finite check per
+//     input sample, plus O((I+O)^2) span-overlap checks on the
+//     (<= 256) blocks; no heap, no locks, no I/O.
 #include "audio/effects.hpp"         // fw::Frame
 #include "audio/sparse_admission.hpp" // fw::SparseState, levels(), GateReason
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <limits>
 #include <optional>
 #include <span>
 #include <utility>
@@ -71,13 +108,6 @@ inline constexpr std::size_t kMaxInputs = 128;
 inline constexpr std::size_t kMaxOutputs = 128;
 inline constexpr std::size_t kMaxEdges = 1024;
 inline constexpr std::size_t kMaxBlockFrames = 8192;
-inline constexpr std::uint64_t kUnpreparedGeneration = 0;
-
-struct CompiledEdge {
-    std::uint32_t inputSlot = 0;  // Index into the plan's input roster.
-    std::uint32_t outputSlot = 0; // Index into the plan's output roster.
-    float gain = 0.0f;            // Linear stereo gain, precomputed at prepare.
-};
 
 // A block identified by the stable channel id from SparseState, never
 // by display position, label or binding.
@@ -90,35 +120,37 @@ struct ConstChannelBlock {
     std::span<const Frame> frames;
 };
 
+namespace detail {
+
+struct CompiledEdge {
+    std::uint32_t inputSlot = 0;  // Index into the plan's input roster.
+    std::uint32_t outputSlot = 0; // Index into the plan's output roster.
+    float gain = 0.0f;            // Linear stereo gain, precomputed at install.
+};
+
+// The single plan owned by one Executor. Not copyable into process():
+// only the Executor that installed it can play it, via a Ticket.
 class Plan {
 public:
-    Plan() = default;
-
     bool prepared() const noexcept { return prepared_; }
-    std::uint64_t generation() const noexcept { return generation_; }
-    std::uint64_t token() const noexcept { return token_; }
     int tier() const noexcept { return tier_; }
+    std::uint64_t sourceRevision() const noexcept { return sourceRevision_; }
     std::size_t inputCount() const noexcept { return inputCount_; }
     std::size_t outputCount() const noexcept { return outputCount_; }
     std::size_t edgeCount() const noexcept { return edgeCount_; }
-    bool matches(std::uint64_t generation, std::uint64_t expectedToken) const noexcept {
-        return prepared_ && generation == generation_ && expectedToken == token_;
-    }
     const std::array<std::uint32_t, kMaxInputs>& inputIds() const noexcept { return inputIds_; }
     const std::array<std::uint32_t, kMaxOutputs>& outputIds() const noexcept { return outputIds_; }
     const std::array<CompiledEdge, kMaxEdges>& edges() const noexcept { return edges_; }
 
 private:
-    friend bool prepare(const SparseState&, Plan&);
-    friend std::optional<Plan> prepare(const SparseState&);
-    friend bool process(const Plan&, std::uint64_t, std::uint64_t,
-                        std::span<const ConstChannelBlock>, std::span<ChannelBlock>) noexcept;
-    friend std::uint64_t tokenFor(const Plan&) noexcept;
+    friend bool buildPlan(const SparseState&, Plan&);
+    friend std::uint64_t fingerprintFor(const Plan&) noexcept;
+    friend bool runProcess(const Plan&, std::span<const ConstChannelBlock>,
+                           std::span<ChannelBlock>) noexcept;
 
     bool prepared_ = false;
-    std::uint64_t generation_ = kUnpreparedGeneration;
-    std::uint64_t token_ = 0;
     int tier_ = 0;
+    std::uint64_t sourceRevision_ = 0; // Reference only; never authority.
     std::size_t inputCount_ = 0;
     std::size_t outputCount_ = 0;
     std::size_t edgeCount_ = 0;
@@ -127,10 +159,9 @@ private:
     std::array<CompiledEdge, kMaxEdges> edges_{};
 };
 
-// FNV-1a over every value that defines the compiled plan. Two plans
-// built from different revisions, rosters, gates or gains do not share
-// a token, so a stale plan is detectable without consulting the state.
-inline std::uint64_t tokenFor(const Plan& plan) noexcept {
+// Diagnostic FNV-1a digest of the compiled plan. Collisions are
+// possible; this is not an authorisation token on its own.
+inline std::uint64_t fingerprintFor(const Plan& plan) noexcept {
     std::uint64_t hash = 14695981039346656037ULL;
     const auto mix = [&hash](std::uint64_t value) noexcept {
         hash ^= value;
@@ -142,7 +173,7 @@ inline std::uint64_t tokenFor(const Plan& plan) noexcept {
         mix(bits);
     };
     mix(static_cast<std::uint64_t>(plan.tier_));
-    mix(plan.generation_);
+    mix(plan.sourceRevision_);
     mix(static_cast<std::uint64_t>(plan.inputCount_));
     mix(static_cast<std::uint64_t>(plan.outputCount_));
     mix(static_cast<std::uint64_t>(plan.edgeCount_));
@@ -156,27 +187,30 @@ inline std::uint64_t tokenFor(const Plan& plan) noexcept {
     return hash;
 }
 
-namespace detail {
+struct IdSlot {
+    std::uint32_t id = 0;
+    std::uint32_t slot = 0;
+};
 
-inline bool spansOverlap(const void* a, std::size_t aCount, const void* b, std::size_t bCount) noexcept {
+// Half-open interval overlap using std::less<const Frame*> as the
+// total order on pointers. No integer address arithmetic.
+inline bool spansOverlap(const Frame* a, std::size_t aCount, const Frame* b,
+                         std::size_t bCount) noexcept {
     if (aCount == 0 || bCount == 0 || a == nullptr || b == nullptr) return false;
-    const auto aBegin = reinterpret_cast<std::uintptr_t>(a);
-    const auto bBegin = reinterpret_cast<std::uintptr_t>(b);
-    const auto aEnd = aBegin + aCount * sizeof(Frame);
-    const auto bEnd = bBegin + bCount * sizeof(Frame);
-    return aBegin < bEnd && bBegin < aEnd;
+    const std::less<const Frame*> less;
+    const Frame* aEnd = a + aCount;
+    const Frame* bEnd = b + bCount;
+    return less(a, bEnd) && less(b, aEnd);
 }
 
-} // namespace detail
-
 // Build a plan from `state` into `out` only if every validation passes.
-// On any failure returns false and `out` is byte-for-byte unchanged, so
-// a caller can keep processing with its previous plan.
-inline bool prepare(const SparseState& state, Plan& out) {
+// `out` is a local draft owned by the caller; nothing is published on
+// failure. May throw only through levels()' scratch allocation.
+inline bool buildPlan(const SparseState& state, Plan& out) {
     const std::optional<TierBudget> budget = tierBudget(state.tier());
     if (!budget || !(*budget == state.budget())) return false;
 
-    // --- Roster: kinds, uniqueness, capacity, display permutation. ---
+    // --- Roster: kinds, capacity, uniqueness (bounded C^2 scan). ---
     std::array<std::uint32_t, kMaxInputs> inputIds{};
     std::array<std::uint32_t, kMaxOutputs> outputIds{};
     std::size_t inputCount = 0;
@@ -187,8 +221,10 @@ inline bool prepare(const SparseState& state, Plan& out) {
         if (channel.id == 0) return false;
         if (static_cast<std::uint8_t>(channel.kind) > static_cast<std::uint8_t>(ChannelKind::Output))
             return false;
-        for (const Channel& other : channels)
-            if (&other != &channel && other.id == channel.id) return false;
+        bool duplicate = false;
+        for (std::size_t i = 0; i < inputCount; ++i) duplicate = duplicate || inputIds[i] == channel.id;
+        for (std::size_t i = 0; i < outputCount; ++i) duplicate = duplicate || outputIds[i] == channel.id;
+        if (duplicate) return false;
         if (channel.kind == ChannelKind::Input) {
             if (inputCount >= budget->inputs) return false;
             inputIds[inputCount++] = channel.id;
@@ -197,65 +233,87 @@ inline bool prepare(const SparseState& state, Plan& out) {
             outputIds[outputCount++] = channel.id;
         }
     }
+    // Display must be a permutation of the roster.
     if (state.display().size() != channels.size()) return false;
-    for (const std::uint32_t id : state.display()) {
-        bool seen = false;
-        for (const Channel& channel : channels)
-            if (channel.id == id) { seen = true; break; }
-        if (!seen) return false;
+    {
+        std::array<bool, kMaxInputs + kMaxOutputs> seen{};
+        for (const std::uint32_t id : state.display()) {
+            std::size_t slot = channels.size();
+            for (std::size_t i = 0; i < channels.size(); ++i)
+                if (channels[i].id == id) slot = i;
+            if (slot == channels.size() || seen[slot]) return false;
+            seen[slot] = true;
+        }
     }
-    for (std::size_t i = 0; i < state.display().size(); ++i)
-        for (std::size_t j = i + 1; j < state.display().size(); ++j)
-            if (state.display()[i] == state.display()[j]) return false;
 
-    // --- Edges: direction, uniqueness, finite gain, tier budgets. ---
+    // Sorted (id, slot) tables: every later channel lookup is O(log C).
+    std::array<IdSlot, kMaxInputs> sortedInputs{};
+    std::array<IdSlot, kMaxOutputs> sortedOutputs{};
+    for (std::size_t i = 0; i < inputCount; ++i)
+        sortedInputs[i] = IdSlot{inputIds[i], static_cast<std::uint32_t>(i)};
+    for (std::size_t i = 0; i < outputCount; ++i)
+        sortedOutputs[i] = IdSlot{outputIds[i], static_cast<std::uint32_t>(i)};
+    std::sort(sortedInputs.begin(), sortedInputs.begin() + static_cast<std::ptrdiff_t>(inputCount),
+              [](const IdSlot& a, const IdSlot& b) { return a.id < b.id; });
+    std::sort(sortedOutputs.begin(), sortedOutputs.begin() + static_cast<std::ptrdiff_t>(outputCount),
+              [](const IdSlot& a, const IdSlot& b) { return a.id < b.id; });
+    const auto findSlot = [](const auto& sorted, std::size_t count, std::uint32_t id) -> std::size_t {
+        const auto it = std::lower_bound(
+            sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(count), id,
+            [](const IdSlot& entry, std::uint32_t value) { return entry.id < value; });
+        if (it == sorted.begin() + static_cast<std::ptrdiff_t>(count) || it->id != id)
+            return count; // Sentinel: not found.
+        return it->slot;
+    };
+    // --- Edges: direction, gain, uniqueness and fan-in through a fixed
+    // presence table and per-output counters (no pairwise scans). ---
     const auto& edges = state.edges();
     if (edges.size() > budget->edges) return false;
-    for (const Edge& edge : edges) {
-        const Channel* source = nullptr;
-        const Channel* target = nullptr;
-        for (const Channel& channel : channels) {
-            if (channel.id == edge.from) source = &channel;
-            if (channel.id == edge.to) target = &channel;
-        }
-        if (!source || !target) return false;
-        if (source->kind != ChannelKind::Input || target->kind != ChannelKind::Output) return false;
+    std::array<bool, kMaxInputs * kMaxOutputs> edgeSeen{};
+    std::array<std::size_t, kMaxOutputs> fanIn{};
+    std::array<std::uint32_t, kMaxEdges> edgeInputSlots{};
+    std::array<std::uint32_t, kMaxEdges> edgeOutputSlots{};
+    std::array<float, kMaxEdges> edgeGains{};
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        const Edge& edge = edges[i];
+        const std::size_t inputSlot = findSlot(sortedInputs, inputCount, edge.from);
+        const std::size_t outputSlot = findSlot(sortedOutputs, outputCount, edge.to);
+        if (inputSlot == inputCount || outputSlot == outputCount) return false;
+        // Slot presence implies the right kind: the sorted tables are
+        // partitioned by kind and ids are unique across the roster.
         if (!std::isfinite(edge.gain) || edge.gain < -60.0 || edge.gain > 12.0) return false;
-        std::size_t fanIn = 0;
-        for (const Edge& other : edges) {
-            if (other.to == edge.to) ++fanIn;
-            if (&other != &edge && other.from == edge.from && other.to == edge.to) return false;
-        }
-        if (fanIn > budget->fanIn) return false;
+        const std::size_t key = inputSlot * kMaxOutputs + outputSlot;
+        if (edgeSeen[key]) return false;
+        edgeSeen[key] = true;
+        if (++fanIn[outputSlot] > budget->fanIn) return false;
+        edgeInputSlots[i] = static_cast<std::uint32_t>(inputSlot);
+        edgeOutputSlots[i] = static_cast<std::uint32_t>(outputSlot);
+        edgeGains[i] = static_cast<float>(std::pow(10.0, edge.gain / 20.0));
     }
 
-    // --- Compile only edges levels() reports Open, in execution order:
-    // output roster slot, then input roster slot. ---
+    // --- Compile only edges levels() reports Open. Build a fixed
+    // openness table, then walk the validated edges once. ---
+    std::array<bool, kMaxInputs * kMaxOutputs> open{};
+    for (const GateLevel& level : levels(state)) {
+        if (!level.open) continue;
+        const std::size_t inputSlot = findSlot(sortedInputs, inputCount, level.from);
+        const std::size_t outputSlot = findSlot(sortedOutputs, outputCount, level.to);
+        if (inputSlot == inputCount || outputSlot == outputCount) return false;
+        open[inputSlot * kMaxOutputs + outputSlot] = true;
+    }
     Plan plan;
     plan.tier_ = state.tier();
-    plan.generation_ = state.revision();
+    plan.sourceRevision_ = state.revision();
     plan.inputIds_ = inputIds;
     plan.outputIds_ = outputIds;
     plan.inputCount_ = inputCount;
     plan.outputCount_ = outputCount;
     std::array<CompiledEdge, kMaxEdges> pending{};
     std::size_t pendingCount = 0;
-    for (const GateLevel& level : levels(state)) {
-        if (!level.open) continue;
-        const Edge* edge = nullptr;
-        for (const Edge& candidate : edges)
-            if (candidate.from == level.from && candidate.to == level.to) { edge = &candidate; break; }
-        if (!edge || pendingCount >= kMaxEdges) return false;
-        std::size_t inputSlot = inputCount;
-        std::size_t outputSlot = outputCount;
-        for (std::size_t i = 0; i < inputCount; ++i)
-            if (inputIds[i] == edge->from) inputSlot = i;
-        for (std::size_t i = 0; i < outputCount; ++i)
-            if (outputIds[i] == edge->to) outputSlot = i;
-        if (inputSlot == inputCount || outputSlot == outputCount) return false;
-        pending[pendingCount++] = CompiledEdge{static_cast<std::uint32_t>(inputSlot),
-                                               static_cast<std::uint32_t>(outputSlot),
-                                               static_cast<float>(std::pow(10.0, edge->gain / 20.0))};
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        if (!open[edgeInputSlots[i] * kMaxOutputs + edgeOutputSlots[i]]) continue;
+        if (pendingCount >= kMaxEdges) return false;
+        pending[pendingCount++] = CompiledEdge{edgeInputSlots[i], edgeOutputSlots[i], edgeGains[i]};
     }
     std::sort(pending.begin(), pending.begin() + static_cast<std::ptrdiff_t>(pendingCount),
               [](const CompiledEdge& a, const CompiledEdge& b) {
@@ -264,26 +322,17 @@ inline bool prepare(const SparseState& state, Plan& out) {
               });
     plan.edges_ = pending;
     plan.edgeCount_ = pendingCount;
-    plan.token_ = tokenFor(plan);
     plan.prepared_ = true;
     out = std::move(plan);
     return true;
 }
 
-inline std::optional<Plan> prepare(const SparseState& state) {
-    Plan plan;
-    if (!prepare(state, plan)) return std::nullopt;
-    return plan;
-}
-
-// Synthesise one block. Validates generation/token, roster identity,
-// frame counts and aliasing before touching any output; on failure
-// returns false and publishes nothing. On success every output is
-// zeroed first, then accumulated in the documented execution order.
-inline bool process(const Plan& plan, std::uint64_t generation, std::uint64_t token,
-                    std::span<const ConstChannelBlock> inputs,
-                    std::span<ChannelBlock> outputs) noexcept {
-    if (!plan.matches(generation, token)) return false;
+// Synthesise one block against an already-installed plan. Validates
+// everything before touching any output; failure returns false and
+// publishes nothing. See the header comment for the sample policy.
+inline bool runProcess(const Plan& plan, std::span<const ConstChannelBlock> inputs,
+                       std::span<ChannelBlock> outputs) noexcept {
+    if (!plan.prepared_) return false;
     if (inputs.size() != plan.inputCount_ || outputs.size() != plan.outputCount_) return false;
     if (inputs.empty() && outputs.empty()) return false;
 
@@ -314,10 +363,13 @@ inline bool process(const Plan& plan, std::uint64_t generation, std::uint64_t to
         outputSeen[slot] = true;
         outputBySlot[slot] = block.frames;
     }
-    // Aliasing: no two spans at all may overlap (input/input, output/
-    // output or input/output). Overlap would make the result depend on
-    // visit order, so reject instead of guessing.
-    std::array<const void*, kMaxInputs + kMaxOutputs> pointers{};
+    // Finite-input policy: reject before publishing anything.
+    for (const ConstChannelBlock& block : inputs)
+        for (const Frame& frame : block.frames)
+            if (!std::isfinite(frame.l) || !std::isfinite(frame.r)) return false;
+    // Aliasing: no two spans at all may overlap. Overlap would make the
+    // result depend on visit order, so reject instead of guessing.
+    std::array<const Frame*, kMaxInputs + kMaxOutputs> pointers{};
     std::array<std::size_t, kMaxInputs + kMaxOutputs> counts{};
     std::size_t pointerCount = 0;
     for (const ConstChannelBlock& block : inputs) {
@@ -332,7 +384,7 @@ inline bool process(const Plan& plan, std::uint64_t generation, std::uint64_t to
     }
     for (std::size_t i = 0; i < pointerCount; ++i)
         for (std::size_t j = i + 1; j < pointerCount; ++j)
-            if (detail::spansOverlap(pointers[i], counts[i], pointers[j], counts[j])) return false;
+            if (spansOverlap(pointers[i], counts[i], pointers[j], counts[j])) return false;
 
     for (std::size_t i = 0; i < plan.outputCount_; ++i)
         for (Frame& frame : outputBySlot[i]) frame = Frame{};
@@ -346,5 +398,81 @@ inline bool process(const Plan& plan, std::uint64_t generation, std::uint64_t to
     }
     return true;
 }
+
+} // namespace detail
+
+// The only public entry point. Owns the current plan; see the header
+// comment for the authority, generation and failure contract.
+class Executor {
+public:
+    struct Ticket {
+        std::uint64_t instance = 0;
+        std::uint64_t generation = 0;
+        std::uint64_t fingerprint = 0; // Diagnostic only; see header.
+        bool operator==(const Ticket&) const = default;
+    };
+
+    Executor() : instanceId_(nextInstanceId()) {}
+    Executor(const Executor&) = delete;
+    Executor& operator=(const Executor&) = delete;
+    Executor(Executor&&) = delete;
+    Executor& operator=(Executor&&) = delete;
+
+    bool installed() const noexcept { return installed_; }
+    std::uint64_t generation() const noexcept { return generation_; }
+    Ticket currentTicket() const noexcept {
+        return Ticket{instanceId_, generation_, installed_ ? fingerprint_ : 0};
+    }
+    std::size_t edgeCount() const noexcept { return installed_ ? plan_.edgeCount() : 0; }
+    std::size_t inputCount() const noexcept { return installed_ ? plan_.inputCount() : 0; }
+    std::size_t outputCount() const noexcept { return installed_ ? plan_.outputCount() : 0; }
+    int tier() const noexcept { return installed_ ? plan_.tier() : 0; }
+
+    // Build a plan from `state` and, only on success, install it as the
+    // current plan, incrementing this Executor's generation and
+    // returning the new ticket. On any failure (including an exception
+    // from levels()' scratch allocation) returns nullopt and the
+    // current plan, generation and ticket are unchanged. Callers must
+    // retry with the newest trusted state rather than treating a
+    // failed install as permission to keep playing the old plan.
+    std::optional<Ticket> install(const SparseState& state) noexcept {
+        try {
+            if (generation_ == std::numeric_limits<std::uint64_t>::max()) return std::nullopt;
+            detail::Plan candidate;
+            if (!detail::buildPlan(state, candidate)) return std::nullopt;
+            const std::uint64_t fingerprint = detail::fingerprintFor(candidate);
+            plan_ = std::move(candidate);
+            fingerprint_ = fingerprint;
+            ++generation_;
+            installed_ = true;
+            return currentTicket();
+        } catch (...) {
+            return std::nullopt;
+        }
+    }
+
+    // Play one block only under a ticket for the currently installed
+    // generation of this Executor. Stale, foreign-instance and
+    // uninstalled tickets return false and publish nothing.
+    bool process(const Ticket& expected, std::span<const ConstChannelBlock> inputs,
+                 std::span<ChannelBlock> outputs) noexcept {
+        if (!installed_ || expected.instance != instanceId_ ||
+            expected.generation != generation_ || expected.fingerprint != fingerprint_)
+            return false;
+        return detail::runProcess(plan_, inputs, outputs);
+    }
+
+private:
+    static std::uint64_t nextInstanceId() noexcept {
+        static std::atomic<std::uint64_t> counter{1};
+        return counter.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    std::uint64_t instanceId_ = 0;
+    std::uint64_t generation_ = 0; // 0 = never installed; never wraps.
+    std::uint64_t fingerprint_ = 0;
+    bool installed_ = false;
+    detail::Plan plan_;
+};
 
 } // namespace fw::sparse_exec
