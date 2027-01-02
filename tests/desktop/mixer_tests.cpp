@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "audio/mixer.hpp"
 #include <bit>
+#include "audio/latency_alignment.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -83,6 +84,147 @@ void signalPaths() {
     mixer->discontinuity(1);
     tick();
     check(headphones.back().l == 0, "reset after discontinuity");
+}
+
+
+// Approved latency-graph compensations drive two independent Mixer output
+// alignments and a separate guest-return output. Pulses captured across
+// variable block sizes must land on their exact global frames. A lane change
+// clears only its own output alignment: the peer's pending delay ring and the
+// guest-return source queue survive and emit on their original frames.
+void plannedOutputAlignment() {
+    using LA = LatencyAlignment;
+    const auto graph = [](unsigned first, unsigned second) {
+        const auto nd = [](unsigned id, LA::NodeClass kind, unsigned proc = 0) {
+            return LA::Node{id, kind, LA::Clock{48000, 1}, proc, 0, false};
+        };
+        return LA::compute(
+            {nd(1, LA::NodeClass::passthrough), nd(2, LA::NodeClass::processing, first),
+             nd(3, LA::NodeClass::processing, second), nd(4, LA::NodeClass::passthrough),
+             nd(5, LA::NodeClass::passthrough)},
+            {{1, 4}, {2, 4}, {1, 5}, {3, 5}});
+    };
+    const auto plan = graph(37, 13);
+    unsigned lane0Frames = 0, lane1Frames = 0;
+    check(plan.ok() &&
+          plan.compensationFor(1, 4, lane0Frames) == LA::Plan::Lookup::legal &&
+          plan.compensationFor(1, 5, lane1Frames) == LA::Plan::Lookup::legal &&
+          lane0Frames == 37 && lane1Frames == 13, "planned delays");
+    const auto replacement = graph(23, 13);
+    unsigned newLane0Frames = 0;
+    check(replacement.ok() &&
+          replacement.compensationFor(1, 4, newLane0Frames) ==
+              LA::Plan::Lookup::legal &&
+          newLane0Frames == 23, "replacement graph delay");
+
+    // Capture/render the same variable block size each tick so the Mixer
+    // clock remains exact while block boundaries vary. Two 480-frame blocks
+    // prime the existing two-period source lookahead.
+    std::vector<unsigned> schedule{480, 480};
+    const unsigned pattern[] = {37, 211, 1, 127, 360, 480, 19, 61, 223, 480,
+                                240, 113, 7, 480};
+    unsigned total = 960, nextPattern = 0;
+    while (total < 9000) {
+        const unsigned size = pattern[nextPattern++ % (sizeof(pattern) / sizeof(pattern[0]))];
+        schedule.push_back(size);
+        total += size;
+    }
+    unsigned changeFrame = 0;
+    for (unsigned base = 0, index = 0; index < schedule.size(); ++index) {
+        const unsigned next = base + schedule[index];
+        if (changeFrame == 0 && next >= 4800) {
+            changeFrame = next;
+            break;
+        }
+        base = next;
+    }
+    check(changeFrame > 4000 && changeFrame + 2000 < total, "schedule boundary");
+
+    struct Event { unsigned input; unsigned frame; Frame value; };
+    constexpr unsigned inputPulse0 = 4 * period + 17; // Lane 0 and peer lane 1.
+    constexpr unsigned guestPulse = 5 * period + 73;  // Guest return output 2.
+    const unsigned peerPending = changeFrame - 1 - 2 * period; // In ring at apply.
+    const unsigned guestPending = changeFrame - 1;             // Queued at apply.
+    const unsigned freshPulse = changeFrame + period;          // After lane change.
+    const std::array<Event, 4> events{{
+        {0, inputPulse0, {0.25f, -0.125f}},
+        {3, guestPulse, {0.5f, 0.25f}},
+        {0, peerPending, {0.75f, -0.5f}},
+        {3, guestPending, {-0.5f, 0.75f}},
+    }};
+    const auto expected = [&](unsigned output, unsigned pos) -> Frame {
+        constexpr unsigned lookahead = 2 * period;
+        if (output == 0) {
+            if (pos == inputPulse0 + lookahead + lane0Frames)
+                return {0.25f, -0.125f};
+            if (pos == freshPulse + lookahead + newLane0Frames)
+                return {-0.25f, 0.5f};
+            return {};
+        }
+        if (output == 1) {
+            if (pos == inputPulse0 + lookahead + lane1Frames)
+                return {0.25f, -0.125f};
+            if (pos == peerPending + lookahead + lane1Frames)
+                return {0.75f, -0.5f};
+            if (pos == freshPulse + lookahead + lane1Frames)
+                return {-0.25f, 0.5f};
+            return {};
+        }
+        if (output == 2) {
+            if (pos == guestPulse + lookahead)
+                return {0.5f, 0.25f};
+            if (pos == guestPending + lookahead)
+                return {-0.5f, 0.75f};
+        }
+        return {};
+    };
+
+    auto mixer = std::make_unique<Mixer>();
+    auto lane0Bank = std::make_unique<SyncBank>();
+    auto lane1Bank = std::make_unique<SyncBank>();
+    Matrix m;
+    m.inputs = 5;
+    m.outputs = 4;
+    m.sends[0][0] = m.sends[0][1] = {1, 1};
+    m.sends[3][2] = {1, 1};
+    m.alignment[0] = {lane0Frames, lane0Bank.get()};
+    m.alignment[1] = {lane1Frames, lane1Bank.get()};
+    mixer->apply(m);
+
+    unsigned base = 0;
+    for (const unsigned size : schedule) {
+        std::vector<Frame> in0(size), in3(size);
+        for (const auto& event : events) {
+            if (event.frame < base || event.frame >= base + size) continue;
+            (event.input == 0 ? in0 : in3)[event.frame - base] = event.value;
+        }
+        if (freshPulse >= base && freshPulse < base + size)
+            in0[freshPulse - base] = {-0.25f, 0.5f};
+        mixer->capture(0, in0);
+        mixer->capture(3, in3);
+        std::array<std::vector<Frame>, 3> outputs{
+            std::vector<Frame>(size), std::vector<Frame>(size), std::vector<Frame>(size)};
+        for (unsigned output = 0; output < 3; ++output)
+            mixer->render(output, outputs[output]);
+        for (unsigned k = 0; k < size; ++k) {
+            const unsigned pos = base + k;
+            for (unsigned output = 0; output < 3; ++output) {
+                const auto want = expected(output, pos);
+                check(outputs[output][k].l == want.l && outputs[output][k].r == want.r,
+                      "planned alignment pulse frame");
+            }
+        }
+        base += size;
+        if (base == changeFrame) {
+            // Change only lane 0's approved graph alignment; keep peer and
+            // guest-return outputs and every send unchanged.
+            m.alignment[0] = {newLane0Frames, lane0Bank.get()};
+            mixer->apply(m);
+        }
+    }
+    check(base == total && base > freshPulse + 2 * period + newLane0Frames,
+          "planned alignment coverage");
+    check(!mixer->readMeters().resyncs, "planned alignment resync");
 }
 
 void outputAlignment() {
@@ -1076,6 +1218,7 @@ void compressorReductionReading() {
 
 int main(int argc, char** argv) {
     signalPaths();
+    plannedOutputAlignment();
     outputAlignment();
     replacementHistory();
     channelModes();
