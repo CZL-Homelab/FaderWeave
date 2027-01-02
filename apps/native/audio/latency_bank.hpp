@@ -4,7 +4,9 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <vector>
@@ -18,15 +20,26 @@ namespace fw {
 // 384008-byte ring per edge, 128 edges worst case ~47 MiB" cost of
 // instantiating a compensator per graph edge.
 //
-// Budgets, checked before any allocation in prepare() (non-realtime):
-//   maxNonZeroEdges = maxTotalBytes / LatencyCompensator::storageBytes
-//   maxTotalBytes   = 4 MiB, so at most 10 non-zero edges are admitted
+// Budgets, checked before any allocation in prepare() (non-realtime,
+// quiesced control thread only; prepare() is not thread-safe and must
+// not run while process() is active):
+//   steadyBudgetBytes = 4 MiB of committed ring storage only, so at
+//     most maxNonZeroEdges = 4 MiB / 384008 = 10 non-zero edges.
+//   maxPeakBytes      = 2 * steadyBudgetBytes + metadataBudgetBytes,
+//     covering the worst case of the old committed state plus a full
+//     replacement staging build during one prepare() (~7.3 MiB of
+//     rings). These are ring-plus-metadata budgets, not process RSS:
+//     allocator slack, code and unrelated objects are excluded.
 // Legal edges are still bounded by LatencyAlignment::maxEdges (128).
-// prepare() is transactional: on any failure (invalid plan, budget
-// overflow) the previous configuration and all history are untouched.
-// A successful prepare() installs fresh compensators, clears old
-// history and advances generation(); edge identity is the (from,to)
-// pair, never a slot index.
+// prepare() is transactional: the replacement Plan and entries are
+// built completely in locals, resource failures (bad_alloc) are caught
+// and reported as false, and only then is state committed with
+// noexcept moves. Any failure leaves the previous configuration and
+// all history untouched. A successful prepare() installs fresh
+// compensators, clears old history and advances generation(); edge
+// identity is the (from,to) pair, never a slot index. Generation
+// never wraps: at the unsigned maximum prepare() fails closed.
+// reset() clears history only; it changes neither plan nor generation.
 //
 // process() is realtime-safe: no allocation, no I/O, O(maxNonZeroEdges)
 // lookup. It returns false (and publishes nothing) for unknown edges,
@@ -34,40 +47,65 @@ namespace fw {
 // publish on false. Fully in-place spans are safe.
 class LatencyCompensatorBank {
 public:
-    static constexpr std::size_t maxTotalBytes = 4u * 1024u * 1024u;
-    static constexpr std::size_t maxNonZeroEdges =
-        maxTotalBytes / LatencyCompensator::storageBytes; // 10
-    static_assert(maxNonZeroEdges == 10);
-
     struct Entry {
         unsigned from = 0, to = 0;
         std::unique_ptr<LatencyCompensator> compensator;
     };
 
+    static constexpr std::size_t steadyBudgetBytes = 4u * 1024u * 1024u;
+    static constexpr std::size_t maxTotalBytes = steadyBudgetBytes; // Steady ring budget.
+    static constexpr std::size_t maxNonZeroEdges =
+        steadyBudgetBytes / LatencyCompensator::storageBytes; // 10
+    static_assert(maxNonZeroEdges == 10);
+    // Metadata a prepare() can stage: one Plan copy (legal-edge and
+    // compensation vectors), the replacement entries vector and the
+    // fixed staging array of unique_ptrs, sized from actual sizeofs.
+    static constexpr std::size_t metadataBudgetBytes =
+        LatencyAlignment::maxEdges * (sizeof(LatencyAlignment::Edge) +
+                                      sizeof(LatencyAlignment::Compensation)) +
+        maxNonZeroEdges * sizeof(Entry) +
+        LatencyAlignment::maxEdges * sizeof(std::unique_ptr<LatencyCompensator>) + 128;
+    static constexpr std::size_t maxPeakBytes =
+        2 * steadyBudgetBytes + metadataBudgetBytes;
+    using Generation = unsigned;
+
+    // Test seam: arm a single deterministic bad_alloc in the next
+    // prepare() build. Quiesced control thread only; default off.
+    static void armAllocationFailureForTests() noexcept { allocationFaultArmed_ = true; }
+
     bool prepare(const LatencyAlignment::Plan& plan) {
         if (!plan.ok()) return false;
+        if (generation_ == std::numeric_limits<Generation>::max()) return false; // Fail closed.
         // Capacity pre-check before allocating anything.
         std::size_t nonZero = 0;
         for (const auto& c : plan.compensations()) if (c.frames) ++nonZero;
         if (nonZero > maxNonZeroEdges) return false;
-        // Build the replacement state off to the side; commit only on
-        // full success, so failures preserve the previous state.
-        std::array<std::unique_ptr<LatencyCompensator>, LatencyAlignment::maxEdges> built{};
-        std::size_t count = 0;
-        for (const auto& c : plan.compensations()) {
-            if (!c.frames) continue;
-            auto comp = std::make_unique<LatencyCompensator>();
-            if (!comp->configure(plan, c.from, c.to)) return false;
-            built[count++] = std::move(comp);
-        }
+        if (allocatedBytes() + nonZero * LatencyCompensator::storageBytes + metadataBudgetBytes > maxPeakBytes)
+            return false;
+        // Build the complete replacement in locals. Resource failures
+        // return false without touching committed state.
+        std::optional<LatencyAlignment::Plan> nextPlan;
         std::vector<Entry> next;
-        next.reserve(count);
-        std::size_t k = 0;
-        for (const auto& c : plan.compensations()) {
-            if (!c.frames) continue;
-            next.push_back(Entry{c.from, c.to, std::move(built[k++])});
+        try {
+            if (allocationFaultArmed_) {
+                allocationFaultArmed_ = false;
+                throw std::bad_alloc{};
+            }
+            nextPlan.emplace(plan);
+            next.reserve(nonZero);
+            for (const auto& c : plan.compensations()) {
+                if (!c.frames) continue;
+                auto comp = std::make_unique<LatencyCompensator>();
+                if (!comp->configure(plan, c.from, c.to)) return false;
+                next.push_back(Entry{c.from, c.to, std::move(comp)});
+            }
+        } catch (const std::bad_alloc&) {
+            return false;
+        } catch (...) {
+            return false;
         }
-        currentPlan_ = plan;
+        // Commit: noexcept moves only.
+        currentPlan_ = std::move(nextPlan);
         entries_ = std::move(next);
         ++generation_;
         return true;
@@ -88,6 +126,15 @@ public:
         for (const auto& e : entries_)
             if (e.from == from && e.to == to) return e.compensator->process(input, output);
         return false; // Unreachable after a successful prepare().
+    }
+
+    // Generation-checked entry: the caller must expect the generation
+    // installed by the prepare() it intends to run against. A stale or
+    // future generation is rejected even for a known (from,to) edge.
+    bool process(Generation expected, unsigned from, unsigned to,
+                 std::span<const Frame> input, std::span<Frame> output) noexcept {
+        if (expected != generation_ || !currentPlan_) return false;
+        return process(from, to, input, output);
     }
 
     void reset() noexcept {
@@ -114,7 +161,8 @@ private:
 
     std::optional<LatencyAlignment::Plan> currentPlan_;
     std::vector<Entry> entries_;
-    unsigned generation_ = 0;
+    Generation generation_ = 0;
+    inline static bool allocationFaultArmed_ = false;
 };
 
 } // namespace fw
