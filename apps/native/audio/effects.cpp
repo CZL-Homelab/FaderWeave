@@ -373,7 +373,8 @@ Frame Engine::denoise(const Node& n, State& state, Frame s) noexcept {
     // per-band parameters. Hoist them out of the three-band loop.
     const bool closeWindow = learn && state.learned % window == 0;
     const bool settled = state.learned == training;
-    const float floor = n.noise.floor, open = 1 - floor;
+    const float floor = n.noise.floor, ceiling = n.noise.threshold;
+    const float lowest = ceiling * 0.125f, open = 1 - floor;
     Frame out{};
     for (unsigned i = 0; i < 3; ++i) {
         auto& b = state.bands[i];
@@ -389,10 +390,9 @@ Frame Engine::denoise(const Node& n, State& state, Frame s) noexcept {
         // Training can only lower the threshold. Above the user's ceiling
         // the weight is already saturated. Keep learning and smoothing.
         float weight = 1;
-        if (b.envelope < n.noise.threshold) {
-            float threshold = n.noise.threshold;
-            if (settled)
-                threshold = std::clamp(1.8f * b.quietest, threshold * 0.125f, threshold);
+        if (b.envelope < ceiling) {
+            float threshold = ceiling;
+            if (settled) threshold = std::clamp(1.8f * b.quietest, lowest, ceiling);
             weight = std::clamp(2 * b.envelope / threshold - 1, 0.f, 1.f);
         }
         const float wanted = floor + open * weight;
