@@ -14,7 +14,7 @@ import { MAX_POINTS, insertKnot, wirePath, wireSegment } from '../apps/studio/ca
 const a = { x: 0, y: 0 }, k1 = { x: 60, y: 40 }, k2 = { x: 140, y: 20 }, b = { x: 200, y: 100 };
 
 test('the export surface is unchanged: mode is a parameter, not a new export', () => {
-  assert.deepEqual(Object.keys(knotsModule).sort(), ['MAX_POINTS', 'insertKnot', 'wirePath', 'wireSegment']);
+  assert.deepEqual(Object.keys(knotsModule).sort(), ['MAX_POINTS', 'insertKnot', 'normalizeKnots', 'wirePath', 'wireSegment']);
   assert.equal(MAX_POINTS, 8);
 });
 

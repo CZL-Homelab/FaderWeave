@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { canvasId } from '../../packages/routes/workflow.mjs';
 import { edgePan, lostPrimaryButton, withinClickDrift } from './canvas-camera.mjs';
-import { MAX_POINTS, insertKnot, wirePath, wireSegment } from './canvas-knots.mjs';
+import { MAX_POINTS, insertKnot, normalizeKnots, wirePath, wireSegment } from './canvas-knots.mjs';
 import { shouldHideWire, wireEndpointHidden } from './canvas-link-visibility.mjs';
 
 // Like canvasId, unique for this editor lifetime. Store the number on each
@@ -98,7 +98,9 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,selectKno
     dot.wrap.classList.toggle('fx-stacked',next.size>0);
     next.add(dot);
   }
-  const points=row=>bends.get(row.key) || [];
+  // One legal point list for painting, handles and picking: illegal
+  // or over-cap entries never get a handle or a segment index.
+  const points=row=>normalizeKnots(bends.get(row.key));
   const linksOf=scope=>visual.links?.(scope) ?? links.filter(r=>r.scope===scope).map(r=>r.link);
   const index=(key,row)=>{
     let rows=byNode.get(key);
