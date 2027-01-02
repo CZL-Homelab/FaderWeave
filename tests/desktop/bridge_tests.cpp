@@ -255,10 +255,21 @@ static bool planReceiptDiagnostic() {
     serial = fw::Simulation::accepted(bridge);
     feed(fw::Phase::failed, serial, serial);
     if (query(1, 9) != L"unknown") return false;
+    // Stop before any poll observes the pending mix: the unpolled
+    // receipt must not survive, a mix issued while stopping must not
+    // resurrect it, and the next run reuses Session serial 1 for its
+    // initial plan without inheriting the previous run's receipt.
+    mix(1, 10, true);
+    if (query(1, 10) != L"pending") return false;
+    const int stoppingRejected = rejected;
     bridge.stop();
+    mix(1, 11, true);
+    if (rejected != stoppingRejected || query(1, 10) != L"unknown" ||
+        query(1, 11) != L"unknown") return false;
     for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
-    if (bridge.active() || query(1, 5) != L"unknown") return false;
+    if (bridge.active() || query(1, 10) != L"unknown" || query(1, 5) != L"unknown") return false;
     if (!startRun(2)) return false;
+    if (fw::Simulation::accepted(bridge) != 1) return false; // Serial reuse is per-run.
     if (query(2, 0) != L"unknown" || query(2, 1) != L"unknown") return false;
     mix(2, 1, true);
     if (query(2, 1) != L"pending" || !waitApplied(2, 1)) return false;
