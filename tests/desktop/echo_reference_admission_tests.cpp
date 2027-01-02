@@ -17,9 +17,12 @@ void check(bool ok, const char* message) {
 
 Format format() { return Format{48000, 2, SampleFormat::Float32}; }
 Clock clock() { return Clock{7, 128}; }
-Binding binding() { return Binding{11, 3, format(), clock()}; }
-Block block(std::uint64_t timestamp) {
-    return Block{true, 11, 3, format(), clock(), timestamp, 128};
+Binding binding(std::uint32_t generation = 3, std::uint32_t speakerId = 11) {
+    return Binding{speakerId, generation, format(), clock()};
+}
+Block block(std::uint64_t timestamp, std::uint32_t generation = 3,
+            std::uint32_t speakerId = 11) {
+    return Block{true, speakerId, generation, format(), clock(), timestamp, 128};
 }
 
 void defaultsOffAndBindValidation() {
@@ -67,6 +70,8 @@ void defaultsOffAndBindValidation() {
     check(a.hasBinding() && a.binding() == binding(), "binding stored");
     a.disable();
     check(a.state() == State::Off && !a.hasBinding(), "disable clears binding");
+    check(a.bind(binding()) == Reject::GenerationChanged && a.state() == State::Off,
+          "disable retains generation high-water mark");
 }
 
 void sameGenerationAlignedSequence() {
@@ -102,90 +107,113 @@ void sameGenerationAlignedSequence() {
     check(!shortBlock.allowed && shortBlock.reason == Reject::MisalignedBlock, "wrong block length rejected");
     check(a.submit(block(640)).allowed, "stream continues after misaligned blocks");
 
-    // A fresh explicit bind restarts sequence tracking while staying on.
-    check(a.bind(binding()) == Reject::None && a.state() == State::Bound, "rebind");
-    check(a.submit(block(4096)).allowed, "rebind accepts new aligned start");
+    // Same-generation rebind is rejected without losing the live position.
+    check(a.bind(binding()) == Reject::GenerationChanged && a.state() == State::Active,
+          "same-generation rebind rejected");
+    check(a.submit(block(768)).allowed, "stream survives rejected rebind");
+
+    // A newer explicit bind starts a new epoch; old-generation blocks stay rejected.
+    check(a.bind(binding(4)) == Reject::None && a.state() == State::Bound, "new-generation rebind");
+    check(a.submit(block(4096, 4)).allowed, "new generation accepts new epoch start");
+    const auto oldGen = a.submit(block(4224, 3));
+    check(!oldGen.allowed && oldGen.reason == Reject::GenerationChanged && oldGen.state == State::Faulted,
+          "old generation rejected after new bind");
     a.disable();
-    check(!a.submit(block(4224)).allowed && a.state() == State::Off, "disabled rejects");
+    check(!a.submit(block(0, 4)).allowed && a.state() == State::Off, "disabled rejects");
 }
 
 void linkAndIdentityFaults() {
     Admission a;
-    check(a.bind(binding()) == Reject::None && a.submit(block(0)).allowed, "baseline");
+    check(a.bind(binding(3)) == Reject::None && a.submit(block(0, 3)).allowed, "baseline");
 
     // Loss of link from the block flag.
-    Block lost = block(128);
+    Block lost = block(128, 3);
     lost.connected = false;
     const auto d = a.submit(lost);
     check(!d.allowed && d.reason == Reject::Disconnected && d.state == State::Faulted, "disconnect rejected");
-    const auto blocked = a.submit(block(128));
+    const auto blocked = a.submit(block(128, 3));
     check(!blocked.allowed && blocked.reason == Reject::Faulted && blocked.state == State::Faulted, "fault latches");
-    check(a.bind(binding()) == Reject::None && a.submit(block(128)).allowed, "rebind recovers after disconnect");
+
+    // Same or older credentials cannot rebind or replay after link loss.
+    check(a.bind(binding(3)) == Reject::GenerationChanged && a.state() == State::Faulted,
+          "same-generation bind rejected after disconnect");
+    check(a.bind(binding(2)) == Reject::GenerationChanged && a.state() == State::Faulted,
+          "older-generation bind rejected after disconnect");
+    check(a.submit(block(128, 3)).reason == Reject::Faulted, "old timestamp replay stays rejected");
+
+    // Only an explicit newer generation recovers.
+    check(a.bind(binding(4)) == Reject::None && a.submit(block(128, 4)).allowed,
+          "newer generation recovers after disconnect");
 
     // Explicit disconnect notification faults an active stream.
     check(a.disconnect() == Reject::Disconnected && a.state() == State::Faulted, "explicit disconnect faults");
-    check(a.submit(block(256)).reason == Reject::Faulted, "faulted rejects valid block");
+    check(a.submit(block(256, 4)).reason == Reject::Faulted, "faulted rejects valid block");
+    check(a.bind(binding(4)) == Reject::GenerationChanged && a.state() == State::Faulted,
+          "same generation cannot recover explicit disconnect");
+    check(a.bind(binding(5)) == Reject::None && a.submit(block(0, 5)).allowed,
+          "newer generation recovers explicit disconnect");
 
     // Device switch rejects and latches; explicit rebind binds the new device.
-    check(a.bind(binding()) == Reject::None, "rebind before switch");
-    Block switched = block(0);
+    Block switched = block(128, 5);
     switched.speakerId = 12;
     const auto ds = a.submit(switched);
     check(!ds.allowed && ds.reason == Reject::DeviceChanged && ds.state == State::Faulted, "device switch rejected");
-    check(a.submit(block(0)).reason == Reject::Faulted, "old device blocked after switch fault");
-    Binding other = binding();
-    other.speakerId = 12;
-    check(a.bind(other) == Reject::None && a.submit(block(0)).reason == Reject::DeviceChanged,
+    check(a.submit(block(128, 5)).reason == Reject::Faulted, "old device blocked after switch fault");
+    Binding other = binding(6, 12);
+    check(a.bind(other) == Reject::None, "new generation binds new device");
+    check(a.submit(block(0, 6, 11)).reason == Reject::DeviceChanged,
           "old speaker block no longer accepted after rebind");
-    check(a.bind(other) == Reject::None, "rebind after old-device fault");
-    Block newDevice = block(0);
-    newDevice.speakerId = 12;
+    Binding newerDevice = binding(7, 12);
+    check(a.bind(newerDevice) == Reject::None, "rebind after old-device fault");
+    Block newDevice = block(0, 7, 12);
     check(a.submit(newDevice).allowed, "explicit rebind adopts new device");
 
-    // A different generation (older or newer) is never admitted.
-    check(a.bind(binding()) == Reject::None, "rebind generation baseline");
-    Block older = block(0);
-    older.generation = 2;
-    const auto dgOld = a.submit(older);
+    // A block with an older or newer generation never resets the binding; a
+    // newer generation block still requires an explicit bind to recover.
+    const auto dgOld = a.submit(block(128, 6, 12));
     check(!dgOld.allowed && dgOld.reason == Reject::GenerationChanged && dgOld.state == State::Faulted,
           "older generation rejected");
-    check(a.bind(binding()) == Reject::None, "rebind after old generation fault");
-    Block newer = block(0);
-    newer.generation = 4;
+    check(a.bind(binding(7, 12)) == Reject::GenerationChanged, "same generation cannot recover older block");
+    check(a.bind(binding(8, 12)) == Reject::None && a.submit(block(0, 8, 12)).allowed,
+          "newer generation recovers older block");
+
+    Block newer = block(128, 9, 12);
     const auto dgNew = a.submit(newer);
     check(!dgNew.allowed && dgNew.reason == Reject::GenerationChanged && dgNew.state == State::Faulted,
-          "newer generation rejected");
+          "newer block generation rejected");
+    check(a.bind(binding(9, 12)) == Reject::None && a.submit(block(0, 9, 12)).allowed,
+          "explicit bind of newer generation recovers");
 }
 
 void formatAndClockFaults() {
     Admission a;
-    check(a.bind(binding()) == Reject::None, "bind");
+    check(a.bind(binding(3)) == Reject::None, "bind");
 
-    Block bad = block(0);
+    Block bad = block(0, 3);
     bad.format.channels = 1;
     auto d = a.submit(bad);
     check(!d.allowed && d.reason == Reject::FormatMismatch && d.state == State::Faulted, "wrong channels rejected");
-    check(a.bind(binding()) == Reject::None, "recover format");
+    check(a.bind(binding(4)) == Reject::None, "recover format");
 
-    bad = block(0);
+    bad = block(0, 4);
     bad.format.sampleRate = 44100;
     d = a.submit(bad);
     check(!d.allowed && d.reason == Reject::FormatMismatch && d.state == State::Faulted, "wrong rate rejected");
-    check(a.bind(binding()) == Reject::None, "recover rate");
+    check(a.bind(binding(5)) == Reject::None, "recover rate");
 
-    bad = block(0);
+    bad = block(0, 5);
     bad.format.sample = SampleFormat::Int16;
     d = a.submit(bad);
     check(!d.allowed && d.reason == Reject::FormatMismatch && d.state == State::Faulted, "wrong sample format rejected");
-    check(a.bind(binding()) == Reject::None, "recover sample format");
+    check(a.bind(binding(6)) == Reject::None, "recover sample format");
 
-    bad = block(0);
+    bad = block(0, 6);
     bad.clock.domain = 8;
     d = a.submit(bad);
     check(!d.allowed && d.reason == Reject::ClockMismatch && d.state == State::Faulted, "wrong clock domain rejected");
-    check(a.bind(binding()) == Reject::None, "recover clock domain");
+    check(a.bind(binding(7)) == Reject::None, "recover clock domain");
 
-    bad = block(0);
+    bad = block(0, 7);
     bad.clock.blockFrames = 64;
     bad.frames = 64;
     d = a.submit(bad);
@@ -201,7 +229,10 @@ void invalidRebindAndOverflow() {
     check(a.bind(binding()) == Reject::None && a.submit(block(0)).allowed, "active baseline");
     check(a.bind(bad) == Reject::InvalidBinding && a.state() == State::Active && a.binding() == binding(),
           "invalid rebind preserves active binding");
-    check(a.submit(block(128)).allowed, "active stream survives invalid rebind");
+    check(a.bind(binding()) == Reject::GenerationChanged && a.state() == State::Active
+              && a.binding() == binding(),
+          "same-generation rebind preserves active binding");
+    check(a.submit(block(128)).allowed, "active stream survives rejected rebind");
 
     // A block whose end would overflow uint64 rejects without advancing.
     const std::uint64_t lastAligned =
@@ -214,6 +245,28 @@ void invalidRebindAndOverflow() {
     check(!overflow.allowed && overflow.reason == Reject::MisalignedBlock && overflow.state == State::Active,
           "timestamp overflow rejected without faulting");
 }
+
+void staleBindReplayRejectedAfterDisconnect() {
+    Admission a;
+    check(a.bind(binding(3)) == Reject::None, "replay fixture bind");
+    check(a.submit(block(0, 3)).allowed && a.submit(block(128, 3)).allowed, "replay fixture active");
+    check(a.disconnect() == Reject::Disconnected && a.state() == State::Faulted, "replay fixture disconnect");
+
+    // Rebinding the old credential must not reset the sequence or accept replay.
+    check(a.bind(binding(3)) == Reject::GenerationChanged && a.state() == State::Faulted,
+          "old credential rebind rejected");
+    const auto replay = a.submit(block(0, 3));
+    check(!replay.allowed && replay.reason == Reject::Faulted && replay.state == State::Faulted,
+          "replayed old timestamp rejected");
+
+    // A new explicit generation authorizes a fresh epoch.
+    check(a.bind(binding(4)) == Reject::None && a.state() == State::Bound, "new generation authorized");
+    check(a.submit(block(0, 4)).allowed, "new generation epoch admitted");
+    check(a.submit(block(0, 3)).reason == Reject::GenerationChanged && a.state() == State::Faulted,
+          "old generation replay rejected after new authorization");
+    check(a.bind(binding(5)) == Reject::None && a.submit(block(0, 5)).allowed,
+          "next explicit generation resumes admission");
+}
 } // namespace
 
 int main() {
@@ -222,6 +275,7 @@ int main() {
     linkAndIdentityFaults();
     formatAndClockFaults();
     invalidRebindAndOverflow();
+    staleBindReplayRejectedAfterDisconnect();
     std::cout << "echo_reference_admission_tests: ok\n";
     return 0;
 }

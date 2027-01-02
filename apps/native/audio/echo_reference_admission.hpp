@@ -3,20 +3,27 @@
 //
 // Echo-reference admission policy (device-free, header-only, no DSP).
 //
-// This is NOT an echo canceller and never touches audio samples. It is a
-// small fail-closed state machine that decides whether a speaker reference
-// block may be admitted by policy. A default-constructed Admission is off;
-// a caller must explicitly bind the speaker reference id, generation,
-// format and clock. Only blocks with that identity and contract, from the
-// same generation, and with a contiguous block-aligned timestamp sequence
-// are allowed.
+// This is NOT an echo canceller and never touches audio samples. It is NOT
+// identity authentication: generation is an opaque epoch supplied by a
+// single controlling owner, not an authenticated credential. It is only a
+// small fail-closed admission policy for a speaker reference block. A
+// default-constructed Admission is off; a caller must explicitly bind the
+// speaker reference id, generation, format and clock. Only blocks with that
+// identity and contract, from the same generation, and with a contiguous
+// block-aligned timestamp sequence are allowed.
+//
+// The owner-controlled generation has a monotonic high-water mark across the
+// lifetime of an Admission (including fault and disable). A bind must use a
+// strictly newer generation; same or older generations are rejected without
+// changing state, so an old credential cannot rebind and replay timestamps
+// after link loss.
 //
 // Loss of link, a device or generation switch, a format or clock mismatch
-// latch the state machine to Faulted and reject until an explicit rebind.
-// Stale/out-of-order timestamps and misaligned/gapped blocks are rejected
-// without advancing the expected position or tearing down the binding.
-// No OS headers, allocation, strings, devices, timers, persistence, samples
-// or cancellation algorithm live here.
+// latch the state machine to Faulted and reject until an explicit bind to a
+// newer generation. Stale/out-of-order timestamps and misaligned/gapped
+// blocks are rejected without advancing the expected position or tearing
+// down the binding. No OS headers, allocation, strings, devices, timers,
+// persistence, samples or cancellation algorithm live here.
 
 #include <cstdint>
 #include <limits>
@@ -106,14 +113,20 @@ public:
     const Binding& binding() const noexcept { return binding_; }
     bool hasBinding() const noexcept { return state_ != State::Off; }
 
-    // Explicit opt-in. Invalid bindings leave the current state untouched,
-    // so a bad rebind cannot disrupt a running binding.
+    // Explicit opt-in for the single controlling owner. Invalid, same or
+    // older-generation bindings leave the current state untouched, so a bad
+    // or stale rebind cannot disrupt or reopen a binding. Only a strictly
+    // newer generation may reset the timestamp sequence for a new epoch.
     Reject bind(const Binding& binding) noexcept {
         if (binding.speakerId == 0 || binding.generation == 0
             || !validFormat(binding.format) || !validClock(binding.clock)) {
             return Reject::InvalidBinding;
         }
+        if (binding.generation <= highGeneration_) {
+            return Reject::GenerationChanged;
+        }
         binding_ = binding;
+        highGeneration_ = binding.generation;
         expected_ = 0;
         hasExpected_ = false;
         state_ = State::Bound;
@@ -125,6 +138,8 @@ public:
         expected_ = 0;
         hasExpected_ = false;
         state_ = State::Off;
+        // highGeneration_ deliberately survives disable so old credentials
+        // cannot be replayed by toggling the policy off and on again.
     }
 
     // Explicit link-loss notification. A block with connected == false is
@@ -176,6 +191,7 @@ private:
     Binding binding_{};
     std::uint64_t expected_ = 0;
     bool hasExpected_ = false;
+    std::uint32_t highGeneration_ = 0; // Monotonic owner-controlled epoch high-water mark.
 };
 
 } // namespace fw::echo_reference_admission
