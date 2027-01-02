@@ -283,6 +283,17 @@ public:
     std::optional<TakePlan> currentPlan() const {
         return (state_ == TakeState::Armed || state_ == TakeState::Running) ? armedPlan_ : std::nullopt;
     }
+    // Non-allocating counterpart of currentPlan(): reads only the
+    // generation field of the armed plan while Armed or Running,
+    // and never copies a TakePlan (and its destination string).
+    // Safe from noexcept / per-block paths where a bad_alloc from
+    // a plan copy would terminate.
+    std::optional<std::uint64_t> currentPlanGeneration() const noexcept {
+        return (state_ == TakeState::Armed || state_ == TakeState::Running) &&
+                       armedPlan_.has_value()
+                   ? std::optional<std::uint64_t>(armedPlan_->generation)
+                   : std::nullopt;
+    }
     // Read-only history of the last successfully finished take. A
     // failed take never overwrites it and it is never re-armed.
     std::optional<TakePlan> lastFinishedPlan() const { return lastFinishedPlan_; }
