@@ -66,8 +66,8 @@
 // yields such a token after an explicit approval and a second
 // live issuance matching the first exactly. No real host
 // authorization or consent UI is wired to this R&D gate, and
-// real user consent remains unverified.
-// owner review at a time: a successful capture supersedes every
+// real user consent remains unverified. There is exactly one
+// foreground owner review at a time: a successful capture supersedes every
 // earlier unused capture, owner cancelReview() /
 // revokeAllCaptures() revoke unused captures, and finish() /
 // cancel() / stop() revoke every unused capture and drop any
