@@ -369,13 +369,18 @@ Frame Engine::denoise(const Node& n, State& state, Frame s) noexcept {
     const Frame bands[]{low, diff(lowMid, low), diff(s, lowMid)};
     const bool learn = state.learned < training && (state.learned || peak(s) > 0);
     if (learn) ++state.learned;
+    // The window boundary and settled-training flag are sample state, not
+    // per-band parameters. Hoist them out of the three-band loop.
+    const bool closeWindow = learn && state.learned % window == 0;
+    const bool settled = state.learned == training;
+    const float floor = n.noise.floor, open = 1 - floor;
     Frame out{};
     for (unsigned i = 0; i < 3; ++i) {
         auto& b = state.bands[i];
         const float input = peak(bands[i]);
         if (learn) {
             b.window = std::max(b.window, input);
-            if (state.learned % window == 0) {
+            if (closeWindow) {
                 b.quietest = std::min(b.quietest, b.window);
                 b.window = 0;
             }
@@ -386,11 +391,11 @@ Frame Engine::denoise(const Node& n, State& state, Frame s) noexcept {
         float weight = 1;
         if (b.envelope < n.noise.threshold) {
             float threshold = n.noise.threshold;
-            if (state.learned == training)
+            if (settled)
                 threshold = std::clamp(1.8f * b.quietest, threshold * 0.125f, threshold);
             weight = std::clamp(2 * b.envelope / threshold - 1, 0.f, 1.f);
         }
-        const float wanted = n.noise.floor + (1 - n.noise.floor) * weight;
+        const float wanted = floor + open * weight;
         b.gain = approach(b.gain, wanted, wanted > b.gain ? 0.04081f : 0.00026f);
         out = sum(out, scale(bands[i], b.gain));
     }
