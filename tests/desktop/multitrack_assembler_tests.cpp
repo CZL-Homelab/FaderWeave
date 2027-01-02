@@ -329,6 +329,54 @@ void stagingFullDropsPendingAndFailsClosed() {
     check(!staging.tryDequeue(view), "faulted period 1 never appears in staging");
 }
 
+void stagingFullRecordsProducerQuiesceSoWriterCanAbort() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    MultiTrackStaging staging(1, 2, 2, 8); // Capacity one block.
+    const TakeTicket ticket =
+        runProgrammeHost(take, staging, programme, host, "assembler-full-writer-abort");
+    auto assembler = boundAssembler(staging, take, 2, 4, ticket, programmeHost());
+    StagingWriterAdapter writer(staging, take);
+    check(writer.bind(ticket), "writer binds the overflow fixture");
+
+    const auto p0 = pattern(4, 2, 0x11), h0 = pattern(4, 2, 0x77);
+    const auto p1 = pattern(4, 2, 0x33), h1 = pattern(4, 2, 0x99);
+    const auto p2 = pattern(4, 2, 0x55), h2 = pattern(4, 2, 0xAB);
+    check(assembler->accept(ticket, kDomain, TrackKind::Programme, p0, 0, 4).ok, "interval 0 Programme");
+    check(assembler->accept(ticket, kDomain, TrackKind::Host, h0, 0, 4).committed, "interval 0 commits");
+    const WriterResult pumped0 = writer.pumpOnce();
+    check(pumped0.ok && pumped0.hadBlock, "writer delivers the completed prefix block");
+    check(assembler->accept(ticket, kDomain, TrackKind::Programme, p1, 4, 4).ok, "interval 1 Programme");
+    check(assembler->accept(ticket, kDomain, TrackKind::Host, h1, 4, 4).committed, "interval 1 staged");
+    check(assembler->accept(ticket, kDomain, TrackKind::Programme, p2, 8, 4).ok, "interval 2 Programme");
+    checkErr(assembler->accept(ticket, kDomain, TrackKind::Host, h2, 8, 4),
+             AssemblerError::staging_full, "interval 2 rejected by the full ring");
+    check(assembler->status().phase == AssemblerPhase::failed &&
+              staging.status().overflowed && staging.status().producerQuiesced,
+          "failed assembler records the producer quiesce on the still-bound staging");
+
+    const WriterResult overflow = writer.pumpOnce();
+    check(!overflow.ok && overflow.error == WriterError::overflow && !overflow.hadBlock,
+          "writer surfaces the overflow request");
+    check(staging.status().phase == StagingPhase::aborting &&
+              take.status().phase == CoordinatorPhase::running,
+          "writer requested abort and leaves the coordinator running until completion");
+    const WriterResult aborted = writer.completeAbort();
+    check(aborted.ok, "writer completes the abort via the assembler's recorded producer quiesce");
+    check(writer.phase() == WriterPhase::aborted && writer.error() == WriterError::overflow,
+          "writer finishes aborted as overflow");
+    check(staging.status().phase == StagingPhase::aborted && staging.status().dropped == 1,
+          "staging aborts and drops only the staged, undelivered block");
+    check(take.status().phase == CoordinatorPhase::failed &&
+              take.status().error == CoordinatorError::overflow,
+          "coordinator fails as overflow, never complete");
+    check(programme.seals.size() == 1 && programme.seals[0] == 4 &&
+              host.seals.size() == 1 && host.seals[0] == 4,
+          "both sinks seal exactly once to the delivered 4-frame prefix");
+    check(!assembler->stop().ok && assembler->status().phase == AssemblerPhase::failed,
+          "failed assembler refuses revival through stop");
+}
+
 void stopDiscardsPartialAndAcksProducerDrainOnly() {
     RecordingSink programme, host;
     MultiTrackTakeCoordinator take(2);
@@ -660,6 +708,7 @@ int main() {
         skipWrongLengthAndStaleTicketRejected();
         differentPeriodWhilePendingIsRejected();
         stagingFullDropsPendingAndFailsClosed();
+        stagingFullRecordsProducerQuiesceSoWriterCanAbort();
         stopDiscardsPartialAndAcksProducerDrainOnly();
         abortReturnsFailureAndWriterCompletesTheHandshake();
         bindRejectsBadRostersDomainsAndTickets();

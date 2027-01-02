@@ -78,7 +78,11 @@
 //   * A staging rejection on a complete interval (full, or any
 //     other error) drops the pending interval and fails the
 //     assembler closed: no old payload is retried into a later
-//     interval and no later accept() can submit it.
+//     interval and no later accept() can submit it. If staging is
+//     still bound to this assembler's ticket, it also records the
+//     producer quiesce, since the failed assembler will never
+//     enqueue again, so a writer's abort/overflow handshake can
+//     complete without waiting forever for an acknowledgement.
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -422,6 +426,11 @@ private:
         if (error != StagingError::none) {
             clearPending();
             phase_ = AssemblerPhase::failed;
+            // The assembler is now closed and will never enqueue for
+            // this take again. Record that quiesce on the same binding
+            // so a writer abort/overflow handshake can complete instead
+            // of waiting forever for a producer acknowledgement.
+            if (stagingBoundToBoundTicket()) staging_.producerStop();
             return fail(error == StagingError::full ? AssemblerError::staging_full
                                                     : AssemblerError::staging_error);
         }
