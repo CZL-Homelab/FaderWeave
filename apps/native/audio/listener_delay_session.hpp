@@ -30,6 +30,7 @@
 // is refused before the bank is called, with only scalar comparisons.
 #include "latency_bank.hpp"
 #include "listener_provenance.hpp"
+#include "mixer.hpp"
 
 #include <algorithm>
 #include <array>
@@ -75,24 +76,32 @@ public:
     };
 
     // Bounded control-side metadata outside the bank's staging budget:
-    // both lanes' persistent binding tables, both lane bank objects and one
+    // both lanes' persistent binding tables, both lane bank objects, one
     // immutable approved plan snapshot per lane (a Plan plus its bounded
-    // legal-edge/compensation arrays). The approval wrapper stores the
-    // snapshot; counting it here keeps the read-only budget honest about
-    // the control-side cost rather than only the bank's own staging copy.
-    // These are still bounded ring+metadata estimates, not process RSS,
-    // allocator slack, code or a timing/real-time claim.
+    // legal-edge/compensation arrays), and one fixed-size control-side
+    // staged native Matrix candidate (the Matrix copy plus the bounded
+    // output-alignment staging array used before an atomic commit). The
+    // approval wrapper stores the snapshot and the control owner stages the
+    // candidate outside the audio path; counting both here keeps the
+    // read-only budget honest about the control-side cost rather than only
+    // the bank's own staging copy. These are still bounded ring+metadata
+    // estimates, not process RSS, allocator slack, code or a timing or
+    // real-time claim.
     static constexpr std::size_t bindingsMetadataBytes =
         kLaneCount * LatencyAlignment::maxEdges * sizeof(EdgeSourceBinding);
     static constexpr std::size_t approvedPlanSnapshotBytes =
         sizeof(LatencyAlignment::Plan) +
         LatencyAlignment::maxEdges * (sizeof(LatencyAlignment::Edge) +
                                       sizeof(LatencyAlignment::Compensation));
+    static constexpr std::size_t stagedNativeMatrixBytes =
+        sizeof(fw::Matrix) + fw::maxOutputs * sizeof(fw::Alignment);
+    static_assert(stagedNativeMatrixBytes >= sizeof(fw::Matrix));
     static constexpr std::size_t controlMetadataBytes =
         bindingsMetadataBytes +
         kLaneCount * (sizeof(LatencyCompensatorBank) +
                       approvedPlanSnapshotBytes +
-                      sizeof(bool) + sizeof(std::uint64_t));
+                      sizeof(bool) + sizeof(std::uint64_t)) +
+        stagedNativeMatrixBytes;
     static constexpr std::size_t metadataBudgetBytes =
         LatencyCompensatorBank::metadataBudgetBytes + controlMetadataBytes;
     static_assert(controlMetadataBytes > 0);

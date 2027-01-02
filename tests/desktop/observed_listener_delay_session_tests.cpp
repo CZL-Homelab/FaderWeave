@@ -1940,10 +1940,166 @@ int main() {
         CHECK(peerTailOut[8].l == 0.75f && peerTailOut[8].r == -0.25f);
     }
 
+    // Staged Matrix projection budget and control-side failure recovery:
+    // the fixed candidate Matrix plus bounded alignment staging and approved
+    // plan snapshot are accounted separately from committed rings. Injection
+    // faults during replacement-plan install consume the target version and
+    // invalidate its receipt without touching the previously committed native
+    // multi-output path or the peer lane's pending history; the next newer
+    // approved candidate commits atomically afterward.
+    {
+        using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+        static_assert(Scope::maxNativeTargets == maxOutputs);
+        static_assert(Scope::stagedMatrixBytes == sizeof(Matrix));
+        static_assert(Scope::stagedProjectionBytes ==
+                      sizeof(Matrix) + maxOutputs * sizeof(Alignment));
+        static_assert(ListenerDelaySession::stagedNativeMatrixBytes ==
+                      Scope::stagedProjectionBytes);
+        static_assert(ListenerDelaySession::controlMetadataBytes >
+                      ListenerDelaySession::bindingsMetadataBytes +
+                          ListenerDelaySession::stagedNativeMatrixBytes);
+        static_assert(ListenerDelaySession::metadataBudgetBytes ==
+                      LatencyCompensatorBank::metadataBudgetBytes +
+                          ListenerDelaySession::controlMetadataBytes);
+        const auto dualJoin = [&](unsigned first, unsigned second) {
+            return LA::compute(
+                {nd(1, NodeClass::passthrough), nd(2, NodeClass::processing, first),
+                 nd(3, NodeClass::passthrough), nd(4, NodeClass::processing, second),
+                 nd(5, NodeClass::passthrough)},
+                {{1, 3}, {2, 3}, {1, 5}, {4, 5}});
+        };
+        const std::vector<Binding> bindings{
+            {1, 3, InputId::HostMic}, {2, 3, InputId::HostMic},
+            {1, 5, InputId::HostMic}, {4, 5, InputId::HostMic}};
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        open(matrix, InputId::HostMic, 2);
+        ObservedListenerDelaySession dual;
+        Scope target(1, dual, 0), peer(2, dual, 1);
+        CHECK(target.beginClock() && peer.beginClock());
+        const auto plan0 = dualJoin(37, 11);
+        CHECK(target.configureApproved(1, matrix, plan0, bindings));
+        CHECK(peer.configureApproved(1, matrix, delayPlan(13),
+                                     bindBoth(InputId::HostMic)));
+        const auto oldReceipt = target.planReceipt();
+        const auto peerReceipt = peer.planReceipt();
+        const auto peerTicket = peer.laneTicket();
+        const auto peerEpoch = dual.epoch(1);
+        CHECK(oldReceipt.valid() && peerReceipt.valid());
+
+        std::vector<Frame> peerPending(5, Frame{0.0f, 0.0f});
+        peerPending[0] = Frame{0.75f, -0.25f};
+        CHECK(peer.processPlanned(
+            peerReceipt, InputId::HostMic, 1, 3,
+            std::span<const Frame>(peerPending.data(), peerPending.size()),
+            std::span<Frame>(peerPending.data(), peerPending.size())));
+        CHECK(firstNonzero(peerPending) == -1);
+
+        auto bank0 = std::make_unique<SyncBank>();
+        auto bank1 = std::make_unique<SyncBank>();
+        auto bank2 = std::make_unique<SyncBank>();
+        auto bank3 = std::make_unique<SyncBank>();
+        Matrix native = matrix;
+        native.alignment[2] = {5, bank2.get(), false};
+        const Scope::NativeAlignmentTarget oldTargets[]{
+            {0, 1, 3, bank0.get()}, {1, 1, 5, bank1.get()}};
+        CHECK(target.projectNativeAlignments(native, oldReceipt, oldTargets));
+        const auto committed = native.alignment;
+        CHECK(committed[0].frames == 37 && committed[1].frames == 11 &&
+              committed[2].frames == 5 && committed[2].storage == bank2.get() &&
+              !committed[2].reset);
+
+        // Fault 1: approved snapshot copy fails before estimate/install.
+        const auto plan23 = dualJoin(23, 13);
+        armAllocationFault(1);
+        CHECK(!target.configureApproved(2, matrix, plan23, bindings));
+        CHECK(!allocationFaultArmed && allocationFaultCount == 1);
+        CHECK(!dual.configured(0) && dual.highestControlVersion(0) == 2 &&
+              !target.planReceipt().valid());
+        CHECK(!target.projectNativeAlignments(native, oldReceipt, oldTargets));
+        for (unsigned i = 0; i < maxOutputs; ++i) {
+            CHECK(native.alignment[i].frames == committed[i].frames &&
+                  native.alignment[i].storage == committed[i].storage &&
+                  native.alignment[i].reset == committed[i].reset);
+        }
+        CHECK(peer.planReceipt() == peerReceipt &&
+              peer.laneTicket() == peerTicket && dual.epoch(1) == peerEpoch);
+
+        // Next available newer candidate commits, and the old receipt stays
+        // refused even after the new plan is installed.
+        const auto plan19 = dualJoin(19, 7);
+        CHECK(target.configureApproved(3, matrix, plan19, bindings));
+        const auto receipt19 = target.planReceipt();
+        CHECK(receipt19.valid() && receipt19.planOwner != oldReceipt.planOwner);
+        const Scope::NativeAlignmentTarget newTargets[]{
+            {0, 1, 3, bank2.get()}, {1, 1, 5, bank3.get()}};
+        const auto beforeNew = native.alignment;
+        CHECK(!target.projectNativeAlignments(native, oldReceipt, oldTargets));
+        for (unsigned i = 0; i < maxOutputs; ++i) {
+            CHECK(native.alignment[i].frames == beforeNew[i].frames &&
+                  native.alignment[i].storage == beforeNew[i].storage &&
+                  native.alignment[i].reset == beforeNew[i].reset);
+        }
+        CHECK(target.projectNativeAlignments(native, receipt19, newTargets));
+        CHECK(native.alignment[0].frames == 19 &&
+              native.alignment[0].storage == bank2.get() &&
+              native.alignment[1].frames == 7 &&
+              native.alignment[1].storage == bank3.get() &&
+              native.alignment[2].frames == 5 &&
+              native.alignment[2].storage == bank2.get() &&
+              !native.alignment[2].reset);
+        const auto committed19 = native.alignment;
+
+        // Fault 3: bank assembly fails after read-only estimate succeeds.
+        armAllocationFault(3);
+        CHECK(!target.configureApproved(4, matrix, plan23, bindings));
+        CHECK(!allocationFaultArmed && allocationFaultCount == 3);
+        CHECK(!dual.configured(0) && dual.highestControlVersion(0) == 4 &&
+              !target.planReceipt().valid());
+        CHECK(!target.projectNativeAlignments(native, receipt19, newTargets));
+        CHECK(!target.projectNativeAlignments(native, oldReceipt, oldTargets));
+        for (unsigned i = 0; i < maxOutputs; ++i) {
+            CHECK(native.alignment[i].frames == committed19[i].frames &&
+                  native.alignment[i].storage == committed19[i].storage &&
+                  native.alignment[i].reset == committed19[i].reset);
+        }
+
+        // Next newer candidate after the assembly fault installs normally;
+        // the peer lane and its pre-staged delayed pulse are untouched.
+        const auto plan17 = dualJoin(17, 5);
+        CHECK(target.configureApproved(5, matrix, plan17, bindings));
+        const auto freshReceipt = target.planReceipt();
+        CHECK(freshReceipt.valid() &&
+              freshReceipt.planOwner != oldReceipt.planOwner &&
+              freshReceipt.planOwner != receipt19.planOwner);
+        CHECK(!target.projectNativeAlignments(native, oldReceipt, oldTargets));
+        CHECK(!target.projectNativeAlignments(native, receipt19, newTargets));
+        const Scope::NativeAlignmentTarget freshTargets[]{
+            {0, 1, 3, bank1.get()}, {1, 1, 5, bank0.get()}};
+        CHECK(target.projectNativeAlignments(native, freshReceipt, freshTargets));
+        CHECK(native.alignment[0].frames == 17 &&
+              native.alignment[0].storage == bank1.get() &&
+              native.alignment[1].frames == 5 &&
+              native.alignment[1].storage == bank0.get() &&
+              native.alignment[2].frames == 5 &&
+              native.alignment[2].storage == bank2.get() &&
+              !native.alignment[2].reset &&
+              peer.planReceipt() == peerReceipt &&
+              peer.laneTicket() == peerTicket && dual.epoch(1) == peerEpoch &&
+              dual.currentTicket(1) == peerTicket);
+        std::vector<Frame> peerTail(32, Frame{0.0f, 0.0f});
+        std::vector<Frame> peerTailOut(32, Frame{0.0f, 0.0f});
+        CHECK(peer.processPlanned(peerReceipt, InputId::HostMic, 1, 3,
+                                  peerTail, peerTailOut));
+        CHECK(firstNonzero(peerTailOut) == 8);
+        CHECK(peerTailOut[8].l == 0.75f && peerTailOut[8].r == -0.25f);
+    }
+
     // Bounded control/projection path: read-only receipt/budget queries,
-    // compensation lookup, approved projection and one planned edge process
-    // perform no heap allocation (assertion uses the same counting operator
-    // new; armed with an unreachable fail index so it only counts).
+    // compensation lookup, single and staged batch projection and one planned
+    // edge process perform no heap allocation (assertion uses the same
+    // counting operator new; armed with an unreachable fail index so it only
+    // counts).
     {
         using Scope = synthetic_rnd::SyntheticListenerLaneScope;
         static_assert(std::is_trivially_copyable_v<Scope::PlanReceipt>);
@@ -1960,6 +2116,9 @@ int main() {
         std::vector<Frame> block(64, Frame{0.0f, 0.0f});
         block[0] = Frame{1.0f, 0.5f};
         Matrix projected = matrix;
+        Matrix batched = matrix;
+        const Scope::NativeAlignmentTarget batch[]{
+            {0, 1, 3, bank.get()}, {1, 2, 3, nullptr}};
         unsigned frames = 0;
         const std::size_t metadata = ListenerDelaySession::metadataBudgetBytes;
         armAllocationFault(std::numeric_limits<std::size_t>::max());
@@ -1969,8 +2128,15 @@ int main() {
             session.estimateConfigure(0, 1, matrix, trusted(1), plan, bind).problem ==
                 ObservedListenerDelaySession::EstimateProblem::staleControlVersion &&
             session.resourceBudget().metadataBudgetBytes == metadata &&
+            metadata >= LatencyCompensatorBank::metadataBudgetBytes +
+                            ListenerDelaySession::stagedNativeMatrixBytes &&
             lane.projectNativeAlignment(projected, receipt, 0, 1, 3, bank.get()) &&
             projected.alignment[0].frames == 37 &&
+            lane.projectNativeAlignments(batched, receipt, batch) &&
+            batched.alignment[0].frames == 37 &&
+            batched.alignment[0].storage == bank.get() &&
+            batched.alignment[1].frames == 0 &&
+            batched.alignment[1].storage == nullptr &&
             lane.processPlanned(receipt, InputId::HostMic, 1, 3,
                                 std::span<const Frame>(block.data(), block.size()),
                                 std::span<Frame>(block.data(), block.size()));
