@@ -573,6 +573,115 @@ void checkBoundedMetadataRange(const std::vector<std::uint8_t>& source,
     expectFailure(tooMany, WavDeliveryError::committed_out_of_range,
                   "metadata-range: committed past kMaxTakeFrames is rejected");
 }
+
+void checkSampleIntegrity(const std::vector<std::uint8_t>& programme,
+                          const std::vector<std::uint8_t>& host) {
+    const auto checkTwo = [](const std::vector<std::uint8_t>& a,
+                             const std::vector<std::uint8_t>& b) {
+        const std::array<std::span<const std::uint8_t>, 2> tracks{
+            std::span<const std::uint8_t>(a), std::span<const std::uint8_t>(b)};
+        return validateWavSampleIntegrity(tracks);
+    };
+    const auto withSample = [](const std::vector<std::uint8_t>& source,
+                               std::uint32_t frame, std::uint32_t bits) {
+        std::vector<std::uint8_t> copy = source;
+        writeU32LE(copy, 44 + static_cast<std::size_t>(frame) * 4, bits);
+        return copy;
+    };
+
+    const WavSampleResult normal = checkTwo(programme, host);
+    check(normal.ok && normal.error == WavSampleError::none &&
+              normal.delivery.ok && normal.scannedTracks == 2 &&
+              normal.scannedFrames == 16 && normal.scannedSamples == 16,
+          "sample-gate: real finite fixture passes the optional scan");
+
+    const auto nanHost = withSample(host, 3, 0x7FC00000u);
+    const WavSampleResult nanResult = checkTwo(programme, nanHost);
+    check(!nanResult.ok && nanResult.error == WavSampleError::nan &&
+              nanResult.trackIndex == 1 && nanResult.sampleIndex == 3 &&
+              nanResult.frameIndex == 3 && nanResult.channelIndex == 0 &&
+              wavSampleErrorName(nanResult.error) == "nan",
+          "sample-gate: quiet NaN identifies the exact track and sample");
+    const std::array<std::span<const std::uint8_t>, 2> metadataOnly{
+        std::span<const std::uint8_t>(programme),
+        std::span<const std::uint8_t>(nanHost)};
+    check(validateWavDelivery(metadataOnly).ok,
+          "sample-gate: O(1) metadata path stays independent of payload NaN");
+
+    const auto infProgramme = withSample(programme, 1, 0x7F800000u);
+    const WavSampleResult infResult = checkTwo(infProgramme, host);
+    check(!infResult.ok && infResult.error == WavSampleError::infinity &&
+              infResult.trackIndex == 0 && infResult.sampleIndex == 1,
+          "sample-gate: positive infinity is a distinct failure");
+
+    const auto negInfHost = withSample(host, 7, 0xFF800000u);
+    const WavSampleResult negInfResult = checkTwo(programme, negInfHost);
+    check(!negInfResult.ok && negInfResult.error == WavSampleError::infinity &&
+              negInfResult.trackIndex == 1 && negInfResult.sampleIndex == 7,
+          "sample-gate: negative infinity is caught on the last frame");
+
+    const auto snanHost = withSample(host, 2, 0x7F800001u);
+    const WavSampleResult snanResult = checkTwo(programme, snanHost);
+    check(!snanResult.ok && snanResult.error == WavSampleError::invalid_float32_format &&
+              snanResult.trackIndex == 1 && snanResult.sampleIndex == 2 &&
+              wavSampleErrorName(snanResult.error) == "invalid_float32_format",
+          "sample-gate: signaling-NaN invalid float32 format is distinct");
+
+    // Finite extremes, subnormals and both signed zeros are valid data.
+    constexpr std::array<std::uint32_t, 8> kFiniteExtremes{
+        0x7F7FFFFFu, 0xFF7FFFFFu, 0x00000001u, 0x80000001u,
+        0x00000000u, 0x80000000u, 0x00800000u, 0x807FFFFFu};
+    std::vector<std::uint8_t> extremesA = programme;
+    std::vector<std::uint8_t> extremesB = host;
+    for (std::size_t i = 0; i < kFiniteExtremes.size(); ++i) {
+        writeU32LE(extremesA, 44 + i * 4, kFiniteExtremes[i]);
+        writeU32LE(extremesB, 44 + i * 4, kFiniteExtremes[i]);
+    }
+    const WavSampleResult extremesResult = checkTwo(extremesA, extremesB);
+    check(extremesResult.ok && extremesResult.error == WavSampleError::none,
+          "sample-gate: finite extremes, subnormals and signed zeros are accepted");
+
+    std::vector<std::uint8_t> silentA = programme;
+    std::vector<std::uint8_t> silentB = host;
+    std::fill(silentA.begin() + 44, silentA.begin() + 44 + 32, 0);
+    std::fill(silentB.begin() + 44, silentB.begin() + 44 + 32, 0);
+    const WavSampleResult silentResult = checkTwo(silentA, silentB);
+    check(silentResult.ok && silentResult.error == WavSampleError::none,
+          "sample-gate: legal zero silence is not misjudged");
+
+    const std::array<std::span<const std::uint8_t>, 1> oneTrack{
+        std::span<const std::uint8_t>(programme)};
+    const WavSampleResult one = validateWavSampleIntegrity(oneTrack);
+    check(!one.ok && one.error == WavSampleError::metadata_invalid &&
+              one.delivery.error == WavDeliveryError::too_few_tracks,
+          "sample-gate: track lower bound rejects before scanning");
+    const std::array<std::span<const std::uint8_t>, 4> fourTracks{
+        std::span<const std::uint8_t>(programme), std::span<const std::uint8_t>(host),
+        std::span<const std::uint8_t>(programme), std::span<const std::uint8_t>(host)};
+    const WavSampleResult four = validateWavSampleIntegrity(fourTracks);
+    check(!four.ok && four.error == WavSampleError::metadata_invalid &&
+              four.delivery.error == WavDeliveryError::too_many_tracks,
+          "sample-gate: track upper bound rejects before scanning");
+
+    const auto maxFrames = rewriteWavFrames(programme, auth::kMaxTakeFrames, 480);
+    const auto maxFramesHost = rewriteWavFrames(host, auth::kMaxTakeFrames, 480);
+    const WavSampleResult maxScan = checkTwo(maxFrames, maxFramesHost);
+    check(maxScan.ok && maxScan.error == WavSampleError::none &&
+              maxScan.scannedTracks == 2 &&
+              maxScan.scannedFrames == 2ULL * auth::kMaxTakeFrames &&
+              maxScan.scannedSamples == 2ULL * auth::kMaxTakeFrames,
+          "sample-gate: scan accepts exactly kMaxTakeFrames per track");
+
+    auto tooManyFrames = rewriteWavFrames(host, auth::kMaxTakeFrames + 1, 480);
+    writeU32LE(tooManyFrames, 44, 0x7FC00000u); // NaN would fail if scanned.
+    const std::array<std::span<const std::uint8_t>, 2> overBound{
+        std::span<const std::uint8_t>(tooManyFrames),
+        std::span<const std::uint8_t>(tooManyFrames)};
+    const WavSampleResult overResult = validateWavSampleIntegrity(overBound);
+    check(!overResult.ok && overResult.error == WavSampleError::metadata_invalid &&
+              overResult.delivery.error == WavDeliveryError::committed_out_of_range,
+          "sample-gate: past kMaxTakeFrames fails metadata before any scan");
+}
 } // namespace assembler_test
 
 void assemblerWriterDisposableWavEndToEnd() {
@@ -680,6 +789,7 @@ void assemblerWriterDisposableWavEndToEnd() {
     checkOrderedDeliveryGate(programmeFile, hostFile, f.kOriginFrame, f.kSampleRate,
                              f.kBytesPerFrame, 8);
     checkBoundedMetadataRange(hostFile, f.kOriginFrame);
+    checkSampleIntegrity(programmeFile, hostFile);
     check(readFile(f.programme.path()) == programmeFile &&
               readFile(f.host.path()) == hostFile,
           "assembler-wav: delivery gate leaves both temporary wav files byte-for-byte unchanged");

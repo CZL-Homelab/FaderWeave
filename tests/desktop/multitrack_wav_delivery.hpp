@@ -140,6 +140,45 @@ struct WavDeliveryResult {
     WavDeliveryInfo info{};     // First/common track metadata when parsed.
 };
 
+// Separate optional sample-integrity gate. It runs only after the
+// O(1) metadata gate has accepted RIFF/fmt/data/fwck. The metadata
+// path keeps its bounded O(1) cost; this gate scans finite data only
+// when the caller opts in, bounded by kMaxTakeFrames and 2..3 tracks.
+// All finite float32 bit patterns (including +/-FLT_MAX, subnormals
+// and +/-0 silence) are accepted. NaN, infinity and signaling-NaN
+// (quiet bit clear) are reported with distinct failures.
+enum class WavSampleError {
+    none = 0,
+    metadata_invalid,
+    nan,
+    infinity,
+    invalid_float32_format,
+};
+
+inline constexpr std::string_view wavSampleErrorName(WavSampleError error) noexcept {
+    switch (error) {
+        case WavSampleError::none: return "none";
+        case WavSampleError::metadata_invalid: return "metadata_invalid";
+        case WavSampleError::nan: return "nan";
+        case WavSampleError::infinity: return "infinity";
+        case WavSampleError::invalid_float32_format: return "invalid_float32_format";
+    }
+    return "unknown";
+}
+
+struct WavSampleResult {
+    bool ok = false;
+    WavSampleError error = WavSampleError::none;
+    WavDeliveryResult delivery{}; // Metadata gate result (O(1)).
+    std::size_t trackIndex = 0;   // Failing artifact slot, if any.
+    std::uint64_t sampleIndex = 0; // Float32 sample index in that payload.
+    std::uint64_t frameIndex = 0;  // Frame index in that payload.
+    std::uint32_t channelIndex = 0;
+    std::uint64_t scannedTracks = 0;
+    std::uint64_t scannedFrames = 0;  // Total frames across scanned tracks.
+    std::uint64_t scannedSamples = 0; // Total float samples across scanned tracks.
+};
+
 // Opaque caller-supplied test identity for one delivered artifact
 // presentation. Zero is unset and rejected. It is intentionally a
 // plain token, never derived from a span pointer, path or WAV metadata;
@@ -290,6 +329,58 @@ inline WavDeliveryResult validateWavDelivery(
     result.ok = true;
     result.error = WavDeliveryError::none;
     result.info = common;
+    return result;
+}
+
+inline WavSampleResult validateWavSampleIntegrity(
+    std::span<const std::span<const std::uint8_t>> tracks) noexcept {
+    WavSampleResult result;
+    result.delivery = validateWavDelivery(tracks);
+    if (!result.delivery.ok) {
+        result.error = WavSampleError::metadata_invalid;
+        result.trackIndex = result.delivery.trackIndex;
+        return result;
+    }
+    const WavDeliveryInfo& info = result.delivery.info;
+    const std::uint64_t maxScanBytes =
+        static_cast<std::uint64_t>(take_authorization::kMaxTakeFrames) *
+        static_cast<std::uint64_t>(info.bytesPerFrame);
+    if (tracks.size() < 2 || tracks.size() > kMaxWavDeliveryTracks ||
+        info.committedFrames > take_authorization::kMaxTakeFrames ||
+        static_cast<std::uint64_t>(info.dataBytes) > maxScanBytes) {
+        result.error = WavSampleError::metadata_invalid;
+        return result;
+    }
+    const std::uint32_t channels = info.bytesPerFrame / 4;
+    const std::uint64_t sampleCount = static_cast<std::uint64_t>(info.dataBytes) / 4;
+    for (std::size_t t = 0; t < tracks.size(); ++t) {
+        const auto payload = tracks[t].subspan(44, info.dataBytes);
+        for (std::uint64_t sample = 0; sample < sampleCount; ++sample) {
+            const std::uint32_t bits =
+                wav_delivery_detail::readU32(payload, static_cast<std::size_t>(sample * 4));
+            const std::uint32_t exponent = (bits >> 23) & 0xFFu;
+            const std::uint32_t mantissa = bits & 0x7FFFFFu;
+            if (exponent == 0xFFu) {
+                result.trackIndex = t;
+                result.sampleIndex = sample;
+                result.frameIndex = sample / channels;
+                result.channelIndex = static_cast<std::uint32_t>(sample % channels);
+                if (mantissa == 0) {
+                    result.error = WavSampleError::infinity;
+                } else if ((mantissa & 0x00400000u) == 0) {
+                    result.error = WavSampleError::invalid_float32_format;
+                } else {
+                    result.error = WavSampleError::nan;
+                }
+                return result;
+            }
+            ++result.scannedSamples;
+        }
+        ++result.scannedTracks;
+        result.scannedFrames += info.committedFrames;
+    }
+    result.ok = true;
+    result.error = WavSampleError::none;
     return result;
 }
 
