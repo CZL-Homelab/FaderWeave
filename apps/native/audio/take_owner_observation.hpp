@@ -153,4 +153,66 @@ private:
     bool unavailable_ = false, holdGate_ = false;
 };
 
+// Explicit mock-only foreground review decision. Foreground
+// presence (canSwap) and reviewability (canReview) are only
+// eligibility: they let the owner open a mock review, they are
+// never consent. Consent is exactly one of these decisions,
+// supplied only by the trusted owner (StudioBridge, through its
+// private begin/decide pair and test seams) -- never by a
+// renderer, JS value, diagnostic reply, remote or macro. A
+// rejection or cancellation discards the review; there is no
+// "confirmed" bool to assert.
+enum class MockConsentDecision { approved, rejected, cancelled };
+
+// Opaque, move-only handle to one mock review whose eligibility
+// was checked once by the owner. It records the owner, Session,
+// run/revision/binding, native epoch and plan serial seen at
+// begin time only; it authorizes nothing by itself. The owner
+// re-issues a live observation at decision time and returns a
+// fresh OwnerIssuedObservation only when an explicit approval
+// arrives and the live state matches this record exactly, so
+// any plan, binding, hold, transfer, stop or restart change
+// between begin and decision fails closed. No heap, no public
+// constructor, no public fields: only StudioBridge can create
+// one, and moving zeroes the source.
+class MockConsent {
+public:
+    MockConsent(const MockConsent&) = delete;
+    MockConsent& operator=(const MockConsent&) = delete;
+    MockConsent(MockConsent&& other) noexcept
+        : ownerId_(other.ownerId_), sessionId_(other.sessionId_), nonce_(other.nonce_),
+          run_(other.run_), revision_(other.revision_), binding_(other.binding_),
+          epoch_(other.epoch_), serial_(other.serial_) {
+        other.zero();
+    }
+    MockConsent& operator=(MockConsent&& other) noexcept {
+        if (this != &other) {
+            ownerId_ = other.ownerId_; sessionId_ = other.sessionId_; nonce_ = other.nonce_;
+            run_ = other.run_; revision_ = other.revision_; binding_ = other.binding_;
+            epoch_ = other.epoch_; serial_ = other.serial_;
+            other.zero();
+        }
+        return *this;
+    }
+    ~MockConsent() = default;
+    bool issued() const noexcept { return ownerId_ != 0 && sessionId_ != 0 && nonce_ != 0; }
+
+private:
+    friend class StudioBridge;
+    MockConsent() noexcept = default;
+    void zero() noexcept {
+        ownerId_ = 0; sessionId_ = 0; nonce_ = 0;
+        run_ = 0; revision_ = 0; binding_ = 0;
+        epoch_ = 0; serial_ = 0;
+    }
+    MockConsent(std::uint64_t ownerId, std::uint64_t sessionId, std::uint64_t nonce,
+                unsigned run, unsigned revision, unsigned binding,
+                std::uint64_t epoch, std::uint64_t serial) noexcept
+        : ownerId_(ownerId), sessionId_(sessionId), nonce_(nonce), run_(run),
+          revision_(revision), binding_(binding), epoch_(epoch), serial_(serial) {}
+    std::uint64_t ownerId_ = 0, sessionId_ = 0, nonce_ = 0;
+    unsigned run_ = 0, revision_ = 0, binding_ = 0;
+    std::uint64_t epoch_ = 0, serial_ = 0;
+};
+
 } // namespace fw

@@ -121,6 +121,25 @@ private:
     // this class can construct a token, and no request, JS value
     // or diagnostic reply can produce one. Host thread only.
     std::optional<OwnerIssuedObservation> issueOwnerObservation() noexcept;
+    // Mock-only foreground review consent. beginMockConsent()
+    // records the owner state once (eligibility only:
+    // foreground/reviewable plus receipt, hold, transfer and
+    // unavailable checks) for the requested run/revision/
+    // binding; it is not consent and grants nothing.
+    // decideMockConsent() accepts the handle by move and returns
+    // a fresh OwnerIssuedObservation only when the decision is
+    // an explicit approval and a second, live issuance matches
+    // the recorded owner, Session, identity, epoch and serial
+    // exactly. Rejection, cancellation, a moved-from handle, or
+    // any change in between returns nullopt. No renderer
+    // request can begin or decide one: no host UI is wired to
+    // this contract, so it adds no request or record
+    // permission. Host thread only.
+    std::optional<MockConsent> beginMockConsent(unsigned run, unsigned revision,
+                                                unsigned binding) noexcept;
+    std::optional<OwnerIssuedObservation> decideMockConsent(MockConsent consent,
+                                                            MockConsentDecision decision) noexcept;
+    std::uint64_t nextConsentNonce_ = 1;
     std::uint64_t ownerId() const noexcept { return ownerId_; }
     static std::uint64_t nextOwnerId() noexcept {
         static std::atomic<std::uint64_t> counter{1};

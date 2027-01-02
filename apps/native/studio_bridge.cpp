@@ -931,6 +931,30 @@ std::optional<OwnerIssuedObservation> StudioBridge::issueOwnerObservation() noex
                                   false, false, false};
 }
 
+std::optional<MockConsent> StudioBridge::beginMockConsent(unsigned run, unsigned revision,
+                                                          unsigned binding) noexcept {
+    if (nextConsentNonce_ == 0 || nextConsentNonce_ == std::numeric_limits<std::uint64_t>::max())
+        return std::nullopt;
+    auto eligibility = issueOwnerObservation();
+    if (!eligibility.has_value() || eligibility->run_ != run || eligibility->revision_ != revision ||
+        eligibility->binding_ != binding)
+        return std::nullopt;
+    return MockConsent{ownerId_, eligibility->sessionId_, nextConsentNonce_++, run, revision,
+                       binding, eligibility->epoch_, eligibility->serial_};
+}
+
+std::optional<OwnerIssuedObservation> StudioBridge::decideMockConsent(MockConsent consent,
+                                                                       MockConsentDecision decision) noexcept {
+    if (!consent.issued() || decision != MockConsentDecision::approved) return std::nullopt;
+    auto live = issueOwnerObservation();
+    if (!live.has_value() || live->ownerId_ != consent.ownerId_ || live->sessionId_ != consent.sessionId_ ||
+        live->run_ != consent.run_ || live->revision_ != consent.revision_ ||
+        live->binding_ != consent.binding_ || live->epoch_ != consent.epoch_ ||
+        live->serial_ != consent.serial_)
+        return std::nullopt;
+    return live;
+}
+
 OwnerObservation StudioBridge::ownerObservation() const noexcept {
     return {running(), canSwap(), canReview(), runId, version, binding,
             planReceipt.present, planReceipt.confirmed,

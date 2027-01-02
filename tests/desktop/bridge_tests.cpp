@@ -46,6 +46,15 @@ struct Simulation {
     static std::optional<OwnerIssuedObservation> issueOwnerObservation(StudioBridge& host) {
         return host.issueOwnerObservation();
     }
+    static std::optional<MockConsent> beginMockConsent(StudioBridge& host, unsigned run,
+                                                       unsigned revision, unsigned binding) {
+        return host.beginMockConsent(run, revision, binding);
+    }
+    static std::optional<OwnerIssuedObservation> decideMockConsent(StudioBridge& host,
+                                                                   MockConsent consent,
+                                                                   MockConsentDecision decision) {
+        return host.decideMockConsent(std::move(consent), decision);
+    }
     // Test-only seams mirroring feedPlanReceipt: inject the two
     // bridge-private blockers a synthetic probe cannot produce
     // (no real backend reports unavailable / pending transfers).
@@ -468,11 +477,162 @@ static bool ownerObservationContract() {
     return !bridge.active() && !stopped.running && !stopped.receiptPresent && !issue().has_value();
 }
 
+// Mock-only foreground review consent over a real isolated
+// StudioBridge probe: begin records eligibility only, decide
+// needs an explicit approval plus a second live issuance that
+// matches the first exactly. Rejection, cancellation and any
+// plan, hold, transfer, unavailable, foreground, stop or
+// restart change between begin and decide fail closed. The
+// happy path returns a token the owner-bound gate accepts.
+static bool mockConsentContract() {
+    using fw::json::Value;
+    using namespace fw::multitrack_take;
+    using namespace fw::take_authorization;
+    using namespace fw::take_freshness;
+    std::wstring receiptState;
+    TestBridge bridge([&](std::wstring_view text) {
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() == L"planReceipt") receiptState = data[L"state"].string();
+    }, {}, true);
+    auto query = [&](unsigned run, unsigned revision) {
+        receiptState.clear();
+        bridge.request(L"{\"action\":\"planReceipt\",\"run\":" + std::to_wstring(run) +
+                       L",\"revision\":" + std::to_wstring(revision) + L",\"query\":1}");
+        return receiptState;
+    };
+    auto mix = [&](unsigned run, unsigned revision, bool open) {
+        bridge.request(L"{\"action\":\"mix\",\"run\":" + std::to_wstring(run) +
+                       L",\"revision\":" + std::to_wstring(revision) +
+                       L",\"plan\":{\"sends\":[[" + (open ? L"1,1" : L"0,0") +
+                       L"]],\"processing\":[[false,false,false]]}}");
+    };
+    auto waitApplied = [&](unsigned run, unsigned revision) {
+        for (int tick = 0; tick < 400; ++tick) {
+            pause(5);
+            bridge.poll();
+            if (query(run, revision) == L"applied") return true;
+        }
+        return false;
+    };
+    auto startRun = [&](unsigned run) {
+        bridge.request(L"{\"action\":\"start\",\"run\":" + std::to_wstring(run) +
+                       L",\"probe\":true,\"inputs\":[\"x\"],\"outputs\":[\"y\"],"
+                       L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+        for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+        return bridge.running();
+    };
+    using fw::MockConsent;
+    using fw::MockConsentDecision;
+    const auto begin = [&](unsigned run, unsigned revision, unsigned binding) {
+        return fw::Simulation::beginMockConsent(bridge, run, revision, binding);
+    };
+    const auto decide = [&](MockConsent& consent, MockConsentDecision decision) {
+        return fw::Simulation::decideMockConsent(bridge, std::move(consent), decision);
+    };
+    const auto roster = [] {
+        return std::vector<TakeTrack>{TakeTrack::reviewedTrack(TrackKind::Programme),
+                                      TakeTrack::reviewedTrack(TrackKind::Host)};
+    }();
+    if (!startRun(1)) return false;
+    mix(1, 1, true);
+    if (!waitApplied(1, 1)) return false;
+    // Wrong identity at begin: no review is opened.
+    if (begin(1, 2, 0).has_value()) return false;
+    // Rejection and cancellation discard, even with live state
+    // unchanged.
+    {
+        auto consent = begin(1, 1, 0);
+        if (!consent.has_value() ||
+            decide(*consent, MockConsentDecision::rejected).has_value()) return false;
+    }
+    {
+        auto consent = begin(1, 1, 0);
+        if (!consent.has_value() ||
+            decide(*consent, MockConsentDecision::cancelled).has_value()) return false;
+    }
+    // Plan change during the modal: serial and revision moved.
+    {
+        auto consent = begin(1, 1, 0);
+        if (!consent.has_value()) return false;
+        mix(1, 2, false);
+        if (!waitApplied(1, 2) ||
+            decide(*consent, MockConsentDecision::approved).has_value()) return false;
+    }
+    // Pending transfer during the modal.
+    {
+        auto consent = begin(1, 2, 0);
+        if (!consent.has_value()) return false;
+        fw::Simulation::setTransfer(bridge, 7);
+        if (decide(*consent, MockConsentDecision::approved).has_value()) return false;
+        fw::Simulation::setTransfer(bridge, 0);
+    }
+    // Unavailable port during the modal.
+    {
+        auto consent = begin(1, 2, 0);
+        if (!consent.has_value()) return false;
+        fw::Simulation::setUnavailable(bridge, 1u);
+        if (decide(*consent, MockConsentDecision::approved).has_value()) return false;
+        fw::Simulation::setUnavailable(bridge, 0);
+    }
+    // Foreground lost during the modal.
+    {
+        auto consent = begin(1, 2, 0);
+        if (!consent.has_value()) return false;
+        bridge.foreground = false;
+        if (decide(*consent, MockConsentDecision::approved).has_value()) return false;
+        bridge.foreground = true;
+    }
+    // Hold gate during the modal.
+    {
+        auto consent = begin(1, 2, 0);
+        if (!consent.has_value()) return false;
+        bridge.request(LR"({"action":"hold","run":1,"op":"arm","epoch":1,"slot":1,"talk":"Ctrl+F2","cough":"","global":false})");
+        if (decide(*consent, MockConsentDecision::approved).has_value()) return false;
+        bridge.request(LR"({"action":"hold","run":1,"op":"clear","epoch":1})");
+        mix(1, 3, true);
+        if (!waitApplied(1, 3)) return false;
+    }
+    // Stop during the modal.
+    {
+        auto consent = begin(1, 3, 0);
+        if (!consent.has_value()) return false;
+        bridge.stop();
+        for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+        if (bridge.active() || decide(*consent, MockConsentDecision::approved).has_value()) return false;
+    }
+    // Restart on a new run: consent for the old run cannot be
+    // decided, but a fresh review on the new run approves and
+    // its token captures through the owner-bound gate.
+    if (!startRun(2)) return false;
+    mix(2, 1, true);
+    if (!waitApplied(2, 1)) return false;
+    {
+        auto consent = begin(1, 3, 0);
+        if (consent.has_value()) return false;
+    }
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, fw::Simulation::session(bridge), fw::Simulation::ownerId(bridge));
+    auto consent = begin(2, 1, 0);
+    if (!consent.has_value()) return false;
+    auto token = decide(*consent, MockConsentDecision::approved);
+    if (!token.has_value()) return false;
+    auto captured = gate.captureFromIssuedOwner(PlanIdentity{2, 1, 0, 1}, std::move(*token));
+    if (!captured.has_value()) return false;
+    if (!gate.armFresh(*captured, PlanIdentity{2, 1, 0, 1},
+                       ArmRequest{TakeSource::LocalForeground, true, roster, "consent-1", 1}).ok)
+        return false;
+    if (!gate.stop().ok) return false;
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return !bridge.active();
+}
+
 int main() {
     if (!programmeControl()) return 20;
     if (!compressorLevels()) return 22;
     if (!planReceiptDiagnostic()) return 23;
     if (!ownerObservationContract()) return 24;
+    if (!mockConsentContract()) return 25;
     int rejected = 0, levels = 0, events = 0;
     int measured = 0, inspected = 0;
     if (!fw::panelRequest(std::wstring(256,L'{')) || fw::panelRequest(std::wstring(257,L'{'))) return 90;

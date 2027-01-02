@@ -1032,6 +1032,10 @@ void ownerObservationPureContract() {
     static_assert(!std::is_copy_assignable_v<OwnerIssuedObservation>);
     static_assert(!std::is_default_constructible_v<OwnerIssuedObservation>);
     static_assert(std::is_move_constructible_v<OwnerIssuedObservation>);
+    static_assert(!std::is_copy_constructible_v<MockConsent>);
+    static_assert(!std::is_copy_assignable_v<MockConsent>);
+    static_assert(!std::is_default_constructible_v<MockConsent>);
+    static_assert(std::is_move_constructible_v<MockConsent>);
     const OwnerObservation good{true, true, true, 1, 1, 7, true, true, true, false, false, false};
     check(ownerObservationAllowsFreshReview(good), "all-good observation must be admitted");
     const auto blocked = [&](auto mutate) {
