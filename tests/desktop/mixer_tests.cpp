@@ -388,6 +388,24 @@ void gateRestartRecovery() {
     check(near(value.l, quiet.l * controls.shape.damping),
           "switching to detector does not reopen from stale history");
 
+    // Keeping a compressor active preserves its running detector across a
+    // gate bypass, but the next gate run still starts from fresh state and
+    // must not open on a quiet sample from pre-bypass detector history.
+    Channel combined;
+    controls = Processing{false, true, true};
+    controls.shape = Gate::fromSettings(-60, 0, 0, 0, -20);
+    controls.shape.usePeak = false;
+    combined.configure(controls);
+    const Frame loudGate{0.05f, 0}, veryQuiet{0.0005f, 0};
+    for (unsigned i = 0; i < 200; ++i) combined.process(loudGate);
+    Processing noGate = controls;
+    noGate.gate = false;
+    combined.configure(noGate);
+    combined.configure(controls);
+    value = combined.process(veryQuiet);
+    check(std::abs(value.l - veryQuiet.l * controls.shape.damping) < 1e-6f,
+          "gate restart with compressor does not open on quiet input");
+
     // A threshold edit during hold keeps the running envelope and countdown
     // instead of resetting to damping.
     Channel threshold;
