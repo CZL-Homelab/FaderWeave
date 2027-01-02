@@ -92,6 +92,31 @@ enum class OwnerError {
     abort_pending, // Producer abort quiesce only; writer must finish.
 };
 
+inline const char* ownerErrorName(OwnerError error) noexcept {
+    switch (error) {
+        case OwnerError::none: return "none";
+        case OwnerError::wrong_state: return "wrong_state";
+        case OwnerError::stale_ticket: return "stale_ticket";
+        case OwnerError::untrusted_clock_domain: return "untrusted_clock_domain";
+        case OwnerError::mixed_clock_domain: return "mixed_clock_domain";
+        case OwnerError::missing_track: return "missing_track";
+        case OwnerError::extra_track: return "extra_track";
+        case OwnerError::unknown_kind: return "unknown_kind";
+        case OwnerError::duplicate_track: return "duplicate_track";
+        case OwnerError::order_mismatch: return "order_mismatch";
+        case OwnerError::duplicate_view: return "duplicate_view";
+        case OwnerError::bad_shape: return "bad_shape";
+        case OwnerError::late_block: return "late_block";
+        case OwnerError::frame_gap: return "frame_gap";
+        case OwnerError::frame_range: return "frame_range";
+        case OwnerError::staging_full: return "staging_full";
+        case OwnerError::staging_error: return "staging_error";
+        case OwnerError::assembler_rejected: return "assembler_rejected";
+        case OwnerError::abort_pending: return "abort_pending";
+    }
+    return "unknown";
+}
+
 struct OutputBlock {
     TrackKind kind = TrackKind::Programme;
     std::span<const std::uint8_t> bytes{};

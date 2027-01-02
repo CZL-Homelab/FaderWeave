@@ -243,9 +243,10 @@ inline FramePackResult packStereoFloat32LE(std::span<const fw::Frame> frames,
 // reviewed roster and one shared (ticket, clock domain, firstFrame,
 // count) interval. Unlike calling SameClockStemAssembler::accept()
 // chunk by chunk, this producer validates the whole batch before it
-// touches the assembler: role order/count, per-track shape, finite
-// samples, mute span shape and the next expected frame interval are
-// all checked first, then every track is packed through the strict
+// touches the assembler: role order/count, per-track shape, duplicate
+// or overlapping source views, finite samples, mute span shape and the
+// next expected frame interval are all checked first, then every track
+// is packed through the strict
 // little-endian packer into producer-owned pre-allocated buffers, and
 // only then are the chunks passed to the existing assembler in roster
 // order. A validation rejection is therefore non-mutating: no chunk
@@ -272,6 +273,7 @@ enum class CaptureBlockError {
     wrong_clock_domain,
     roster_mismatch, // Batch count/order/kind differs from the bound roster.
     bad_shape,       // Per-track frame length or mute span length mismatch.
+    duplicate_view,  // Two track blocks point at overlapping source views.
     non_finite,      // A source sample is NaN/inf, with track/frame/channel.
     wrong_frame_range,
     pack_error,
@@ -290,6 +292,7 @@ inline constexpr std::string_view captureBlockErrorName(CaptureBlockError error)
         case CaptureBlockError::wrong_clock_domain: return "wrong_clock_domain";
         case CaptureBlockError::roster_mismatch: return "roster_mismatch";
         case CaptureBlockError::bad_shape: return "bad_shape";
+        case CaptureBlockError::duplicate_view: return "duplicate_view";
         case CaptureBlockError::non_finite: return "non_finite";
         case CaptureBlockError::wrong_frame_range: return "wrong_frame_range";
         case CaptureBlockError::pack_error: return "pack_error";
@@ -417,6 +420,16 @@ public:
         }
         if (!muted.empty() && muted.size() != trackCount_)
             return fail(CaptureBlockError::bad_shape);
+        // Distinct output identities must not alias one source view;
+        // equal content in separate spans (legal silence) stays legal.
+        for (std::size_t i = 0; i < trackCount_; ++i) {
+            for (std::size_t j = 0; j < i; ++j) {
+                if (capture_seam_detail::byteRangesOverlap(
+                        batch[j].frames.data(), batch[j].frames.size() * sizeof(fw::Frame),
+                        batch[i].frames.data(), batch[i].frames.size() * sizeof(fw::Frame)))
+                    return fail(CaptureBlockError::duplicate_view, i);
+            }
+        }
 
         // Validate every sample of every track before packing or
         // touching the assembler; a bad last track therefore cannot
