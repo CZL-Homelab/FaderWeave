@@ -7,12 +7,33 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <deque>
 #include <iostream>
+#include <new>
 #include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+// Count allocations only inside explicit read-only estimate/resource checks.
+// This is a bounded no-allocation acceptance, not a process RSS claim.
+static std::size_t newCalls = 0;
+static bool countNew = false;
+void* operator new(std::size_t size) {
+    if (countNew) ++newCalls;
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc{};
+}
+void* operator new[](std::size_t size) {
+    if (countNew) ++newCalls;
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc{};
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 using namespace fw;
 using fw::listener_provenance::InputId;
@@ -25,6 +46,15 @@ static_assert(!std::is_copy_constructible_v<ListenerDelaySession>, "session cann
 static_assert(!std::is_copy_assignable_v<ListenerDelaySession>, "session cannot be copy-assigned");
 static_assert(!std::is_move_constructible_v<ListenerDelaySession>, "session cannot be moved");
 static_assert(!std::is_move_assignable_v<ListenerDelaySession>, "session cannot be move-assigned");
+static_assert(ListenerDelaySession::metadataBudgetBytes ==
+              LatencyCompensatorBank::metadataBudgetBytes +
+                  ListenerDelaySession::controlMetadataBytes);
+static_assert(ListenerDelaySession::controlMetadataBytes >
+              ListenerDelaySession::bindingsMetadataBytes);
+static_assert(ListenerDelaySession::approvedPlanSnapshotBytes >=
+              LatencyAlignment::maxEdges *
+                  (sizeof(LatencyAlignment::Edge) +
+                   sizeof(LatencyAlignment::Compensation)));
 
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { ++failures; \
@@ -937,10 +967,10 @@ int main() {
               budget.lanes[1].steadyBytes == 2 * edgeBytes);
         CHECK(budget.totalSteadyBytes == 3 * edgeBytes);
         CHECK(budget.metadataBudgetBytes ==
-              LatencyCompensatorBank::metadataBudgetBytes);
+              ListenerDelaySession::metadataBudgetBytes);
         CHECK(budget.replacementPeakBytes(10 * edgeBytes) ==
               3 * edgeBytes + 10 * edgeBytes +
-                  LatencyCompensatorBank::metadataBudgetBytes);
+                  ListenerDelaySession::metadataBudgetBytes);
 
         const auto ticket0 = session.currentTicket(0);
         const auto ticket1 = session.currentTicket(1);
@@ -960,9 +990,9 @@ int main() {
               estimate.bank.nextSteadyBytes == 10 * edgeBytes);
         CHECK(estimate.replacementPeakBytes ==
               3 * edgeBytes + 10 * edgeBytes +
-                  LatencyCompensatorBank::metadataBudgetBytes);
+                  ListenerDelaySession::metadataBudgetBytes);
         CHECK(estimate.metadataBudgetBytes ==
-              LatencyCompensatorBank::metadataBudgetBytes);
+              ListenerDelaySession::metadataBudgetBytes);
         CHECK(session.epoch(0) == epoch0 && session.currentTicket(0) == ticket0);
         CHECK(session.epoch(1) == epoch1 && session.currentTicket(1) == ticket1);
     }
@@ -984,8 +1014,37 @@ int main() {
         CHECK(before.replacementPeakBytes(kMax) == kMax);
         CHECK(before.replacementPeakBytes(kMax - before.totalSteadyBytes) == kMax);
         CHECK(before.metadataBudgetBytes ==
-              LatencyCompensatorBank::metadataBudgetBytes);
+              ListenerDelaySession::metadataBudgetBytes);
+        CHECK(before.metadataBudgetBytes ==
+              LatencyCompensatorBank::metadataBudgetBytes +
+                  ListenerDelaySession::controlMetadataBytes);
         CHECK(before.metadataBudgetBytes < kMax / 2); // Constant itself did not wrap.
+
+        // Read-only estimate and budget snapshot perform zero heap
+        // allocations even for an over-budget/128-edge-shaped candidate;
+        // metadata is a bounded accounting value, never a huge allocation.
+        const auto boundedOver = fanPlan(11, 10);
+        const auto boundedBindings = bindJoins(11, InputId::HostMic);
+        const std::size_t callsBefore = newCalls;
+        countNew = true;
+        const auto noAllocEstimate = session.estimateConfigure(
+            0, trusted(1), 31, boundedOver, boundedBindings);
+        const auto noAllocBudget = session.resourceBudget();
+        countNew = false;
+        CHECK(newCalls == callsBefore);
+        CHECK(!noAllocEstimate.ok() &&
+              noAllocEstimate.problem ==
+                  ListenerDelaySession::ConfigureProblem::bankRejected &&
+              noAllocEstimate.bank.problem ==
+                  LatencyCompensatorBank::FitProblem::nonzeroEdgesExceeded);
+        CHECK(noAllocEstimate.metadataBudgetBytes ==
+              noAllocBudget.metadataBudgetBytes);
+        CHECK(noAllocEstimate.replacementPeakBytes ==
+              noAllocBudget.totalSteadyBytes +
+                  noAllocEstimate.bank.nextSteadyBytes +
+                  noAllocBudget.metadataBudgetBytes);
+        CHECK(noAllocBudget.replacementPeakBytes(kMax) == kMax);
+        CHECK(noAllocBudget.replacementPeakBytes(kMax - 1) == kMax);
 
         const auto emptyOther = session.estimateConfigure(
             1, trusted(2), 31, delayPlan(11),
@@ -1040,7 +1099,7 @@ int main() {
     // committed state and preserve owner, epochs, tickets and lane history.
     {
         const std::size_t edgeBytes = LatencyCompensator::storageBytes;
-        const std::size_t metadata = LatencyCompensatorBank::metadataBudgetBytes;
+        const std::size_t metadata = ListenerDelaySession::metadataBudgetBytes;
         constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
         ListenerDelaySession session;
         CHECK(session.configure(0, trusted(1), 31, fanPlan(10, 37),
@@ -1284,7 +1343,7 @@ int main() {
                           LatencyCompensatorBank::FitProblem::nonzeroEdgesExceeded);
             CHECK(estimate.replacementPeakBytes ==
                   3 * edgeBytes + edges * edgeBytes +
-                      LatencyCompensatorBank::metadataBudgetBytes);
+                      ListenerDelaySession::metadataBudgetBytes);
             CHECK(session.epoch(0) == epoch0 &&
                   session.currentTicket(0) == ticket0);
             CHECK(session.epoch(1) == epoch1 &&
@@ -1356,7 +1415,7 @@ int main() {
               fitTen.totalSteadyBytes == 3 * edgeBytes &&
               fitTen.replacementPeakBytes ==
                   13 * edgeBytes +
-                      LatencyCompensatorBank::metadataBudgetBytes);
+                      ListenerDelaySession::metadataBudgetBytes);
         CHECK(session.configure(0, trusted(1), 31, ten,
                                 bindJoins(10, InputId::HostMic)));
         const auto newTicket0 = session.currentTicket(0);
@@ -1468,7 +1527,7 @@ int main() {
             CHECK(estimate.totalSteadyBytes == 2 * edgeBytes);
             CHECK(estimate.replacementPeakBytes ==
                   (2 + mixed) * edgeBytes +
-                      LatencyCompensatorBank::metadataBudgetBytes);
+                      ListenerDelaySession::metadataBudgetBytes);
             CHECK(session.epoch(0) == epoch0 &&
                   session.currentTicket(0) == ticket0);
             CHECK(session.epoch(1) == epoch1 &&

@@ -62,10 +62,48 @@ public:
     static constexpr std::size_t kLaneCount = 2;
     using Epoch = std::uint64_t;
 
+    // Trusted attribution of one independent plan edge to its input source.
+    // Identity is the explicit InputId enum, never a display name. Bindings
+    // must be unique legal plan edges with a valid source allowed by this
+    // lane, and every non-zero compensation edge must be bound. Any legal
+    // edge left unbound is refused by process() (fail closed); ambiguous,
+    // mismatched or extra bindings reject the whole configure().
+    struct EdgeSourceBinding {
+        unsigned from = 0;
+        unsigned to = 0;
+        listener_provenance::InputId source = listener_provenance::InputId::HostMic;
+    };
+
+    // Bounded control-side metadata outside the bank's staging budget:
+    // both lanes' persistent binding tables, both lane bank objects and one
+    // immutable approved plan snapshot per lane (a Plan plus its bounded
+    // legal-edge/compensation arrays). The approval wrapper stores the
+    // snapshot; counting it here keeps the read-only budget honest about
+    // the control-side cost rather than only the bank's own staging copy.
+    // These are still bounded ring+metadata estimates, not process RSS,
+    // allocator slack, code or a timing/real-time claim.
+    static constexpr std::size_t bindingsMetadataBytes =
+        kLaneCount * LatencyAlignment::maxEdges * sizeof(EdgeSourceBinding);
+    static constexpr std::size_t approvedPlanSnapshotBytes =
+        sizeof(LatencyAlignment::Plan) +
+        LatencyAlignment::maxEdges * (sizeof(LatencyAlignment::Edge) +
+                                      sizeof(LatencyAlignment::Compensation));
+    static constexpr std::size_t controlMetadataBytes =
+        bindingsMetadataBytes +
+        kLaneCount * (sizeof(LatencyCompensatorBank) +
+                      approvedPlanSnapshotBytes +
+                      sizeof(bool) + sizeof(std::uint64_t));
+    static constexpr std::size_t metadataBudgetBytes =
+        LatencyCompensatorBank::metadataBudgetBytes + controlMetadataBytes;
+    static_assert(controlMetadataBytes > 0);
+    static_assert(metadataBudgetBytes > LatencyCompensatorBank::metadataBudgetBytes);
+    static_assert(metadataBudgetBytes < std::numeric_limits<std::size_t>::max() / 2);
+
     // Actual committed per-lane ring usage plus the conservative prepare()
-    // metadata bound. These are ring+metadata budgets, not process RSS:
-    // allocator slack, code and unrelated objects are excluded. This is
-    // diagnostic state only and grants no authorization.
+    // metadata bound including the bounded control-side metadata above.
+    // These are ring+metadata budgets, not process RSS: allocator slack,
+    // code and unrelated objects are excluded. This is diagnostic state
+    // only and grants no authorization.
     struct ResourceBudget {
         struct Lane {
             std::size_t nonZeroEdges = 0;
@@ -73,7 +111,8 @@ public:
         };
         std::array<Lane, kLaneCount> lanes{};
         std::size_t totalSteadyBytes = 0; // Both lanes' committed rings.
-        std::size_t metadataBudgetBytes = LatencyCompensatorBank::metadataBudgetBytes;
+        std::size_t metadataBudgetBytes =
+            LatencyCompensatorBank::metadataBudgetBytes + controlMetadataBytes;
         // Single-lane replacement transient peak: both lanes' committed
         // rings (the target lane's old rings are still live while staging)
         // + the candidate lane's rings + the conservative metadata bound.
@@ -113,7 +152,8 @@ public:
         std::size_t otherLaneSteadyBytes = 0;
         std::size_t totalSteadyBytes = 0;
         std::size_t replacementPeakBytes = 0;
-        std::size_t metadataBudgetBytes = LatencyCompensatorBank::metadataBudgetBytes;
+        std::size_t metadataBudgetBytes =
+            LatencyCompensatorBank::metadataBudgetBytes + controlMetadataBytes;
         bool ok() const noexcept { return problem == ConfigureProblem::none; }
     };
 
@@ -138,18 +178,6 @@ public:
     ListenerDelaySession(ListenerDelaySession&&) = delete;
     ListenerDelaySession& operator=(ListenerDelaySession&&) = delete;
 
-    // Trusted attribution of one independent plan edge to its input source.
-    // Identity is the explicit InputId enum, never a display name. Bindings
-    // must be unique legal plan edges with a valid source allowed by this
-    // lane, and every non-zero compensation edge must be bound. Any legal
-    // edge left unbound is refused by process() (fail closed); ambiguous,
-    // mismatched or extra bindings reject the whole configure().
-    struct EdgeSourceBinding {
-        unsigned from = 0;
-        unsigned to = 0;
-        listener_provenance::InputId source = listener_provenance::InputId::HostMic;
-    };
-
     // Actual dual-lane ring/metadata budget snapshot; never changes owner,
     // epoch, bindings, masks or history.
     ResourceBudget resourceBudget() const noexcept {
@@ -159,6 +187,7 @@ public:
             budget.lanes[i].steadyBytes = lanes_[i].bank.allocatedBytes();
             budget.totalSteadyBytes += budget.lanes[i].steadyBytes;
         }
+        budget.metadataBudgetBytes = metadataBudgetBytes;
         return budget;
     }
 
