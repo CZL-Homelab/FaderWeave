@@ -41,6 +41,7 @@ import { resetViewChecks } from './reset_view_checks.mjs';
 import { moveSelectionChecks } from './move_selection_checks.mjs';
 import { linkVisibilityChecks } from './link_visibility_checks.mjs';
 import { linkVisibilityCountChecks } from './link_visibility_count_checks.mjs';
+import { linkRenderModesChecks } from './link_render_modes_checks.mjs';
 import { swapChecks } from './swap_checks.mjs';
 import { listenerAllChecks } from './listener_all_checks.mjs';
 
@@ -1683,6 +1684,11 @@ async function run() {
   if (process.argv.includes('--link-visibility-count-only')) {
     await linkVisibilityCountChecks(await create());
     console.log('PASS link visibility hidden-count checks');
+    return;
+  }
+  if (process.argv.includes('--link-render-modes-only')) {
+    await linkRenderModesChecks(await create());
+    console.log('PASS link render modes checks');
     return;
   }
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
