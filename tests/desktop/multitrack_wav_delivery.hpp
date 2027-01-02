@@ -4,7 +4,12 @@
 // WAV fixtures. Both validate the exact RIFF/fmt/data/fwck layout
 // emitted by DisposableWavSink and require 2..3 tracks to agree on
 // origin frame, sample rate, bytes per frame, committed frames, and
-// the real RIFF/data lengths.
+// the real RIFF/data lengths. The fwck origin and committed fields are
+// checked as a bounded 64-bit absolute metadata interval [origin,
+// origin + committed), with committed bounded by the real take frame
+// ceiling and the exclusive end kept within the uint32 frame space.
+// That range is trusted file metadata only, never a clock proof, file
+// provenance or authorization.
 //
 // validateWavDelivery() is the legacy metadata-consistency gate: it
 // receives only byte spans, so it cannot distinguish two role slots
@@ -57,6 +62,8 @@ enum class WavDeliveryError {
     fwck_missing,
     fwck_size,
     fwck_fields,
+    committed_out_of_range,
+    absolute_interval_overflow,
     origin_mismatch,
     rate_mismatch,
     bytes_per_frame_mismatch,
@@ -90,6 +97,8 @@ inline constexpr std::string_view wavDeliveryErrorName(WavDeliveryError error) n
         case WavDeliveryError::fwck_missing: return "fwck_missing";
         case WavDeliveryError::fwck_size: return "fwck_size";
         case WavDeliveryError::fwck_fields: return "fwck_fields";
+        case WavDeliveryError::committed_out_of_range: return "committed_out_of_range";
+        case WavDeliveryError::absolute_interval_overflow: return "absolute_interval_overflow";
         case WavDeliveryError::origin_mismatch: return "origin_mismatch";
         case WavDeliveryError::rate_mismatch: return "rate_mismatch";
         case WavDeliveryError::bytes_per_frame_mismatch: return "bytes_per_frame_mismatch";
@@ -115,6 +124,10 @@ struct WavDeliveryInfo {
     std::uint32_t bytesPerFrame = 0;
     std::uint32_t originFrame = 0;
     std::uint32_t committedFrames = 0;
+    // Trusted readback metadata range only: start is the fwck origin
+    // and end is the exclusive 64-bit origin + committed bound.
+    std::uint64_t metadataRangeStart = 0;
+    std::uint64_t metadataRangeEnd = 0;
     std::uint32_t riffSize = 0;
     std::uint32_t dataBytes = 0;
     std::uint64_t fileBytes = 0;
@@ -219,8 +232,15 @@ inline bool parseWavArtifact(std::span<const std::uint8_t> bytes, WavDeliveryInf
     if (fwckRate != sampleRate || fwckBytesPerFrame != bytesPerFrame ||
         committed != dataBytes / bytesPerFrame)
         return fail(WavDeliveryError::fwck_fields);
+    if (committed > take_authorization::kMaxTakeFrames)
+        return fail(WavDeliveryError::committed_out_of_range);
+    const std::uint64_t rangeStart = static_cast<std::uint64_t>(origin);
+    const std::uint64_t rangeEnd = rangeStart + static_cast<std::uint64_t>(committed);
+    if (rangeEnd > (std::uint64_t{1} << 32))
+        return fail(WavDeliveryError::absolute_interval_overflow);
 
     info = WavDeliveryInfo{channels, sampleRate, bytesPerFrame, origin, committed,
+                           rangeStart, rangeEnd,
                            static_cast<std::uint32_t>(riffSize), dataBytes,
                            static_cast<std::uint64_t>(bytes.size())};
     error = WavDeliveryError::none;
