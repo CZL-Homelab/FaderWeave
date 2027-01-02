@@ -723,6 +723,70 @@ void ownerStopAbortFullAndReadbackStateMapping() {
 }
 
 
+void oneSourceMultiTapRequiresExplicitBoundedCanonicalCopy() {
+    OwnerFixture f(4, "owner-canonical-copy");
+    std::array<std::uint8_t, 4 * 8> source{};
+    for (std::size_t i = 0; i < source.size(); ++i)
+        source[i] = static_cast<std::uint8_t>(0x39 ^ static_cast<std::uint8_t>(i * 17));
+    const std::span<const std::uint8_t> sourceSpan(source.data(), source.size());
+    const std::array<OutputBlock, 2> aliased{{
+        OutputBlock{TrackKind::Programme, sourceSpan},
+        OutputBlock{TrackKind::Host, sourceSpan}}};
+    const OwnerResult rejected =
+        f.owner->submit(f.ticket, f.domain, aliased, 0, OwnerFixture::kFrames);
+    check(!rejected.ok && !rejected.committed && rejected.error == OwnerError::duplicate_view &&
+              f.owner->status().phase == OwnerPhase::open &&
+              f.owner->status().expectedFirstFrame == 0 &&
+              f.staging->status().enqueued == 0 && f.programme->appends.empty() &&
+              f.host->appends.empty(),
+          "canonical-copy: aliased multi-tap view is refused without accepting a guess");
+
+    // The same source can legitimately feed two planned tracks only when
+    // the caller explicitly copies it into independent pre-allocated views.
+    CanonicalBlockCopies copies(OwnerFixture::kFrames, OwnerFixture::kBytesPerFrame, 2);
+    check(copies.framesPerBlock() == OwnerFixture::kFrames &&
+              copies.bytesPerFrame() == OwnerFixture::kBytesPerFrame &&
+              copies.maxTracks() == 2 && copies.blockBytes() == source.size(),
+          "canonical-copy: bounded geometry is frozen at construction");
+    std::array<OutputBlock, 2> prepared{};
+    const std::span<const std::uint8_t> shortSource(source.data(), source.size() - 1);
+    const std::array<OutputBlock, 2> badShape{{
+        OutputBlock{TrackKind::Programme, sourceSpan},
+        OutputBlock{TrackKind::Host, shortSource}}};
+    check(!copies.prepare(badShape, OwnerFixture::kFrames, prepared) &&
+              prepared[0].bytes.empty() && prepared[1].bytes.empty(),
+          "canonical-copy: invalid shape is rejected before writing prepared views");
+    check(!copies.prepare(aliased, OwnerFixture::kFrames - 1, prepared),
+          "canonical-copy: wrong block count is rejected");
+    check(copies.prepare(aliased, OwnerFixture::kFrames, prepared),
+          "canonical-copy: one source is copied to two independent slots");
+    check(prepared[0].kind == TrackKind::Programme && prepared[1].kind == TrackKind::Host &&
+              prepared[0].bytes.data() != prepared[1].bytes.data() &&
+              prepared[0].bytes.data() != source.data() &&
+              prepared[1].bytes.data() != source.data() &&
+              std::equal(prepared[0].bytes.begin(), prepared[0].bytes.end(), source.begin()) &&
+              std::equal(prepared[1].bytes.begin(), prepared[1].bytes.end(), source.begin()),
+          "canonical-copy: prepared views are distinct and bit-identical to the source");
+    check(!copies.prepare(prepared, OwnerFixture::kFrames, prepared),
+          "canonical-copy: feeding its own storage back is refused without aliasing copy");
+
+    const OwnerResult committed =
+        f.owner->submit(f.ticket, f.domain, prepared, 0, OwnerFixture::kFrames);
+    check(committed.ok && committed.committed && f.owner->expectedFirstFrame() == 4 &&
+              f.writer->pumpOnce().hadBlock && f.programme->appends.size() == 1 &&
+              f.host->appends.size() == 1 &&
+              f.programme->appends[0].bytes ==
+                  std::vector<std::uint8_t>(source.begin(), source.end()) &&
+              f.host->appends[0].bytes ==
+                  std::vector<std::uint8_t>(source.begin(), source.end()),
+          "canonical-copy: owner accepts the explicitly copied multi-tap block once");
+    check(f.owner->stop().ok && f.writer->drainAndFinish().ok &&
+              f.take->status().phase == CoordinatorPhase::complete &&
+              f.take->status().committedFrames == OwnerFixture::kFrames &&
+              f.programme->seals.size() == 1 && f.host->seals.size() == 1,
+          "canonical-copy: copied block still seals exactly once per sink");
+}
+
 void lateGapAndMixedClockRejectedWithoutFabricatingFrames() {
     OwnerFixture f(4, "owner-state-late-gap-clock");
     const auto makeBytes = [](std::uint8_t seed) {
@@ -937,6 +1001,7 @@ int main() {
         mixerCallbackSubmitsOneCompleteCoherentBlock();
         structuralRejectionsPreserveRetryAndAcceptIndependentSilence();
         ownerStopAbortFullAndReadbackStateMapping();
+        oneSourceMultiTapRequiresExplicitBoundedCanonicalCopy();
         lateGapAndMixedClockRejectedWithoutFabricatingFrames();
         boundedSyntheticCopyByteCountForOneTwoThreeTracks();
         std::cout << "same_clock_block_owner: one-callback coherent block facade ok\n";
