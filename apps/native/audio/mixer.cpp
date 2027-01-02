@@ -88,7 +88,9 @@ void Channel::configure(Processing next) noexcept {
     const bool remap = switches.mono != next.mono || switches.invert != next.invert;
     if (remap || switches.highPass != next.highPass) previous = high = {};
     if (remap) detector = 0;
-    if (remap || switches.gate != next.gate || switches.shape != next.shape) {
+    // A live gate shape edit keeps its running envelope and hold. A gate
+    // bypass or remap starts again from the new closed level.
+    if (remap || switches.gate != next.gate) {
         envelope = next.shape.damping;
         hold = 0;
     }
@@ -124,6 +126,7 @@ Frame Channel::process(Frame s, CapturePeaks* peaks) noexcept {
     if (switches.gate) {
         const auto& shape = switches.shape;
         const bool above = (shape.usePeak ? peak : detector) > shape.threshold;
+        if (!above && hold > shape.hold) hold = shape.hold;
         const bool pass = above || hold != 0;
         if (above) hold = shape.hold;
         else if (hold) --hold;

@@ -319,6 +319,41 @@ void gateSettings() {
     check(near(input.process(quiet).r, quiet.r), "gate bypass");
 }
 
+void gateShapeContinuity() {
+    Channel gate;
+    Processing controls{false, true, false};
+    controls.shape = Gate::fromSettings(-20, 0, 1000, 100, -20);
+    gate.configure(controls);
+    const Frame loud{0.2f, -0.02f}, quiet{0.01f, -0.02f};
+    Frame value = gate.process(loud);
+    check(near(value.l, loud.l), "gate opens before hold edit");
+    for (unsigned i = 0; i < 100; ++i) value = gate.process(quiet);
+    check(near(value.r, quiet.r), "gate holds before lowering hold");
+
+    // Shortening hold clamps the retained countdown. Release still starts
+    // from the current envelope instead of jumping to the damping floor.
+    controls.shape = Gate::fromSettings(-20, 0, 0, 100, -20);
+    gate.configure(controls);
+    const double release = -std::expm1(-1000.0 / (rate * 100.0));
+    const float expected = static_cast<float>(1 + (controls.shape.damping - 1) * release);
+    value = gate.process(quiet);
+    check(near(value.r, quiet.r * expected), "shortened hold clamps and keeps release smoothing");
+    check(std::abs(value.r) < std::abs(quiet.r), "shortened hold stops reopening");
+    for (unsigned i = 0; i < rate; ++i) value = gate.process(quiet);
+    check(near(value.r, quiet.r * controls.shape.damping), "gate settles at damping after shortened hold");
+
+    Channel normal;
+    Processing hold{false, true, false};
+    hold.shape = Gate::fromSettings(-20, 0, 1, 0, -20);
+    normal.configure(hold);
+    normal.process(loud);
+    for (unsigned i = 0; i < rate / 1000; ++i) {
+        normal.configure(hold);
+        check(near(normal.process(quiet).r, quiet.r), "unchanged hold keeps its normal duration");
+    }
+    check(near(normal.process(quiet).r, quiet.r * hold.shape.damping), "unchanged hold still releases");
+}
+
 void protection() {
     auto mixer = std::make_unique<Mixer>();
     Matrix matrix;
@@ -835,6 +870,7 @@ int main(int argc, char** argv) {
     replacementHistory();
     channelModes();
     gateSettings();
+    gateShapeContinuity();
     isolatedRouteBitExact();
     compressorReductionReading();
     protection();
