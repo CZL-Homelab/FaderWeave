@@ -627,12 +627,83 @@ static bool mockConsentContract() {
     return !bridge.active();
 }
 
+// Owner issuance and mock consent must not consume poll
+// events: issuing a token, beginning/deciding a review and
+// capturing through the gate use only read-only snapshots,
+// so the owner's next poll() still delivers levels and the
+// planReceipt diagnostic still answers from live state.
+static bool ownerIssuancePreservesPollEvents() {
+    using fw::json::Value;
+    using namespace fw::take_freshness;
+    unsigned levels = 0;
+    std::wstring receiptState;
+    TestBridge bridge([&](std::wstring_view text) {
+        if (text.find(L"levels") != text.npos) ++levels;
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() == L"planReceipt") receiptState = data[L"state"].string();
+    }, {}, true);
+    bridge.request(L"{\"action\":\"start\",\"run\":1,\"probe\":true,\"inputs\":[\"x\"],\"outputs\":[\"y\"],"
+                   L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+    if (!bridge.running()) return false;
+    bridge.request(L"{\"action\":\"mix\",\"run\":1,\"revision\":1,"
+                   L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    for (int tick = 0; tick < 400; ++tick) {
+        pause(5);
+        bridge.poll();
+        receiptState.clear();
+        bridge.request(L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1,\"query\":1}");
+        if (receiptState == L"applied") break;
+        if (tick == 399) return false;
+    }
+    const unsigned levelsBefore = levels;
+    auto token = fw::Simulation::issueOwnerObservation(bridge);
+    if (!token.has_value()) return false;
+    auto consent = fw::Simulation::beginMockConsent(bridge, 1, 1, 0);
+    if (!consent.has_value()) return false;
+    auto decided = fw::Simulation::decideMockConsent(bridge, std::move(*consent),
+                                                     fw::MockConsentDecision::approved);
+    if (!decided.has_value()) return false;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, fw::Simulation::session(bridge), fw::Simulation::ownerId(bridge));
+    auto captured = gate.captureFromIssuedOwner(PlanIdentity{1, 1, 0, 1}, std::move(*decided));
+    if (!captured.has_value()) return false;
+    // Poll events still arrive after all of the above.
+    for (int tick = 0; tick < 400 && levels == levelsBefore; ++tick) { pause(5); bridge.poll(); }
+    if (levels == levelsBefore) return false;
+    receiptState.clear();
+    bridge.request(L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1,\"query\":1}");
+    if (receiptState != L"applied") return false;
+    if (!gate.cancelReview(*captured)) return false;
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return !bridge.active();
+}
+
+// No consent request exists: the mock consent contract is
+// reachable only through the owner's private C++ pair, never
+// through the renderer request surface, so such actions are
+// rejected like any unknown action and change nothing.
+static bool consentHasNoRequestEntry() {
+    unsigned rejected = 0;
+    TestBridge bridge([&](std::wstring_view text) {
+        if (text.find(L"rejected") != text.npos) ++rejected;
+    }, {}, true);
+    bridge.request(LR"({"action":"mockConsent","run":1,"revision":1,"binding":0})");
+    bridge.request(LR"({"action":"consent","run":1,"decision":"approved"})");
+    bridge.request(LR"({"action":"takeConsent","run":1,"revision":1})");
+    bridge.request(LR"({"action":"issueOwnerObservation","run":1})");
+    return rejected == 4 && !bridge.active() && !bridge.running();
+}
+
 int main() {
     if (!programmeControl()) return 20;
     if (!compressorLevels()) return 22;
     if (!planReceiptDiagnostic()) return 23;
     if (!ownerObservationContract()) return 24;
     if (!mockConsentContract()) return 25;
+    if (!ownerIssuancePreservesPollEvents()) return 26;
+    if (!consentHasNoRequestEntry()) return 27;
     int rejected = 0, levels = 0, events = 0;
     int measured = 0, inspected = 0;
     if (!fw::panelRequest(std::wstring(256,L'{')) || fw::panelRequest(std::wstring(257,L'{'))) return 90;
