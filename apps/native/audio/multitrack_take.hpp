@@ -148,6 +148,22 @@ public:
     const TakeAuthorization& authorization() const noexcept { return authorization_; }
     std::uint32_t bytesPerFrame() const noexcept { return bytesPerFrame_; }
 
+    // Non-allocating hot-path queries for the writer adapter.
+    // phase() and currentTicket() read only scalars, and
+    // currentPlanGeneration() reads only the armed plan's
+    // generation; none copies a TakePlan or the bound destination
+    // string. status() must not be called from noexcept or
+    // per-block paths: its plan and destination copies can throw
+    // std::bad_alloc there and terminate the writer.
+    CoordinatorPhase phase() const noexcept { return phase_; }
+    TakeTicket currentTicket() const noexcept {
+        return phase_ == CoordinatorPhase::running ? authorization_.currentTicket()
+                                                   : TakeTicket{};
+    }
+    std::optional<std::uint64_t> currentPlanGeneration() const noexcept {
+        return authorization_.currentPlanGeneration();
+    }
+
     CoordinatorStatus status() const {
         CoordinatorStatus out;
         out.phase = phase_;

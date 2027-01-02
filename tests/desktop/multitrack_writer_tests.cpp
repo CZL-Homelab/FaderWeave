@@ -10,11 +10,43 @@
 #include <atomic>
 #include <barrier>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
+#include <new>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <vector>
+
+// Synthetic allocation probe for the writer hot path. No
+// production hook is added: the test replaces global operator
+// new to count allocations and, while failNext is armed, to
+// throw std::bad_alloc on the next allocation. An old
+// activeTicketError() copying the armed plan / bound destination
+// through coordinator.status() would throw inside a noexcept
+// function and terminate; the non-allocating queries must not.
+namespace {
+struct AllocationProbe {
+    std::size_t calls = 0;
+    bool failNext = false;
+};
+AllocationProbe g_allocationProbe;
+} // namespace
+
+void* operator new(std::size_t size) {
+    ++g_allocationProbe.calls;
+    if (g_allocationProbe.failNext) {
+        g_allocationProbe.failNext = false;
+        throw std::bad_alloc();
+    }
+    if (void* const block = std::malloc(size == 0 ? 1 : size)) return block;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* block) noexcept { std::free(block); }
+void operator delete(void* block, std::size_t) noexcept { std::free(block); }
+void operator delete[](void* block) noexcept { std::free(block); }
+void operator delete[](void* block, std::size_t) noexcept { std::free(block); }
 
 namespace {
 
@@ -28,6 +60,14 @@ static_assert(!std::is_copy_constructible_v<StagingWriterAdapter>,
               "writer adapter must not be copy-constructible");
 static_assert(!std::is_move_constructible_v<StagingWriterAdapter>,
               "writer adapter must not be move-constructible");
+static_assert(noexcept(std::declval<const MultiTrackTakeCoordinator&>().phase()),
+              "coordinator phase() must be noexcept");
+static_assert(noexcept(std::declval<const MultiTrackTakeCoordinator&>().currentTicket()),
+              "coordinator currentTicket() must be noexcept");
+static_assert(noexcept(std::declval<const MultiTrackTakeCoordinator&>().currentPlanGeneration()),
+              "coordinator currentPlanGeneration() must be noexcept");
+static_assert(noexcept(std::declval<const TakeAuthorization&>().currentPlanGeneration()),
+              "gate currentPlanGeneration() must be noexcept");
 
 void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -876,6 +916,96 @@ void foreignCoordinatorTicketCannotCrossWrite() {
     check(pa.appends.size() == 1 && ha.appends.size() == 1, "pumping B writes nothing more to A");
 }
 
+void noAllocHotPathQueriesAndStaleForeignRejection() {
+    // Query parity while running, with a destination long enough
+    // that copying the armed plan or the bound destination would
+    // allocate beyond the small-string buffer.
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    MultiTrackStaging staging(4, 2, 2, 4);
+    constexpr const char* kLongDestination = "writer-noalloc-long-destination-id";
+    const TakeTicket ticket = runningTake(take, staging, programme, host, kLongDestination);
+    check(take.phase() == CoordinatorPhase::running, "phase() reports running");
+    check(take.currentTicket() == ticket, "currentTicket() reports the bound ticket");
+    check(take.currentPlanGeneration().has_value() &&
+              *take.currentPlanGeneration() == ticket.generation,
+          "currentPlanGeneration() reports the plan generation");
+    check(take.authorization().currentPlanGeneration() == take.currentPlanGeneration(),
+          "gate and coordinator plan generations agree");
+    const CoordinatorStatus snapshot = take.status(); // Allocating; outside the hot path.
+    check(snapshot.phase == take.phase() && snapshot.ticket == take.currentTicket() &&
+              snapshot.plan.has_value() &&
+              snapshot.plan->generation == *take.currentPlanGeneration(),
+          "non-allocating queries agree with status()");
+
+    StagingWriterAdapter adapter(staging, take);
+    check(adapter.bind(ticket), "bind long-destination take");
+
+    // Empty pump: no heap allocation at all.
+    const std::size_t before = g_allocationProbe.calls;
+    const WriterResult empty = adapter.pumpOnce();
+    checkEq(g_allocationProbe.calls, before, "empty pump performs no heap allocation");
+    check(empty.ok && !empty.hadBlock, "empty pump is a no-block success");
+
+    // Empty pump with the next allocation forced to fail: a
+    // status() copy inside activeTicketError() would throw
+    // bad_alloc out of a noexcept function and terminate.
+    g_allocationProbe.failNext = true;
+    const WriterResult guarded = adapter.pumpOnce();
+    g_allocationProbe.failNext = false; // Disarm before any teardown allocation.
+    check(guarded.ok && !guarded.hadBlock, "empty pump survives a forced next-allocation failure");
+    check(programme.appends.empty() && host.appends.empty(), "guarded empty pump wrote nothing");
+
+    // Idle queries: no current ticket and no plan generation.
+    check(take.stop().ok, "stop long-destination take for idle query checks");
+    check(take.phase() == CoordinatorPhase::idle, "phase() reports idle after stop");
+    check(take.currentTicket() == TakeTicket{}, "currentTicket() is empty when not running");
+    check(!take.currentPlanGeneration().has_value(), "currentPlanGeneration() is empty when idle");
+
+    // Stale pump under a forced allocation failure: the old
+    // adapter must still be rejected, without allocating.
+    RecordingSink p2, h2;
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster,
+                              "writer-noalloc-second-destination", 2}).ok,
+          "arm second take after stop");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &p2},
+                                   SinkBinding{TrackKind::Host, &h2}}),
+                         "writer-noalloc-second-destination", 2).ok,
+          "bind second sinks");
+    const auto [begun, ticket2] = take.begin(2);
+    check(begun.ok && ticket2.has_value() && *ticket2 != ticket,
+          "begin second take issues a different ticket");
+    check(take.currentTicket() == *ticket2 &&
+              take.currentPlanGeneration().has_value() &&
+              *take.currentPlanGeneration() == 2,
+          "queries track the newer take");
+    g_allocationProbe.failNext = true;
+    const WriterResult stale = adapter.pumpOnce();
+    g_allocationProbe.failNext = false; // Disarm before any teardown allocation.
+    check(!stale.ok && stale.error == WriterError::stale_ticket && !stale.hadBlock,
+          "stale pump is rejected without allocating");
+    check(p2.appends.empty() && h2.appends.empty(), "stale pump wrote no newer sink");
+    check(take.finish().ok, "newer take still finishes");
+
+    // Foreign rejection is unchanged: two gates share generation
+    // and serial, only the issuer differs.
+    RecordingSink fa, ha, fb, hb;
+    MultiTrackTakeCoordinator takeA(2), takeB(2);
+    MultiTrackStaging stagingA(2, 2, 2, 2), stagingB(2, 2, 2, 2);
+    const TakeTicket ticketA = runningTake(takeA, stagingA, fa, ha, "writer-noalloc-foreign-a");
+    const TakeTicket ticketB = runningTake(takeB, stagingB, fb, hb, "writer-noalloc-foreign-b");
+    check(ticketA.generation == ticketB.generation && ticketA.serial == ticketB.serial &&
+              ticketA.issuer != ticketB.issuer,
+          "foreign fixtures share generation/serial only");
+    StagingWriterAdapter cross(stagingA, takeA);
+    check(!cross.bind(ticketB) && cross.error() == WriterError::stale_ticket,
+          "foreign ticket is still refused");
+    check(cross.bind(ticketA), "own ticket binds after the foreign refusal");
+    check(takeA.currentTicket() == ticketA && takeB.currentTicket() == ticketB,
+          "currentTicket() distinguishes foreign gates");
+}
+
 } // namespace
 
 int main() {
@@ -898,6 +1028,7 @@ int main() {
         overflowAfterClosedRingSealsRunningCoordinatorOnce();
         failedFinishSealReportsSealDetail();
         foreignCoordinatorTicketCannotCrossWrite();
+        noAllocHotPathQueriesAndStaleForeignRejection();
         std::cout << "multitrack_writer: staging -> coordinator adapter ok\n";
         return 0;
     } catch (const std::exception& error) {
