@@ -55,26 +55,35 @@ bool MultiTrack::push(std::span<const MultiTrackFrame> frames, std::uint32_t cou
     const std::size_t expected = static_cast<std::size_t>(count) * bytesPerFrame_;
     if (std::any_of(frames.begin(), frames.end(),
                     [&](const MultiTrackFrame& frame) { return frame.bytes.size() != expected; })) return false;
-    std::vector<std::uint8_t> zeros;
-    bool ok = true;
-    for (std::size_t i = 0; i < count_; ++i) {
-        Track& track = tracks_[i];
-        std::span<const std::uint8_t> data = frames[i].bytes;
-        if (track.muted) {
-            if (zeros.empty()) zeros.assign(expected, 0);
-            data = zeros;
+    try {
+        std::vector<std::uint8_t> zeros;
+        bool ok = true;
+        for (std::size_t i = 0; i < count_; ++i) {
+            Track& track = tracks_[i];
+            std::span<const std::uint8_t> data = frames[i].bytes;
+            if (track.muted) {
+                if (zeros.empty()) zeros.assign(expected, 0);
+                data = zeros;
+            }
+            // Count only what this track actually accepted, so a partial
+            // failure never inflates a track's written count.
+            if (track.sink->append(data, firstFrame)) track.written += count;
+            else ok = false;
         }
-        // Count only what this track actually accepted, so a partial
-        // failure never inflates a track's written count.
-        if (track.sink->append(data, firstFrame)) track.written += count;
-        else ok = false;
-    }
-    if (!ok) {
+        if (!ok) {
+            fail(MultiTrackError::sink);
+            return false;
+        }
+        accepted_ += count;
+        return true;
+    } catch (...) {
+        // An allocation failure while building a muted zero-fill (or any
+        // other unexpected exception) must fail closed exactly like a sink
+        // fault: seal every sink once to the last common prefix and never
+        // advance accepted_.
         fail(MultiTrackError::sink);
         return false;
     }
-    accepted_ += count;
-    return true;
 }
 
 void MultiTrack::setMuted(std::size_t index, bool muted) {

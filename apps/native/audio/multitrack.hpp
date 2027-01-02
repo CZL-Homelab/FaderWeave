@@ -14,9 +14,10 @@ namespace fw {
 // share one accepted frame counter: each batch carries one payload per
 // track for the same frame range, muted tracks receive zero-filled bytes
 // of identical length, and a run only reports complete when every
-// registered track has written exactly the accepted count. Any sink or
-// capacity failure marks the run failed and seals every sink to the last
-// common committed prefix — partial data is never reported as complete.
+// registered track has written exactly the accepted count. Any sink,
+// allocation or capacity failure marks the run failed and seals every sink
+// to the last common committed prefix — partial data is never reported as
+// complete.
 // This core is synchronous and blocking: it has no realtime guarantee and
 // no slow-sink timeout; kMultiTrackCapacityFrames is an offline
 // total-frame cap for this core, not a production queue. Sinks are
@@ -81,10 +82,10 @@ public:
     // count * bytesPerFrame long, and all frames share [firstFrame,
     // firstFrame + count). Muted tracks receive zero bytes of identical
     // length instead of their supplied payload. Returns false (and, for
-    // sink/capacity faults, fails the run) on: wrong phase,
-    // firstFrame != accepted (out of order or duplicate), count == 0,
-    // a length mismatch, or accepted + count exceeding
-    // kMultiTrackCapacityFrames.
+    // sink/allocation/capacity faults, fails the run and seals the common
+    // prefix) on: wrong phase, firstFrame != accepted (out of order or
+    // duplicate), count == 0, a length mismatch, an allocation failure, or
+    // accepted + count exceeding kMultiTrackCapacityFrames.
     bool push(std::span<const MultiTrackFrame> frames, std::uint32_t count, std::uint32_t firstFrame);
     // Applies from the next batch boundary, never mid-batch.
     void setMuted(std::size_t index, bool muted);
