@@ -113,8 +113,10 @@ test('reports onset, tail and noise window energy retention and change', () => {
     close(reading.retention, retention, `${name} retention`);
     close(reading.changeDb, 10 * Math.log10(retention), `${name} changeDb`);
     assert.equal(reading.frames, frames);
-    for (const value of Object.values(reading))
-      assert.equal(Number.isFinite(value), true, `${name} finite metric`);
+    assert.equal(reading.silent, false);
+    for (const [key, value] of Object.entries(reading))
+      if (key !== 'silent')
+        assert.equal(Number.isFinite(value), true, `${name} finite metric`);
   }
   assert.ok(result.windows.onset.changeDb < 0, 'onset attenuated');
   assert.ok(result.windows.tail.changeDb > 0, 'tail boosted');
@@ -278,25 +280,92 @@ test('rejects insufficient data, bad window boundaries and overly long waveforms
   ), 'waveformTooLong');
 });
 
-test('rejects silent windows and non-finite derived ratios', () => {
+test('marks candidate-silent windows with retention zero and null dB', () => {
+  const windows = {
+    onset: { start: 0, end: 2 },
+    noise: { start: 2, end: 4 },
+    tail: { start: 4, end: 6 }
+  };
+  const reference = [0.4, 0.5, 0.2, 0.1, 0.3, 0.6];
+  const swallowed = [0, 0, 0.2, 0.1, 0, 0];
+  const result = compareSpeechProxy({
+    reference,
+    candidate: swallowed,
+    sampleRate: SAMPLE_RATE,
+    windows
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.windows.onset.silent, true);
+  assert.equal(result.windows.onset.retention, 0);
+  assert.equal(result.windows.onset.candidateEnergy, 0);
+  assert.equal(result.windows.onset.candidateRmsDb, null);
+  assert.equal(result.windows.onset.changeDb, null);
+  close(result.windows.onset.referenceEnergy, energy([0.4, 0.5]), 'onset referenceEnergy');
+  close(result.windows.onset.referenceRmsDb, 10 * Math.log10(energy([0.4, 0.5]) / 2), 'onset referenceRmsDb');
+  assert.equal(Object.isFrozen(result.windows.onset), true);
+
+  // Swallowed tail is reported without rejecting the other windows.
+  assert.equal(result.windows.tail.silent, true);
+  assert.equal(result.windows.tail.retention, 0);
+  assert.equal(result.windows.tail.candidateRmsDb, null);
+  assert.equal(result.windows.tail.changeDb, null);
+  close(result.windows.tail.referenceEnergy, energy([0.3, 0.6]), 'tail referenceEnergy');
+
+  // A non-silent window keeps its finite metrics beside silent windows.
+  assert.equal(result.windows.noise.silent, false);
+  assert.equal(result.windows.noise.retention, 1);
+  assert.equal(result.windows.noise.changeDb, 0);
+  assert.equal(result.windows.noise.candidateRmsDb, result.windows.noise.referenceRmsDb);
+  assert.equal(result.windows.noise.referenceRmsDb, 10 * Math.log10(energy([0.2, 0.1]) / 2));
+});
+
+test('reports zeroed noise without Infinity or fake dB values', () => {
+  const windows = {
+    onset: { start: 0, end: 1 },
+    noise: { start: 1, end: 2 },
+    tail: { start: 2, end: 3 }
+  };
+  const reference = [0.2, 0.1, 0.4];
+  const candidate = [0.4, 0, 0.8];
+  const result = compareSpeechProxy({
+    reference,
+    candidate,
+    sampleRate: SAMPLE_RATE,
+    windows
+  });
+  assert.equal(result.ok, true);
+  const noise = result.windows.noise;
+  assert.equal(noise.silent, true);
+  close(noise.referenceEnergy, 0.01, 'noise referenceEnergy');
+  assert.equal(noise.candidateEnergy, 0);
+  assert.equal(noise.retention, 0);
+  assert.equal(noise.candidateRmsDb, null);
+  assert.equal(noise.changeDb, null);
+  close(noise.referenceRmsDb, 10 * Math.log10(0.01), 'noise referenceRmsDb');
+  assert.equal(Number.isFinite(noise.referenceRmsDb), true);
+  assert.notEqual(noise.changeDb, -Infinity);
+  assert.equal(result.windows.onset.retention, 4);
+  assert.equal(result.windows.tail.retention, 4);
+});
+
+test('rejects silent reference windows and non-finite derived ratios', () => {
   const windows = {
     onset: { start: 0, end: 1 },
     noise: { start: 1, end: 2 },
     tail: { start: 2, end: 3 }
   };
   const base = [0.1, 0.2, 0.3];
-  expectRejected(compareSpeechProxy({
-    reference: [0, 0.2, 0.3],
-    candidate: base,
-    sampleRate: SAMPLE_RATE,
-    windows
-  }), 'silentWindow');
-  expectRejected(compareSpeechProxy({
-    reference: base,
-    candidate: [0.1, 0, 0.3],
-    sampleRate: SAMPLE_RATE,
-    windows
-  }), 'silentWindow');
+  for (const candidate of [base, [0, 0.2, 0.3], [0, 0, 0]]) {
+    const result = compareSpeechProxy({
+      reference: [0, 0.2, 0.3],
+      candidate,
+      sampleRate: SAMPLE_RATE,
+      windows
+    });
+    expectRejected(result, 'silentWindow');
+    assert.match(result.rejected[0].detail, /reference/i);
+    assert.match(result.rejected[0].detail, /undefined|zero/i);
+  }
 
   // A tiny positive reference energy can make candidate/reference overflow.
   // Reject the non-finite ratio instead of returning Infinity.

@@ -141,6 +141,12 @@ function validateWindow(window, name, frames) {
   return null;
 }
 
+function logDbOrNull(ratio) {
+  if (!(ratio > 0)) return null;
+  const db = 10 * Math.log10(ratio);
+  return Number.isFinite(db) ? db : null;
+}
+
 function measureWindow(reference, candidate, start, end) {
   const frames = end - start;
   let referenceEnergy = 0, candidateEnergy = 0;
@@ -149,15 +155,15 @@ function measureWindow(reference, candidate, start, end) {
     candidateEnergy += candidate[i] * candidate[i];
   }
   if (referenceEnergy <= 0)
-    return reject('silentWindow', 'Reference window has zero energy');
-  if (candidateEnergy <= 0)
-    return reject('silentWindow', 'Candidate window has zero energy');
-  const referenceRmsDb = 10 * Math.log10(referenceEnergy / frames);
-  const candidateRmsDb = 10 * Math.log10(candidateEnergy / frames);
-  const retention = candidateEnergy / referenceEnergy;
-  const changeDb = 10 * Math.log10(retention);
+    return reject('silentWindow', 'Reference window has zero energy; retention is undefined');
+  const silent = candidateEnergy === 0;
+  const referenceRmsDb = logDbOrNull(referenceEnergy / frames);
+  const candidateRmsDb = logDbOrNull(candidateEnergy / frames);
+  const retention = silent ? 0 : candidateEnergy / referenceEnergy;
+  const changeDb = logDbOrNull(retention);
   const metrics = {
     frames,
+    silent,
     referenceEnergy,
     candidateEnergy,
     referenceRmsDb,
