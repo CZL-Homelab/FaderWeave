@@ -968,6 +968,24 @@ std::optional<OwnerIssuedObservation> StudioBridge::decideMockConsent(MockConsen
     return live;
 }
 
+std::optional<OwnerIssuedObservation> StudioBridge::requestOwnerConsent(unsigned run, unsigned revision,
+                                                                          unsigned binding) noexcept {
+    // One prompt at a time: a modal dispatch that re-enters the
+    // bridge must not open a second review over the live one.
+    if (consentPending_) return std::nullopt;
+    auto consent = beginMockConsent(run, revision, binding);
+    if (!consent.has_value()) return std::nullopt; // Prompt never runs.
+    consentPending_ = true;
+    const OwnerConsentOutcome outcome = reviewConsent(OwnerConsentRequest{run, revision, binding});
+    consentPending_ = false;
+    // Consume the review through the same decide path for every
+    // outcome, so non-approvals cannot leave a live handle
+    // behind; decide re-issues and re-checks before granting.
+    return decideMockConsent(std::move(*consent),
+                             outcome == OwnerConsentOutcome::approved ?
+                                 MockConsentDecision::approved : MockConsentDecision::cancelled);
+}
+
 OwnerObservation StudioBridge::ownerObservation() const noexcept {
     return {running(), canSwap(), canReview(), runId, version, binding,
             planReceipt.present, planReceipt.confirmed,

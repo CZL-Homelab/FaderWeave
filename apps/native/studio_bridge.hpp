@@ -68,6 +68,19 @@ protected:
     virtual bool canSwap() const noexcept { return false; }
     // May run a modal event loop. The bridge checks every gate again afterwards.
     virtual RecordChoice reviewRecording(unsigned, bool, bool) noexcept { return {nullptr, RecordError::unavailable}; }
+    // Host-owned foreground consent prompt, on the owner's UI
+    // thread. The default denies: a host without a real modal
+    // returns cancelled, so no production host can grant consent
+    // through this seam until it implements one. The bridge
+    // opens a mock review first and re-issues a live observation
+    // afterwards, so an approved outcome is only a report, never
+    // a grant. Hosts must return windowLost when the prompt
+    // closes without a decision because its window lost
+    // foreground, cancelled on any dismissal, and must never
+    // read the request as permission to trust a bool.
+    virtual OwnerConsentOutcome reviewConsent(const OwnerConsentRequest&) noexcept {
+        return OwnerConsentOutcome::cancelled;
+    }
 
     virtual std::wstring reviewMedia(unsigned, bool, std::wstring_view) noexcept { return {}; }
 
@@ -143,6 +156,22 @@ private:
                                                 unsigned binding) noexcept;
     std::optional<OwnerIssuedObservation> decideMockConsent(MockConsent consent,
                                                             MockConsentDecision decision) noexcept;
+    // Host-consent path over the mock pair: begin a review, run
+    // the host's reviewConsent() prompt while a pending flag is
+    // set (a re-entrant request fails closed), then decide
+    // through decideMockConsent(). Only an approved outcome
+    // with a second live issuance matching the begin record
+    // yields a token; rejection, cancellation, window loss or
+    // any owner-state change in between returns nullopt and
+    // consumes the review either way. Private and reachable
+    // only through the Simulation test seam: no production
+    // host overrides reviewConsent() yet, so this path is
+    // still test-only and the default prompt denies. Host
+    // thread only.
+    std::optional<OwnerIssuedObservation> requestOwnerConsent(unsigned run, unsigned revision,
+                                                              unsigned binding) noexcept;
+    bool consentPending() const noexcept { return consentPending_; }
+    bool consentPending_ = false;
     std::uint64_t nextConsentNonce_ = 1;
     // Nonce of the one live MockConsent, if any. Only a
     // successful begin sets it (superseding earlier handles);

@@ -164,6 +164,22 @@ private:
 // "confirmed" bool to assert.
 enum class MockConsentDecision { approved, rejected, cancelled };
 
+// Host-owned foreground consent prompt. The request carries only
+// the run/revision/binding identity that beginMockConsent()
+// checked at begin time: no confirmation bool, no epoch or serial,
+// and nothing a renderer can set. The outcome is only the host's
+// report that a real user gesture happened; the bridge re-issues
+// a live observation after the prompt and grants nothing on the
+// report alone. windowLost covers a prompt dismissed because its
+// window lost foreground or focus before a decision. A host
+// that does not override the prompt denies by default.
+struct OwnerConsentRequest {
+    unsigned run = 0;
+    unsigned revision = 0;
+    unsigned binding = 0;
+};
+enum class OwnerConsentOutcome { approved, rejected, cancelled, windowLost };
+
 // Opaque, move-only handle to one mock review whose eligibility
 // was checked once by the owner. It records the owner, Session,
 // run/revision/binding, native epoch and plan serial seen at

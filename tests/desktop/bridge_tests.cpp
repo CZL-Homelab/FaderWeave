@@ -38,11 +38,13 @@ template <class T> concept CanBeginMockConsent = requires(T& host) { host.beginM
 template <class T> concept CanDecideMockConsent =
     requires(T& host, fw::MockConsent consent) { host.decideMockConsent(std::move(consent), fw::MockConsentDecision::approved); };
 template <class T> concept CanIssueOwnerObservation = requires(T& host) { host.issueOwnerObservation(); };
+template <class T> concept CanRequestOwnerConsent = requires(T& host) { host.requestOwnerConsent(1, 1, 0); };
 template <class T> concept CanObserveOwner = requires(T& host) { host.ownerObservation(); };
 static_assert(!CanBeginMockConsent<fw::StudioBridge>, "beginMockConsent must stay private");
 static_assert(!CanDecideMockConsent<fw::StudioBridge>, "decideMockConsent must stay private");
 static_assert(!CanIssueOwnerObservation<fw::StudioBridge>, "issueOwnerObservation must stay private");
 static_assert(!CanObserveOwner<fw::StudioBridge>, "ownerObservation must stay private");
+static_assert(!CanRequestOwnerConsent<fw::StudioBridge>, "requestOwnerConsent must stay private");
 
 static void pause(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
@@ -72,6 +74,12 @@ struct Simulation {
                                                                    MockConsentDecision decision) {
         return host.decideMockConsent(std::move(consent), decision);
     }
+    static std::optional<OwnerIssuedObservation> requestOwnerConsent(StudioBridge& host,
+                                                                     unsigned run, unsigned revision,
+                                                                     unsigned binding) {
+        return host.requestOwnerConsent(run, revision, binding);
+    }
+    static bool consentPending(StudioBridge& host) { return host.consentPending(); }
     // Test-only seams mirroring feedPlanReceipt: inject the two
     // bridge-private blockers a synthetic probe cannot produce
     // (no real backend reports unavailable / pending transfers).
@@ -97,6 +105,18 @@ public:
     bool foreground = true, reviewable = true;
     bool canSwap() const noexcept override { return foreground; }
     bool canReview() const noexcept override { return reviewable; }
+    // Scripted host prompt for the consent-callback tests: the
+    // action runs while consentPending() is true, exactly as a
+    // real modal's dispatch could change owner state, then the
+    // scripted outcome is reported. Default: cancelled (deny).
+    fw::OwnerConsentOutcome consentOutcome = fw::OwnerConsentOutcome::cancelled;
+    std::function<void(TestBridge&)> consentAction;
+    unsigned consentCalls = 0;
+    fw::OwnerConsentOutcome reviewConsent(const fw::OwnerConsentRequest&) noexcept override {
+        ++consentCalls;
+        if (consentAction) consentAction(*this);
+        return consentOutcome;
+    }
 };
 
 static bool programmeControl() {
