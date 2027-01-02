@@ -56,6 +56,9 @@ float wetness(const Node& node) noexcept {
     if (node.kind == Kind::reverb) return node.room.wet;
     return node.mod.wet;
 }
+bool hasWetControl(Kind kind) noexcept {
+    return usesHistory(kind) || kind == Kind::phaser;
+}
 
 // Two-integrator state-variable filter, with a common state update for
 // peaking and shelving. No direct-form cancellation at low frequencies.
@@ -269,7 +272,7 @@ bool rewired(Rack before, Rack after) noexcept {
         // Muting a parallel branch must also flush downstream shared effects.
         if ((a.kind == Kind::gain || a.kind == Kind::mix) && (a.basic.x == 0) != (b.basic.x == 0)) return true;
         if (a.kind == Kind::mix && (a.basic.y == 0) != (b.basic.y == 0)) return true;
-        if (a.history != b.history || (usesHistory(a.kind) && (wetness(a) == 0) != (wetness(b) == 0))) return true;
+        if (a.history != b.history || (hasWetControl(a.kind) && (wetness(a) == 0) != (wetness(b) == 0))) return true;
         // Zero range is denoise bypass; reopening must start with fresh history.
         if (a.kind == Kind::denoise && (a.noise.floor == 1) != (b.noise.floor == 1)) return true;
     }
