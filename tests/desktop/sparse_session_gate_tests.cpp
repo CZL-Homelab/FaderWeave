@@ -27,9 +27,23 @@ void connectOk(SparseState& s, std::uint32_t f, std::uint32_t t, double g = 0.0)
     s = mustOk(connect(s, f, t, g), "connect");
 }
 Executor::Ticket mustSubmit(SessionGate& g, const SparseState& s, const char* m) {
-    SubmitResult r = g.submitTrusted(s);
-    check(r.ok && r.ticket && g.authorized() && g.currentTicket() == r.ticket, m);
+    // The single owner assigns the next strictly greater version.
+    SubmitResult r = g.submitTrusted(s, g.highestControlVersion() + 1);
+    check(r.ok && r.ticket && g.authorized() && g.currentTicket() == r.ticket &&
+          r.controlVersion == g.highestControlVersion(), m);
     return *r.ticket;
+}
+// A state admission builds fine but Executor rejects: its TierBudget
+// does not match the budget for its tier. Used to exercise the
+// gate's invalid-plan path with a real install failure.
+SparseState invalidPlanState(SparseState& base, std::uint32_t& inId, std::uint32_t& outId) {
+    SparseState s(TierBudget{32, 16, 16, 128, 8, 4}); // tier 32 budget is 32/32/256
+    inId = addOk(s, ChannelKind::Input);
+    outId = addOk(s, ChannelKind::Output);
+    connectOk(s, inId, outId, 0.0);
+    s = mustOk(start(s), "invalid-plan start");
+    (void)base;
+    return s;
 }
 std::vector<Frame> signal(std::uint32_t idx, std::size_t frames) {
     std::vector<Frame> b(frames);
@@ -100,9 +114,9 @@ void normalAnd8x8() {
     Roster r(16, 2, 2); connectOk(r.state, r.in[0], r.out[0], -6.0); connectOk(r.state, r.in[1], r.out[0], 3.0);
     connectOk(r.state, r.in[0], r.out[1], 0.0);
     r.state = mustOk(start(r.state), "start");
-    SessionGate gate; check(!gate.authorized() && gate.controlRevision() == 0 && !gate.savedState(), "initially unauthorised");
+    SessionGate gate; check(!gate.authorized() && gate.highestControlVersion() == 0 && !gate.savedState(), "initially unauthorised");
     auto t = mustSubmit(gate, r.state, "first submit");
-    check(gate.controlRevision() == 1 && gate.savedState() && *gate.savedState() == r.state, "saved verbatim");
+    check(gate.highestControlVersion() == 1 && gate.savedState() && *gate.savedState() == r.state, "saved verbatim");
     Blocks b = makeBlocks(r.in, r.out, 16, true); checkDense(gate, t, r.state, b, r.in, r.out);
 
     // 8x8 baseline: every input to every output (fan-in 8), varied gains.
@@ -121,7 +135,7 @@ void revocationAndReauthorisation() {
     Blocks b = makeBlocks(r.in, r.out, 4, true); check(gate.process(old, b.inputs, b.outputs), "old ticket works before change");
     // Trusted stop proposal: revokes immediately, installs zero-edge plan.
     SparseState stopped = mustOk(stop(r.state), "stop");
-    SubmitResult rs = gate.submitTrusted(stopped);
+    SubmitResult rs = gate.submitTrusted(stopped, gate.highestControlVersion() + 1);
     check(rs.ok && rs.ticket && *rs.ticket != old, "stop issues a new ticket");
     check(gate.savedState() && gate.savedState()->stopped(), "stop saved verbatim, not auto-unstopped");
     checkRejected(gate, old, b, "revoked old ticket rejected untouched");
@@ -129,7 +143,7 @@ void revocationAndReauthorisation() {
     check(gate.process(*rs.ticket, zb.inputs, zb.outputs), "stopped ticket processes"); checkAllZero(zb);
     // Trusted mute proposal likewise.
     SparseState muted = mustOk(setMuted(r.state, r.in[0], true), "mute");
-    SubmitResult rm = gate.submitTrusted(muted);
+    SubmitResult rm = gate.submitTrusted(muted, gate.highestControlVersion() + 1);
     check(rm.ok && rm.ticket && *rm.ticket != *rs.ticket && *rm.ticket != old, "mute issues new ticket");
     check(gate.savedState() && !gate.savedState()->channels().empty(), "mute saved");
     checkRejected(gate, *rs.ticket, zb, "pre-mute ticket rejected");
@@ -159,25 +173,36 @@ void rosterChangeRequiresNewTicket() {
 void failureRecoveryAndForeign() {
     Roster r(16, 1, 1); connectOk(r.state, r.in[0], r.out[0]);
     r.state = mustOk(start(r.state), "start");
-    SessionGate gate; auto good = mustSubmit(gate, r.state, "initial");
+    SessionGate gate; auto good = mustSubmit(gate, r.state, "initial"); // version 1
     SparseState savedCopy = *gate.savedState();
-    // Illegal-plan rejection itself is Executor::install's job and is
-    // covered at Executor level (gain, duplicates, roster, fan-in);
-    // admission-built states cannot produce a plan Executor rejects
-    // except by exhaustion. The gate's observable failure contract --
-    // trusted failure revokes, saved state survives, recovery needs a
-    // fresh proposal -- is exercised via stale proposals below.
-    // Directly test failure via submitting a state with revision below saved:
-    // rebuild from scratch (revision smaller).
-    Roster fresh(16, 1, 1);
-    SubmitResult rf = gate.submitTrusted(fresh.state);
-    check(!rf.ok && rf.error == GateError::stale_control && !gate.authorized() && !rf.ticket,
-          "stale revision fails closed and revokes");
-    check(gate.savedState() && *gate.savedState() == savedCopy, "saved config preserved on failure");
     Blocks dead = makeBlocks(r.in, r.out, 2, true);
-    checkRejected(gate, good, dead, "old ticket dead after failed proposal");
-    // Recovery: re-propose saved state -> new ticket.
-    auto recovered = mustSubmit(gate, savedCopy, "recovery from saved state");
+
+    // A newer trusted command (version 2) whose plan Executor rejects.
+    // The high-water mark advances even though install fails, the old
+    // ticket is revoked, and the saved state survives verbatim.
+    std::uint32_t badIn = 0, badOut = 0;
+    SparseState bad = invalidPlanState(r.state, badIn, badOut);
+    check(bad.revision() >= savedCopy.revision(), "invalid proposal is not a data-revision replay");
+    SubmitResult rf = gate.submitTrusted(bad, 2);
+    check(!rf.ok && rf.error == GateError::invalid_plan && !gate.authorized() && !rf.ticket &&
+          gate.highestControlVersion() == 2 && rf.highestControlVersion == 2,
+          "high-version invalid plan fails closed and consumes its version");
+    check(gate.savedState() && *gate.savedState() == savedCopy, "saved config preserved on failure");
+    checkRejected(gate, good, dead, "old ticket dead after failed high-version proposal");
+
+    // Duplicate of the failed version and every older version are stale:
+    // resubmitting the saved (or any) state under them grants no ticket.
+    SubmitResult dup = gate.submitTrusted(savedCopy, 2);
+    check(!dup.ok && dup.error == GateError::stale_control && !gate.authorized() && !dup.ticket &&
+          gate.highestControlVersion() == 2, "duplicate of failed version is stale, not recovery");
+    SubmitResult oldVer = gate.submitTrusted(savedCopy, 1);
+    check(!oldVer.ok && oldVer.error == GateError::stale_control && gate.highestControlVersion() == 2,
+          "older version is stale even for the saved state");
+    checkRejected(gate, good, dead, "stale resubmissions grant no ticket");
+
+    // Recovery is a new command: re-approve the saved state with a
+    // strictly higher version. Fresh ticket; saved state plays again.
+    auto recovered = mustSubmit(gate, savedCopy, "recovery from saved state"); // version 3
     check(recovered != good, "recovery issues a new ticket");
     Blocks b = makeBlocks(r.in, r.out, 4); check(gate.process(recovered, b.inputs, b.outputs), "recovered ticket works");
     // Foreign / forged / default tickets never reach output.
@@ -186,33 +211,110 @@ void failureRecoveryAndForeign() {
     Executor::Ticket forged = recovered; forged.generation += 1;
     checkRejected(gate, forged, b, "forged generation rejected");
     checkRejected(gate, Executor::Ticket{}, b, "default ticket rejected");
-    // Unknown source: rejected, no revocation, no revision advance.
-    auto revBefore = gate.controlRevision();
-    SubmitResult ru = gate.submitTrusted(savedCopy, static_cast<ControlSource>(99));
+    // Unknown source: rejected, no revocation, no high-water movement.
+    // A version 99 presented under an unknown source must not poison
+    // the mark: the next trusted version (4, not 100) still works.
+    auto hwBefore = gate.highestControlVersion();
+    SubmitResult ru = gate.submitTrusted(savedCopy, 99, static_cast<ControlSource>(99));
     check(!ru.ok && ru.error == GateError::unknown_source && gate.authorized() &&
-          gate.controlRevision() == revBefore, "unknown source rejected without revoking");
+          gate.highestControlVersion() == hwBefore, "unknown source rejected without revoking or moving high-water");
     Blocks ub = makeBlocks(r.in, r.out, 2);
     check(gate.process(recovered, ub.inputs, ub.outputs), "current ticket survives unknown-source attempt");
+    auto afterUnknown = mustSubmit(gate, savedCopy, "trusted version below unknown-source 99 still works");
+    check(afterUnknown != recovered, "post-unknown-source re-approval issues a new ticket");
 }
 
-void invalidPlanRevokes() {
-    // Executor-level invalid plan reachable through admission is only via
-    // states admission cannot produce; the gate still delegates to
-    // Executor::install. Verify the gate's failure path using a state
-    // that Executor rejects: tier/budget mismatch cannot be built via
-    // admission either, so exercise process-rejection for a ticket
-    // issued before a failed *stale* proposal (covered above) and
-    // confirm control revision advances monotonically across failures.
+void staleDuplicateRevokesWithoutGranting() {
+    Roster r(16, 1, 1); connectOk(r.state, r.in[0], r.out[0]);
+    r.state = mustOk(start(r.state), "start");
+    SessionGate gate; auto good = mustSubmit(gate, r.state, "initial"); // version 1
+    SparseState savedCopy = *gate.savedState();
+    Blocks b = makeBlocks(r.in, r.out, 4, true);
+    check(gate.process(good, b.inputs, b.outputs), "good ticket works before duplicate");
+    // Duplicate command (same version, same state): rejected, grants
+    // nothing, and -- as with every trusted-source attempt -- revokes
+    // the current ticket fail-closed.
+    SubmitResult dup = gate.submitTrusted(savedCopy, 1);
+    check(!dup.ok && dup.error == GateError::stale_control && !gate.authorized() && !dup.ticket &&
+          gate.highestControlVersion() == 1 && gate.savedState() && *gate.savedState() == savedCopy,
+          "duplicate version rejected without granting or moving high-water");
+    checkRejected(gate, good, b, "old ticket dead after duplicate attempt");
+    // A different valid state under a stale version is likewise not installed.
+    SparseState muted = mustOk(setMuted(r.state, r.in[0], true), "mute");
+    SubmitResult staleMuted = gate.submitTrusted(muted, 1);
+    check(!staleMuted.ok && staleMuted.error == GateError::stale_control &&
+          gate.savedState() && *gate.savedState() == savedCopy, "stale version cannot install a new state");
+    // Recovery with a new version installs it; the gate never lifts
+    // the mute implicitly.
+    auto m = mustSubmit(gate, muted, "mute under new version");
+    check(gate.savedState() && gate.savedState()->channels()[0].muted, "mute saved verbatim");
+    Blocks zb = makeBlocks(r.in, r.out, 4, true);
+    check(gate.process(m, zb.inputs, zb.outputs), "muted ticket processes"); checkAllZero(zb);
+}
+
+void recoveryPreservesMuteAndStop() {
+    Roster r(16, 1, 1); connectOk(r.state, r.in[0], r.out[0]);
+    r.state = mustOk(start(r.state), "start");
+    SessionGate gate; mustSubmit(gate, r.state, "initial");
+    // Save a stopped state, then fail a higher-version command.
+    SparseState stopped = mustOk(stop(r.state), "stop");
+    auto stopTicket = mustSubmit(gate, stopped, "stop saved");
+    SparseState stoppedCopy = *gate.savedState();
+    std::uint32_t badIn = 0, badOut = 0;
+    SparseState bad = invalidPlanState(r.state, badIn, badOut);
+    check(!gate.submitTrusted(bad, gate.highestControlVersion() + 1).ok, "high-version failure after stop");
+    Blocks deadStop = makeBlocks(r.in, r.out, 2, true);
+    checkRejected(gate, stopTicket, deadStop, "stop ticket dead after failure");
+    // Re-approving the saved state under a new version restores the
+    // stopped plan verbatim: still stopped, still silent.
+    auto recovered = mustSubmit(gate, stoppedCopy, "re-approve saved stopped state");
+    check(recovered != stopTicket && gate.savedState() && *gate.savedState() == stoppedCopy &&
+          gate.savedState()->stopped(), "recovery re-approves stopped state verbatim");
+    Blocks zb = makeBlocks(r.in, r.out, 4, true);
+    check(gate.process(recovered, zb.inputs, zb.outputs), "recovered stopped ticket processes"); checkAllZero(zb);
+}
+
+void dataRevisionIsNotAuthorization() {
+    // Permission (controlVersion) and data revision are separate: a
+    // higher controlVersion may explicitly re-approve a lower
+    // data-revision state; the same state under a stale version may not.
+    Roster r(16, 1, 1); connectOk(r.state, r.in[0], r.out[0]);
+    r.state = mustOk(start(r.state), "start");
+    SessionGate gate; mustSubmit(gate, r.state, "initial");
+    Roster fresh(16, 1, 1); // Lower data revision than the saved state.
+    check(fresh.state.revision() < gate.savedState()->revision(), "fresh roster has lower data revision");
+    auto rolled = mustSubmit(gate, fresh.state, "lower data revision under new control version");
+    check(gate.savedState() && *gate.savedState() == fresh.state, "explicit new command may re-approve lower data revision");
+    Blocks zb = makeBlocks(fresh.in, fresh.out, 4, true);
+    check(gate.process(rolled, zb.inputs, zb.outputs), "rolled-back ticket processes"); checkAllZero(zb);
+    // The same fresh state under the now-stale version grants nothing.
+    SubmitResult stale = gate.submitTrusted(fresh.state, gate.highestControlVersion());
+    check(!stale.ok && stale.error == GateError::stale_control && !gate.authorized(),
+          "same state under stale control version rejected");
+}
+
+void highWaterSurvivesInvalidPlan() {
     Roster r(16, 1, 1); connectOk(r.state, r.in[0], r.out[0]); r.state = mustOk(start(r.state), "start");
     SessionGate gate; mustSubmit(gate, r.state, "initial");
-    Roster empty(16, 1, 1); // lower revision
-    check(!gate.submitTrusted(empty.state).ok && gate.controlRevision() == 2, "failed proposal advances revision");
-    check(!gate.submitTrusted(empty.state).ok && gate.controlRevision() == 3, "revision monotonic across failures");
+    std::uint32_t badIn = 0, badOut = 0;
+    SparseState bad = invalidPlanState(r.state, badIn, badOut);
+    check(!gate.submitTrusted(bad, 2).ok && gate.highestControlVersion() == 2,
+          "invalid plan advances high-water");
+    check(!gate.submitTrusted(r.state, 2).ok && gate.highestControlVersion() == 2,
+          "duplicate after invalid plan is stale, high-water unchanged");
+    check(!gate.submitTrusted(r.state, 1).ok && gate.highestControlVersion() == 2,
+          "older version after invalid plan is stale, high-water unchanged");
+    auto recovered = mustSubmit(gate, *gate.savedState(), "recovery under new version");
+    check(gate.highestControlVersion() == 3, "recovery advances high-water only via new version");
+    Blocks b = makeBlocks(r.in, r.out, 4);
+    check(gate.process(recovered, b.inputs, b.outputs), "recovered ticket works");
 }
 } // namespace
 int main() {
     normalAnd8x8(); revocationAndReauthorisation(); rosterChangeRequiresNewTicket();
-    failureRecoveryAndForeign(); invalidPlanRevokes();
+    failureRecoveryAndForeign(); staleDuplicateRevokesWithoutGranting();
+    recoveryPreservesMuteAndStop(); dataRevisionIsNotAuthorization();
+    highWaterSurvivesInvalidPlan();
     std::cout << "sparse_session_gate_tests: all checks passed\n";
     return 0;
 }
