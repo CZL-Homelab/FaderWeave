@@ -126,6 +126,9 @@ void Session::apply(const Matrix& matrix) {
     if (matrix.inputs != pending.inputs || matrix.outputs != pending.outputs) throw std::logic_error("Audio shape");
     pending.replace(matrix);
     attachAlignment();
+    // FX compressor readings are keyed by the previous plan's DSP slots.
+    // Never expose them while the newer pending plan is still unapplied.
+    report.meters.fxCompressor = {};
     changed = true;
     controlPending.store(true,std::memory_order_release);
 }
@@ -558,7 +561,11 @@ void Session::run(Patch patch, bool probe) noexcept {
                     std::unique_lock lock(mutex, std::try_to_lock);
                     if (lock) {
                         const unsigned priorResyncs = report.meters.resyncs;
-                        merge(report.meters, mixer->readMeters());
+                        auto meters = mixer->readMeters();
+                        // A newer plan may be waiting for the pump. Its slots
+                        // need not match the just-rendered plan's readings.
+                        if (changed) meters.fxCompressor = {};
+                        merge(report.meters, meters);
                         if (programme && !meterChanged) {
                             if (report.meters.resyncs != priorResyncs) programme->gap();
                             report.programme = programme->reading();

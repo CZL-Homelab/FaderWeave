@@ -1243,6 +1243,88 @@ void compressorReadings() {
     check(!cleared.fxCompressor[resyncBus].live ||
           std::abs(cleared.fxCompressor[resyncBus].gain - 1) < 1e-6f,
           "resync clear drops the stale bus compressor reduction");
+
+    // Apply-time cleanup paths: closed route, output reset, input/output
+    // rebind, missing output and bus mode change. None may carry a live
+    // reduction into the next plan or reroute it to another compressor.
+    auto cleanupMixer = std::make_unique<Mixer>();
+    Matrix cleanupPlan;
+    cleanupPlan.inputs = cleanupPlan.outputs = 1;
+    cleanupPlan.sends[0][0] = {1, 1};
+    attach(cleanupPlan, 0, 0, {comp});
+    attach(cleanupPlan, fx::bus, 0, {comp});
+    const auto cleanupSend = cleanupPlan.effects.rack(0, 0).front().slot;
+    const auto cleanupBus = cleanupPlan.effects.rack(fx::bus, 0).front().slot;
+    check(cleanupSend != cleanupBus, "cleanup fixture has distinct slots");
+    cleanupMixer->apply(cleanupPlan);
+    signal.fill({0.4f, 0});
+    const auto cleanupTick = [&] {
+        cleanupMixer->capture(0, signal);
+        cleanupMixer->render(0, out);
+    };
+    for (int i = 0; i < 5; ++i) cleanupTick();
+    auto cleanup = cleanupMixer->readMeters();
+    check(cleanup.fxCompressor[cleanupSend].live &&
+          cleanup.fxCompressor[cleanupBus].live,
+          "cleanup fixture is live before changes");
+    auto closed = cleanupPlan;
+    closed.sends[0][0] = {};
+    cleanupMixer->apply(closed);
+    cleanup = cleanupMixer->readMeters();
+    check(!cleanup.fxCompressor[cleanupSend].live &&
+          !cleanup.fxCompressor[cleanupBus].live,
+          "closing a route invalidates both compressor readings immediately");
+    for (int i = 0; i < 3; ++i) cleanupTick();
+    cleanup = cleanupMixer->readMeters();
+    check(!cleanup.fxCompressor[cleanupSend].live &&
+          !cleanup.fxCompressor[cleanupBus].live,
+          "closed route and paused bus keep readings unavailable");
+    for (const auto s : out) check(s.l == 0 && s.r == 0, "closed route is silent");
+
+    const auto expectDeadThenLive = [&](const char* dead, const char* live,
+                                        auto&& mutate) {
+        cleanupMixer->apply(cleanupPlan);
+        for (int i = 0; i < 4; ++i) cleanupTick();
+        cleanupMixer->readMeters();
+        mutate();
+        auto reading = cleanupMixer->readMeters();
+        check(!reading.fxCompressor[cleanupSend].live &&
+              !reading.fxCompressor[cleanupBus].live, dead);
+        for (int i = 0; i < 3; ++i) cleanupTick();
+        reading = cleanupMixer->readMeters();
+        check(reading.fxCompressor[cleanupSend].live &&
+              reading.fxCompressor[cleanupBus].live, live);
+    };
+    expectDeadThenLive("input rebind clears FX compressor readings",
+                       "render after input rebind repopulates FX readings",
+                       [&] { cleanupMixer->replacePort(0, false); });
+    expectDeadThenLive("output rebind clears FX compressor readings",
+                       "render after output rebind repopulates FX readings",
+                       [&] { cleanupMixer->replacePort(0, true); });
+    expectDeadThenLive("bus mode change clears FX compressor readings",
+                       "render after bus mode change repopulates FX readings",
+                       [&] {
+                           auto mono = cleanupPlan;
+                           mono.modes[0] = BusMode::mono;
+                           cleanupMixer->apply(mono);
+                       });
+    cleanupMixer->apply(cleanupPlan);
+    for (int i = 0; i < 4; ++i) cleanupTick();
+    cleanupMixer->readMeters();
+    cleanupMixer->disconnectOutput(0);
+    cleanup = cleanupMixer->readMeters();
+    check(!cleanup.fxCompressor[cleanupSend].live &&
+          !cleanup.fxCompressor[cleanupBus].live,
+          "disconnected output clears FX compressor readings");
+    cleanupTick();
+    for (const auto s : out) check(s.l == 0 && s.r == 0, "missing output stays silent");
+    check(!cleanupMixer->readMeters().fxCompressor[cleanupBus].live,
+          "paused missing output keeps bus reading unavailable");
+    cleanupMixer->replacePort(0, true);
+    for (int i = 0; i < 3; ++i) cleanupTick();
+    cleanup = cleanupMixer->readMeters();
+    check(cleanup.fxCompressor[cleanupBus].live,
+          "reconnected output repopulates bus reading");
 }
 
 } // namespace

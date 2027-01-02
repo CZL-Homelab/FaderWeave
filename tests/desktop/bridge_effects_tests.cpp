@@ -43,6 +43,57 @@ bool fxCompressorLevels() {
     return seen >= 3 && live > 0 && emptied && !invalid && !bridge.active();
 }
 
+
+// A plan update that deletes a send compressor and creates a new bus
+// compressor reusing its DSP slot must not report the old live reduction
+// for the new node between the request and the worker's next publication.
+bool fxCompressorPlanSwitch() {
+    using fw::json::Value;
+    for (int round = 0; round < 3; ++round) {
+        int phase = 0;
+        unsigned oldLive = 0, stale = 0, fresh = 0, invalid = 0;
+        fw::StudioBridge bridge([&](std::wstring_view text) {
+            if (text.find(L"levels") == text.npos) return;
+            const auto data = Value::parse(text);
+            const auto* fx = data.find(L"fxCompressor");
+            if (!fx) { if (phase) ++invalid; return; }
+            const auto& sources = fx->array();
+            if (sources.size() != 2) { ++invalid; return; }
+            const auto& rack = sources.at(phase ? 1 : 0).array().at(0).array();
+            if (rack.empty()) return;
+            if (rack.size() != 1) { ++invalid; return; }
+            const auto& entry = rack.at(0).array();
+            if (entry.size() != 3 || entry.at(2).number() != 0.0) { ++invalid; return; }
+            const double db = entry.at(0).number();
+            const bool live = entry.at(1).boolean();
+            if (!std::isfinite(db) || db > 0.0 || db < -60.0 || (!live && db != 0.0)) {
+                ++invalid;
+                return;
+            }
+            if (!phase) { if (live && db < -10.0) ++oldLive; }
+            else if (live && db < -1.0) ++stale;
+            else if (live && db > -0.05 && db < 0.05) ++fresh;
+        }, {}, true);
+        bridge.request(LR"({"action":"start","run":1,"probe":true,"inputs":["x"],"outputs":["y"],
+            "plan":{"sends":[[1,1]],"processing":[[false,false,false]],
+            "racks":[[0,0,[["compressor",0,0,-50,20,0,1,0,0]]]]}})");
+        if (!bridge.active()) return false;
+        for (int tick = 0; tick < 400 && oldLive < 3; ++tick) { pause(5); bridge.poll(); }
+        if (oldLive < 3) return false;
+        // Let one old-plan publication reach Session::report before the mix.
+        pause(45);
+        phase = 1;
+        bridge.request(LR"({"action":"mix","run":1,"revision":1,"plan":{"sends":[[1,1]],
+            "processing":[[false,false,false]],
+            "racks":[[-1,0,[["compressor",0,0,-20,1,0,100,0,0]]]]}})");
+        bridge.poll();
+        for (int tick = 0; tick < 400 && fresh < 3; ++tick) { pause(5); bridge.poll(); }
+        bridge.stop();
+        for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+        if (fresh < 3 || stale || invalid || bridge.active()) return false;
+    }
+    return true;
+}
 int main() {
     int failures = 0;
     fw::StudioBridge bridge([&](std::wstring_view message) {
@@ -86,5 +137,6 @@ int main() {
     for (int i = 0; i < 400 && bridge.active(); ++i) { pause(5); bridge.poll(); }
     if (bridge.active() || failures != rejected + 1) return 4;
     if (!fxCompressorLevels()) return 5;
+    if (!fxCompressorPlanSwitch()) return 6;
     std::cout << "Synthetic bridge effects validation and fail-closed edits passed.\n";
 }
