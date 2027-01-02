@@ -49,6 +49,18 @@ int main() try {
               "receipt serial wrapped at UINT64_MAX");
         check(fw::nextPlanSerial(1, exhausted) == 0 && exhausted, "exhausted receipt serial recovered");
     }
+    // Run epoch boundary, exercised directly (not 2^64 calls):
+    // 0 -> 1, ordinary increment, UINT64_MAX exhausts instead of
+    // wrapping, and exhaustion never recovers for the object.
+    {
+        bool exhausted = false;
+        check(fw::nextRunEpoch(0, exhausted) == 1 && !exhausted, "first run epoch is not 1");
+        check(fw::nextRunEpoch(41, exhausted) == 42 && !exhausted, "run epoch did not increment");
+        check(fw::nextRunEpoch(std::numeric_limits<std::uint64_t>::max(), exhausted) == 0 &&
+              exhausted,
+              "run epoch wrapped at UINT64_MAX");
+        check(fw::nextRunEpoch(1, exhausted) == 0 && exhausted, "exhausted run epoch recovered");
+    }
     fw::WorkerLoad load;
     check(load.percent()<0, "empty load");
     load.add(1, 1ms, 10ms);
@@ -164,15 +176,28 @@ int main() try {
               "late apply polluted the fault receipt");
     }
     // Restart: the receipt restarts at 1 and goes unknown (0 applied)
-    // to actual only after the new run applies its first plan.
+    // to actual only after the new run applies its first plan, but
+    // the native run epoch never repeats: it is monotonic for the
+    // life of this Session object, and terminal polls report 0.
     session.start({}, matrix, true);
-    until(session, [](auto status) {
+    std::uint64_t firstEpoch = 0;
+    until(session, [&](auto status) {
+        if (status.runEpoch == 0) return false;
+        firstEpoch = status.runEpoch;
         return status.phase == fw::Phase::running && status.updated &&
                status.planAccepted == 1 && status.planApplied == 1;
     });
+    check(firstEpoch != 0, "running run reported no epoch");
     session.stop();
     until(session, [](auto status) { return status.phase == fw::Phase::stopped; });
+    check(session.poll().runEpoch == 0, "terminal leaked the run epoch");
     session.start({}, matrix, true);
+    until(session, [&](auto status) {
+        return status.phase == fw::Phase::running && status.updated &&
+               status.planAccepted == 1 && status.planApplied == 1 &&
+               status.runEpoch != 0 && status.runEpoch != firstEpoch;
+    });
+    check(session.poll().runEpoch != firstEpoch, "restart reused the run epoch");
     session.stop();
     until(session, [](auto status) { return status.phase == fw::Phase::stopped; });
     std::cout << "Native probe start, mute, stop, re-open and cancel passed without devices.\n";

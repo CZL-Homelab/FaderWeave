@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "session.hpp"
 #include <bit>
+#include <limits>
 #include <chrono>
 #include <new>
 #include <stdexcept>
@@ -112,6 +113,17 @@ void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
         controlPending.store(false,std::memory_order_relaxed);
         pending = matrix;
         attachAlignment();
+        // The epoch counter is lifetime-scoped: it is never reset
+        // here. Every start that reaches this lock consumes a fresh
+        // epoch; an exhausted sequence reports 0 (fail closed for
+        // freshness consumers) while the run still starts normally.
+        if (const auto epoch = nextRunEpoch(issuedRunEpoch, runEpochExhausted)) {
+            issuedRunEpoch = epoch;
+            currentRunEpoch = epoch;
+        } else {
+            issuedRunEpoch = std::numeric_limits<std::uint64_t>::max();
+            currentRunEpoch = 0;
+        }
         if (const auto serial = nextPlanSerial(issuedPlanSerial, planSerialExhausted)) {
             issuedPlanSerial = serial;
             pendingPlanSerial = serial;
@@ -123,6 +135,7 @@ void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
         backend.reset();
         issuedPlanSerial = pendingPlanSerial = appliedPlanSerial = 0;
         planSerialExhausted = false;
+        currentRunEpoch = 0; // The issued epoch stays consumed.
         report = {};
         throw;
     }
@@ -231,6 +244,7 @@ Status Session::poll() {
         result = report;
         result.planAccepted = pendingPlanSerial;
         result.planApplied = appliedPlanSerial;
+        result.runEpoch = currentRunEpoch;
         report.swapTicket = 0;
         report.swapFault = Fault::none;
         report.updated = false;
@@ -245,6 +259,7 @@ Status Session::poll() {
         std::lock_guard lock(mutex);
         issuedPlanSerial = pendingPlanSerial = appliedPlanSerial = 0;
         planSerialExhausted = false;
+        currentRunEpoch = 0;
         requestedMeter.reset();
         backend.reset();
         syncStorage = {};
@@ -644,6 +659,7 @@ void Session::run(Patch patch, bool probe) noexcept {
     std::lock_guard lock(mutex);
     issuedPlanSerial = pendingPlanSerial = appliedPlanSerial = 0;
     planSerialExhausted = false;
+    currentRunEpoch = 0;
     if (quit && !pumpFailed) error = Fault::none;
     recorder.stop(error == Fault::none ? RecordError::none : RecordError::interrupted);
     Status terminal{error == Fault::none ? Phase::stopped : Phase::failed, error};

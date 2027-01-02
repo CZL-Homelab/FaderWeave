@@ -13,39 +13,46 @@
 // user reviewed is still the plan the worker applied. This bridge
 // captures a review only when a fresh Session poll shows a running
 // run whose accepted and applied plan receipts are exactly equal
-// (and non-zero), and re-polls before every arm, bind and begin.
-// A superseded serial, a lagging applied receipt, a terminal or
-// idle phase, an unknown (0) receipt, a changed run/revision/
-// binding, a changed query, a foreign issuer or a request that no
-// longer matches the captured approval poisons the capture (or expires
-// the active approval, for bind/begin): it can
-// never arm, bind or begin, even if the same serial later reappears
-// after a restart (Session re-issues serials from 1 per run).
+// (and non-zero) under a non-zero native run epoch, and re-polls
+// before every arm, bind and begin. A superseded serial, a lagging
+// applied receipt, a terminal or idle phase, an unknown (0) epoch
+// or receipt, a changed epoch, a changed run/revision/binding, a
+// changed query, a foreign issuer or a request that no longer
+// matches the captured approval poisons the capture (or expires
+// the active approval, for bind/begin): it can never arm, bind or
+// begin. The epoch is issued by Session itself, is monotonic for
+// the life of one Session object and is never reused, so a
+// restart that re-issues plan serial 1 still presents a different
+// epoch even when no poll ever observed the intervening stop.
 // Only a fresh, explicit LocalForeground approval with an exact
-// native accepted/applied match is handed to the original gate,
-// which still rejects Scene, Phone, Macro and Reconnect sources
-// itself. A gate rejection (for example a wrong generation) does
-// not burn the capture.
+// native epoch and accepted/applied match is handed to the
+// original gate, which still rejects Scene, Phone, Macro and
+// Reconnect sources itself. A gate rejection (for example a
+// wrong generation) does not burn the capture.
 //
-// Honest boundaries: the Session layer exposes only phase and the
-// two serials. Run, revision, binding and the query number are
-// owner-supplied identities (the same values StudioBridge keeps as
-// runId/version/binding and the JS plan-receipt cache keeps as its
-// bounded query sequence); this bridge binds an approval to the
-// exact identity and query presented at capture and requires the
-// caller to re-present the current identity at every step, but it
-// cannot itself prove the caller presented the current one. If no
-// poll ever observes a stop between capture and arm, a restarted
-// run re-issuing the same serial is indistinguishable at this
-// layer; the poison latch covers every observed termination.
-// Polling is host-thread only, exactly like Session::poll, and the
-// bridge holds no threads, timers, queues or sinks of its own.
-// The referenced coordinator and the poll callable must outlive
-// the bridge. A diagnostic receipt alone never authorizes a take:
-// capture still requires the explicit source and confirmation
+// Honest boundaries: the Session layer exposes phase, the run
+// epoch and the two serials. Run, revision, binding and the
+// query number are owner-supplied identities (the same values
+// StudioBridge keeps as runId/version/binding and the JS
+// plan-receipt cache keeps as its bounded query sequence);
+// this bridge binds an approval to the exact identity and
+// query presented at capture and requires the caller to
+// re-present the current identity at every step, but it
+// cannot itself prove the caller presented the current one.
+// The native epoch is independent of those caller tokens: it
+// distinguishes runs on its own, while the identity still
+// distinguishes reviewed plans within a run. The bridge takes
+// a fixed Session reference and a coordinator reference only:
+// there is no poll callable, cache or diagnostic input, so a
+// JS plan-receipt diagnostic can never grant, refresh or
+// substitute for a native approval. Polling is host-thread
+// only, exactly like Session::poll, and the bridge holds no
+// threads, timers, queues or sinks of its own. The referenced
+// Session and coordinator must outlive the bridge. A
+// diagnostic receipt alone never authorizes a take: capture
+// still requires the explicit source and confirmation
 // values, and only armFresh forwards to the gate.
 #include <cstdint>
-#include <functional>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -82,6 +89,8 @@ enum class FreshnessError {
     query_unknown,     // Query is 0 or above kMaxQuery.
     query_mismatch,    // Re-presented query differs from capture.
     not_running,       // Fresh poll phase is not running.
+    epoch_unknown,     // Fresh poll run epoch is 0 (terminal or exhausted).
+    epoch_mismatch,    // Fresh poll run epoch differs from captured epoch.
     unknown_receipt,   // Fresh poll accepted/applied is 0.
     serial_mismatch,   // Fresh poll accepted/applied differ from captured serial.
 };
@@ -109,6 +118,7 @@ inline bool isValidIdentity(const PlanIdentity& identity) noexcept {
 // by the caller cannot be replayed silently.
 struct FreshCapture {
     PlanIdentity identity{};
+    std::uint64_t epoch = 0;   // Captured native Session run epoch.
     std::uint64_t serial = 0;  // Captured accepted == applied serial.
     std::uint64_t issuer = 0;  // Gate issuer that must arm from this capture.
     TakeSource source = TakeSource::LocalForeground;
@@ -116,7 +126,7 @@ struct FreshCapture {
     bool poisoned = false;
     bool consumed = false;
 
-    bool usable() const noexcept { return serial != 0 && !poisoned && !consumed; }
+    bool usable() const noexcept { return epoch != 0 && serial != 0 && !poisoned && !consumed; }
 };
 
 struct FreshArmResult {
@@ -140,12 +150,14 @@ struct FreshBeginResult {
 
 class FreshTakeGate {
 public:
-    // `poll` must return the Session status exactly as
-    // Session::poll() does (fresh, not a cached status). Only the
-    // synthetic probe path is exercised by tests; no device or
-    // host backend is involved.
-    FreshTakeGate(MultiTrackTakeCoordinator& coordinator, std::function<fw::Status()> poll)
-        : coordinator_(coordinator), poll_(std::move(poll)) {}
+    // The gate polls exactly this Session, by fixed reference, on
+    // every freshness check. Only the synthetic probe path is
+    // exercised by tests; no device or host backend is involved.
+    FreshTakeGate(MultiTrackTakeCoordinator& coordinator, fw::Session& session)
+        : coordinator_(coordinator), session_(session) {}
+
+    fw::Session& session() noexcept { return session_; }
+    const fw::Session& session() const noexcept { return session_; }
 
     FreshTakeGate(const FreshTakeGate&) = delete;
     FreshTakeGate& operator=(const FreshTakeGate&) = delete;
@@ -157,27 +169,30 @@ public:
     bool hasFreshApproval() const noexcept { return active_.has_value(); }
 
     // Capture a review, polling once. Returns nullopt unless the
-    // identity is valid and the fresh poll is running with
-    // accepted == applied != 0. Capturing changes nothing in the
+    // identity is valid and the fresh poll is running with a
+    // non-zero epoch and accepted == applied != 0. Capturing
+    // changes nothing in the
     // coordinator and never touches a sink.
     std::optional<FreshCapture> capture(PlanIdentity identity, TakeSource source,
                                         bool foregroundConfirmed) const {
-        if (!isValidIdentity(identity) || !poll_) return std::nullopt;
-        const fw::Status status = poll_();
-        if (status.phase != fw::Phase::running || status.planAccepted == 0 ||
-            status.planApplied == 0 || status.planAccepted != status.planApplied)
+        if (!isValidIdentity(identity)) return std::nullopt;
+        const fw::Status status = session_.poll();
+        if (status.phase != fw::Phase::running || status.runEpoch == 0 ||
+            status.planAccepted == 0 || status.planApplied == 0 ||
+            status.planAccepted != status.planApplied)
             return std::nullopt;
-        return FreshCapture{identity, status.planAccepted, coordinator_.authorization().issuer(),
-                            source, foregroundConfirmed, false, false};
+        return FreshCapture{identity, status.runEpoch, status.planAccepted,
+                            coordinator_.authorization().issuer(), source,
+                            foregroundConfirmed, false, false};
     }
 
     // Arm through the original gate only when the capture is still
     // usable, the re-presented identity and query match it, the
     // request still matches the captured approval, and a fresh
-    // poll shows running with accepted == applied == captured
-    // serial. Any failure leaves the coordinator untouched; a
-    // freshness failure poisons the capture, a gate rejection
-    // does not.
+    // poll shows running with the captured epoch and accepted ==
+    // applied == captured serial. Any failure leaves the
+    // coordinator untouched; a freshness failure poisons the
+    // capture, a gate rejection does not.
     FreshArmResult armFresh(FreshCapture& capture, PlanIdentity current,
                             const ArmRequest& request) {
         if (!capture.usable())
@@ -198,21 +213,22 @@ public:
             return {false, TakeError::none, presentation};
         }
         FreshnessError pollError = FreshnessError::none;
-        if (!pollFresh(capture.serial, pollError)) {
+        if (!pollFresh(capture.epoch, capture.serial, pollError)) {
             capture.poisoned = true;
             return {false, TakeError::none, pollError};
         }
         const TakeResult result = coordinator_.arm(request);
         if (!result.ok) return {false, result.error, FreshnessError::none};
         capture.consumed = true;
-        active_ = ActiveApproval{capture.identity, capture.serial, capture.issuer, capture.source,
-                                 capture.foregroundConfirmed};
+        active_ = ActiveApproval{capture.identity, capture.epoch, capture.serial, capture.issuer,
+                                 capture.source, capture.foregroundConfirmed};
         return {true, TakeError::none, FreshnessError::none};
     }
 
     // Bind sinks only when an active fresh approval exists, the
     // re-presented identity and query still match it, and a fresh
-    // poll still shows the captured serial applied. A freshness
+    // poll still shows the captured epoch and serial applied.
+    // A freshness
     // failure expires the active approval and leaves the gate
     // Armed with no sink touched; the caller must stop() the
     // coordinator and capture a new approval.
@@ -226,7 +242,7 @@ public:
             return {false, CoordinatorError::none, presentation};
         }
         FreshnessError pollError = FreshnessError::none;
-        if (!pollFresh(active_->serial, pollError)) {
+        if (!pollFresh(active_->epoch, active_->serial, pollError)) {
             active_.reset();
             return {false, CoordinatorError::none, pollError};
         }
@@ -236,8 +252,8 @@ public:
     }
 
     // Begin only when an active fresh approval exists and a fresh
-    // poll still shows the captured serial applied on a running
-    // session. Same expiry rule as bindFresh.
+    // poll still shows the captured epoch and serial applied on a
+    // running session. Same expiry rule as bindFresh.
     FreshBeginResult beginFresh(std::uint64_t expectedGeneration, PlanIdentity current) {
         if (!active_) return {false, TakeError::none, FreshnessError::no_capture, std::nullopt};
         FreshnessError presentation = FreshnessError::none;
@@ -246,7 +262,7 @@ public:
             return {false, TakeError::none, presentation, std::nullopt};
         }
         FreshnessError pollError = FreshnessError::none;
-        if (!pollFresh(active_->serial, pollError)) {
+        if (!pollFresh(active_->epoch, active_->serial, pollError)) {
             active_.reset();
             return {false, TakeError::none, pollError, std::nullopt};
         }
@@ -276,6 +292,7 @@ public:
 private:
     struct ActiveApproval {
         PlanIdentity identity{};
+        std::uint64_t epoch = 0;
         std::uint64_t serial = 0;
         std::uint64_t issuer = 0;
         TakeSource source = TakeSource::LocalForeground;
@@ -306,13 +323,22 @@ private:
         return true;
     }
 
-    // One fresh poll against the captured serial: pure apart
+    // One fresh poll against the captured epoch and serial:
+    // pure apart
     // from the poll itself, no mutation. Callers poison or
     // expire their approval on failure.
-    bool pollFresh(std::uint64_t serial, FreshnessError& error) const {
-        const fw::Status status = poll_ ? poll_() : fw::Status{};
+    bool pollFresh(std::uint64_t epoch, std::uint64_t serial, FreshnessError& error) const {
+        const fw::Status status = session_.poll();
         if (status.phase != fw::Phase::running) {
             error = FreshnessError::not_running;
+            return false;
+        }
+        if (status.runEpoch == 0) {
+            error = FreshnessError::epoch_unknown;
+            return false;
+        }
+        if (status.runEpoch != epoch) {
+            error = FreshnessError::epoch_mismatch;
             return false;
         }
         if (status.planAccepted == 0 || status.planApplied == 0) {
@@ -327,7 +353,7 @@ private:
     }
 
     MultiTrackTakeCoordinator& coordinator_;
-    std::function<fw::Status()> poll_;
+    fw::Session& session_;
     std::optional<ActiveApproval> active_;
 };
 

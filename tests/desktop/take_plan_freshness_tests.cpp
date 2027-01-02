@@ -43,8 +43,8 @@ void untilApplied(Session& session, std::uint64_t serial, const char* what) {
     const auto deadline = std::chrono::steady_clock::now() + 3s;
     while (std::chrono::steady_clock::now() < deadline) {
         const Status status = session.poll();
-        if (status.phase == Phase::running && status.planAccepted == serial &&
-            status.planApplied == serial)
+        if (status.phase == Phase::running && status.runEpoch != 0 &&
+            status.planAccepted == serial && status.planApplied == serial)
             return;
         if (status.phase == Phase::failed) throw std::runtime_error("Probe failed");
         std::this_thread::sleep_for(5ms);
@@ -96,7 +96,7 @@ std::vector<MultiTrackFrame> framesOf(const std::vector<std::uint8_t>& a,
 void captureBeforeStartReturnsNullopt() {
     Session session;
     MultiTrackTakeCoordinator take(2);
-    FreshTakeGate gate(take, [&] { return session.poll(); });
+    FreshTakeGate gate(take, session);
     check(!gate.capture(identity(), TakeSource::LocalForeground, true).has_value(),
           "capture before any run must be nullopt");
     check(!gate.capture(PlanIdentity{0, 1, 7, 1}, TakeSource::LocalForeground, true).has_value(),
@@ -112,11 +112,12 @@ void happyPathFreshApprovalRunsAndSeals() {
     untilApplied(session, 1, "initial plan not applied");
     MemorySink programme, host;
     MultiTrackTakeCoordinator take(2);
-    FreshTakeGate gate(take, [&] { return session.poll(); });
+    FreshTakeGate gate(take, session);
 
     auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
     check(captured.has_value(), "fresh applied plan must capture");
-    check(captured->serial == 1 && captured->usable(), "capture binds serial 1");
+    check(captured->serial == 1 && captured->epoch != 0 && captured->usable(),
+          "capture binds serial 1 under a live epoch");
     const auto armed = gate.armFresh(*captured, identity(),
                                      ArmRequest{TakeSource::LocalForeground, true, roster(),
                                                 "fresh-1", 1});
@@ -143,7 +144,7 @@ void nonForegroundAndUnconfirmedNeverReachGate() {
     untilApplied(session, 1, "initial plan not applied");
     MemorySink programme, host;
     MultiTrackTakeCoordinator take(2);
-    FreshTakeGate gate(take, [&] { return session.poll(); });
+    FreshTakeGate gate(take, session);
 
     for (TakeSource bad : {TakeSource::Scene, TakeSource::Phone, TakeSource::Macro,
                            TakeSource::Reconnect, static_cast<TakeSource>(99)}) {
@@ -193,7 +194,7 @@ void gateRejectionDoesNotBurnCapture() {
     session.start({}, baseMatrix(), true);
     untilApplied(session, 1, "initial plan not applied");
     MultiTrackTakeCoordinator take(2);
-    FreshTakeGate gate(take, [&] { return session.poll(); });
+    FreshTakeGate gate(take, session);
     auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
     const auto wrong = gate.armFresh(
         *captured, identity(),
@@ -221,7 +222,7 @@ void supersededSerialPoisonsCapture() {
     untilApplied(session, 1, "initial plan not applied");
     MemorySink programme, host;
     MultiTrackTakeCoordinator take(2);
-    FreshTakeGate gate(take, [&] { return session.poll(); });
+    FreshTakeGate gate(take, session);
     auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
     check(session.apply(mutedMatrix()) == 2, "second plan issued serial 2");
     untilApplied(session, 2, "second plan not applied");
@@ -253,7 +254,7 @@ void terminationPoisonsAndRestartCannotRevive() {
     session.start({}, baseMatrix(), true);
     untilApplied(session, 1, "initial plan not applied");
     MultiTrackTakeCoordinator take(2);
-    FreshTakeGate gate(take, [&] { return session.poll(); });
+    FreshTakeGate gate(take, session);
     auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
     check(captured.has_value(), "capture before stop");
     session.stop();
@@ -284,7 +285,7 @@ void identityAndQueryChangesBlockBindAndBegin() {
     untilApplied(session, 1, "initial plan not applied");
     MemorySink programme, host;
     MultiTrackTakeCoordinator take(2);
-    FreshTakeGate gate(take, [&] { return session.poll(); });
+    FreshTakeGate gate(take, session);
     // Each arm consumes a generation and reserves its destination,
     // so successive arms in this scenario use the live next
     // generation and a fresh destination id.
@@ -352,13 +353,120 @@ void identityAndQueryChangesBlockBindAndBegin() {
     untilStopped(session);
 }
 
+// The cross-run counterexample: a stop and restart that complete
+// entirely between two gate polls. The test itself stops the old
+// run and polls the terminal status (joining and releasing the
+// worker), but the gate never polls the termination. The new run
+// re-issues plan serial 1 under the same caller identity, yet its
+// native epoch differs, so the old capture cannot arm, an armed
+// approval cannot bind, and a bound approval cannot begin. No
+// generation is consumed and no sink is touched; a fresh capture
+// against the new epoch arms normally.
+void unobservedRestartReissuesSerial1WithNewEpoch() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MemorySink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    check(&gate.session() == &session, "gate is bound to the real Session by reference");
+
+    // Capture, then stop + poll the terminal status without the
+    // gate ever seeing it, and restart into the same serial 1.
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(captured.has_value(), "capture before unobserved stop");
+    const std::uint64_t oldEpoch = captured->epoch;
+    const std::uint64_t generationBefore = take.authorization().nextGeneration();
+    session.stop();
+    untilStopped(session);
+    check(session.poll().runEpoch == 0, "terminal status reports no live epoch");
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "restarted plan not applied");
+    const std::uint64_t newEpoch = session.poll().runEpoch;
+    check(newEpoch != 0 && newEpoch != oldEpoch, "restart changed the native epoch");
+    const auto stale = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-restart", generationBefore});
+    check(!stale.ok && stale.freshness == FreshnessError::epoch_mismatch,
+          "unobserved restart rejects the old capture on epoch, not serial");
+    check(!captured->usable(), "unobserved restart poisons the old capture");
+    check(take.status().phase == CoordinatorPhase::idle &&
+              take.authorization().nextGeneration() == generationBefore,
+          "epoch rejection consumed no generation");
+    check(programme.appends.empty() && host.appends.empty() && programme.seals.empty(),
+          "epoch rejection touched no sink");
+
+    // A fresh capture against the new epoch arms with the same
+    // caller identity: the epoch, not the identity, told them apart.
+    auto fresh = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(fresh.has_value() && fresh->epoch == newEpoch && fresh->serial == 1,
+          "fresh capture binds the new epoch at serial 1");
+    check(gate.armFresh(*fresh, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-restart-2",
+                                   take.authorization().nextGeneration()})
+              .ok,
+          "fresh capture arms after the unobserved restart");
+    check(gate.stop().ok, "stop armed take after fresh arm");
+
+    // Arm, then an unobserved restart between arm and bind.
+    auto armed = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(gate.armFresh(*armed, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(),
+                                   "fresh-restart-bind", take.authorization().nextGeneration()})
+              .ok,
+          "arm before unobserved restart (bind scenario)");
+    session.stop();
+    untilStopped(session);
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "restarted plan not applied (bind scenario)");
+    const auto staleBind = gate.bindFresh(programmeHost(programme, host), "fresh-restart-bind",
+                                          take.authorization().generation(), identity());
+    check(!staleBind.ok && staleBind.freshness == FreshnessError::epoch_mismatch,
+          "unobserved restart between arm and bind rejects on epoch");
+    check(programme.appends.empty() && host.appends.empty() && programme.seals.empty(),
+          "epoch-rejected bind touched no sink");
+    check(take.status().phase == CoordinatorPhase::armed && !gate.hasFreshApproval(),
+          "epoch-rejected bind leaves the take armed without fresh approval");
+    check(gate.beginFresh(take.authorization().generation(), identity()).freshness ==
+              FreshnessError::no_capture,
+          "expired approval cannot begin after epoch-rejected bind");
+    check(gate.stop().ok, "stop armed take after epoch-rejected bind");
+
+    // Arm and bind, then an unobserved restart between bind and begin.
+    auto bound = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(gate.armFresh(*bound, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(),
+                                   "fresh-restart-begin", take.authorization().nextGeneration()})
+              .ok,
+          "arm before unobserved restart (begin scenario)");
+    check(gate.bindFresh(programmeHost(programme, host), "fresh-restart-begin",
+                         take.authorization().generation(), identity())
+              .ok,
+          "bind before unobserved restart (begin scenario)");
+    session.stop();
+    untilStopped(session);
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "restarted plan not applied (begin scenario)");
+    const auto staleBegin = gate.beginFresh(take.authorization().generation(), identity());
+    check(!staleBegin.ok && staleBegin.freshness == FreshnessError::epoch_mismatch &&
+              !staleBegin.ticket.has_value(),
+          "unobserved restart between bind and begin rejects on epoch");
+    check(take.status().phase == CoordinatorPhase::bound && !gate.hasFreshApproval(),
+          "epoch-rejected begin leaves the take bound without fresh approval");
+    check(programme.appends.empty() && programme.seals.empty(),
+          "epoch-rejected begin touched no sink");
+    check(gate.stop().ok, "stop bound take after epoch-rejected begin");
+    session.stop();
+    untilStopped(session);
+}
+
 void wrongIssuerCannotUseAnotherGatesCapture() {
     Session session;
     session.start({}, baseMatrix(), true);
     untilApplied(session, 1, "initial plan not applied");
     MultiTrackTakeCoordinator first(2), second(2);
-    FreshTakeGate gateFirst(first, [&] { return session.poll(); });
-    FreshTakeGate gateSecond(second, [&] { return session.poll(); });
+    FreshTakeGate gateFirst(first, session);
+    FreshTakeGate gateSecond(second, session);
     auto captured = gateFirst.capture(identity(), TakeSource::LocalForeground, true);
     check(captured.has_value(), "capture by first gate");
     const auto foreign = gateSecond.armFresh(
@@ -381,6 +489,7 @@ int main() try {
     supersededSerialPoisonsCapture();
     terminationPoisonsAndRestartCannotRevive();
     identityAndQueryChangesBlockBindAndBegin();
+    unobservedRestartReissuesSerial1WithNewEpoch();
     wrongIssuerCannotUseAnotherGatesCapture();
     std::cout << "take_plan_freshness: foreground approval freshness over real Session receipts ok\n";
     return 0;

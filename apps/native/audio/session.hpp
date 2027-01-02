@@ -60,6 +60,16 @@ struct Status {
     // Applied may skip intermediate serials when submissions coalesce.
     // Terminal and start reset both to 0. Serials never wrap.
     std::uint64_t planAccepted = 0, planApplied = 0;
+    // Native run epoch, issued by Session itself (never caller-supplied)
+    // and independent of the run/revision/binding tokens owners present.
+    // It is monotonic for the lifetime of one Session object and is
+    // never reused: every genuine start hands out a fresh value, so a
+    // restarted run that re-issues plan serial 1 still presents a
+    // different epoch. 0 means unknown: no run yet, a terminal status,
+    // or the epoch sequence is exhausted. An exhausted epoch fails
+    // closed for freshness consumers only; the run itself still starts
+    // and applies plans normally.
+    std::uint64_t runEpoch = 0;
 };
 
 // Next receipt serial for a run, or 0 when the run can issue no more.
@@ -68,6 +78,21 @@ struct Status {
 // 0 is reserved for "unknown"; at UINT64_MAX the sequence is exhausted
 // for this run (flag set, no wrap to 1) and only a fresh start recovers.
 inline std::uint64_t nextPlanSerial(std::uint64_t issued, bool& exhausted) noexcept {
+    if (exhausted || issued == std::numeric_limits<std::uint64_t>::max()) {
+        exhausted = true;
+        return 0;
+    }
+    return issued + 1;
+}
+
+// Next run epoch for a Session object, or 0 when the lifetime sequence
+// is exhausted. Pure and boundary-testable: the caller holds the
+// session mutex and assigns the return to the issued counter only
+// when it is non-zero. Unlike plan serials this counter is never
+// reset by a start, a terminal status or a poll; at UINT64_MAX the
+// sequence is exhausted for the life of the object (flag set, no
+// wrap to 1) and every later start reports runEpoch 0.
+inline std::uint64_t nextRunEpoch(std::uint64_t issued, bool& exhausted) noexcept {
     if (exhausted || issued == std::numeric_limits<std::uint64_t>::max()) {
         exhausted = true;
         return 0;
@@ -97,6 +122,13 @@ class Session {
     // Never copy the serial separately from the Matrix it describes.
     std::uint64_t issuedPlanSerial = 0, pendingPlanSerial = 0, appliedPlanSerial = 0;
     bool planSerialExhausted = false;
+    // Run epoch state, all under mutex. issuedRunEpoch is the last
+    // epoch handed out for the lifetime of this object (UINT64_MAX
+    // once exhausted); currentRunEpoch is the live run's epoch, or 0
+    // when no run is live. Neither is ever reset on terminal or poll
+    // joins: only the live value clears, so epochs are never reused.
+    std::uint64_t issuedRunEpoch = 0, currentRunEpoch = 0;
+    bool runEpochExhausted = false;
     std::array<std::unique_ptr<SyncBank>,maxOutputs> syncStorage;
     InputBranches branchStorage;
     void prepareStorage(const Matrix&);
