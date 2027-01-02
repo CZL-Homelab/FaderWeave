@@ -23,6 +23,46 @@ const validSize=n=>Number.isFinite(n) && n>=0 && n<=100000;
 const title=text=>typeof text==='string' ? [...text.normalize('NFC').replace(/[^\p{L}\p{M}\p{N} ._+·()（）&-]/gu,'')
   .trim().replace(/ +/g,' ')].slice(0,36).join('') : '';
 
+// Shift+Arrow moves the whole card selection by one snap step, mirroring
+// ComfyUI_frontend f139c90 useCoreCommands.ts
+// Comfy.Canvas.MoveSelectedNodes.{Up,Down,Left,Right} (versionAdded 1.22.2),
+// which moves selected nodes by the snap-to-grid GridSize. Studio's grid
+// step is the existing 16 logical pixels already used when Shift snaps a
+// drag (and a resize) in move() below -- no new step is introduced.
+// Position-only: the move goes through paint()/record() into the same
+// layout history as a drag, changing only layout points. It never touches
+// audio, mutes, bypass, routes, permissions or saved scenes. The move
+// commits on key release (see the keyup listener); Escape does not cancel
+// it, and Ctrl+Z / Ctrl+Y are the reversal path.
+export const MOVE_SNAP_STEP=16;
+export function selectionMoveDelta(key,step=MOVE_SNAP_STEP) {
+  switch (key) {
+    case 'ArrowLeft': return {x:-step,y:0};
+    case 'ArrowRight': return {x:step,y:0};
+    case 'ArrowUp': return {x:0,y:-step};
+    case 'ArrowDown': return {x:0,y:step};
+    default: return null;
+  }
+}
+// Card ids that may move, in selection order, de-duplicated. Channel rows
+// (@...) are not cards and pinned cards stay put, matching a drag's
+// movable filter.
+export function movableCardIds(ids,isPinned) {
+  const seen=new Set(),out=[];
+  for (const id of ids ?? []) {
+    if (typeof id!=='string' || channelId(id) || seen.has(id) || isPinned?.(id)) continue;
+    seen.add(id);out.push(id);
+  }
+  return out;
+}
+// Paint-ready [id,box] entries shifted by delta and clamped to the board,
+// exactly as a drag clamps each card.
+export function selectionMovePlan(entries,delta,bounds) {
+  return entries.map(({id,x,y,width,height})=>[id,{
+    x:clamp(x+delta.x,0,Math.max(0,bounds.width-width)),
+    y:clamp(y+delta.y,0,Math.max(0,bounds.height-height)),width,height}]);
+}
+
 // Positions are logical CSS pixels. Keep source names, parameters, bindings and
 // transport state out of this local layout, including when the view is filtered.
 export function canvasLayout(key) {
@@ -1018,8 +1058,8 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
       choose(result.ids,false);
       return;
     }
-    if (d.kind==='size') return sizeMove(d,dx,dy,e.shiftKey?16:0);
-    const snap=(v,pos)=>e.shiftKey?Math.round((pos+v)/16)*16-pos:v;
+    if (d.kind==='size') return sizeMove(d,dx,dy,e.shiftKey?MOVE_SNAP_STEP:0);
+    const snap=(v,pos)=>e.shiftKey?Math.round((pos+v)/MOVE_SNAP_STEP)*MOVE_SNAP_STEP-pos:v;
     let x=snap(dx,r.x), y=snap(dy,r.y), guides=null;
     if (scene && nav.guides!==false) {
       const result=scene.snap({...r,x:r.x+x,y:r.y+y},boardScale(),e.shiftKey,
@@ -1133,8 +1173,38 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
     } else if (d.id && !d.add && selection.size>1) select(d.id);
     syncSelection();
   }
+  // Shift+Arrow card move. Card selections only: a frame header
+  // (selectedFrame) or extra wire/knot extras move through the compound
+  // drag path, never here, so a frame box cannot desync from its cards.
+  // Pinned cards are filtered by movableCardIds; if none move, this is a
+  // no-op with no history entry. Selection and DOM focus are left
+  // untouched: paint()/record() rewrite only card positions and layout
+  // history.
+  function moveSelection(delta) {
+    if (!delta || drag || blankPress || selectedFrame || extras.size || !editable() || !width || !height) return false;
+    const entries=selectedCards(movableCardIds(selected(),pinned));
+    if (!entries.length) return false;
+    const before=geometry(entries);
+    paint(selectionMovePlan(entries.map(([id,c])=>({id,x:c.x,y:c.y,width:c.w,height:c.h})),delta,{width,height}));
+    record(before);
+    return true;
+  }
+  function selectionMoveIntent(e) {
+    if (!e || e.defaultPrevented || e.isComposing || e.keyCode===229 ||
+        e.ctrlKey || e.metaKey || e.altKey || !e.shiftKey || drag || blankPress ||
+        viewport.dataset.tool==='hand' || board.classList.contains('patching')) return null;
+    if (e.target?.closest?.(control)) return null;
+    return selectionMoveDelta(e.key);
+  }
+  function hasMovableSelection() {
+    return !selectedFrame && !extras.size && editable() &&
+      movableCardIds(selected(),pinned).length>0;
+  }
   function shortcut(e) {
     if (e.defaultPrevented || e.isComposing || e.keyCode===229 || board.classList.contains('patching')) return;
+    // Suppress viewport scrolling while a Shift+Arrow move is held; the
+    // move itself commits on keyup. No movable card: leave the key alone.
+    if (selectionMoveIntent(e) && hasMovableSelection()) return consume(e);
     const code=e.key.toLowerCase(), mod=e.ctrlKey || e.metaKey;
     if (e.repeat && (code==='enter' || code===' ') && e.target.matches('[data-frame-pin]')) return consume(e);
     if (!drag && !mod && !e.altKey && code==='f2' && e.target.matches('.node-id')) {
@@ -1203,6 +1273,12 @@ export function canvasFrames({viewport,board,zh,layout,recordLayout,renderSelect
   }
   on(viewport,'scroll',positionSelection);
   on(viewport,'keydown',shortcut);
+  // Commit a Shift+Arrow selection move on key release, one history entry
+  // per press. Escape does not cancel it; Ctrl+Z undoes it.
+  on(viewport,'keyup',e=>{
+    const delta=selectionMoveIntent(e);
+    if (delta) { consume(e); moveSelection(delta); }
+  });
   on(viewport,'pointerdown',start);
   on(viewport,'pointermove',e=>{
     if (e.pointerId===blankPress?.pointer) {
