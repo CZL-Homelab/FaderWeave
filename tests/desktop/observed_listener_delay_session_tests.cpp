@@ -850,6 +850,150 @@ int main() {
         CHECK(firstNonzero(bStill) == 11);
     }
 
+    // Read-only estimate before real observed configure rejection and
+    // success: the estimate reports dual-lane resource totals and the
+    // blocking lane but consumes no control version or lane state. The real
+    // over-budget rejection still consumes version 6 and invalidates lane 0
+    // fail-closed; a read-only query for version 7 does not consume it, so
+    // the real configure succeeds, and lane 1's old pulse stays normal.
+    {
+        ObservedListenerDelaySession session;
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        open(matrix, InputId::HostMic, 2);
+        CHECK(session.configure(0, 5, matrix, trusted(1), delayPlan(37),
+                                bindBoth(InputId::HostMic)));
+        CHECK(session.configure(1, 10, matrix, trusted(2), delayPlan(11),
+                                bindBoth(InputId::HostMic)));
+        const auto ticket0 = session.currentTicket(0);
+        const auto ticket1 = session.currentTicket(1);
+        const auto epoch0 = session.epoch(0);
+        const auto epoch1 = session.epoch(1);
+        CHECK(ticket0.valid() && ticket1.valid());
+
+        std::vector<Frame> pending0(20, Frame{0.0f, 0.0f});
+        pending0[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(0, ticket0, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(pending0.data(), pending0.size()),
+                              std::span<Frame>(pending0.data(), pending0.size())));
+        CHECK(firstNonzero(pending0) == -1);
+        std::vector<Frame> pending1(5, Frame{0.0f, 0.0f});
+        pending1[0] = Frame{0.75f, -0.25f};
+        CHECK(session.process(1, ticket1, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(pending1.data(), pending1.size()),
+                              std::span<Frame>(pending1.data(), pending1.size())));
+        CHECK(firstNonzero(pending1) == -1);
+
+        const std::size_t edgeBytes = LatencyCompensator::storageBytes;
+        const auto before = session.resourceBudget();
+        CHECK(before.totalSteadyBytes == 2 * edgeBytes);
+        CHECK(before.lanes[0].steadyBytes == edgeBytes &&
+              before.lanes[1].steadyBytes == edgeBytes);
+        CHECK(before.metadataBudgetBytes ==
+              LatencyCompensatorBank::metadataBudgetBytes);
+
+        const auto overBudget = fanPlan(11, 10);
+        CHECK(overBudget.ok());
+        const auto overBindings = bindJoins(11, InputId::HostMic);
+        const auto rejectedEstimate = session.estimateConfigure(
+            0, 6, matrix, trusted(1), overBudget, overBindings);
+        CHECK(!rejectedEstimate.ok() &&
+              rejectedEstimate.problem ==
+                  ObservedListenerDelaySession::EstimateProblem::laneRejected);
+        CHECK(rejectedEstimate.slot == 0 &&
+              rejectedEstimate.lane.lane == 0 &&
+              rejectedEstimate.lane.problem ==
+                  ListenerDelaySession::ConfigureProblem::bankRejected);
+        CHECK(rejectedEstimate.lane.bank.problem ==
+              LatencyCompensatorBank::FitProblem::nonzeroEdgesExceeded);
+        CHECK(rejectedEstimate.lane.totalSteadyBytes == 2 * edgeBytes &&
+              rejectedEstimate.lane.laneSteadyBytes == edgeBytes &&
+              rejectedEstimate.lane.otherLaneSteadyBytes == edgeBytes);
+        CHECK(rejectedEstimate.lane.replacementPeakBytes ==
+              13 * edgeBytes +
+                  LatencyCompensatorBank::metadataBudgetBytes);
+        // Read-only estimate consumed nothing: the real configure(6) still
+        // sees version 6 as new, then consumes it and fails closed.
+        CHECK(session.highestControlVersion(0) == 5 &&
+              session.configured(0) && session.epoch(0) == epoch0 &&
+              session.currentTicket(0) == ticket0);
+        CHECK(session.highestControlVersion(1) == 10 &&
+              session.configured(1) && session.epoch(1) == epoch1 &&
+              session.currentTicket(1) == ticket1);
+        CHECK(session.resourceBudget().totalSteadyBytes == 2 * edgeBytes);
+
+        CHECK(!session.configure(0, 6, matrix, trusted(1), overBudget,
+                                 overBindings));
+        CHECK(!session.configured(0) &&
+              session.highestControlVersion(0) == 6 &&
+              session.epoch(0) == epoch0 + 1 &&
+              !session.currentTicket(0).valid());
+        CHECK(session.openMask(0) == 0 && session.allowedMask(0) == 0);
+        expectRefused(session, 0, ticket0, InputId::HostMic);
+        // The failed real configure invalidated only lane 0; lane 1 keeps
+        // its version, ticket and pending pulse history.
+        CHECK(session.configured(1) &&
+              session.highestControlVersion(1) == 10 &&
+              session.epoch(1) == epoch1 &&
+              session.currentTicket(1) == ticket1);
+        auto lane1Tail = std::vector<Frame>(64, Frame{0.0f, 0.0f});
+        std::vector<Frame> lane1TailOut(64, Frame{0.0f, 0.0f});
+        CHECK(session.process(1, ticket1, InputId::HostMic, 1, 3,
+                              lane1Tail, lane1TailOut));
+        CHECK(firstNonzero(lane1TailOut) == 6);
+        CHECK(lane1TailOut[6].l == 0.75f && lane1TailOut[6].r == -0.25f);
+        CHECK(session.resourceBudget().totalSteadyBytes == 2 * edgeBytes);
+
+        // Read-only valid estimate for version 7 does not consume version 7;
+        // the real configure then installs a legal new version on lane 0.
+        const auto validPlan = delayPlan(37);
+        const auto validBindings = bindBoth(InputId::HostMic);
+        const auto validEstimate = session.estimateConfigure(
+            0, 7, matrix, trusted(1), validPlan, validBindings);
+        CHECK(validEstimate.ok() &&
+              validEstimate.problem ==
+                  ObservedListenerDelaySession::EstimateProblem::none);
+        CHECK(validEstimate.slot == 0 && validEstimate.lane.lane == 0 &&
+              validEstimate.lane.problem ==
+                  ListenerDelaySession::ConfigureProblem::none);
+        CHECK(validEstimate.lane.laneSteadyBytes == edgeBytes &&
+              validEstimate.lane.otherLaneSteadyBytes == edgeBytes &&
+              validEstimate.lane.totalSteadyBytes == 2 * edgeBytes);
+        CHECK(validEstimate.lane.replacementPeakBytes ==
+              3 * edgeBytes +
+                  LatencyCompensatorBank::metadataBudgetBytes);
+        CHECK(session.highestControlVersion(0) == 6 &&
+              !session.configured(0) && session.epoch(0) == epoch0 + 1);
+        CHECK(session.highestControlVersion(1) == 10 &&
+              session.currentTicket(1) == ticket1);
+
+        CHECK(session.configure(0, 7, matrix, trusted(1), validPlan,
+                                validBindings));
+        const auto newTicket0 = session.currentTicket(0);
+        CHECK(session.configured(0) && newTicket0.valid() &&
+              newTicket0 != ticket0 && session.epoch(0) == epoch0 + 2);
+        CHECK(session.highestControlVersion(0) == 7);
+        CHECK(session.configured(1) &&
+              session.highestControlVersion(1) == 10 &&
+              session.epoch(1) == epoch1 &&
+              session.currentTicket(1) == ticket1);
+        CHECK(session.resourceBudget().totalSteadyBytes == 2 * edgeBytes);
+
+        const auto lane0Fresh = run(session, 0, newTicket0,
+                                    InputId::HostMic, impulse(64));
+        CHECK(firstNonzero(lane0Fresh) == 37);
+        const auto lane1Fresh = run(session, 1, ticket1,
+                                    InputId::HostMic, impulse(64));
+        CHECK(firstNonzero(lane1Fresh) == 11);
+        expectRefused(session, 0, ticket0, InputId::HostMic);
+        const auto staleEstimate = session.estimateConfigure(
+            0, 7, matrix, trusted(1), validPlan, validBindings);
+        CHECK(staleEstimate.problem ==
+              ObservedListenerDelaySession::EstimateProblem::staleControlVersion);
+        CHECK(session.configured(0) && session.currentTicket(0) == newTicket0 &&
+              session.epoch(0) == epoch0 + 2);
+    }
+
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "observed_listener_delay_session_tests: ok\n";
     return 0;
