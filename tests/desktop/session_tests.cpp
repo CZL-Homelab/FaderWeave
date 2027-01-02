@@ -128,6 +128,9 @@ int main() try {
     check(rejected, "shape change accepted in receipt probe");
     check(session.poll().planAccepted == lastSerial, "rejected shape advanced the receipt");
     session.stop();
+    // Closing (quit set synchronously by stop) issues no serial either;
+    // only the Matrix path lands, and it must not advance the receipt.
+    check(session.apply(matrix) == 0, "apply during closing issued a receipt");
     until(session, [](auto status) { return status.phase == fw::Phase::stopped; });
     {
         auto terminal = session.poll();

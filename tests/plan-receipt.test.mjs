@@ -141,7 +141,7 @@ test('latest and pending re-judge the live owner on every read and never revive'
   assert.equal(query.latest(), null, 'waiting for a new response shows no old applied');
   assert.equal(query.receive(reply(2)).confirmed, true);
   // Revision, binding, phase and inUse changes withdraw the same way.
-  for (const bad of [{ revision: 3 }, { binding: 9 }, { phase: 'closing' }, { inUse: false }]) {
+  for (const bad of [{ revision: 3 }, { binding: 9 }, { phase: 'closing' }, { inUse: false }, { run: 5, revision: 1 }]) {
     setState(running(bad));
     assert.equal(query.latest(), null, JSON.stringify(bad));
     setState(running());
@@ -157,6 +157,25 @@ test('latest and pending re-judge the live owner on every read and never revive'
   assert.equal(query.receive(reply(3)), null, 'response for a withdrawn query confirms nothing');
   assert.deepEqual(query.query(), { query: 4, run: 4, revision: 2, binding: 0 });
   assert.equal(query.receive(reply(4)).confirmed, true);
+});
+
+test('a new run with a reset revision withdraws cached and in-flight receipts', () => {
+  const { query, setState } = makeQuery();
+  assert.deepEqual(query.query(), { query: 1, run: 4, revision: 2, binding: 0 });
+  assert.equal(query.receive(reply(1)).confirmed, true);
+  assert.deepEqual(query.query(), { query: 2, run: 4, revision: 2, binding: 0 });
+  // Restart: the owner moves to run 5 with revision reset to 1. A
+  // response still carrying the old run must withdraw both slots,
+  // never confirm the new run by its reused revision.
+  setState(running({ run: 5, revision: 1 }));
+  assert.equal(query.receive(reply(2)), null);
+  assert.equal(query.pending(), null);
+  assert.equal(query.latest(), null);
+  assert.equal(query.receive(reply(2, { run: 5, revision: 1 })), null,
+    'the withdrawn query number stays withdrawn under the new run');
+  assert.deepEqual(query.query(), { query: 3, run: 5, revision: 1, binding: 0 });
+  assert.equal(query.latest(), null, 'new run waits for its own response');
+  assert.equal(query.receive(reply(3, { run: 5, revision: 1 })).confirmed, true);
 });
 
 test('switching, unavailable and hold safety coverage gate and withdraw receipts', () => {
