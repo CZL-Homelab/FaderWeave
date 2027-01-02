@@ -14,6 +14,7 @@ import { canvasToolsChecks } from './canvas_tools_checks.mjs';
 import { templateRevisionChecks } from './template_revision_checks.mjs';
 import { frameMembersChecks } from './frame_members_checks.mjs';
 import { canvasBudgetChecks } from './canvas_budget_checks.mjs';
+import { largeGraphChecks } from './large_graph_checks.mjs';
 import { comfyNextChecks } from './comfy_next_checks.mjs';
 import { checkImeKey, gestureChecks } from './gesture_checks.mjs';
 import { pointerLossChecks } from './pointer_loss_checks.mjs';
@@ -1644,6 +1645,16 @@ async function run() {
     console.log('PASS canvas render budget (browser)');
     return;
   }
+  // Explicit opt-in large-graph minimap measurement, never part of the
+  // default suite: one fresh synthetic page, closed even when a stage asserts.
+  if (process.argv.includes('--large-graph-only')) {
+    console.log('START large graph (minimap zoom/pan layout reads)');
+    const page = await create();
+    try { await largeGraphChecks(page); }
+    finally { await page.close(); }
+    console.log('PASS large graph (minimap zoom/pan layout reads)');
+    return;
+  }
   if (process.argv.includes('--interactions-only')) return interactionChecks(create);
   if (process.argv.includes('--sizing-only')) return sizingChecks(await create());
   if (process.argv.includes('--canvas-tools-only')) {
@@ -1765,6 +1776,7 @@ try {
   else if (process.argv.includes('--programme-only')) console.log('Interview programme meter UI passed.');
   else if (process.argv.includes('--strips-only')) console.log('Studio channel layout and navigation passed.');
   else if (process.argv.includes('--canvas-render-budget-browser')) console.log('Canvas render budget benchmark passed. Observational wall times and next-animation-frame waits on one headless software-rendered machine, candidate checkout only; no hardware fps, DPI, GPU or audio acceptance claim and no speedup comparison.');
+  else if (process.argv.includes('--large-graph-only')) console.log('Large-graph minimap check passed: 256 cards / 80 wires, zoom and pan keep minimap layout reads O(1) with identical minimap, wire, card and focus state.');
   else if (process.argv.includes('--studio-tail-only')) console.log('Studio tail segment passed. Meter, programme and audition checks, Linux and macOS host wording, Linux shortcuts, Voicemeeter imports, channel strips and the closing exercise.');
   else if (!process.argv.includes('--meter-bench')) console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
 } catch (error) {
