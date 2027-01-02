@@ -252,6 +252,21 @@ target_include_directories(fw_multitrack_assembler_tests PRIVATE "${CMAKE_CURREN
 target_link_libraries(fw_multitrack_assembler_tests PRIVATE Threads::Threads)
 add_test(NAME multitrack-assembler COMMAND fw_multitrack_assembler_tests)
 set_tests_properties(multitrack-assembler PROPERTIES TIMEOUT 30)
+# Test-only strict little-endian capture seam packer: header-only probe,
+# linked into no library or host. Keep its minimal dependency footprint.
+add_executable(fw_multitrack_capture_seam_tests ../../tests/desktop/multitrack_capture_seam_tests.cpp)
+target_include_directories(fw_multitrack_capture_seam_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME multitrack-capture-seam COMMAND fw_multitrack_capture_seam_tests)
+set_tests_properties(multitrack-capture-seam PROPERTIES TIMEOUT 30)
+# Test-only whole-batch capture producer seam over the real assembler,
+# staging and coordinator: compile multitrack.cpp and Threads like the
+# other coordinator-backed targets; never linked into fw_mix or any host.
+add_executable(fw_multitrack_capture_producer_tests ../../tests/desktop/multitrack_capture_producer_tests.cpp
+    audio/multitrack.cpp)
+target_include_directories(fw_multitrack_capture_producer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_multitrack_capture_producer_tests PRIVATE Threads::Threads)
+add_test(NAME multitrack-capture-producer COMMAND fw_multitrack_capture_producer_tests)
+set_tests_properties(multitrack-capture-producer PROPERTIES TIMEOUT 30)
 add_executable(fw_programme_bench EXCLUDE_FROM_ALL ../../tests/desktop/programme_bench.cpp)
 target_link_libraries(fw_programme_bench PRIVATE fw_mix)
 add_executable(fw_effects_tests ../../tests/desktop/effects_tests.cpp)
