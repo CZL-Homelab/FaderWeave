@@ -22,7 +22,10 @@
 //     so the frame core zeroes that track from this batch) and
 //     pushes the block in ring order with the bound ticket. A
 //     staging overflow is surfaced as an abort request, never
-//     pushed past a frame gap.
+//     pushed past a frame gap. That result is not retryable: error()
+//     records overflow immediately and only the abort handshake may
+//     complete it; pumpOnce()/drainAndFinish() never finish or
+//     silently fill frames.
 //   * drainAndFinish() calls staging.beginDrain() first (a consumer-
 //     side drain that never acknowledges producer quiescence),
 //     drains every remaining block, and calls coordinator.finish()
@@ -384,8 +387,14 @@ private:
     // case seal the running coordinator exactly once so it cannot be
     // left running, then mark the adapter terminal.
     WriterResult handleOverflow() {
-        if (staging_.requestAbort(ticket_, StagingAbortReason::overflow))
+        if (staging_.requestAbort(ticket_, StagingAbortReason::overflow)) {
+            // Record the terminal cause immediately. The adapter stays
+            // bound only so requestAbort()/completeAbort() can finish the
+            // staging quiesce handshake; pumpOnce()/drainAndFinish() keep
+            // returning overflow and never treat it as a retry or finish.
+            error_ = WriterError::overflow;
             return writerFail(WriterError::overflow);
+        }
         const StagingPhase stagingPhase = staging_.status().phase;
         const auto coord = coordinator_.status();
         if ((stagingPhase == StagingPhase::closed || stagingPhase == StagingPhase::aborted) &&

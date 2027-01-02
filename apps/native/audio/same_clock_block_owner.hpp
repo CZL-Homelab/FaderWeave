@@ -36,7 +36,10 @@
 //     interval is refused as late_block, a later one as frame_gap.
 //     Neither fills, fabricates nor repeats frames. A staging fault or
 //     a closed/aborted take fails the owner closed; no old payload is
-//     retried into a later interval or take.
+//     retried into a later interval or take. Once the owner reaches a
+//     terminal phase, lastError freezes at the transition cause: later
+//     refused submit()/stop()/abort() calls return wrong_state without
+//     rewriting it.
 //   * stop() forwards the producer drain quiesce; abort() forwards the
 //     producer abort quiesce only and returns abort_pending because the
 //     writer still owns requestAbort()/completeAbort(). Neither fakes a
@@ -296,7 +299,7 @@ public:
                        std::span<const OutputBlock> outputs, std::uint32_t firstFrame,
                        std::uint32_t count, std::span<const bool> muted = {}) noexcept {
         if (phase_ != OwnerPhase::open)
-            return fail(OwnerError::wrong_state);
+            return ownerFail(OwnerError::wrong_state);
         if (ticket != ticket_)
             return fail(OwnerError::stale_ticket);
         if (!domain.trusted)
@@ -362,10 +365,8 @@ public:
     // Producer drain quiesce only: discards the pending partial (there is
     // none from an accepted whole block) and forwards the real ack.
     AssemblerResult stop() noexcept {
-        if (phase_ != OwnerPhase::open) {
-            lastError_ = OwnerError::wrong_state;
+        if (phase_ != OwnerPhase::open)
             return multitrack_assembler::assemblerFail(AssemblerError::wrong_state);
-        }
         const AssemblerResult result = assembler_.stop();
         if (result.ok) {
             phase_ = OwnerPhase::stopped;
@@ -379,10 +380,8 @@ public:
     // Producer abort quiesce only: returns failure with abort_pending
     // because the writer still must requestAbort()/completeAbort().
     AssemblerResult abort() noexcept {
-        if (phase_ != OwnerPhase::open) {
-            lastError_ = OwnerError::wrong_state;
+        if (phase_ != OwnerPhase::open)
             return multitrack_assembler::assemblerFail(AssemblerError::wrong_state);
-        }
         const AssemblerResult result = assembler_.abort();
         if (result.error == AssemblerError::abort_pending)
             phase_ = OwnerPhase::aborted;
