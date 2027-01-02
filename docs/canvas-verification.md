@@ -2,6 +2,8 @@
 
 [中文操作指南](node-studio.zh-CN.md) · [English guide](node-studio.md) · [Roadmap](sound-and-routing.md)
 
+[Canvas gesture guide](canvas-gestures.md) · [画布手势指南](canvas-gestures.zh-CN.md)
+
 The reference is the [ComfyUI frontend at f139c90](https://github.com/Comfy-Org/ComfyUI_frontend/tree/f139c90ddbb00255dc312dc386aeea0af560311e). The comparison covers common graph operations on one canvas. Use the upstream gesture and its visible result as the acceptance baseline before extending it for audio. Studio reuses [LiteGraph membership and rectangle tests](../third_party/litegraph/groups.js) with its DOM renderer, bounded compiler and local history.
 
 以版本固定的 ComfyUI 前端为基线。先复现上游操作并补同样的测试，再扩展音频功能。优先直接复用来源和许可明确的代码，提交时同步核对来源、修改记录及许可。按操作逐项验收，不能以用例通过率代替体验还原度。音频设备、录音启动和宏授权都由宿主保留。

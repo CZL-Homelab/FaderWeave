@@ -168,4 +168,5 @@ export async function anchoredDraftChecks(page) {
   });
   assert.equal(hit, true, 'nothing covers the anchored-draft button');
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.close();
 }
