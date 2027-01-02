@@ -18,8 +18,11 @@
 namespace fw::echo_reference_capture_timing {
 
 using echo_reference_admission::Admission;
+using echo_reference_admission::Binding;
 using echo_reference_admission::Block;
 using echo_reference_admission::Decision;
+using echo_reference_admission::validClock;
+using echo_reference_admission::validFormat;
 
 inline constexpr std::int64_t maxOffsetFrames =
     static_cast<std::int64_t>(echo_reference_admission::maxBlockFrames);
@@ -40,6 +43,8 @@ enum class Reason : std::uint8_t {
     TimestampOverflow,
     CaptureDisconnected,
     CaptureTimestampOverflow,
+    CaptureBindingInvalid,
+    CaptureSpeakerMismatch,
 };
 
 struct Offset {
@@ -96,10 +101,45 @@ inline Result checkAdmittedTiming(const Block& reference, const Block& capture,
 
 // Public fail-closed entry point. The owning Admission must admit this exact
 // reference block before timing is evaluated; stale Decisions are not inputs.
+// The reference is submitted first so a capture rejection never rolls back
+// the admitted reference or interrupts its timestamp continuity.
 inline Result check(Admission& admission, const Block& reference,
                     const Block& capture, const Offset& offset) noexcept {
     const Decision decision = admission.submit(reference);
     if (!decision.allowed) return bypass(Reason::AdmissionDenied);
+    return detail::checkAdmittedTiming(reference, capture, offset);
+}
+
+// Same timing check with an explicit capture Binding. The capture block's
+// speakerId must match captureBinding.speakerId, which must be nonzero; its
+// identity fields must be valid and match the current admitted generation,
+// format and clock. The capture speakerId need not equal the reference
+// speakerId because capture may be a separate device. The reference is still
+// submitted first, matching the two-device overload above: capture identity
+// or timing failures bypass without rolling back reference continuity.
+inline Result check(Admission& admission, const Block& reference,
+                    const Block& capture, const Binding& captureBinding,
+                    const Offset& offset) noexcept {
+    const Decision decision = admission.submit(reference);
+    if (!decision.allowed) return bypass(Reason::AdmissionDenied);
+
+    if (captureBinding.speakerId == 0 || captureBinding.generation == 0
+        || !validFormat(captureBinding.format) || !validClock(captureBinding.clock)) {
+        return bypass(Reason::CaptureBindingInvalid);
+    }
+    if (capture.speakerId != captureBinding.speakerId) {
+        return bypass(Reason::CaptureSpeakerMismatch);
+    }
+    const Binding& current = admission.binding();
+    if (captureBinding.generation != current.generation) {
+        return bypass(Reason::GenerationMismatch);
+    }
+    if (!(captureBinding.format == current.format)) {
+        return bypass(Reason::FormatMismatch);
+    }
+    if (!(captureBinding.clock == current.clock)) {
+        return bypass(Reason::ClockMismatch);
+    }
     return detail::checkAdmittedTiming(reference, capture, offset);
 }
 

@@ -95,6 +95,80 @@ void identityMustMatch() {
     }
 }
 
+void explicitCaptureBindingIdentity() {
+    // Same clock, different capture speaker ID from the reference is valid.
+    {
+        auto a = boundAdmission();
+        const Binding capBinding{22, 3, format(), clock()};
+        Block ref = block(128);
+        Block cap = block(256);
+        cap.speakerId = 22;
+        const auto ok = check(a, ref, cap, capBinding, offset(128));
+        check(!ok.bypass && ok.reason == Reason::None && ok.alignedTimestamp == 256,
+              "different capture id aligns with matching capture binding");
+    }
+
+    // A capture block whose speaker ID differs from its binding, or a zero
+    // binding ID, is rejected while the submitted reference stays active.
+    {
+        auto a = boundAdmission();
+        const Binding capBinding{22, 3, format(), clock()};
+        Block cap = block(0);
+        cap.speakerId = 33;
+        const auto wrong = check(a, block(0), cap, capBinding, offset(0));
+        check(wrong.bypass && wrong.reason == Reason::CaptureSpeakerMismatch && !wrong,
+              "wrong capture id rejected");
+        check(a.state() == State::Active, "wrong capture id keeps reference active");
+
+        Binding zero = capBinding;
+        zero.speakerId = 0;
+        Block zeroCap = block(128);
+        zeroCap.speakerId = 0;
+        const auto invalid = check(a, block(128), zeroCap, zero, offset(0));
+        check(invalid.bypass && invalid.reason == Reason::CaptureBindingInvalid,
+              "zero capture binding id rejected");
+        check(a.state() == State::Active, "invalid capture binding keeps reference active");
+
+        Block next = block(256);
+        Block nextCap = block(256);
+        nextCap.speakerId = 22;
+        const auto recovered = check(a, next, nextCap, capBinding, offset(0));
+        check(!recovered.bypass && recovered.reason == Reason::None
+                  && recovered.alignedTimestamp == 256,
+              "reference continuity survives capture binding rejection");
+    }
+
+    // After a generation switch, an old capture Binding is rejected.
+    {
+        auto a = boundAdmission();
+        Binding newer = binding();
+        newer.generation = 4;
+        check(a.bind(newer) == Reject::None, "newer generation bind for capture test");
+
+        const Binding oldCapture{22, 3, format(), clock()};
+        Block ref = block(0);
+        ref.generation = 4;
+        Block cap = block(0);
+        cap.speakerId = 22;
+        cap.generation = 4;
+        const auto stale = check(a, ref, cap, oldCapture, offset(0));
+        check(stale.bypass && stale.reason == Reason::GenerationMismatch && !stale,
+              "old capture binding rejected after generation switch");
+        check(a.state() == State::Active, "stale capture binding keeps new reference active");
+
+        const Binding newCapture{22, 4, format(), clock()};
+        Block next = block(128);
+        next.generation = 4;
+        Block nextCap = block(128);
+        nextCap.speakerId = 22;
+        nextCap.generation = 4;
+        const auto recovered = check(a, next, nextCap, newCapture, offset(0));
+        check(!recovered.bypass && recovered.reason == Reason::None
+                  && recovered.alignedTimestamp == 128,
+              "new capture binding aligns after generation switch");
+    }
+}
+
 void offsetMustBeKnownNonNegativeBounded() {
     {
         auto a = boundAdmission();
@@ -256,6 +330,7 @@ void normalAlignmentThroughAdmission() {
 int main() {
     defaultsAndAdmissionGate();
     identityMustMatch();
+    explicitCaptureBindingIdentity();
     offsetMustBeKnownNonNegativeBounded();
     timestampsMustMatchWithoutOverflow();
     oldDecisionReplayCannotAuthorize();
