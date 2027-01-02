@@ -10,17 +10,22 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -58,7 +63,7 @@ struct AppendRecord {
     std::uint32_t firstFrame = 0;
 };
 
-class MemorySink final : public MultiTrackSink {
+class MemorySink : public MultiTrackSink {
 public:
     std::vector<AppendRecord> appends;
     std::vector<std::uint32_t> seals;
@@ -71,6 +76,81 @@ public:
         seals.push_back(committed);
         return true;
     }
+};
+
+// Tiny two-party deterministic barrier with a short finite deadlock
+// guard. The timeout is only a safety release, never a timing threshold
+// for any assertion; a timed-out barrier releases all waiters.
+class ShortBarrier {
+public:
+    explicit ShortBarrier(std::size_t parties) : parties_(parties) {}
+    ShortBarrier(const ShortBarrier&) = delete;
+    ShortBarrier& operator=(const ShortBarrier&) = delete;
+
+    bool arriveAndWait() noexcept {
+        try {
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (timedOut_) return false;
+            const std::uint64_t generation = generation_;
+            if (++arrived_ == parties_) {
+                arrived_ = 0;
+                ++generation_;
+                cv_.notify_all();
+                return true;
+            }
+            const bool woke = cv_.wait_for(lock, std::chrono::seconds(2), [&] {
+                return generation_ != generation || timedOut_;
+            });
+            if (!woke || timedOut_) {
+                timedOut_ = true;
+                arrived_ = 0;
+                ++generation_;
+                cv_.notify_all();
+                return false;
+            }
+            return true;
+        } catch (...) {
+            timedOut_ = true;
+            return false;
+        }
+    }
+
+    bool timedOut() const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return timedOut_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::condition_variable cv_;
+    std::size_t parties_;
+    std::size_t arrived_ = 0;
+    std::uint64_t generation_ = 0;
+    bool timedOut_ = false;
+};
+
+// MemorySink that stalls its first append at deterministic test barriers,
+// before recording any bytes, to hold the real writer inside coordinator
+// push without sharing sink state with the producer thread.
+class StallingMemorySink final : public MemorySink {
+public:
+    ShortBarrier* stallEntered = nullptr;
+    ShortBarrier* stallRelease = nullptr;
+    std::atomic<bool> appendReturned{false};
+
+    bool append(std::span<const std::uint8_t> bytes, std::uint32_t firstFrame) noexcept override {
+        if (stallPrimed_) {
+            stallPrimed_ = false;
+            if (stallEntered != nullptr) (void)stallEntered->arriveAndWait();
+            if (stallRelease != nullptr) (void)stallRelease->arriveAndWait();
+        }
+        const bool result = MemorySink::append(bytes, firstFrame);
+        appendReturned.store(true);
+        return result;
+    }
+
+private:
+    bool stallPrimed_ = true; // Touched only by the single writer thread.
 };
 
 bool allZero(const std::vector<std::uint8_t>& bytes) {
@@ -544,6 +624,370 @@ void producerTransformPreservesFiniteExtremeBitsWithoutAllocation() {
           "producer-extremes: +0 and -0 bytes preserve the sign bit little-endian");
 }
 
+void staleProducerStopCannotQuiesceNewTake() {
+    auto p1 = std::make_unique<MemorySink>();
+    auto h1 = std::make_unique<MemorySink>();
+    auto g1 = std::make_unique<MemorySink>();
+    auto p2 = std::make_unique<MemorySink>();
+    auto h2 = std::make_unique<MemorySink>();
+    auto g2 = std::make_unique<MemorySink>();
+    auto take = std::make_unique<MultiTrackTakeCoordinator>(kBytesPerFrame);
+    auto staging = std::make_unique<MultiTrackStaging>(2, 3, kBytesPerFrame, kFrames);
+    const auto roster = programmeHostGuest();
+    const TakeTicket ticket1 = startThreeTake(*take, *staging, *p1, *h1, *g1,
+                                              "capture-producer-stop-old", 1);
+    auto assembler1 = std::make_unique<SameClockStemAssembler>(*staging, *take,
+                                                               kBytesPerFrame, kFrames);
+    auto producer1 = std::make_unique<SameClockSyntheticBlockProducer>(*assembler1);
+    check(producer1->bind(1, ticket1, kDomain, roster), "stop-old: old producer binds");
+    {
+        StagingWriterAdapter oldWriter(*staging, *take);
+        check(oldWriter.bind(ticket1), "stop-old: old writer binds");
+        // Producer ack without telling producer1, leaving it open while the
+        // zero-block old take drains and completes.
+        staging->producerStop();
+        check(oldWriter.drainAndFinish().ok &&
+                  take->status().phase == CoordinatorPhase::complete &&
+                  p1->seals.size() == 1 && h1->seals.size() == 1 && g1->seals.size() == 1 &&
+                  p1->seals[0] == 0 && h1->seals[0] == 0 && g1->seals[0] == 0,
+              "stop-old: old take completes and seals its empty prefix once");
+    }
+    check(take->stop().ok && take->phase() == CoordinatorPhase::idle,
+          "stop-old: old take resets idle");
+
+    const TakeTicket ticket2 = startThreeTake(*take, *staging, *p2, *h2, *g2,
+                                              "capture-producer-stop-new", 2);
+    auto assembler2 = std::make_unique<SameClockStemAssembler>(*staging, *take,
+                                                               kBytesPerFrame, kFrames);
+    auto producer2 = std::make_unique<SameClockSyntheticBlockProducer>(*assembler2);
+    check(producer2->bind(2, ticket2, kDomain, roster), "stop-new: new producer binds");
+
+    // A stale producer stop must fail through the ticket generation guard
+    // and never quiesce or close the new take's ring.
+    const auto staleStop = producer1->stop();
+    const StagingStatus newStaging = staging->status();
+    check(!staleStop.ok && staleStop.error == AssemblerError::stale_ticket &&
+              !staleStop.committed &&
+              producer1->phase() == CaptureProducerPhase::failed,
+          "stop-old: stale producer stop maps stale_ticket and fails closed");
+    check(newStaging.phase == StagingPhase::open && !newStaging.producerQuiesced &&
+              newStaging.pending == 0 && newStaging.enqueued == 0 &&
+              newStaging.nextFrame == 0 &&
+              assembler2->status().phase == AssemblerPhase::open &&
+              assembler2->status().presentTracks == 0 &&
+              p2->appends.empty() && h2->appends.empty() && g2->appends.empty() &&
+              p2->seals.empty() && h2->seals.empty() && g2->seals.empty(),
+          "stop-old: stale stop leaves generation 2 staging/assembler/sinks untouched");
+
+    std::array<Frame, kFrames> pFrames{}, hFrames{}, gFrames{};
+    fillSource(pFrames, TrackKind::Programme, 0.31f);
+    fillSource(hFrames, TrackKind::Host, 0.35f);
+    fillSource(gFrames, TrackKind::Guest, 0.39f);
+    const std::array<CaptureTrackBlock, 3> batch{{
+        {TrackKind::Programme, pFrames}, {TrackKind::Host, hFrames},
+        {TrackKind::Guest, gFrames}}};
+    const auto fresh = producer2->pushBlock(ticket2, kDomain, batch, 0, kFrames);
+    check(fresh.ok && fresh.committed && producer2->phase() == CaptureProducerPhase::open &&
+              staging->status().pending == 1 && staging->status().enqueued == 1,
+          "stop-new: new producer still commits normally after the stale stop");
+}
+
+void threadedProducerDrainRefusalKeepsCommittedPrefixOnce() {
+    auto programme = std::make_unique<StallingMemorySink>();
+    auto host = std::make_unique<MemorySink>();
+    auto guest = std::make_unique<MemorySink>();
+    auto take = std::make_unique<MultiTrackTakeCoordinator>(kBytesPerFrame);
+    auto staging = std::make_unique<MultiTrackStaging>(2, 3, kBytesPerFrame, kFrames);
+    const TakeTicket ticket = startThreeTake(*take, *staging, *programme, *host, *guest,
+                                             "capture-producer-thread-drain", 1);
+    auto assembler = std::make_unique<SameClockStemAssembler>(*staging, *take,
+                                                              kBytesPerFrame, kFrames);
+    auto producer = std::make_unique<SameClockSyntheticBlockProducer>(*assembler);
+    const auto roster = programmeHostGuest();
+    check(producer->bind(1, ticket, kDomain, roster), "thread-drain: producer binds");
+    StagingWriterAdapter writer(*staging, *take);
+    check(writer.bind(ticket), "thread-drain: writer binds");
+
+    std::array<Frame, kFrames> p0{}, h0{}, g0{}, p1{}, h1{}, g1{};
+    fillSource(p0, TrackKind::Programme, 0.20f);
+    fillSource(h0, TrackKind::Host, 0.24f);
+    fillSource(g0, TrackKind::Guest, 0.28f);
+    fillSource(p1, TrackKind::Programme, 0.61f);
+    fillSource(h1, TrackKind::Host, 0.65f);
+    fillSource(g1, TrackKind::Guest, 0.69f);
+    const std::array<CaptureTrackBlock, 3> batch0{{
+        {TrackKind::Programme, p0}, {TrackKind::Host, h0}, {TrackKind::Guest, g0}}};
+    const std::array<CaptureTrackBlock, 3> batch1{{
+        {TrackKind::Programme, p1}, {TrackKind::Host, h1}, {TrackKind::Guest, g1}}};
+    const std::array<bool, 3> unmuted{{false, false, false}};
+    const auto first = producer->pushBlock(ticket, kDomain, batch0, 0, kFrames, unmuted);
+    check(first.ok && first.committed, "thread-drain: block 0 commits to staging");
+
+    ShortBarrier sinkEntered(2), sinkRelease(2);
+    programme->stallEntered = &sinkEntered;
+    programme->stallRelease = &sinkRelease;
+    WriterResult writerResult{};
+    std::thread writerThread([&] { writerResult = writer.drainAndFinish(); });
+
+    const bool entered = sinkEntered.arriveAndWait();
+    // The writer already moved staging to draining and is inside the
+    // stalled sink append for block 0. A new whole batch must be refused
+    // through the real assembler and acknowledge the producer quiesce.
+    const CaptureBlockResult rejected =
+        producer->pushBlock(ticket, kDomain, batch1, kFrames, kFrames, unmuted);
+    const CaptureProducerPhase producerPhaseAfter = producer->phase();
+    const std::uint32_t producerExpectedAfter = producer->expectedFirstFrame();
+    const StagingStatus duringDrain = staging->status();
+    const AssemblerStatus assemblerAfter = assembler->status();
+    const bool sinksHeldOpen =
+        programme->appends.empty() && host->appends.empty() && guest->appends.empty() &&
+        programme->seals.empty() && host->seals.empty() && guest->seals.empty() &&
+        take->status().phase == CoordinatorPhase::running;
+    const bool released = sinkRelease.arriveAndWait();
+    writerThread.join();
+    check(entered && released && !sinkEntered.timedOut() && !sinkRelease.timedOut(),
+          "thread-drain: barriers released without timeout");
+    check(!rejected.ok && !rejected.committed &&
+              rejected.error == CaptureBlockError::wrong_state &&
+              captureBlockErrorName(rejected.error) == "wrong_state",
+          "thread-drain: producer rejects the batch under writer drain through assembler mapping");
+    check(producerPhaseAfter == CaptureProducerPhase::failed &&
+              producerExpectedAfter == kFrames &&
+              assemblerAfter.phase == AssemblerPhase::failed &&
+              assemblerAfter.presentTracks == 0 &&
+              assemblerAfter.expectedFirstFrame == kFrames,
+          "thread-drain: refusal fails both producer state machines without advancing blocks");
+    check(duringDrain.phase == StagingPhase::draining && duringDrain.producerQuiesced &&
+              duringDrain.pending == 0 && duringDrain.enqueued == 1 &&
+              duringDrain.nextFrame == kFrames,
+          "thread-drain: rejected whole batch acks the drain and never enters staging");
+    check(sinksHeldOpen,
+          "thread-drain: no uncommitted interval or seal reaches any sink while stalled");
+    check(writerResult.ok && writer.phase() == WriterPhase::finished &&
+              take->status().phase == CoordinatorPhase::complete &&
+              take->status().committedFrames == kFrames &&
+              staging->status().phase == StagingPhase::closed &&
+              staging->status().pending == 0 && staging->status().enqueued == 1,
+          "thread-drain: only block 0 finishes the take after the refusal ack");
+    check(programme->appends.size() == 1 && host->appends.size() == 1 &&
+              guest->appends.size() == 1 &&
+              programme->appends[0].bytes == packedExpected(p0) &&
+              host->appends[0].bytes == packedExpected(h0) &&
+              guest->appends[0].bytes == packedExpected(g0),
+          "thread-drain: sinks carry only the committed block 0, never rejected block 1");
+    check(programme->seals.size() == 1 && host->seals.size() == 1 &&
+              guest->seals.size() == 1 && programme->seals[0] == kFrames &&
+              host->seals[0] == kFrames && guest->seals[0] == kFrames,
+          "thread-drain: each sink seals exactly once to the 4-frame prefix");
+}
+
+void threadedProducerAbortRefusalSealsOnlyCommittedPrefix() {
+    auto programme = std::make_unique<MemorySink>();
+    auto host = std::make_unique<MemorySink>();
+    auto guest = std::make_unique<MemorySink>();
+    auto take = std::make_unique<MultiTrackTakeCoordinator>(kBytesPerFrame);
+    auto staging = std::make_unique<MultiTrackStaging>(2, 3, kBytesPerFrame, kFrames);
+    const TakeTicket ticket = startThreeTake(*take, *staging, *programme, *host, *guest,
+                                             "capture-producer-thread-abort", 1);
+    auto assembler = std::make_unique<SameClockStemAssembler>(*staging, *take,
+                                                              kBytesPerFrame, kFrames);
+    auto producer = std::make_unique<SameClockSyntheticBlockProducer>(*assembler);
+    const auto roster = programmeHostGuest();
+    check(producer->bind(1, ticket, kDomain, roster), "thread-abort: producer binds");
+    StagingWriterAdapter writer(*staging, *take);
+    check(writer.bind(ticket), "thread-abort: writer binds");
+
+    std::array<Frame, kFrames> p0{}, h0{}, g0{}, p1{}, h1{}, g1{};
+    fillSource(p0, TrackKind::Programme, 0.21f);
+    fillSource(h0, TrackKind::Host, 0.25f);
+    fillSource(g0, TrackKind::Guest, 0.29f);
+    fillSource(p1, TrackKind::Programme, 0.62f);
+    fillSource(h1, TrackKind::Host, 0.66f);
+    fillSource(g1, TrackKind::Guest, 0.70f);
+    const std::array<CaptureTrackBlock, 3> batch0{{
+        {TrackKind::Programme, p0}, {TrackKind::Host, h0}, {TrackKind::Guest, g0}}};
+    const std::array<CaptureTrackBlock, 3> batch1{{
+        {TrackKind::Programme, p1}, {TrackKind::Host, h1}, {TrackKind::Guest, g1}}};
+    const std::array<bool, 3> unmuted{{false, false, false}};
+    check(producer->pushBlock(ticket, kDomain, batch0, 0, kFrames, unmuted).committed,
+          "thread-abort: block 0 commits to staging");
+
+    ShortBarrier abortRequested(2), producerAcked(2);
+    WriterResult pumped{};
+    WriterResult complete{};
+    bool requestOk = false;
+    bool firstBarrier = false;
+    bool secondBarrier = false;
+    std::thread writerThread([&] {
+        pumped = writer.pumpOnce();
+        requestOk = writer.requestAbort(StagingAbortReason::interrupted);
+        firstBarrier = abortRequested.arriveAndWait();
+        secondBarrier = producerAcked.arriveAndWait();
+        if (secondBarrier) complete = writer.completeAbort();
+    });
+
+    const bool first = abortRequested.arriveAndWait();
+    const StagingStatus aborting = staging->status();
+    const CoordinatorStatus coordBefore = take->status();
+    const bool prefixBefore = programme->appends.size() == 1 && host->appends.size() == 1 &&
+                              guest->appends.size() == 1 &&
+                              programme->appends[0].bytes == packedExpected(p0) &&
+                              programme->seals.empty() && host->seals.empty() &&
+                              guest->seals.empty();
+    const CaptureBlockResult rejected =
+        producer->pushBlock(ticket, kDomain, batch1, kFrames, kFrames, unmuted);
+    const CaptureProducerPhase producerPhaseAfter = producer->phase();
+    const StagingStatus afterRefusal = staging->status();
+    const AssemblerStatus assemblerAfter = assembler->status();
+    const bool noSinkChange = programme->appends.size() == 1 &&
+                              host->appends.size() == 1 && guest->appends.size() == 1 &&
+                              programme->seals.empty() && host->seals.empty() &&
+                              guest->seals.empty();
+    const bool second = producerAcked.arriveAndWait();
+    writerThread.join();
+
+    check(first && second && !abortRequested.timedOut() && !producerAcked.timedOut(),
+          "thread-abort: barriers released without timeout");
+    check(pumped.ok && pumped.hadBlock && requestOk,
+          "thread-abort: writer delivers block 0 then requests an active abort");
+    check(aborting.phase == StagingPhase::aborting && aborting.abortRequested &&
+              aborting.abortReason.has_value() &&
+              *aborting.abortReason == StagingAbortReason::interrupted &&
+              !aborting.producerQuiesced && aborting.pending == 0 &&
+              aborting.enqueued == 1 && aborting.nextFrame == kFrames,
+          "thread-abort: abort holds the ring until the producer actually quiesces");
+    check(coordBefore.phase == CoordinatorPhase::running && prefixBefore,
+          "thread-abort: coordinator stays running and only block 0 reached sinks");
+    check(!rejected.ok && !rejected.committed &&
+              rejected.error == CaptureBlockError::wrong_state &&
+              producerPhaseAfter == CaptureProducerPhase::failed,
+          "thread-abort: producer maps refusal under abort and fails closed");
+    check(afterRefusal.phase == StagingPhase::aborting && afterRefusal.producerQuiesced &&
+              afterRefusal.pending == 0 && afterRefusal.enqueued == 1 &&
+              afterRefusal.nextFrame == kFrames &&
+              assemblerAfter.phase == AssemblerPhase::failed &&
+              assemblerAfter.presentTracks == 0 &&
+              assemblerAfter.expectedFirstFrame == kFrames,
+          "thread-abort: refusal acks the abort without staging the rejected batch");
+    check(noSinkChange, "thread-abort: rejected interval writes nothing to any sink");
+    check(complete.ok && writer.phase() == WriterPhase::aborted &&
+              writer.error() == WriterError::interrupted,
+          "thread-abort: writer completes the abort only after the producer ack");
+    const StagingStatus finalStaging = staging->status();
+    check(finalStaging.phase == StagingPhase::aborted && finalStaging.dropped == 0 &&
+              finalStaging.pending == 0 && finalStaging.enqueued == 1,
+          "thread-abort: staging aborts with no extra dropped or enqueued block");
+    check(take->status().phase == CoordinatorPhase::failed &&
+              take->status().error == CoordinatorError::interrupted &&
+              take->status().committedFrames == kFrames,
+          "thread-abort: coordinator seals the committed 4-frame prefix as interrupted");
+    check(programme->appends.size() == 1 && host->appends.size() == 1 &&
+              guest->appends.size() == 1 &&
+              programme->seals.size() == 1 && host->seals.size() == 1 &&
+              guest->seals.size() == 1 && programme->seals[0] == kFrames &&
+              host->seals[0] == kFrames && guest->seals[0] == kFrames,
+          "thread-abort: each sink holds block 0 and seals once to the 4-frame prefix");
+}
+
+void threadedProducerRingFullRefusalSealsOnlyDeliveredPrefix() {
+    auto programme = std::make_unique<StallingMemorySink>();
+    auto host = std::make_unique<MemorySink>();
+    auto guest = std::make_unique<MemorySink>();
+    auto take = std::make_unique<MultiTrackTakeCoordinator>(kBytesPerFrame);
+    auto staging = std::make_unique<MultiTrackStaging>(1, 3, kBytesPerFrame, kFrames);
+    const TakeTicket ticket = startThreeTake(*take, *staging, *programme, *host, *guest,
+                                             "capture-producer-thread-full", 1);
+    auto assembler = std::make_unique<SameClockStemAssembler>(*staging, *take,
+                                                              kBytesPerFrame, kFrames);
+    auto producer = std::make_unique<SameClockSyntheticBlockProducer>(*assembler);
+    const auto roster = programmeHostGuest();
+    check(producer->bind(1, ticket, kDomain, roster), "thread-full: producer binds");
+    StagingWriterAdapter writer(*staging, *take);
+    check(writer.bind(ticket), "thread-full: writer binds");
+
+    std::array<Frame, kFrames> p0{}, h0{}, g0{}, p1{}, h1{}, g1{}, p2{}, h2{}, g2{};
+    fillSource(p0, TrackKind::Programme, 0.22f);
+    fillSource(h0, TrackKind::Host, 0.26f);
+    fillSource(g0, TrackKind::Guest, 0.30f);
+    fillSource(p1, TrackKind::Programme, 0.52f);
+    fillSource(h1, TrackKind::Host, 0.56f);
+    fillSource(g1, TrackKind::Guest, 0.60f);
+    fillSource(p2, TrackKind::Programme, 0.72f);
+    fillSource(h2, TrackKind::Host, 0.76f);
+    fillSource(g2, TrackKind::Guest, 0.80f);
+    const std::array<CaptureTrackBlock, 3> batch0{{
+        {TrackKind::Programme, p0}, {TrackKind::Host, h0}, {TrackKind::Guest, g0}}};
+    const std::array<CaptureTrackBlock, 3> batch1{{
+        {TrackKind::Programme, p1}, {TrackKind::Host, h1}, {TrackKind::Guest, g1}}};
+    const std::array<CaptureTrackBlock, 3> batch2{{
+        {TrackKind::Programme, p2}, {TrackKind::Host, h2}, {TrackKind::Guest, g2}}};
+    const std::array<bool, 3> unmuted{{false, false, false}};
+    check(producer->pushBlock(ticket, kDomain, batch0, 0, kFrames, unmuted).committed,
+          "thread-full: block 0 commits to staging");
+
+    ShortBarrier sinkEntered(2), sinkRelease(2);
+    programme->stallEntered = &sinkEntered;
+    programme->stallRelease = &sinkRelease;
+    WriterResult pumped{};
+    std::thread writerThread([&] { pumped = writer.pumpOnce(); });
+
+    const bool entered = sinkEntered.arriveAndWait();
+    const CaptureBlockResult second =
+        producer->pushBlock(ticket, kDomain, batch1, kFrames, kFrames, unmuted);
+    const CaptureBlockResult full =
+        producer->pushBlock(ticket, kDomain, batch2, 2 * kFrames, kFrames, unmuted);
+    const CaptureProducerPhase producerPhaseAfter = producer->phase();
+    const std::uint32_t producerExpectedAfter = producer->expectedFirstFrame();
+    const StagingStatus duringFull = staging->status();
+    const AssemblerStatus assemblerAfter = assembler->status();
+    const bool sinksHeldEmpty =
+        programme->appends.empty() && host->appends.empty() && guest->appends.empty() &&
+        programme->seals.empty() && host->seals.empty() && guest->seals.empty();
+    const bool released = sinkRelease.arriveAndWait();
+    writerThread.join();
+
+    check(entered && released && !sinkEntered.timedOut() && !sinkRelease.timedOut(),
+          "thread-full: barriers released without timeout");
+    check(second.ok && second.committed, "thread-full: interval 1 fills the freed ring slot");
+    check(!full.ok && !full.committed && full.error == CaptureBlockError::staging_full &&
+              full.trackIndex == 2 && captureBlockErrorName(full.error) == "staging_full",
+          "thread-full: producer maps a full ring to an explicit staging_full rejection");
+    check(producerPhaseAfter == CaptureProducerPhase::failed &&
+              producerExpectedAfter == 2 * kFrames &&
+              assemblerAfter.phase == AssemblerPhase::failed &&
+              assemblerAfter.presentTracks == 0 &&
+              assemblerAfter.expectedFirstFrame == 2 * kFrames,
+          "thread-full: full rejection fails closed without advancing interval state");
+    check(duringFull.phase == StagingPhase::open && duringFull.overflowed &&
+              duringFull.overflowCount == 1 && duringFull.pending == 1 &&
+              duringFull.enqueued == 2 && duringFull.nextFrame == 2 * kFrames &&
+              duringFull.producerQuiesced,
+          "thread-full: only interval 1 is staged and the producer quiesce is recorded");
+    check(sinksHeldEmpty, "thread-full: no sink write occurs while the delivered block is stalled");
+    check(pumped.ok && pumped.hadBlock,
+          "thread-full: stalled block 0 still releases after the full rejection");
+    check(writer.requestAbort(StagingAbortReason::overflow) && writer.completeAbort().ok &&
+              writer.phase() == WriterPhase::aborted &&
+              writer.error() == WriterError::overflow,
+          "thread-full: overflow abort completes through the producer quiesce ack");
+    const StagingStatus finalStaging = staging->status();
+    check(finalStaging.phase == StagingPhase::aborted && finalStaging.dropped == 1 &&
+              finalStaging.pending == 0 && finalStaging.enqueued == 2 &&
+              take->status().phase == CoordinatorPhase::failed &&
+              take->status().error == CoordinatorError::overflow &&
+              take->status().committedFrames == kFrames,
+          "thread-full: abort drops only staged interval 1 and seals the 4-frame prefix");
+    check(programme->appends.size() == 1 && host->appends.size() == 1 &&
+              guest->appends.size() == 1 &&
+              programme->appends[0].bytes == packedExpected(p0) &&
+              host->appends[0].bytes == packedExpected(h0) &&
+              guest->appends[0].bytes == packedExpected(g0) &&
+              programme->seals.size() == 1 && host->seals.size() == 1 &&
+              guest->seals.size() == 1 && programme->seals[0] == kFrames &&
+              host->seals[0] == kFrames && guest->seals[0] == kFrames,
+          "thread-full: sinks contain only delivered block 0 and seal exactly once");
+}
+
 } // namespace
 
 int main() {
@@ -551,6 +995,10 @@ int main() {
         validatesCompleteBatchBeforeAssemblerAndPreservesMute();
         producerTransformPreservesFiniteExtremeBitsWithoutAllocation();
         oldProducerCannotPolluteNewTake();
+        staleProducerStopCannotQuiesceNewTake();
+        threadedProducerDrainRefusalKeepsCommittedPrefixOnce();
+        threadedProducerAbortRefusalSealsOnlyCommittedPrefix();
+        threadedProducerRingFullRefusalSealsOnlyDeliveredPrefix();
     } catch (const std::exception& e) {
         std::cerr << "Failed: " << e.what() << '\n';
         return 1;
@@ -558,6 +1006,7 @@ int main() {
     std::cout << "Multitrack capture producer passed (whole-batch role/shape/finite/frame validation "
                  "including bad last track, wrong ticket/clock/duplicate/half rejection, "
                  "zero-allocation bit-exact push, existing mute, no direct sink, stale producer "
-                 "isolated from new take).\n";
+                 "push/stop isolated from new take, threaded writer drain/abort/full refusal "
+                 "with exact error mapping and one prefix seal).\n";
     return 0;
 }
