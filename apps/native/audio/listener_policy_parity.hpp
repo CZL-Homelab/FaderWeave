@@ -37,4 +37,23 @@ inline std::optional<Assessment> assess(const fw::Matrix& matrix, unsigned liste
     return Assessment{*policy, fw::audition::isolated(matrix, listener)};
 }
 
+// Comparison-only safe guard for trusted probe/rehearsal checks. This is
+// never production authorization and never authorizes a route or changes
+// the R&D policy. It returns a conservative mask only for an explicitly
+// trusted listener configuration on the fixed 5x4 matrix with actual
+// Interview isolation holding: the caller's openMask intersected with
+// both allowed sets (Interview and R&D), so neither rule can widen access.
+inline std::optional<unsigned> conservativeAllowedMask(
+    const fw::Matrix& matrix,
+    const fw::listener_provenance::ListenerConfig& config,
+    unsigned openMask) noexcept {
+    if (!fw::listener_provenance::isTrusted(config)) return std::nullopt;
+    if (openMask > fw::listener_provenance::kInputMask) return std::nullopt;
+    const auto assessment = assess(matrix, config.listener);
+    if (!assessment || !assessment->isolated) return std::nullopt;
+    const unsigned allowed =
+        ~assessment->policy.interviewMask & ~assessment->policy.rdMask;
+    return openMask & allowed & fw::listener_provenance::kInputMask;
+}
+
 } // namespace fw::listener_policy_parity
