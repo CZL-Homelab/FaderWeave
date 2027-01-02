@@ -345,6 +345,104 @@ void zeroVersionIsStaleOnFreshPublisher() {
     check(p.render(ticket, good.blocks, sink).published() && sink.calls == 1,
           "v1 publisher publishes after zero-version rejection");
 }
+void foreignOwnerTicketsAndExplicitUnbindFailClosed() {
+    TwoTrack t;
+    Inputs inputs = makeInputs(t.in, {kTrack0, kTrack1}, 4);
+    BlockPublisher a;
+    BlockPublisher b;
+    SpySink sinkA;
+    SpySink sinkB;
+    mustBind(a, t.state, 1, 4, "owner a bind v1");
+    mustBind(b, t.state, 1, 4, "owner b bind v1");
+    const BlockPublisher::Ticket first = a.currentTicket();
+    const BlockPublisher::Ticket foreign = b.currentTicket();
+    check(first.valid() && foreign.valid() && first != foreign && first.version == 1 &&
+          foreign.version == 1 && first.owner != foreign.owner,
+          "same version on two owners issues distinct owner-bound tickets");
+
+    // Different owner, same control version: rejected before the gate.
+    check(a.render(foreign, inputs.blocks, sinkA).status == PublishStatus::stale_ticket &&
+          sinkA.calls == 0 && sinkA.history.empty(), "foreign ticket rejected on owner a");
+    checkScratchSentinel(a, 2, 4, "foreign ticket rejection poisons owner a scratch");
+    check(b.render(first, inputs.blocks, sinkB).status == PublishStatus::stale_ticket &&
+          sinkB.calls == 0 && sinkB.history.empty(), "foreign ticket rejected on owner b");
+    checkScratchSentinel(b, 2, 4, "foreign ticket rejection poisons owner b scratch");
+    check(b.render(foreign, inputs.blocks, sinkB).published() && sinkB.calls == 1,
+          "owner b's own ticket still publishes");
+    checkAcceptedBlock(sinkB, 0, {kTrack0, kTrack1}, "owner b publishes its current block");
+
+    // Same owner, rebind under a newer version: the old ticket is stale
+    // and the new ticket alone publishes.
+    mustBind(a, t.state, 2, 4, "owner a rebind v2");
+    const BlockPublisher::Ticket second = a.currentTicket();
+    check(second.valid() && second != first && second.owner == first.owner &&
+          second.version == 2, "same-owner rebind issues a fresh version ticket");
+    check(a.render(first, inputs.blocks, sinkA).status == PublishStatus::stale_ticket &&
+          sinkA.calls == 0, "old ticket rejected after same-owner rebind");
+    checkScratchSentinel(a, 2, 4, "stale ticket rejection poisons scratch");
+    check(a.render(second, inputs.blocks, sinkA).published() && sinkA.calls == 1,
+          "current ticket publishes after same-owner rebind");
+    checkAcceptedBlock(sinkA, 0, {kTrack0, kTrack1}, "rebound owner a publishes current block");
+
+    // Explicit unbind invalidates the current ticket without consuming a
+    // version; a fresh bind under the next version revives only its own.
+    a.unbind();
+    check(!a.bound() && !a.authorized() && !a.currentTicket().valid(),
+          "explicit unbind clears binding and current ticket");
+    check(a.render(second, inputs.blocks, sinkA).status == PublishStatus::unbound &&
+          sinkA.calls == 1, "render after explicit unbind publishes nothing");
+    mustBind(a, t.state, 3, 4, "owner a rebind v3 after unbind");
+    const BlockPublisher::Ticket third = a.currentTicket();
+    check(third.valid() && third != second && third.owner == second.owner &&
+          third.version == 3, "rebind after unbind issues a fresh ticket");
+    check(a.render(second, inputs.blocks, sinkA).status == PublishStatus::stale_ticket &&
+          sinkA.calls == 1, "pre-unbind ticket stays stale after recovery");
+    check(a.render(third, inputs.blocks, sinkA).published() && sinkA.calls == 2,
+          "recovered ticket publishes");
+}
+
+void eightByEightTicketPathPreservesSavedStateAndHighWater() {
+    SparseState state = mustOk(createRouter(16), "8x8 router");
+    std::vector<std::uint32_t> in;
+    std::vector<std::uint32_t> out;
+    for (int i = 0; i < 8; ++i) in.push_back(addOk(state, ChannelKind::Input));
+    for (int j = 0; j < 8; ++j) out.push_back(addOk(state, ChannelKind::Output));
+    for (const std::uint32_t to : out)
+        for (const std::uint32_t from : in) state = connectOk(state, from, to, 0.0);
+    state = mustOk(start(state), "8x8 start");
+    check(state.edgeCount() == 64, "8x8 plan carries all 64 edges");
+
+    BlockPublisher p;
+    SpySink sink;
+    BindResult bind = p.bind(state, 1, 8);
+    check(bind.ok && p.bound() && p.authorized() && p.highestControlVersion() == 1 &&
+          p.savedState() && *p.savedState() == state,
+          "8x8 bind saves the full plan verbatim at version 1");
+    const BlockPublisher::Ticket ticket = p.currentTicket();
+    check(ticket.valid() && ticket.version == 1, "8x8 bind issues a valid ticket");
+
+    std::vector<Frame> constants;
+    for (int i = 0; i < 8; ++i)
+        constants.push_back(Frame{static_cast<float>(i + 1), -static_cast<float>(i + 1)});
+    Inputs inputs = makeInputs(in, constants, 8);
+    PublishResult rendered = p.render(ticket, inputs.blocks, sink);
+    check(rendered.published() && rendered.frames == 8 && sink.calls == 1,
+          "8x8 ticket render publishes once");
+    check(sink.history.size() == 1 && sink.history[0].size() == 8,
+          "8x8 publish carries eight outputs");
+    for (const auto& channel : sink.history[0])
+        checkBlock(channel, Frame{36.0f, -36.0f}, "8x8 unity fan-in sums all eight inputs");
+
+    // A stale duplicate proposal fails closed, drops the binding, and
+    // leaves the saved plan and high-water mark intact for recovery.
+    BindResult stale = p.bind(state, 1, 8);
+    check(!stale.ok && stale.error == GateError::stale_control && !p.bound() &&
+          p.highestControlVersion() == 1 && p.savedState() && *p.savedState() == state,
+          "8x8 stale proposal preserves saved state and high-water mark");
+    check(p.render(ticket, inputs.blocks, sink).status == PublishStatus::unbound &&
+          sink.calls == 1, "old 8x8 ticket publishes nothing after stale proposal");
+}
+
 } // namespace
 int main() {
     unboundRenderPublishesNothing();
@@ -357,6 +455,8 @@ int main() {
     sinkRejectionIsNotPublished();
     shapeChangeAndInvalidShape();
     zeroVersionIsStaleOnFreshPublisher();
+    foreignOwnerTicketsAndExplicitUnbindFailClosed();
+    eightByEightTicketPathPreservesSavedStateAndHighWater();
     std::cout << "sparse_block_publisher_tests: all checks passed\n";
     return 0;
 }

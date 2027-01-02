@@ -205,7 +205,10 @@ public:
     std::size_t frames() const noexcept { return bound_ ? frames_ : 0; }
     std::span<const std::uint32_t> inputIds() const noexcept { return inputIds_; }
     std::span<const std::uint32_t> outputIds() const noexcept { return outputIds_; }
-    bool authorized() const noexcept { return gate_.authorized(); }
+    // Publishable authorisation: a binding is in force and its gate ticket
+    // is still current. Explicit unbind() or an unknown-source proposal
+    // drops the binding even when the gate ticket itself is untouched.
+    bool authorized() const noexcept { return bound_ && gate_.authorized(); }
     // Owner-bound ticket of the current successful bind, or an invalid
     // default ticket when unbound/unauthorised. render() accepts only
     // this exact ticket; a ticket from before a rebind, unbind or
