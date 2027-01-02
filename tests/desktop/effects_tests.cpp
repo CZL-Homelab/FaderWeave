@@ -1145,6 +1145,136 @@ void historyWetContinuity() {
     }
 }
 
+// Legal parameter continuation and independent state for gate, limiter and
+// voiceColor. Lowering gate hold must stop a stale countdown, Engine::clear
+// resets only its own route, and malformed input recovers without poisoning
+// another route.
+void dynamicsStateIsolation() {
+    const auto gateWithHold = [](double hold) {
+        Matrix m;
+        m.inputs = m.outputs = 1;
+        m.sends[0][0] = {1, 1};
+        attach(m, 0, 0, {{L"gate", 0, 0, {-20, 0, hold, 0, -60}}});
+        return m;
+    };
+    auto mixer = std::make_unique<Mixer>();
+    Matrix holdPlan = gateWithHold(1000);
+    mixer->apply(holdPlan);
+    Block input, output;
+    input.fill({0.5f, 0});
+    for (int i = 0; i < 6; ++i) {
+        mixer->capture(0, input);
+        mixer->render(0, output);
+    }
+    check(near(output.back(), {0.5f, 0}), "gate opens on a loud input");
+    input.fill({0.01f, 0});
+    for (int i = 0; i < 6; ++i) {
+        mixer->capture(0, input);
+        mixer->render(0, output);
+    }
+    check(near(output.back(), {0.01f, 0}), "gate holds a quiet input");
+    holdPlan = gateWithHold(0);
+    mixer->apply(holdPlan);
+    for (int i = 0; i < 3; ++i) {
+        mixer->capture(0, input);
+        mixer->render(0, output);
+    }
+    check(near(output.back(), {0.00001f, 0}),
+          "lowered gate hold applies instead of retaining the old countdown");
+    auto defaultHold = std::make_unique<Mixer>();
+    Matrix longHold = gateWithHold(1000);
+    defaultHold->apply(longHold);
+    input.fill({0.5f, 0});
+    for (int i = 0; i < 3; ++i) {
+        defaultHold->capture(0, input);
+        defaultHold->render(0, output);
+    }
+    input.fill({0.01f, 0});
+    for (int i = 0; i < 8; ++i) {
+        defaultHold->capture(0, input);
+        defaultHold->render(0, output);
+    }
+    check(near(output.back(), {0.01f, 0}), "unchanged gate hold still holds");
+
+    Matrix plan;
+    plan.inputs = plan.outputs = 3;
+    for (unsigned i = 0; i < 3; ++i) plan.sends[i][i] = {1, 1};
+    attach(plan, 0, 0, {{L"gate", 0, 0, {-20, 0, 12, 20, -30}}});
+    attach(plan, 1, 1, {{L"limiter", 0, 0, {-20, 100}}});
+    attach(plan, 2, 2, {{L"voiceColor", 0, 0, {0.25, 0.75}}});
+    const auto gate = plan.effects.rack(0, 0);
+    const auto limiter = plan.effects.rack(1, 1);
+    const auto voice = plan.effects.rack(2, 2);
+    check(gate.front().slot != limiter.front().slot &&
+          limiter.front().slot != voice.front().slot &&
+          gate.front().slot != voice.front().slot,
+          "dynamics routes own distinct state slots");
+
+    auto engine = std::make_unique<fx::Engine>();
+    auto reference = std::make_unique<fx::Engine>();
+    auto fresh = std::make_unique<fx::Engine>();
+    Block loud, soft, shaped;
+    loud.fill({0.6f, -0.2f});
+    soft.fill({0.05f, 0.01f});
+    for (unsigned n = 0; n < period; ++n)
+        shaped[n] = {static_cast<float>(std::sin(n * 0.07)) * 0.25f,
+                     static_cast<float>(std::cos(n * 0.11)) * 0.15f};
+    for (int i = 0; i < 4; ++i) {
+        Block eg = loud, rg = loud, el = loud, rl = loud, ev = shaped, rv = shaped;
+        engine->process(gate, eg);
+        reference->process(gate, rg);
+        engine->process(limiter, el);
+        reference->process(limiter, rl);
+        engine->process(voice, ev);
+        reference->process(voice, rv);
+    }
+    engine->clear(gate);
+    Frame a = soft[0], b = soft[0], c = soft[0];
+    fresh->process(gate, std::span(&c, 1));
+    engine->process(gate, std::span(&a, 1));
+    reference->process(gate, std::span(&b, 1));
+    check(a.l == c.l && a.r == c.r, "Engine::clear resets only the requested gate rack");
+    check(b.l != a.l || b.r != a.r, "uncleared gate retains its running state");
+    bool isolated = true;
+    for (int i = 0; i < 8; ++i) {
+        Block ea = shaped, ra = shaped, eb = soft, rb = soft;
+        engine->process(limiter, ea);
+        reference->process(limiter, ra);
+        engine->process(voice, eb);
+        reference->process(voice, rb);
+        for (unsigned n = 0; n < period; ++n)
+            isolated = isolated && ea[n].l == ra[n].l && ea[n].r == ra[n].r &&
+                       eb[n].l == rb[n].l && eb[n].r == rb[n].r;
+    }
+    check(isolated, "clearing one route leaves limiter and voiceColor state exact");
+    engine->clear(limiter);
+    Frame la = loud[0], lb = loud[0];
+    fresh->process(limiter, std::span(&lb, 1));
+    engine->process(limiter, std::span(&la, 1));
+    check(la.l == lb.l && la.r == lb.r, "Engine::clear resets limiter state");
+
+    for (const auto rack : {gate, limiter, voice}) {
+        auto clean = std::make_unique<fx::Engine>();
+        Block bad{}, recovered{};
+        bad.fill({0, 0});
+        bad[1] = {std::numeric_limits<float>::quiet_NaN(),
+                  std::numeric_limits<float>::infinity()};
+        bad[2] = {-std::numeric_limits<float>::infinity(), std::numeric_limits<float>::max()};
+        clean->process(rack, bad);
+        for (const auto s : bad)
+            check(std::isfinite(s.l) && std::isfinite(s.r) &&
+                  std::abs(s.l) <= 65536.f && std::abs(s.r) <= 65536.f,
+                  "dynamics output stays finite on malformed input");
+        for (int i = 0; i < 10; ++i) {
+            recovered.fill({0.2f, 0.05f});
+            clean->process(rack, recovered);
+        }
+        check(std::isfinite(recovered.back().l) && std::isfinite(recovered.back().r) &&
+              std::abs(recovered.back().l) > 0.01f,
+              "dynamics recovers after malformed input");
+    }
+}
+
 // FX compressor gain reduction is read-only state from the smoothed gain
 // the engine actually applies, keyed by stable DSP slot. It is unavailable
 // before processing, after clear/plan change, and for racks never rendered;
@@ -1391,6 +1521,7 @@ int main() {
     phaserEngineBypass();
     historyWetEngineBypass();
     historyWetContinuity();
+    dynamicsStateIsolation();
     compressorReadings();
     std::cout << "Bounded stereo racks, topology, sample accuracy, privacy resets and limiting passed. Matrix "
               << sizeof(Matrix) << " bytes.\n";
