@@ -1851,6 +1851,121 @@ void exclusiveCreateSealRoundTrip() {
 // boundary, tied to real tiny synthetic disposable WAV readback. The
 // clock domain and ordered roster remain caller-asserted metadata, not
 // a hardware clock or provenance proof.
+void combinedNthTrackFlushAndSealFailuresKeepExplicitDisposition() {
+    using namespace assembler_test;
+    for (int mode = 0; mode < 2; ++mode) {
+        CaptureSeamWavFixture f(mode == 0 ? "combined-flush-failure" : "combined-seal-failure");
+        const bool hostFlush = mode == 0;
+        if (hostFlush)
+            f.host.setFailFlush(true);
+        else
+            f.guest.setFailSeal(true);
+        const CaptureFrames p0 = captureFrames(auth::TrackKind::Programme, 0);
+        const CaptureFrames h0 = captureFrames(auth::TrackKind::Host, 0);
+        const CaptureFrames g0 = captureFrames(auth::TrackKind::Guest, 0);
+        const CaptureFrames p1 = captureFrames(auth::TrackKind::Programme, 4);
+        const CaptureFrames h1 = captureFrames(auth::TrackKind::Host, 4);
+        const CaptureFrames g1 = captureFrames(auth::TrackKind::Guest, 4);
+        const CaptureBlocks b0 = captureBatchOf(p0, h0, g0);
+        const CaptureBlocks b1 = captureBatchOf(p1, h1, g1);
+        const std::array<bool, 3> unmuted{{false, false, false}};
+        check(f.producer
+                      .pushBlock(f.ticket, f.domain, b0, 0, f.kFramesPerBlock, unmuted)
+                      .committed &&
+                  f.writer.pumpOnce().ok &&
+                  f.producer
+                      .pushBlock(f.ticket, f.domain, b1, f.kFramesPerBlock,
+                                 f.kFramesPerBlock, unmuted)
+                      .committed &&
+                  f.writer.pumpOnce().ok,
+              "combined-seal: two full blocks commit and pump before finish");
+        check(f.producer.stop().ok, "combined-seal: producer acks drain");
+        const mw::WriterResult finished = f.writer.drainAndFinish();
+        check(!finished.ok && finished.error == mw::WriterError::seal &&
+                  f.writer.phase() == mw::WriterPhase::failed &&
+                  f.writer.error() == mw::WriterError::seal,
+              "combined-seal: nth-track flush/seal failure fails finish explicitly");
+        const mt::CoordinatorStatus status = f.take.status();
+        check(status.phase == mt::CoordinatorPhase::failed &&
+                  status.error == mt::CoordinatorError::seal &&
+                  status.authorizationError == auth::TakeError::fault &&
+                  status.acceptedFrames == 8 && status.committedFrames == 8 &&
+                  status.multi.has_value() &&
+                  status.multi->phase == MultiTrackPhase::failed &&
+                  status.multi->reason == MultiTrackError::sink &&
+                  !status.multi->recovered && status.multi->accepted == 8 &&
+                  status.multi->committed == 8,
+              "combined-seal: finish failure reports failed seal and unrecovered prefix");
+
+        const auto expectedP = concatBytes(capturePacked(p0), capturePacked(p1));
+        const auto expectedH = concatBytes(capturePacked(h0), capturePacked(h1));
+        const auto expectedG = concatBytes(capturePacked(g0), capturePacked(g1));
+        const auto programmeFile = readFile(f.programme.path());
+        const auto hostFile = readFile(f.host.path());
+        const auto guestFile = readFile(f.guest.path());
+        // Both healthy sinks sealed to the requested 8-frame prefix with
+        // the fwck origin; the failing sink keeps its 44-byte header
+        // untouched plus exactly two written blocks and no fwck chunk.
+        const auto checkGood = [&](const std::vector<std::uint8_t>& file,
+                                   const std::vector<std::uint8_t>& expected,
+                                   const char* message) {
+            verifyWavHeaderWithOrigin(file, 2, f.kSampleRate, 8, f.kOriginFrame);
+            check(file.size() == 44 + expected.size() + 24 &&
+                      std::equal(expected.begin(), expected.end(), file.begin() + 44),
+                  message);
+        };
+        const auto checkFailed = [&](const std::vector<std::uint8_t>& file,
+                                     const std::vector<std::uint8_t>& expected,
+                                     const char* message) {
+            check(file.size() == 44 + expected.size() &&
+                      readU32LE(file, 4) == 36 && readU32LE(file, 40) == 0 &&
+                      std::equal(expected.begin(), expected.end(), file.begin() + 44),
+                  message);
+        };
+        if (hostFlush) {
+            checkGood(programmeFile, expectedP,
+                      "combined-seal: healthy Programme stays sealed to 8 frames");
+            checkFailed(hostFile, expectedH,
+                        "combined-seal: flush-failed Host keeps two blocks but unpatched header");
+            checkGood(guestFile, expectedG,
+                      "combined-seal: healthy Guest stays sealed to 8 frames");
+        } else {
+            checkGood(programmeFile, expectedP,
+                      "combined-seal: healthy Programme stays sealed to 8 frames");
+            checkGood(hostFile, expectedH,
+                      "combined-seal: healthy Host stays sealed to 8 frames");
+            checkFailed(guestFile, expectedG,
+                        "combined-seal: seal-failed Guest keeps two blocks but unpatched header");
+        }
+        const auto spanOf = [](const std::vector<std::uint8_t>& bytes) {
+            return std::span<const std::uint8_t>(bytes);
+        };
+        const std::array<auth::TrackKind, 3> roster{
+            auth::TrackKind::Programme, auth::TrackKind::Host, auth::TrackKind::Guest};
+        const std::array<WavDeliveryArtifact, 3> delivered{{
+            WavDeliveryArtifact{auth::TrackKind::Programme, WavArtifactIdentity{731},
+                                spanOf(programmeFile)},
+            WavDeliveryArtifact{auth::TrackKind::Host, WavArtifactIdentity{732},
+                                spanOf(hostFile)},
+            WavDeliveryArtifact{auth::TrackKind::Guest, WavArtifactIdentity{733},
+                                spanOf(guestFile)}}};
+        const TakeReadbackManifest manifest = buildTakeReadbackManifest(
+            status, CaptureSeamWavFixture::kGeneration, roster, delivered);
+        check(!manifest.valid && !manifest.complete &&
+                  manifest.outcome == TakeReadbackOutcome::rejected &&
+                  manifest.reason == TakeManifestReason::artifacts_invalid &&
+                  manifest.committedFrames == 8 && manifest.trackCount == 3,
+              "combined-seal: unrecovered artifact is never accepted as a complete manifest");
+        check(f.take.stop().ok && f.take.phase() == mt::CoordinatorPhase::idle,
+              "combined-seal: failed take resets for recycling");
+        check(readFile(f.programme.path()) == programmeFile &&
+                  readFile(f.host.path()) == hostFile &&
+                  readFile(f.guest.path()) == guestFile,
+              "combined-seal: reset leaves all three retained files byte-for-byte unchanged");
+        checkOnlyExpectedCaptureWavFiles(f.dir.path);
+    }
+}
+
 void preparedWavTakePreprovisionsAndRollsBackFailedCreation() {
     using namespace assembler_test;
     const std::array<auth::TakeTrack, 2> roster{
@@ -2355,6 +2470,7 @@ int main() {
     assemblerWriterMockSinkFailureRecoversCommonPrefix();
     captureSeamDisposableWavCompleteAndMetadataClassification();
     captureSeamDisposableWavShortWriteRecoversPrefix();
+    combinedNthTrackFlushAndSealFailuresKeepExplicitDisposition();
     preparedWavTakePreprovisionsAndRollsBackFailedCreation();
     captureRelativeOffsetMapsToNearMaxWavOriginReadback();
     variedBlockSizesNearMaxOriginSealAndRejectOldToken();
