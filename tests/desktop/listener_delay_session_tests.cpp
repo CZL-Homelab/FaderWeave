@@ -10,6 +10,7 @@
 #include <iostream>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 using namespace fw;
@@ -444,6 +445,65 @@ int main() {
             run(session, 1, ticket1, InputId::HostMic, std::vector<Frame>(64, Frame{0.0f, 0.0f}));
         CHECK(firstNonzero(tail1) == 6);
         CHECK(tail1[6].l == 1.0f && tail1[6].r == 0.5f);
+    }
+
+    // Compound rejected replacements (invalid, moved-from, over-budget)
+    // leave both lanes' prior plan, ticket, epoch and pending history
+    // untouched; the delayed tails still align with each lane's own plan.
+    {
+        ListenerDelaySession session;
+        CHECK(session.configure(0, trusted(1), 31, delayPlan(37),
+                                bindings(InputId::HostMic, InputId::HostMic)));
+        CHECK(session.configure(1, trusted(2), 31, delayPlan(11),
+                                bindings(InputId::HostMic, InputId::HostMic)));
+        const auto ticket0 = session.currentTicket(0);
+        const auto ticket1 = session.currentTicket(1);
+        const auto epoch0 = session.epoch(0);
+        const auto epoch1 = session.epoch(1);
+        std::vector<Frame> pending0(20, Frame{0.0f, 0.0f});
+        pending0[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(0, ticket0, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(pending0.data(), pending0.size()),
+                              std::span<Frame>(pending0.data(), pending0.size())));
+        CHECK(firstNonzero(pending0) == -1);
+        std::vector<Frame> pending1(5, Frame{0.0f, 0.0f});
+        pending1[0] = Frame{0.75f, -0.25f};
+        CHECK(session.process(1, ticket1, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(pending1.data(), pending1.size()),
+                              std::span<Frame>(pending1.data(), pending1.size())));
+        CHECK(firstNonzero(pending1) == -1);
+
+        const auto invalid = LA::compute(
+            {nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)},
+            {{1, 2}, {2, 1}});
+        CHECK(!invalid.ok());
+        CHECK(!session.configure(0, trusted(1), 31, invalid,
+                                 bindings(InputId::HostMic, InputId::HostMic)));
+
+        auto movedSource = delayPlan(10);
+        LA::Plan movedDestination(std::move(movedSource));
+        CHECK(!movedSource.ok() && movedDestination.ok());
+        CHECK(!session.configure(0, trusted(1), 31, movedSource,
+                                 bindings(InputId::HostMic, InputId::HostMic)));
+
+        const auto overBudget = fanPlan(11, 10);
+        CHECK(overBudget.ok());
+        CHECK(!session.configure(0, trusted(1), 31, overBudget,
+                                 bindJoins(11, InputId::HostMic)));
+
+        CHECK(session.configured(0) && session.epoch(0) == epoch0);
+        CHECK(session.currentTicket(0) == ticket0);
+        CHECK(session.openMask(0) == 31 && session.allowedMask(0) == 31);
+        CHECK(session.configured(1) && session.epoch(1) == epoch1);
+        CHECK(session.currentTicket(1) == ticket1);
+        const auto tail0 = run(session, 0, ticket0, InputId::HostMic,
+                               std::vector<Frame>(32, Frame{0.0f, 0.0f}));
+        CHECK(firstNonzero(tail0) == 17);
+        CHECK(tail0[17].l == 1.0f && tail0[17].r == 0.5f);
+        const auto tail1 = run(session, 1, ticket1, InputId::HostMic,
+                               std::vector<Frame>(64, Frame{0.0f, 0.0f}));
+        CHECK(firstNonzero(tail1) == 6);
+        CHECK(tail1[6].l == 0.75f && tail1[6].r == -0.25f);
     }
 
     // Owner-bound tickets distinguish independent sessions that share the

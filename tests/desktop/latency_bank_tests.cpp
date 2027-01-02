@@ -27,13 +27,21 @@ using Node = LA::Node;
 using NodeClass = LA::NodeClass;
 
 static bool g_forbidAlloc = false;
+static bool g_failAlloc = false;
 static int g_forbiddenAllocations = 0;
 void* operator new(std::size_t bytes) {
     if (g_forbidAlloc) ++g_forbiddenAllocations;
+    if (g_failAlloc) throw std::bad_alloc{};
     void* p = std::malloc(bytes == 0 ? 1 : bytes);
     if (!p) throw std::bad_alloc{};
     return p;
 }
+struct ScopedAllocFailure {
+    ScopedAllocFailure() noexcept { g_failAlloc = true; }
+    ~ScopedAllocFailure() { g_failAlloc = false; }
+    ScopedAllocFailure(const ScopedAllocFailure&) = delete;
+    ScopedAllocFailure& operator=(const ScopedAllocFailure&) = delete;
+};
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void* operator new[](std::size_t bytes) { return ::operator new(bytes); }
@@ -312,6 +320,93 @@ int main() {
         CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(50, 999))) == 17); // History intact.
         CHECK(b.prepare(fanPlan(2, 10))); // Fault was single-shot; recovery works.
         CHECK(b.generation() == 2 && b.nonZeroEdgeCount() == 2);
+    }
+    // Compound replacement transaction: a valid old plan with two delayed
+    // edges and pending history survives invalid, over-budget and
+    // allocation-failed replacements (same old plan edges, owner ticket,
+    // generation, resource count and history); a second independent bank
+    // stays untouched, and a later valid replacement retires the old
+    // ticket/history and exposes only the new topology.
+    {
+        LatencyCompensatorBank b;
+        CHECK(b.prepare(fanPlan(2, 37))); // joins 4/5, edges 1->4 and 1->5 delay 37.
+        const auto ticket = b.currentTicket();
+        const auto bytesBefore = b.allocatedBytes();
+        CHECK(firstNonzeroL(run(b, 1, 4, impulseBlock(20, 0))) == -1);
+
+        LatencyCompensatorBank other;
+        CHECK(other.prepare(fanPlan(1, 11)));
+        const auto otherTicket = other.currentTicket();
+        CHECK(firstNonzeroL(run(other, 1, 3, impulseBlock(4, 0))) == -1);
+
+        const auto invalid = LA::compute(
+            {nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)},
+            {{1, 2}, {2, 1}});
+        CHECK(!b.prepare(invalid));
+
+        const auto overBudget = fanPlan(11, 10); // 11 non-zero edges > budget.
+        CHECK(overBudget.ok());
+        CHECK(!b.prepare(overBudget));
+
+        const auto replacement = fanPlan(3, 10); // Different edges: 1->5, 1->6, 1->7.
+        CHECK(replacement.ok());
+        b.armAllocationFailureAfterEntriesForTests(2); // Fault after 2 of 3 entries.
+        CHECK(!b.prepare(replacement));
+
+        CHECK(b.generation() == 1 && b.nonZeroEdgeCount() == 2);
+        CHECK(b.currentTicket() == ticket && b.allocatedBytes() == bytesBefore);
+        // Old plan topology is intact: old edge delays, old zero edge legal,
+        // replacement-only edge unknown, pending old history still emerges.
+        CHECK(firstNonzeroL(run(b, 1, 4, impulseBlock(50, 999))) == 17);
+        auto zeroIn = impulseBlock(8, 3);
+        CHECK(framesEqual(run(b, 2, 4, zeroIn), zeroIn)); // old legal zero edge.
+        std::vector<Frame> refused(8, Frame{9.0f, 9.0f});
+        CHECK(!b.process(ticket, 1, 6, impulseBlock(8, 0), refused));
+        CHECK(refused[0].l == 9.0f && refused[7].r == 9.0f);
+        // Independent bank and its own pending history are untouched.
+        CHECK(other.generation() == 1 && other.currentTicket() == otherTicket);
+        CHECK(firstNonzeroL(run(other, 1, 3, impulseBlock(64, 999))) == 7);
+
+        CHECK(b.prepare(replacement)); // Fault was single-shot; recovery works.
+        CHECK(b.generation() == 2 && b.nonZeroEdgeCount() == 3);
+        const auto fresh = b.currentTicket();
+        CHECK(fresh.valid() && fresh != ticket && fresh.owner == ticket.owner);
+        std::vector<Frame> stale(8, Frame{9.0f, 9.0f});
+        CHECK(!b.process(ticket, 1, 4, impulseBlock(8, 0), stale));
+        CHECK(stale[0].l == 9.0f && stale[7].r == 9.0f);
+        CHECK(!b.process(fresh, 1, 4, impulseBlock(8, 0), stale)); // Old edge gone.
+        CHECK(firstNonzeroL(run(b, 1, 6, impulseBlock(64, 0))) == 10); // New edge, fresh history.
+    }
+    // Holder replacement transaction: invalid, allocation-failed and valid
+    // updates either keep the exact previous snapshot or replace it whole.
+    {
+        LA::Holder h;
+        CHECK(h.update({nd(1, NodeClass::passthrough), nd(2, NodeClass::processing, 12),
+                        nd(3, NodeClass::passthrough)}, {{1, 3}, {2, 3}}));
+        const LA::Plan* before = h.current();
+        CHECK(before != nullptr && before->maxArrival() == 12);
+        CHECK(!h.update({nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)},
+                        {{1, 2}, {2, 1}}));
+        CHECK(h.current() == before && h.current()->maxArrival() == 12);
+
+        std::vector<Node> nextNodes{nd(1, NodeClass::passthrough),
+                                    nd(2, NodeClass::processing, 5),
+                                    nd(3, NodeClass::passthrough)};
+        std::vector<LA::Edge> nextEdges{{1, 3}, {2, 3}};
+        {
+            ScopedAllocFailure fail;
+            CHECK(!h.update(nextNodes, nextEdges));
+        }
+        CHECK(h.current() == before && h.current()->maxArrival() == 12);
+        unsigned frames = 0;
+        CHECK(h.current()->compensationFor(1, 3, frames) == LA::Plan::Lookup::legal &&
+              frames == 12);
+
+        CHECK(h.update(nextNodes, nextEdges));
+        CHECK(h.current() != nullptr && h.current()->maxArrival() == 5);
+        frames = 0;
+        CHECK(h.current()->compensationFor(1, 3, frames) == LA::Plan::Lookup::legal &&
+              frames == 5);
     }
     // Owner-bound ticket-checked process: invalid, stale or future tickets
     // are rejected for the same edge; reset() keeps generation and ticket.
