@@ -8,17 +8,50 @@ Studio still starts stopped, uses [8 inputs and 8 outputs](../packages/routes/st
 
 ## Formal main baseline · main 正式基线
 
-The promotion at `main` commit `054bb316` (P2 R&D aggregates #124 and #127) is validated only by the offline R&D checks on this page. Production remains 8 inputs × 8 outputs and records one post-limiter bus after local confirmation. These checks use synthetic data, public interfaces and portable native tests; they do not open devices, capture real audio, write recordings, authorize remote operation or verify actual devices or receiving endpoints. This record excludes local build paths, private device details and model logs.
+The formal `main` baseline remains commit `054bb316` (P2 R&D aggregates #124 and #127), validated only by the offline R&D checks on this page. Production remains 8 inputs × 8 outputs and records one post-limiter bus after local confirmation. These checks use synthetic data, public interfaces and portable native tests; they do not open devices, capture real audio, write recordings, authorize remote operation or verify actual devices or receiving endpoints. This record excludes local build paths, private device details and model logs.
 
-`main` 提交 `054bb316`（P2 R&D 批次 #124 与 #127）只按本页的离线 R&D 检查验证。生产仍为 8 入 8 出，本地确认后一次只录一条限幅后总线。检查使用合成数据、公开接口和可移植原生测试，不打开设备、不采集真实音频、不写录音、不授权远程操作，也不验证真实设备或接收端。此记录不包含本机构建路径、私有设备信息或模型日志。
+`main` 正式基线仍为提交 `054bb316`（P2 R&D 批次 #124 与 #127），只按本页的离线 R&D 检查验证。生产仍为 8 入 8 出，本地确认后一次只录一条限幅后总线。检查使用合成数据、公开接口和可移植原生测试，不打开设备、不采集真实音频、不写录音、不授权远程操作，也不验证真实设备或接收端。此记录不包含本机构建路径、私有设备信息或模型日志。
+
+## Aggregate R&D candidate · 聚合离线候选
+
+The aggregate candidate is based on `develop` at exact base `68c8c865`. It is an offline R&D integration, not a `main` promotion and not a production claim. The frozen `#134` head `68c8c865` still awaits the director's independent promotion check and is not treated here as merged into `main`. The frozen source candidates are superseded by this aggregate; merging them separately is not part of this record.
+
+当前聚合候选以 `develop` 的 `68c8c865` 为精确基线，仅是离线 R&D 整合，不代表 `main` 晋升，也不构成生产声明。冻结的 `#134` 头 `68c8c865` 仍等待 director 的独立晋升核对，本页不把它当成已合入 `main`。旧候选由本聚合取代，本记录不包含分别合并旧候选。
+
+| Area | Current contract | Portable test entry |
+| --- | --- | --- |
+| Sparse control versions | `SessionGate`, `BlockPublisher` and `MatrixShadowSession` reject `controlVersion` 0 as `stale_control` even on a fresh instance. Version 1 is the first accepted epoch. Stale/duplicate attempts fail closed before install or conversion, preserve the high-water mark and require a strictly newer recovery version. | [gate](../tests/desktop/sparse_session_gate_tests.cpp), [publisher](../tests/desktop/sparse_block_publisher_tests.cpp), [shadow session](../tests/desktop/sparse_matrix_shadow_session_tests.cpp) |
+| Stem assembler full rejection | A complete interval rejected by the staging ring fails the assembler closed and drops the pending interval. A producer quiesce is recorded only while staging is still bound to this assembler's exact ticket. That quiesce is an acknowledgement only: it does not request an abort or set/overwrite the first writer abort reason; the writer requests `overflow`/`interrupted` and completes the handshake. | [assembler](../tests/desktop/multitrack_assembler_tests.cpp), [writer](../tests/desktop/multitrack_writer_tests.cpp) |
+| Denoise zero-range bypass | A denoise node with range 0 (`floor == 1`) is bit-exact bypass. Crossing the bypass boundary resets learned filters/statistics in bounded, allocation-free state; reopening learns from fresh history. One-sided stereo input keeps the silent side exactly zero. | [denoise boundary](../tests/desktop/native_denoise_boundary_tests.cpp), [fixed window](../tests/desktop/native_denoise_window_tests.cpp) |
+| Listener duck triggers | Only the three fixed voice inputs (`HostMic`, `PhoneMic`, `TabletMic`) may be duck detector triggers. `ObsReturn` and `PlayerTrack` remain legal audio/routing sources but are masked from triggers, even when open/exclusion masks leave them observable. Open masks, listener exclusions and clock generation/reset rules remain in force. | [listener provenance](../tests/desktop/listener_provenance_tests.cpp), [listener paths](../tests/listener-paths.test.mjs) |
+| Native/JS plan receipts and stem diagnostics | `Session` issues per-run accepted/applied plan serials and advances `applied` only after `Mixer::apply` completes. The bridge confirms only an exact run/revision/binding/serial receipt observed after polling, and invalidates it on safe/hold/hotkey/swap/port/terminal events. The JS query cache uses a bounded unique query sequence and re-judges live owner state on every read. Stem review/recheck and applied preflight/recheck are frozen read-only diagnostics with no posting, flushing, device access or recording authorization; both new modules ship in the desktop asset bundle. | [session](../tests/desktop/session_tests.cpp), [bridge](../tests/desktop/bridge_tests.cpp), [swap](../tests/desktop/swap_tests.cpp), [plan receipt](../tests/plan-receipt.test.mjs), [mount](../tests/plan-receipt-mount.test.mjs), [preflight](../tests/plan-receipt-stem-preflight.test.mjs), [query](../tests/plan-receipt-stem-preflight-query.test.mjs), [withdraw](../tests/plan-receipt-stem-preflight-withdraw.test.mjs), [stem owner](../tests/recorder-stem-owner.test.mjs), [stem review](../tests/stem-selection-review.test.mjs), [desktop assets](../tests/desktop-assets.test.mjs) |
 
 ## Reproduce · 复现
 
-Use Node 24 from the checkout. The first command checks the existing interfaces together with the proposed constraints. The second measures only synthetic configuration work.
+Use Node 24 from the checkout. The Node commands check the portable interfaces together with the proposed constraints; the sparse benchmark measures only synthetic configuration work. None of these commands opens a device, captures audio, writes a recording or starts a server.
 
 ```sh
 node --test --test-concurrency=1 tests/media.test.mjs tests/canvas-templates.test.mjs tests/template-library.test.mjs tests/template-revisions.test.mjs tests/studio-draft-boundaries.test.mjs tests/listeners.test.mjs tests/listener-routes.test.mjs tests/listener-paths.test.mjs tests/stem-clock.test.mjs tests/sparse-routing-capacity.test.mjs tests/sparse-routing-studio.test.mjs
+node --test --test-concurrency=1 tests/stem-selection-review.test.mjs tests/recorder-stem-owner.test.mjs tests/plan-receipt.test.mjs tests/plan-receipt-mount.test.mjs tests/plan-receipt-stem-preflight.test.mjs tests/plan-receipt-stem-preflight-query.test.mjs tests/plan-receipt-stem-preflight-withdraw.test.mjs tests/desktop-assets.test.mjs
 node --expose-gc tests/sparse-routing.bench.mjs
+```
+
+The aggregate contract tests also compile directly as short, device-free native probes. They are the same entries registered in [the native CMake test list](../apps/native/CMakeLists.txt); no full application or desktop build is required.
+
+```sh
+out=${TMPDIR:-/tmp}/fw-p2-checks
+mkdir -p "$out"
+g++ -std=c++20 -Iapps/native tests/desktop/sparse_session_gate_tests.cpp -o "$out/sparse_session_gate" && "$out/sparse_session_gate"
+g++ -std=c++20 -Iapps/native tests/desktop/sparse_block_publisher_tests.cpp -o "$out/sparse_block_publisher" && "$out/sparse_block_publisher"
+g++ -std=c++20 -Iapps/native tests/desktop/sparse_matrix_shadow_session_tests.cpp -o "$out/sparse_matrix_shadow_session" && "$out/sparse_matrix_shadow_session"
+g++ -std=c++20 -Iapps/native tests/desktop/multitrack_assembler_tests.cpp apps/native/audio/multitrack.cpp -o "$out/multitrack_assembler" && "$out/multitrack_assembler"
+g++ -std=c++20 -pthread -Iapps/native tests/desktop/multitrack_writer_tests.cpp apps/native/audio/multitrack.cpp -o "$out/multitrack_writer" && "$out/multitrack_writer"
+g++ -std=c++20 -Iapps/native tests/desktop/listener_provenance_tests.cpp -o "$out/listener_provenance" && "$out/listener_provenance"
+g++ -std=c++20 -Iapps/native tests/desktop/native_denoise_window_tests.cpp apps/native/audio/effects.cpp -o "$out/native_denoise_window" && "$out/native_denoise_window"
+g++ -std=c++20 -Iapps/native tests/desktop/native_denoise_boundary_tests.cpp apps/native/audio/effects.cpp apps/native/audio/mixer.cpp apps/native/audio/ambience.cpp apps/native/audio/audition.cpp apps/native/audio/short_ir.cpp apps/native/audio/true_peak.cpp apps/native/audio/programme.cpp -o "$out/native_denoise_boundary" && "$out/native_denoise_boundary"
+g++ -std=c++20 -O1 -pthread -Iapps/native tests/desktop/session_tests.cpp apps/native/audio/session.cpp apps/native/audio/recorder.cpp apps/native/audio/fingerprint.cpp apps/native/audio/mixer.cpp apps/native/audio/effects.cpp apps/native/audio/programme.cpp apps/native/audio/audition.cpp apps/native/audio/ambience.cpp apps/native/audio/short_ir.cpp apps/native/audio/true_peak.cpp -o "$out/session" && "$out/session"
+g++ -std=c++20 -O1 -pthread -Iapps/native tests/desktop/bridge_tests.cpp apps/native/studio_bridge.cpp apps/native/holds.cpp apps/native/json.cpp apps/native/audition_bridge.cpp apps/native/audio/session.cpp apps/native/audio/recorder.cpp apps/native/audio/fingerprint.cpp apps/native/audio/mixer.cpp apps/native/audio/effects.cpp apps/native/audio/programme.cpp apps/native/audio/audition.cpp apps/native/audio/ambience.cpp apps/native/audio/short_ir.cpp apps/native/audio/true_peak.cpp -o "$out/bridge" && "$out/bridge"
+g++ -std=c++20 -O1 -pthread -Iapps/native tests/desktop/swap_tests.cpp apps/native/studio_bridge.cpp apps/native/holds.cpp apps/native/json.cpp apps/native/audition_bridge.cpp apps/native/audio/session.cpp apps/native/audio/recorder.cpp apps/native/audio/fingerprint.cpp apps/native/audio/mixer.cpp apps/native/audio/effects.cpp apps/native/audio/programme.cpp apps/native/audio/audition.cpp apps/native/audio/ambience.cpp apps/native/audio/short_ir.cpp apps/native/audio/true_peak.cpp -o "$out/swap" && "$out/swap"
 ```
 
 ## What passes offline · 离线试验

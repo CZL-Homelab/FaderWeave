@@ -354,13 +354,18 @@ void stagingFullRecordsProducerQuiesceSoWriterCanAbort() {
     check(assembler->status().phase == AssemblerPhase::failed &&
               staging.status().overflowed && staging.status().producerQuiesced,
           "failed assembler records the producer quiesce on the still-bound staging");
+    check(staging.status().phase == StagingPhase::open &&
+              !staging.status().abortRequested && !staging.status().abortReason.has_value(),
+          "producer quiesce is an ack only: it neither requests abort nor decides the first reason");
 
     const WriterResult overflow = writer.pumpOnce();
     check(!overflow.ok && overflow.error == WriterError::overflow && !overflow.hadBlock,
           "writer surfaces the overflow request");
     check(staging.status().phase == StagingPhase::aborting &&
+              staging.status().abortReason.has_value() &&
+              *staging.status().abortReason == StagingAbortReason::overflow &&
               take.status().phase == CoordinatorPhase::running,
-          "writer requested abort and leaves the coordinator running until completion");
+          "writer owns the first abort reason and leaves the coordinator running until completion");
     const WriterResult aborted = writer.completeAbort();
     check(aborted.ok, "writer completes the abort via the assembler's recorded producer quiesce");
     check(writer.phase() == WriterPhase::aborted && writer.error() == WriterError::overflow,

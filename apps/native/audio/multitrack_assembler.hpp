@@ -79,10 +79,13 @@
 //     other error) drops the pending interval and fails the
 //     assembler closed: no old payload is retried into a later
 //     interval and no later accept() can submit it. If staging is
-//     still bound to this assembler's ticket, it also records the
-//     producer quiesce, since the failed assembler will never
+//     still bound to this assembler's exact ticket, it also records
+//     the producer quiesce, since the failed assembler will never
 //     enqueue again, so a writer's abort/overflow handshake can
 //     complete without waiting forever for an acknowledgement.
+//     That quiesce is an acknowledgement only: it does not request
+//     an abort, touch another take's binding, or set/overwrite the
+//     writer's first abort reason.
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -427,9 +430,11 @@ private:
             clearPending();
             phase_ = AssemblerPhase::failed;
             // The assembler is now closed and will never enqueue for
-            // this take again. Record that quiesce on the same binding
-            // so a writer abort/overflow handshake can complete instead
-            // of waiting forever for a producer acknowledgement.
+            // this take again. Record that quiesce on the same exact
+            // binding so a writer abort/overflow handshake can complete
+            // instead of waiting forever for a producer acknowledgement.
+            // producerStop() is the ack only; the writer still owns the
+            // abort request and its first reason.
             if (stagingBoundToBoundTicket()) staging_.producerStop();
             return fail(error == StagingError::full ? AssemblerError::staging_full
                                                     : AssemblerError::staging_error);
