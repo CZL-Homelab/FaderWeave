@@ -12,14 +12,36 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <mutex>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
+
+namespace {
+bool g_countAllocations = false;
+std::size_t g_allocationCount = 0;
+} // namespace
+
+void* operator new(std::size_t size) {
+    if (g_countAllocations) ++g_allocationCount;
+    if (void* const block = std::malloc(size == 0 ? 1 : size)) return block;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* block) noexcept { std::free(block); }
+void operator delete(void* block, std::size_t) noexcept { std::free(block); }
+void operator delete[](void* block) noexcept { std::free(block); }
+void operator delete[](void* block, std::size_t) noexcept { std::free(block); }
 
 namespace {
 
@@ -40,7 +62,7 @@ struct AppendRecord {
     std::uint32_t firstFrame = 0;
 };
 
-class MemorySink final : public MultiTrackSink {
+class MemorySink : public MultiTrackSink {
 public:
     std::vector<AppendRecord> appends;
     std::vector<std::uint32_t> seals;
@@ -53,6 +75,78 @@ public:
         seals.push_back(committed);
         return true;
     }
+};
+
+// Deterministic two-party test barrier with a finite deadlock guard.
+// The timeout is a safety release only, never a timing threshold or a
+// hard-realtime claim.
+class ShortBarrier {
+public:
+    explicit ShortBarrier(std::size_t parties) : parties_(parties) {}
+    ShortBarrier(const ShortBarrier&) = delete;
+    ShortBarrier& operator=(const ShortBarrier&) = delete;
+
+    bool arriveAndWait() noexcept {
+        try {
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (timedOut_) return false;
+            const std::uint64_t generation = generation_;
+            if (++arrived_ == parties_) {
+                arrived_ = 0;
+                ++generation_;
+                cv_.notify_all();
+                return true;
+            }
+            const bool woke = cv_.wait_for(lock, std::chrono::seconds(2), [&] {
+                return generation_ != generation || timedOut_;
+            });
+            if (!woke || timedOut_) {
+                timedOut_ = true;
+                arrived_ = 0;
+                ++generation_;
+                cv_.notify_all();
+                return false;
+            }
+            return true;
+        } catch (...) {
+            timedOut_ = true;
+            return false;
+        }
+    }
+
+    bool timedOut() const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return timedOut_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::condition_variable cv_;
+    std::size_t parties_;
+    std::size_t arrived_ = 0;
+    std::uint64_t generation_ = 0;
+    bool timedOut_ = false;
+};
+
+// MemorySink that stalls its first append at deterministic barriers
+// before recording any bytes, holding the real writer inside the
+// coordinator push while the producer side is observed.
+class StallingMemorySink final : public MemorySink {
+public:
+    ShortBarrier* stallEntered = nullptr;
+    ShortBarrier* stallRelease = nullptr;
+
+    bool append(std::span<const std::uint8_t> bytes, std::uint32_t firstFrame) noexcept override {
+        if (stallPrimed_) {
+            stallPrimed_ = false;
+            if (stallEntered != nullptr) (void)stallEntered->arriveAndWait();
+            if (stallRelease != nullptr) (void)stallRelease->arriveAndWait();
+        }
+        return MemorySink::append(bytes, firstFrame);
+    }
+
+private:
+    bool stallPrimed_ = true; // Touched only by the single writer thread.
 };
 
 std::array<TakeTrack, 2> programmeHost() {
@@ -914,6 +1008,114 @@ void lateGapAndMixedClockRejectedWithoutFabricatingFrames() {
 }
 
 
+void stalledWriterKeepsOwnerSubmitAllocationFreeAndExplicitlyFull() {
+    auto programme = std::make_unique<StallingMemorySink>();
+    auto host = std::make_unique<MemorySink>();
+    auto take = std::make_unique<MultiTrackTakeCoordinator>(8);
+    auto staging = std::make_unique<MultiTrackStaging>(1, 2, 8, 4);
+    const auto roster = programmeHost();
+    check(take->arm(ArmRequest{TakeSource::LocalForeground, true, roster,
+                               "owner-stalled-writer", 1})
+              .ok,
+          "stalled: reviewed two-track take arms");
+    const std::array<SinkBinding, 2> bindings{{
+        SinkBinding{TrackKind::Programme, programme.get()},
+        SinkBinding{TrackKind::Host, host.get()}}};
+    check(take->bindSinks(bindings, "owner-stalled-writer", 1).ok,
+          "stalled: mock sinks bind in plan order");
+    const auto [beginResult, ticketOpt] = take->begin(1);
+    check(beginResult.ok && ticketOpt.has_value(), "stalled: begin issues ticket");
+    const TakeTicket ticket = *ticketOpt;
+    check(staging->start(1, ticket), "stalled: staging starts");
+    auto assembler = std::make_unique<SameClockStemAssembler>(*staging, *take, 8, 4);
+    auto owner = std::make_unique<SameClockBlockOwner>(*assembler);
+    StagingWriterAdapter writer(*staging, *take);
+    check(writer.bind(ticket), "stalled: writer binds");
+    const ClockDomain domain{91, true};
+    check(owner->bind(1, ticket, domain, roster), "stalled: owner binds");
+
+    const auto makeBytes = [](std::uint8_t seed) {
+        std::array<std::uint8_t, 4 * 8> bytes{};
+        for (std::size_t i = 0; i < bytes.size(); ++i)
+            bytes[i] = static_cast<std::uint8_t>(seed ^ static_cast<std::uint8_t>(i * 5));
+        return bytes;
+    };
+    const auto p0 = makeBytes(0x13), h0 = makeBytes(0x71);
+    const auto p1 = makeBytes(0x35), h1 = makeBytes(0x93);
+    const auto p2 = makeBytes(0x57), h2 = makeBytes(0xB5);
+    const auto spanOf = [](const auto& bytes) {
+        return std::span<const std::uint8_t>(bytes.data(), bytes.size());
+    };
+    const auto block = [&](const auto& p, const auto& h) {
+        return std::array<OutputBlock, 2>{{
+            OutputBlock{TrackKind::Programme, spanOf(p)},
+            OutputBlock{TrackKind::Host, spanOf(h)}}};
+    };
+    const auto b0 = block(p0, h0);
+    const auto b1 = block(p1, h1);
+    const auto b2 = block(p2, h2);
+    check(owner->submit(ticket, domain, b0, 0, 4).committed,
+          "stalled: block 0 commits before the writer stalls");
+
+    ShortBarrier sinkEntered(2), sinkRelease(2);
+    programme->stallEntered = &sinkEntered;
+    programme->stallRelease = &sinkRelease;
+    WriterResult pumped{};
+    std::thread writerThread([&] { pumped = writer.pumpOnce(); });
+    const bool entered = sinkEntered.arriveAndWait();
+    check(entered && !sinkEntered.timedOut(),
+          "stalled: writer reached the deterministic sink barrier");
+    check(programme->appends.empty() && host->appends.empty(),
+          "stalled: no sink write is visible while the writer is held");
+
+    g_allocationCount = 0;
+    g_countAllocations = true;
+    const OwnerResult second = owner->submit(ticket, domain, b1, 4, 4);
+    const OwnerResult full = owner->submit(ticket, domain, b2, 8, 4);
+    const OwnerResult refusedAgain = owner->submit(ticket, domain, b2, 8, 4);
+    g_countAllocations = false;
+    const std::size_t allocationsDuringSubmit = g_allocationCount;
+    const StagingStatus duringFull = staging->status();
+    check(second.ok && second.committed && owner->expectedFirstFrame() == 8,
+          "stalled: block 1 fills the freed single ring slot while the writer is held");
+    check(!full.ok && !full.committed && full.error == OwnerError::staging_full &&
+              !refusedAgain.ok && refusedAgain.error == OwnerError::wrong_state &&
+              owner->status().phase == OwnerPhase::failed &&
+              owner->status().lastError == OwnerError::staging_full &&
+              owner->status().expectedFirstFrame == 8 &&
+              duringFull.phase == StagingPhase::open && duringFull.overflowed &&
+              duringFull.overflowCount == 1 && duringFull.pending == 1 &&
+              duringFull.enqueued == 2 && duringFull.nextFrame == 8 &&
+              duringFull.producerQuiesced,
+          "stalled: full is an explicit bounded rejection with stable failed state");
+    check(allocationsDuringSubmit == 0,
+          "stalled: submit and its explicit full rejection perform no heap allocation");
+    check(programme->appends.empty() && host->appends.empty(),
+          "stalled: held writer still has no sink write after the full rejection");
+
+    const bool released = sinkRelease.arriveAndWait();
+    writerThread.join();
+    check(released && !sinkRelease.timedOut(), "stalled: sink barrier released without timeout");
+    check(pumped.ok && pumped.hadBlock && programme->appends.size() == 1 &&
+              host->appends.size() == 1 &&
+              programme->appends[0].bytes == std::vector<std::uint8_t>(p0.begin(), p0.end()) &&
+              host->appends[0].bytes == std::vector<std::uint8_t>(h0.begin(), h0.end()) &&
+              programme->appends[0].firstFrame == 0,
+          "stalled: releasing the writer delivers only the committed block 0");
+    check(writer.requestAbort(StagingAbortReason::overflow) &&
+              writer.completeAbort().ok && writer.phase() == WriterPhase::aborted &&
+              writer.error() == WriterError::overflow &&
+              staging->status().phase == StagingPhase::aborted &&
+              staging->status().dropped == 1 &&
+              take->status().phase == CoordinatorPhase::failed &&
+              take->status().error == CoordinatorError::overflow &&
+              take->status().committedFrames == 4 &&
+              programme->seals.size() == 1 && programme->seals[0] == 4 &&
+              host->seals.size() == 1 && host->seals[0] == 4 &&
+              programme->appends.size() == 1 && host->appends.size() == 1,
+          "stalled: overflow abort drops only staged block 1 and seals the delivered 4-frame prefix");
+}
+
 // Minimal, deterministic copy-byte count for the existing owner ->
 // assembler -> staging -> writer -> coordinator path at 1, 2 and 3
 // tracks. This is a bounded synthetic byte-count check only: it uses no
@@ -1015,6 +1217,7 @@ int main() {
         ownerStopAbortFullAndReadbackStateMapping();
         oneSourceMultiTapRequiresExplicitBoundedCanonicalCopy();
         lateGapAndMixedClockRejectedWithoutFabricatingFrames();
+        stalledWriterKeepsOwnerSubmitAllocationFreeAndExplicitlyFull();
         boundedSyntheticCopyByteCountForOneTwoThreeTracks();
         std::cout << "same_clock_block_owner: one-callback coherent block facade ok\n";
         return 0;
