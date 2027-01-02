@@ -211,6 +211,7 @@ public:
         if (output >= fw::maxOutputs || output >= matrix.outputs) return false;
         const PlanReceipt current = planReceipt();
         if (!current.valid() || receipt != current) return false;
+        if (plan_->clock().sampleRate != fw::rate) return false;
         unsigned frames = 0;
         if (plan_->compensationFor(from, to, frames) !=
             LatencyAlignment::Plan::Lookup::legal)
@@ -237,6 +238,7 @@ public:
         if (matrix.outputs > fw::maxOutputs) return false;
         const PlanReceipt current = planReceipt();
         if (!current.valid() || receipt != current) return false;
+        if (plan_->clock().sampleRate != fw::rate) return false;
         std::array<fw::Alignment, fw::maxOutputs> accepted{};
         unsigned seenOutputs = 0;
         for (const auto& target : targets) {

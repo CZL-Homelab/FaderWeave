@@ -245,10 +245,27 @@ int main() {
                               nd(3, NodeClass::passthrough)}, {{1, 3}, {2, 3}});
         CHECK(p.ok() && p.compensations().empty());
     }
+    // A valid plan preserves its validated clock identity and frame unit.
+    // Other sample rates remain legal inside the pure planner; downstream
+    // native adapters decide whether they can bind that clock.
+    {
+        auto p = LA::compute({nd(1, NodeClass::passthrough, 0, 0, 96000, 2),
+                              nd(2, NodeClass::processing, 480, 0, 96000, 2),
+                              nd(3, NodeClass::passthrough, 0, 0, 96000, 2)},
+                             {{1, 3}, {2, 3}});
+        CHECK(p.ok() && p.clock().sampleRate == 96000 && p.clock().domain == 2);
+        CHECK(findComp(p, 1, 3) == 480);
+        LA::Plan copy(p);
+        CHECK(copy.clock().sampleRate == 96000 && copy.clock().domain == 2);
+        LA::Plan moved(std::move(p));
+        CHECK(moved.clock().sampleRate == 96000 && moved.clock().domain == 2);
+        CHECK(p.clock().sampleRate == 0 && p.clock().domain == 0);
+    }
     // Rejections (directed): clocks, unknown enum, duplicate edge, limits.
     auto expectBad = [](LA::Plan p, LA::Problem want) {
         CHECK(!p.ok() && p.problem() == want);
         CHECK(p.compensations().empty() && p.maxArrival() == 0); // no partial residue
+        CHECK(p.clock().sampleRate == 0 && p.clock().domain == 0);
     };
     expectBad(LA::compute({nd(1, NodeClass::passthrough, 0, 0, 48000), nd(2, NodeClass::passthrough, 0, 0, 44100)}, {{1, 2}}), LA::Problem::clockMismatch);
     expectBad(LA::compute({nd(1, NodeClass::passthrough, 0, 0, 48000, 1), nd(2, NodeClass::passthrough, 0, 0, 48000, 2)}, {{1, 2}}), LA::Problem::clockMismatch);

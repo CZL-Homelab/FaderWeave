@@ -2095,6 +2095,53 @@ int main() {
         CHECK(peerTailOut[8].l == 0.75f && peerTailOut[8].r == -0.25f);
     }
 
+    // The pure planner and generic R&D lane keep accepting another sample
+    // rate, but native projection binds the 48 kHz Mixer clock: a legal
+    // 96 kHz plan cannot install a wrong-duration alignment into the 48 kHz
+    // native Matrix. The current receipt and peer lane stay usable and the
+    // previous native alignment remains untouched.
+    {
+        using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        open(matrix, InputId::HostMic, 2);
+        ObservedListenerDelaySession dual;
+        Scope target(1, dual, 0), peer(2, dual, 1);
+        CHECK(target.beginClock() && peer.beginClock());
+        CHECK(target.configureApproved(1, matrix, delayPlan(37),
+                                       bindBoth(InputId::HostMic)));
+        CHECK(peer.configureApproved(1, matrix, delayPlan(11),
+                                     bindBoth(InputId::HostMic)));
+        auto nativeBank = std::make_unique<SyncBank>();
+        Matrix native = matrix;
+        native.alignment[0] = {7, nativeBank.get(), false};
+        native.alignment[1] = {0, nullptr, false};
+        const auto otherRate = LA::compute(
+            {LA::Node{1, NodeClass::passthrough, LA::Clock{96000, 1}, 0, 0, false},
+             LA::Node{2, NodeClass::processing, LA::Clock{96000, 1}, 480, 0, false},
+             LA::Node{3, NodeClass::passthrough, LA::Clock{96000, 1}, 0, 0, false}},
+            {{1, 3}, {2, 3}});
+        CHECK(otherRate.ok() && otherRate.clock().sampleRate == 96000);
+        const auto firstReceipt = target.planReceipt();
+        CHECK(target.configureApproved(2, matrix, otherRate,
+                                       bindBoth(InputId::HostMic)));
+        const auto otherReceipt = target.planReceipt();
+        CHECK(otherReceipt.valid() && otherReceipt != firstReceipt &&
+              dual.configured(0) && dual.highestControlVersion(0) == 2);
+        const auto before = native.alignment;
+        CHECK(!target.projectNativeAlignment(native, otherReceipt, 0, 1, 3,
+                                             nativeBank.get()));
+        const Scope::NativeAlignmentTarget batch[]{
+            {0, 1, 3, nativeBank.get()}, {1, 1, 3, nativeBank.get()}};
+        CHECK(!target.projectNativeAlignments(native, otherReceipt, batch));
+        for (unsigned i = 0; i < maxOutputs; ++i)
+            CHECK(native.alignment[i].frames == before[i].frames &&
+                  native.alignment[i].storage == before[i].storage &&
+                  native.alignment[i].reset == before[i].reset);
+        CHECK(peer.planReceipt().valid() && peer.laneTicket().valid() &&
+              dual.configured(1));
+    }
+
     // Bounded control/projection path: read-only receipt/budget queries,
     // compensation lookup, single and staged batch projection and one planned
     // edge process perform no heap allocation (assertion uses the same

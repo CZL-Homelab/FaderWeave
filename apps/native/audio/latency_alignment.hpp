@@ -75,7 +75,8 @@ public:
               compensations_(std::move(other.compensations_)),
               maxArrival_(other.maxArrival_),
               fromCompute_(other.fromCompute_),
-              legalEdges_(std::move(other.legalEdges_)) {
+              legalEdges_(std::move(other.legalEdges_)),
+              clock_(other.clock_) {
             other.failClosedAfterMove();
         }
         Plan& operator=(Plan&& other) noexcept {
@@ -85,6 +86,7 @@ public:
                 maxArrival_ = other.maxArrival_;
                 fromCompute_ = other.fromCompute_;
                 legalEdges_ = std::move(other.legalEdges_);
+                clock_ = other.clock_;
                 other.failClosedAfterMove();
             }
             return *this;
@@ -93,6 +95,11 @@ public:
         Problem problem() const noexcept { return problem_; }
         std::span<const Compensation> compensations() const noexcept { return compensations_; }
         unsigned maxArrival() const noexcept { return maxArrival_; }
+        // The validated clock shared by every node of a computed plan. A
+        // rejected or moved-from plan reports the zero clock. Downstream
+        // control owners bind this rate/domain instead of assuming all
+        // frame counts belong to the native 48 kHz mixer clock.
+        const Clock& clock() const noexcept { return clock_; }
         // Legal edges of the validated graph, including zero-compensation
         // edges. A legal edge with no entry has compensation 0. Both private
         // edge sets are sorted by compute() for bounded binary lookup; the
@@ -127,12 +134,14 @@ public:
             maxArrival_ = 0;
             fromCompute_ = false;
             legalEdges_.clear();
+            clock_ = {};
         }
         Problem problem_ = Problem::none;
         std::vector<Compensation> compensations_;
         unsigned maxArrival_ = 0;
         bool fromCompute_ = false;
         std::vector<Edge> legalEdges_;
+        Clock clock_{};
     };
 
     // Compute a plan, or a rejected Plan carrying the first Problem found.
@@ -282,6 +291,7 @@ public:
                   [](const Edge& a, const Edge& b) {
                       return a.from != b.from ? a.from < b.from : a.to < b.to;
                   });
+        plan.clock_ = clock;
         return plan;
     }
 
