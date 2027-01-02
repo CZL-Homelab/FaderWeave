@@ -89,7 +89,21 @@ private:
     friend struct Simulation; // Isolated tests wire mock registrations to a probe.
     const Platform platform;
     void resetKeys() noexcept;
-    void updateAudio();
+    // Applies the current plan. Only a renderer mix that is applied
+    // verbatim (no safe override, no pending transfer, no unavailable
+    // port) may record its Session serial; every other apply, including
+    // hold and hotkey gates, invalidates any recorded receipt. The
+    // serial is never published: confirmation is made only by poll(),
+    // from the Session's accepted and applied receipts.
+    void updateAudio(bool rendererMix = false, unsigned revision = 0);
+    struct PlanReceipt {
+        bool present = false, confirmed = false;
+        unsigned run = 0, revision = 0, binding = 0;
+        std::uint64_t serial = 0;
+    } planReceipt;
+    void invalidatePlanReceipt() noexcept { planReceipt = {}; }
+    void updatePlanReceipt(const Status&);
+    void planReceiptRequest(const json::Value&);
     void publishRecording(RecordStatus state);
     void pollRecording();
     void mediaRequest(const json::Value&);

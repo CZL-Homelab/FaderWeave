@@ -109,9 +109,100 @@ static bool compressorLevels() {
     return seen >= 3 && !invalid && !bridge.active();
 }
 
+
+// Native apply receipts are diagnostic only: a posted mix is pending, a
+// real poll confirms only on exact accepted/applied equality, and hold,
+// stop and restart invalidate. Device-free probe, no recording.
+static bool planReceiptDiagnostic() {
+    using fw::json::Value;
+    std::wstring receiptState, badReply;
+    int rejected = 0;
+    fw::StudioBridge bridge([&](std::wstring_view text) {
+        if (text.find(L"rejected") != text.npos) ++rejected;
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() != L"planReceipt") return;
+        receiptState = data[L"state"].string();
+        if (data.size() != 4 || receiptState != L"unknown" && receiptState != L"pending" &&
+            receiptState != L"applied" || text.find(L"serial") != text.npos) badReply = text;
+    }, {}, true);
+    auto query = [&](unsigned run, unsigned revision) {
+        receiptState.clear();
+        bridge.request(L"{\"action\":\"planReceipt\",\"run\":" + std::to_wstring(run) +
+                       L",\"revision\":" + std::to_wstring(revision) + L"}");
+        return receiptState;
+    };
+    auto startRun = [&](unsigned run) {
+        bridge.request(L"{\"action\":\"start\",\"run\":" + std::to_wstring(run) +
+                       L",\"probe\":true,\"inputs\":[\"x\"],\"outputs\":[\"y\"],"
+                       L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+        for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+        return bridge.running();
+    };
+    auto mix = [&](unsigned run, unsigned revision, bool open) {
+        bridge.request(L"{\"action\":\"mix\",\"run\":" + std::to_wstring(run) +
+                       L",\"revision\":" + std::to_wstring(revision) +
+                       L",\"plan\":{\"sends\":[[" + (open ? L"1,1" : L"0,0") +
+                       L"]],\"processing\":[[false,false,false]]}}");
+    };
+    auto waitApplied = [&](unsigned run, unsigned revision) {
+        for (int tick = 0; tick < 400; ++tick) {
+            pause(5);
+            bridge.poll();
+            if (query(run, revision) == L"applied") return true;
+        }
+        return false;
+    };
+    if (!startRun(1)) return false;
+    if (query(1, 0) != L"unknown" || query(1, 1) != L"unknown") return false;
+    for (const auto* malformed : {
+            L"{\"action\":\"planReceipt\",\"run\":1}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":\"bad\"}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1.5}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":-1}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1,\"slot\":1}",
+            L"{\"action\":\"planReceipt\",\"run\":2,\"revision\":1}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":99}"}) {
+        receiptState.clear();
+        bridge.request(malformed);
+        if (receiptState != L"unknown") return false;
+    }
+    if (rejected != 0 || !bridge.running() || !badReply.empty()) return false;
+    mix(1, 1, true);
+    if (query(1, 1) != L"pending" || !waitApplied(1, 1)) return false;
+    mix(1, 2, false);
+    mix(1, 3, true);
+    if (query(1, 3) != L"pending" || query(1, 2) != L"unknown" || !waitApplied(1, 3)) return false;
+    const int beforeRejected = rejected;
+    bridge.request(LR"({"action":"mix","run":1,"revision":2,"plan":null})");
+    bridge.request(LR"({"action":"mix","run":2,"revision":4,"plan":null})");
+    if (rejected != beforeRejected || query(1, 3) != L"applied") return false;
+    mix(1, 4, false);
+    if (!waitApplied(1, 4)) return false;
+    bridge.request(LR"({"action":"hold","run":1,"op":"arm","epoch":1,"slot":1,"talk":"Ctrl+F2","cough":"","global":false})");
+    if (query(1, 4) != L"unknown") return false;
+    for (int tick = 0; tick < 10; ++tick) { pause(5); bridge.poll(); }
+    if (query(1, 4) != L"unknown") return false;
+    bridge.request(LR"({"action":"hold","run":1,"op":"clear","epoch":1})");
+    if (query(1, 4) != L"unknown") return false;
+    mix(1, 5, true);
+    if (query(1, 5) != L"pending" || !waitApplied(1, 5)) return false;
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    if (bridge.active() || query(1, 5) != L"unknown") return false;
+    if (!startRun(2)) return false;
+    if (query(2, 0) != L"unknown" || query(2, 1) != L"unknown") return false;
+    mix(2, 1, true);
+    if (query(2, 1) != L"pending" || !waitApplied(2, 1)) return false;
+    if (!badReply.empty()) return false;
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return !bridge.active() && badReply.empty();
+}
+
 int main() {
     if (!programmeControl()) return 20;
     if (!compressorLevels()) return 22;
+    if (!planReceiptDiagnostic()) return 23;
     int rejected = 0, levels = 0, events = 0;
     int measured = 0, inspected = 0;
     if (!fw::panelRequest(std::wstring(256,L'{')) || fw::panelRequest(std::wstring(257,L'{'))) return 90;
