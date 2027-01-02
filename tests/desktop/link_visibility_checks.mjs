@@ -117,6 +117,9 @@ export async function linkVisibilityChecks(page) {
   await page.evaluate(() => {
     document.querySelector('.fx-card[data-fx-key$="/n2"]').hidden = false;
   });
+  // The mode is already hideHidden, so cycle away and back to force the
+  // redraw that re-reads the cleared hidden flag.
+  await cycleTo('showAll');
   await cycleTo('hideHidden');
   assert.equal(await visibleCount(), 4);
   // Per-scope `lines` on n1 (L) hides src>n1 and n1>n2 in every mode,

@@ -190,8 +190,16 @@ export async function linkVisibilityCountChecks(page) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), withChip);
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  // English wording uses the same view-hidden phrasing.
+  // English wording uses the same view-hidden phrasing. Switching
+  // language remounts the graph, so re-arm the synthetic hidden flag
+  // on the fresh card and cycle twice to repaint the wires and chip.
   await action('lang');
+  await button.waitFor();
+  await page.evaluate(() => {
+    document.querySelector('.fx-card[data-fx-key$="/n2"]').hidden = true;
+  });
+  await cycleTo('showAll');
+  await cycleTo('hideHidden');
   await chip.waitFor();
   assert.ok(await chip.isVisible());
   assert.equal(await chip.innerText(), '2 wires hidden by view');

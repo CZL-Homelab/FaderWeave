@@ -1737,6 +1737,15 @@ async function run() {
     console.log('PASS interrupted pointer gestures');
     await viewModeChecks(await create());
     console.log('PASS Select / Hand tools');
+    console.log('START link visibility checks');
+    await linkVisibilityChecks(await create());
+    console.log('PASS link visibility checks');
+    console.log('START link visibility hidden-count checks');
+    await linkVisibilityCountChecks(await create());
+    console.log('PASS link visibility hidden-count checks');
+    console.log('START link render modes checks');
+    await linkRenderModesChecks(await create());
+    console.log('PASS link render modes checks');
     console.log('START node library checks');
     await libraryChecks(await create());
     console.log('PASS node library checks');
