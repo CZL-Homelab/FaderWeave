@@ -68,7 +68,7 @@
 // roster by stable id (unknown, duplicate or missing ids reject), every
 // block must share one frame count in [1, kMaxBlockFrames], no two
 // spans may alias, every input sample must be finite, and the
-// per-output amplitude upper bound (below) must stay within float
+// float peak envelope (below) must stay finite at every step
 // range. Only then are the outputs zeroed and accumulated edge by
 // edge. Failure returns false with every output byte-identical to its
 // pre-call contents.
@@ -79,16 +79,19 @@
 // pass through unchanged. Non-finite input samples (NaN or +/-inf)
 // are rejected before any output is touched. Because a finite input
 // amplified by an Open gain could overflow float and hand a non-finite
-// value to downstream stages, process() first computes, per output,
-// the conservative double upper bound
-//     sum over incoming edges of |gain| * (block max |input|)
-// and rejects the whole block if any bound exceeds
-// numeric_limits<float>::max(). The bound is taken over the whole
-// block, so a single extreme frame anywhere rejects the block; it is
-// an upper bound on every frame's true sum, so passing it guarantees
-// the float accumulation stays finite. A rejected block publishes
-// nothing; a caller that needs such material must reduce gain or
-// amplitude upstream -- this core never silently clamps it.
+// value to downstream stages, process() first replays, per output, a
+// nonnegative float peak envelope in exactly the order and arithmetic
+// of the accumulation below: for each incoming edge,
+// env += (block peak |input|) * gain, in float, with a finite check
+// after every step. The envelope dominates every frame's partial sum
+// componentwise (float rounding is monotone and symmetric, and gains
+// are positive), so a finite envelope is a strict guarantee the real
+// accumulation stays finite. A double sum at or below float max would
+// not prove that, because float rounding can push a partial sum over.
+// The peak is taken over the whole block, so a single extreme frame
+// anywhere rejects the block. A rejected block publishes nothing; a
+// caller that needs such material must reduce gain or amplitude
+// upstream -- this core never silently clamps it.
 //
 // Execution order (the real order, also used by the dense reference in
 // the tests): outputs in roster-slot order; for each output, its
@@ -103,7 +106,7 @@
 //     through a fixed 128x128 presence table and per-output fan-in
 //     counters, not pairwise scans), plus levels()' scratch vector.
 //   process: <= edges*frames*2 multiply-adds plus one finite/max scan
-//     per input sample and one O(E) bound accumulation, plus
+//     per input sample and one O(E) float envelope accumulation, plus
 //     O((I+O)^2) span-overlap checks on the (<= 256) blocks; no heap,
 //     no locks, no I/O.
 #include "audio/effects.hpp"         // fw::Frame
@@ -430,29 +433,31 @@ private:
             outputBySlot[slot] = block.frames;
         }
         // Finite-input policy and per-input block peaks in one scan:
-        // reject before publishing anything.
-        std::array<double, kMaxInputs> inputPeak{};
+        // reject before publishing anything. Peaks are float maxima
+        // of |sample| per channel.
+        std::array<Frame, kMaxInputs> inputPeak{};
         for (std::size_t slot = 0; slot < plan.inputCount; ++slot) {
-            double peak = 0.0;
+            Frame peak{};
             for (const Frame& frame : inputBySlot[slot]) {
                 if (!std::isfinite(frame.l) || !std::isfinite(frame.r)) return false;
-                peak = std::max(peak, static_cast<double>(std::fabs(frame.l)));
-                peak = std::max(peak, static_cast<double>(std::fabs(frame.r)));
+                peak.l = std::max(peak.l, std::fabs(frame.l));
+                peak.r = std::max(peak.r, std::fabs(frame.r));
             }
             inputPeak[slot] = peak;
         }
-        // Amplitude upper bound per output, in double: the sum of
-        // |gain| * block peak over incoming edges bounds every frame's
-        // true sum. Reject the whole block if any bound exceeds the
-        // float range, so no non-finite value is ever published.
-        std::array<double, kMaxOutputs> outputBound{};
+        // Nonnegative float peak envelope, replayed in exactly the
+        // order and arithmetic of the accumulation below. The
+        // envelope dominates every frame's |partial sum|
+        // componentwise, so a finite check after each step is a
+        // strict guarantee the real accumulation stays finite.
+        std::array<Frame, kMaxOutputs> envelope{};
         for (std::size_t i = 0; i < plan.edgeCount; ++i) {
             const CompiledEdge& edge = plan.edges[i];
-            outputBound[edge.outputSlot] += static_cast<double>(edge.gain) * inputPeak[edge.inputSlot];
+            Frame& env = envelope[edge.outputSlot];
+            env.l += inputPeak[edge.inputSlot].l * edge.gain;
+            env.r += inputPeak[edge.inputSlot].r * edge.gain;
+            if (!std::isfinite(env.l) || !std::isfinite(env.r)) return false;
         }
-        const double floatMax = static_cast<double>(std::numeric_limits<float>::max());
-        for (std::size_t i = 0; i < plan.outputCount; ++i)
-            if (outputBound[i] > floatMax) return false;
         // Aliasing: no two spans at all may overlap. Overlap would
         // make the result depend on visit order, so reject instead.
         std::array<const Frame*, kMaxInputs + kMaxOutputs> pointers{};
