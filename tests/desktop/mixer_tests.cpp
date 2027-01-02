@@ -979,6 +979,18 @@ void approvedNativeProjectionValidation() {
           "tampered projection receipt refused");
     check(!l1.projectNativeAlignment(native, r1, maxOutputs, 1, 3, bank0.get()),
           "out-of-range output refused");
+    Matrix inactive = probe;
+    inactive.outputs = 1;
+    inactive.alignment[0] = {5, bank0.get(), false};
+    const auto inactiveBefore = inactive;
+    check(!l1.projectNativeAlignment(inactive, r1, 1, 1, 3, bank0.get()),
+          "inactive matrix output refused");
+    check(inactive.alignment[0].frames == inactiveBefore.alignment[0].frames &&
+          inactive.alignment[0].storage == inactiveBefore.alignment[0].storage &&
+          inactive.alignment[1].frames == inactiveBefore.alignment[1].frames &&
+          inactive.alignment[1].storage == inactiveBefore.alignment[1].storage &&
+          !inactive.alignment[1].reset,
+          "inactive output refusal left matrix untouched");
     check(!l1.projectNativeAlignment(native, r1, 0, 3, 5, bank0.get()),
           "illegal edge refused");
     check(!l1.projectNativeAlignment(native, r1, 0, 1, 3, nullptr),
