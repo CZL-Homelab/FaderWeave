@@ -250,10 +250,10 @@ public:
     // Running only. Pre-checks the whole batch against the accepted
     // counter before anything is written: ticket validity is decided
     // by the gate, shape by this layer. A rejected push writes no
-    // sink and moves no counter. An accepted push that a sink then
-    // refuses fails the gate and the coordinator: the frame core
-    // has already sealed every sink to the common prefix, and the
-    // take is failed, never complete.
+    // sink and moves no counter. An accepted push that a sink,
+    // allocation or other fault then refuses or throws fails the gate
+    // and the coordinator: the frame core seals every sink once to
+    // the common prefix, and the take is failed, never complete.
     TakeResult push(TakeTicket ticket, std::span<const MultiTrackFrame> frames,
                     std::uint32_t count, std::uint32_t firstFrame) {
         if (phase_ != CoordinatorPhase::running || !multi_.has_value())
@@ -269,12 +269,36 @@ public:
             if (frame.bytes.size() != expected) return {false, TakeError::bad_frame_count};
         const TakeResult acceptedResult = authorization_.accept(ticket, count);
         if (!acceptedResult.ok) return acceptedResult;
-        if (multi_->push(frames, count, firstFrame)) return {true, TakeError::none};
-        // The core failed and sealed to the common prefix. Fail the
-        // gate with the same outcome; report the detail here.
-        const MultiTrackStatus failed = multi_->status();
-        error_ = failed.reason == MultiTrackError::capacity ? CoordinatorError::frame_range
-                                                            : CoordinatorError::sink;
+        bool pushed = false;
+        try {
+            pushed = multi_->push(frames, count, firstFrame);
+        } catch (...) {
+            // An exception escaping the core must not leave the gate ahead
+            // of the core without sealing. Cancel seals the common prefix;
+            // the take fails either way and is never complete.
+            multi_->cancel();
+            const MultiTrackStatus failed = multi_->status();
+            error_ = failed.phase == MultiTrackPhase::failed && !failed.recovered
+                         ? CoordinatorError::seal
+                         : CoordinatorError::sink;
+            authorization_.fail(TakeError::fault);
+            ticket_ = TakeTicket{};
+            phase_ = CoordinatorPhase::failed;
+            return {false, TakeError::fault};
+        }
+        if (pushed) return {true, TakeError::none};
+        // The core refused or failed. If it is somehow still open, seal to
+        // the common prefix before failing the gate and the take.
+        MultiTrackStatus failed = multi_->status();
+        if (failed.phase == MultiTrackPhase::running || failed.phase == MultiTrackPhase::draining) {
+            multi_->cancel();
+            failed = multi_->status();
+        }
+        error_ = failed.reason == MultiTrackError::capacity
+                     ? CoordinatorError::frame_range
+                     : (failed.phase == MultiTrackPhase::failed && !failed.recovered
+                            ? CoordinatorError::seal
+                            : CoordinatorError::sink);
         authorization_.fail(failed.reason == MultiTrackError::capacity
                                 ? TakeError::bad_frame_count : TakeError::fault);
         ticket_ = TakeTicket{};
@@ -284,14 +308,20 @@ public:
     }
 
     // Running -> Complete only when the frame core completes (all
-    // tracks aligned, every seal succeeded) and the gate finishes.
-    // A seal failure fails the gate and reports failed, never
-    // complete.
+    // tracks aligned, every seal succeeded), the gate's accepted
+    // count equals what the core actually committed, and the gate
+    // finishes. Any mismatch, seal failure or allocation failure
+    // fails the gate and reports failed, never complete.
     TakeResult finish() {
         if (phase_ != CoordinatorPhase::running || !multi_.has_value())
             return {false, TakeError::wrong_state};
         multi_->finish();
-        if (multi_->status().phase == MultiTrackPhase::complete) {
+        const MultiTrackStatus core = multi_->status();
+        const bool coreComplete = core.phase == MultiTrackPhase::complete && core.recovered &&
+                                  core.committed == core.accepted &&
+                                  static_cast<std::uint64_t>(core.accepted) ==
+                                      authorization_.acceptedFrames();
+        if (coreComplete) {
             const TakeResult result = authorization_.finish();
             if (!result.ok) { // Unreachable while phases stay in lockstep.
                 error_ = CoordinatorError::authorization;
@@ -303,8 +333,12 @@ public:
             phase_ = CoordinatorPhase::complete;
             return result;
         }
-        const MultiTrackStatus core = multi_->status();
-        error_ = core.recovered ? CoordinatorError::sink : CoordinatorError::seal;
+        // A core-complete phase with a differing gate count is a false
+        // completion (e.g. gate accepted frames the core never committed).
+        // Treat it like a sink/data-loss failure and fail the gate.
+        error_ = core.phase == MultiTrackPhase::complete
+                     ? CoordinatorError::sink
+                     : (core.recovered ? CoordinatorError::sink : CoordinatorError::seal);
         authorization_.fail(TakeError::fault);
         ticket_ = TakeTicket{};
         phase_ = CoordinatorPhase::failed;

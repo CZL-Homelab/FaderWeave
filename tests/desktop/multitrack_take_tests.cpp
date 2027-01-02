@@ -8,14 +8,52 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
 
+// Synthetic, one-shot allocation failure injection for the muted
+// zero-fill path. No production hook is added: the test replaces
+// global operator new and throws std::bad_alloc once for a chosen
+// allocation size while armed.
 namespace {
+struct AllocationFailure {
+    std::size_t bytes = 0;
+    int remaining = 0;
+};
+AllocationFailure g_allocationFailure;
+} // namespace
+
+void* operator new(std::size_t size) {
+    if (g_allocationFailure.remaining > 0 && size == g_allocationFailure.bytes) {
+        --g_allocationFailure.remaining;
+        throw std::bad_alloc();
+    }
+    if (void* const block = std::malloc(size == 0 ? 1 : size)) return block;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* block) noexcept { std::free(block); }
+void operator delete(void* block, std::size_t) noexcept { std::free(block); }
+void operator delete[](void* block) noexcept { std::free(block); }
+void operator delete[](void* block, std::size_t) noexcept { std::free(block); }
+
+namespace {
+
+class ThrowOnAllocation {
+public:
+    explicit ThrowOnAllocation(std::size_t bytes) {
+        g_allocationFailure = AllocationFailure{bytes, 1};
+    }
+    ~ThrowOnAllocation() { g_allocationFailure = AllocationFailure{}; }
+    ThrowOnAllocation(const ThrowOnAllocation&) = delete;
+    ThrowOnAllocation& operator=(const ThrowOnAllocation&) = delete;
+};
 
 using namespace fw;
 using namespace fw::multitrack_take;
@@ -59,6 +97,33 @@ public:
     }
     bool seal(std::uint32_t committed) noexcept override {
         seals.push_back(committed);
+        return !failSeal;
+    }
+};
+
+// Allocation-free sink for fault injection: append/seal only touch
+// fixed arrays so the injected allocation failure lands on the core's
+// muted zero-fill buffer, never in test bookkeeping.
+class FixedSink final : public MultiTrackSink {
+public:
+    std::array<std::uint32_t, 8> appendFirst{};
+    std::array<std::size_t, 8> appendBytes{};
+    std::size_t appendCalls = 0;
+    std::array<std::uint32_t, 4> seals{};
+    std::size_t sealCalls = 0;
+    bool failSeal = false;
+
+    bool append(std::span<const std::uint8_t> bytes, std::uint32_t firstFrame) noexcept override {
+        if (appendCalls < appendFirst.size()) {
+            appendFirst[appendCalls] = firstFrame;
+            appendBytes[appendCalls] = bytes.size();
+        }
+        ++appendCalls;
+        return true;
+    }
+    bool seal(std::uint32_t committed) noexcept override {
+        if (sealCalls < seals.size()) seals[sealCalls] = committed;
+        ++sealCalls;
         return !failSeal;
     }
 };
@@ -702,6 +767,108 @@ void reopenRejectsOldTicketAndLateFrames() {
 }
 
 
+void mutedZeroFillAllocationFailureFailsAndSealsCommonPrefix() {
+    // Reproduce the coordinator invariant break: the gate accepts a batch,
+    // then muted zero-fill allocation throws. The take must fail, seal every
+    // sink once to the common prefix, keep gate-accepted > committed, and
+    // refuse finish() as complete.
+    FixedSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "alloc arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "alloc bind");
+    const auto ticket = take.begin(1).second.value();
+    const auto p1 = batch(4, 2, 0x10), h1 = batch(4, 2, 0x20);
+    check(take.push(ticket, framesOf({&p1, &h1}), 4, 0).ok, "first batch before allocation fault");
+    check(take.setMuted(TrackKind::Host, true), "mute host before fault");
+    const auto p2 = batch(4, 2, 0x11), h2 = batch(4, 2, 0x21);
+    const auto failing = framesOf({&p2, &h2});
+    TakeResult result;
+    {
+        ThrowOnAllocation fault(8); // 4 frames * 2 bytes for zero-fill.
+        result = take.push(ticket, failing, 4, 4);
+    }
+    check(!result.ok && result.error == TakeError::fault, "allocation failure fails push");
+    const CoordinatorStatus failed = take.status();
+    check(failed.phase == CoordinatorPhase::failed, "allocation failure reports failed");
+    check(failed.error == CoordinatorError::sink, "allocation failure detail is sink");
+    check(failed.authorizationError == TakeError::fault, "gate failed with the take");
+    checkEq(failed.acceptedFrames, 8, "gate accepted the failed batch before the fault");
+    check(failed.committedFrames == 4, "common prefix is the committed first batch");
+    check(failed.multi.has_value() && failed.multi->phase == MultiTrackPhase::failed &&
+              failed.multi->accepted == 4 && failed.multi->committed == 4 && failed.multi->recovered,
+          "core failed and sealed to the common prefix");
+    check(programme.sealCalls == 1 && programme.seals[0] == 4 &&
+              host.sealCalls == 1 && host.seals[0] == 4,
+          "both sinks sealed exactly once to the common prefix 4");
+    check(take.authorization().state() == TakeState::Failed, "gate is failed, not finished");
+    check(!take.authorization().lastFinishedPlan().has_value(), "failed take is not history");
+    check(take.finish().error == TakeError::wrong_state, "authorized > committed cannot finish complete");
+    check(take.stop().ok, "stop resets after allocation failure");
+}
+
+void mutedFirstZeroFillAllocationFailureCannotFalseComplete() {
+    // The muted track is first and no sink has been appended in the failing
+    // batch: without the fix the core's written == accepted still held and
+    // finish() could complete while gate-accepted > committed.
+    FixedSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "first arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "first bind");
+    const auto ticket = take.begin(1).second.value();
+    check(take.setMuted(TrackKind::Programme, true), "mute first track");
+    const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20);
+    const auto failing = framesOf({&p, &h});
+    TakeResult result;
+    {
+        ThrowOnAllocation fault(8); // First allocation is the muted zero-fill.
+        result = take.push(ticket, failing, 4, 0);
+    }
+    check(!result.ok && result.error == TakeError::fault, "first-track allocation failure fails push");
+    const CoordinatorStatus failed = take.status();
+    check(failed.phase == CoordinatorPhase::failed && failed.error == CoordinatorError::sink,
+          "first-track allocation failure reports sink failed");
+    checkEq(failed.acceptedFrames, 4, "gate accepted 4 frames");
+    check(failed.committedFrames == 0, "core common prefix is zero");
+    check(programme.sealCalls == 1 && programme.seals[0] == 0 &&
+              host.sealCalls == 1 && host.seals[0] == 0,
+          "both sinks sealed once to the zero common prefix");
+    check(take.finish().error == TakeError::wrong_state, "false completion refused");
+    check(take.authorization().state() == TakeState::Failed, "gate failed, not finished");
+    check(!take.authorization().lastFinishedPlan().has_value(), "no finished history recorded");
+    check(take.stop().ok, "stop resets after first-track fault");
+}
+
+void allocationFailureWithFailingSealStaysFailed() {
+    FixedSink programme, host;
+    host.failSeal = true;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "seal arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "seal bind");
+    const auto ticket = take.begin(1).second.value();
+    check(take.setMuted(TrackKind::Host, true), "mute host for allocation fault");
+    const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20);
+    const auto failing = framesOf({&p, &h});
+    TakeResult result;
+    {
+        ThrowOnAllocation fault(8);
+        result = take.push(ticket, failing, 4, 0);
+    }
+    check(!result.ok && result.error == TakeError::fault, "allocation failure with seal failure refused");
+    const CoordinatorStatus failed = take.status();
+    check(failed.phase == CoordinatorPhase::failed, "failed despite seal failure");
+    check(failed.error == CoordinatorError::seal, "seal failure detail preserved");
+    check(failed.multi.has_value() && failed.multi->committed == 0 && !failed.multi->recovered,
+          "core retains unrecovered zero prefix");
+    check(take.finish().error == TakeError::wrong_state, "seal-failed take cannot finish");
+    check(take.stop().ok, "stop confirms reset");
+}
+
 } // namespace
 
 int main() {
@@ -728,6 +895,9 @@ int main() {
         preBeginAndPreBindPushesWriteNothing();
         muteAppliesFromNextBatchOnly();
         reopenRejectsOldTicketAndLateFrames();
+        mutedZeroFillAllocationFailureFailsAndSealsCommonPrefix();
+        mutedFirstZeroFillAllocationFailureCannotFalseComplete();
+        allocationFailureWithFailingSealStaysFailed();
         destructorSealsRunningTakeExactlyOnce();
         std::cout << "multitrack_take: authorization + common frame order + seal-prefix ok\n";
         return 0;
