@@ -914,6 +914,172 @@ int main() {
         CHECK(session.epoch(1) == epoch1 && session.currentTicket(1) == ticket1);
     }
 
+    // Read-only estimate/prepare consistency with an existing different old
+    // lane across 0/1/10/11 non-zero edges and failed/invalid/moved-from
+    // candidates. Query and failure never alter either lane's ticket/history;
+    // a successful lane 0 replacement also leaves lane 1's pending pulse
+    // untouched, and the session total reflects both committed lanes.
+    {
+        ListenerDelaySession session;
+        const auto old0 = fanPlan(2, 37); // 2 non-zero edges: 1->4, 1->5.
+        const auto old1 = delayPlan(11);  // 1 non-zero edge: 1->3.
+        CHECK(session.configure(0, trusted(1), 31, old0,
+                                bindJoins(2, InputId::HostMic)));
+        CHECK(session.configure(1, trusted(2), 31, old1,
+                                bindings(InputId::HostMic, InputId::HostMic)));
+        const auto ticket0 = session.currentTicket(0);
+        const auto ticket1 = session.currentTicket(1);
+        const auto epoch0 = session.epoch(0);
+        const auto epoch1 = session.epoch(1);
+        CHECK(ticket0.valid() && ticket1.valid());
+        std::vector<Frame> pending0(20, Frame{0.0f, 0.0f});
+        pending0[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(0, ticket0, InputId::HostMic, 1, 4,
+                              std::span<const Frame>(pending0.data(), pending0.size()),
+                              std::span<Frame>(pending0.data(), pending0.size())));
+        CHECK(firstNonzero(pending0) == -1);
+        std::vector<Frame> pending1(5, Frame{0.0f, 0.0f});
+        pending1[0] = Frame{0.75f, -0.25f};
+        CHECK(session.process(1, ticket1, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(pending1.data(), pending1.size()),
+                              std::span<Frame>(pending1.data(), pending1.size())));
+        CHECK(firstNonzero(pending1) == -1);
+
+        const std::size_t edgeBytes = LatencyCompensator::storageBytes;
+        const auto before = session.resourceBudget();
+        CHECK(before.lanes[0].nonZeroEdges == 2 &&
+              before.lanes[0].steadyBytes == 2 * edgeBytes);
+        CHECK(before.lanes[1].nonZeroEdges == 1 &&
+              before.lanes[1].steadyBytes == edgeBytes);
+        CHECK(before.totalSteadyBytes == 3 * edgeBytes);
+
+        for (const unsigned edges : {0u, 1u, 10u, 11u}) {
+            const LA::Plan plan =
+                fanPlan(edges, edges == 1u ? 37u : 10u);
+            const auto candidateBindings =
+                bindJoins(edges, InputId::HostMic);
+            const auto estimate = session.estimateConfigure(
+                0, trusted(1), 31, plan, candidateBindings);
+            const bool expectedFit = edges <= 10;
+            CHECK(estimate.ok() == expectedFit);
+            CHECK(estimate.lane == 0 &&
+                  estimate.totalSteadyBytes == 3 * edgeBytes);
+            CHECK(estimate.laneSteadyBytes == 2 * edgeBytes &&
+                  estimate.otherLaneSteadyBytes == edgeBytes);
+            CHECK(estimate.bank.nextNonZeroEdges == edges &&
+                  estimate.bank.ok() == expectedFit);
+            if (edges == 11u)
+                CHECK(estimate.problem ==
+                          ListenerDelaySession::ConfigureProblem::bankRejected &&
+                      estimate.bank.problem ==
+                          LatencyCompensatorBank::FitProblem::nonzeroEdgesExceeded);
+            CHECK(estimate.replacementPeakBytes ==
+                  3 * edgeBytes + edges * edgeBytes +
+                      LatencyCompensatorBank::metadataBudgetBytes);
+            CHECK(session.epoch(0) == epoch0 &&
+                  session.currentTicket(0) == ticket0);
+            CHECK(session.epoch(1) == epoch1 &&
+                  session.currentTicket(1) == ticket1);
+            CHECK(session.openMask(0) == 31 && session.allowedMask(0) == 31);
+            if (edges == 11u) {
+                CHECK(!session.configure(0, trusted(1), 31, plan,
+                                         candidateBindings));
+                CHECK(session.epoch(0) == epoch0 &&
+                      session.currentTicket(0) == ticket0);
+                CHECK(session.epoch(1) == epoch1 &&
+                      session.currentTicket(1) == ticket1);
+            }
+        }
+
+        const auto invalid = LA::compute(
+            {nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)},
+            {{1, 2}, {2, 1}});
+        const auto invalidEstimate = session.estimateConfigure(
+            0, trusted(1), 31, invalid,
+            bindings(InputId::HostMic, InputId::HostMic));
+        CHECK(invalidEstimate.problem ==
+              ListenerDelaySession::ConfigureProblem::invalidPlan);
+        CHECK(!session.configure(0, trusted(1), 31, invalid,
+                                 bindings(InputId::HostMic, InputId::HostMic)));
+        auto movedSource = delayPlan(10);
+        LA::Plan movedDestination(std::move(movedSource));
+        const auto movedEstimate = session.estimateConfigure(
+            1, trusted(2), 31, movedSource,
+            bindings(InputId::HostMic, InputId::HostMic));
+        CHECK(movedEstimate.problem ==
+              ListenerDelaySession::ConfigureProblem::invalidPlan);
+        CHECK(!session.configure(1, trusted(2), 31, movedSource,
+                                 bindings(InputId::HostMic, InputId::HostMic)));
+        CHECK(session.epoch(0) == epoch0 && session.currentTicket(0) == ticket0);
+        CHECK(session.epoch(1) == epoch1 && session.currentTicket(1) == ticket1);
+        CHECK(session.resourceBudget().totalSteadyBytes == 3 * edgeBytes);
+
+        // Both lanes' pending histories survived every read-only query and
+        // rejected candidate.
+        auto tail0 = std::vector<Frame>(32, Frame{0.0f, 0.0f});
+        std::vector<Frame> tail0Out(32, Frame{0.0f, 0.0f});
+        CHECK(session.process(0, ticket0, InputId::HostMic, 1, 4,
+                              tail0, tail0Out));
+        CHECK(firstNonzero(tail0Out) == 17);
+        CHECK(tail0Out[17].l == 1.0f && tail0Out[17].r == 0.5f);
+        auto tail1 = std::vector<Frame>(64, Frame{0.0f, 0.0f});
+        std::vector<Frame> tail1Out(64, Frame{0.0f, 0.0f});
+        CHECK(session.process(1, ticket1, InputId::HostMic, 1, 3,
+                              tail1, tail1Out));
+        CHECK(firstNonzero(tail1Out) == 6);
+        CHECK(tail1Out[6].l == 0.75f && tail1Out[6].r == -0.25f);
+
+        // Stage fresh pending history on lane 1, then successfully replace
+        // lane 0 with 10 non-zero edges; only lane 0 advances/clears while
+        // lane 1's ticket/history stay intact.
+        std::vector<Frame> lane1Pending(5, Frame{0.0f, 0.0f});
+        lane1Pending[0] = Frame{-0.75f, 0.25f};
+        CHECK(session.process(1, ticket1, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(lane1Pending.data(),
+                                                     lane1Pending.size()),
+                              std::span<Frame>(lane1Pending.data(),
+                                               lane1Pending.size())));
+        CHECK(firstNonzero(lane1Pending) == -1);
+        const auto ten = fanPlan(10, 10);
+        const auto fitTen = session.estimateConfigure(
+            0, trusted(1), 31, ten, bindJoins(10, InputId::HostMic));
+        CHECK(fitTen.ok() && fitTen.lane == 0 &&
+              fitTen.totalSteadyBytes == 3 * edgeBytes &&
+              fitTen.replacementPeakBytes ==
+                  13 * edgeBytes +
+                      LatencyCompensatorBank::metadataBudgetBytes);
+        CHECK(session.configure(0, trusted(1), 31, ten,
+                                bindJoins(10, InputId::HostMic)));
+        const auto newTicket0 = session.currentTicket(0);
+        CHECK(newTicket0.valid() && newTicket0 != ticket0 &&
+              session.epoch(0) == epoch0 + 1);
+        CHECK(session.epoch(1) == epoch1 &&
+              session.currentTicket(1) == ticket1);
+        const auto after = session.resourceBudget();
+        CHECK(after.lanes[0].nonZeroEdges == 10 &&
+              after.lanes[0].steadyBytes == 10 * edgeBytes);
+        CHECK(after.lanes[1].nonZeroEdges == 1 &&
+              after.lanes[1].steadyBytes == edgeBytes);
+        CHECK(after.totalSteadyBytes == 11 * edgeBytes);
+
+        auto lane1Tail = std::vector<Frame>(64, Frame{0.0f, 0.0f});
+        std::vector<Frame> lane1TailOut(64, Frame{0.0f, 0.0f});
+        CHECK(session.process(1, ticket1, InputId::HostMic, 1, 3,
+                              lane1Tail, lane1TailOut));
+        CHECK(firstNonzero(lane1TailOut) == 6);
+        CHECK(lane1TailOut[6].l == -0.75f && lane1TailOut[6].r == 0.25f);
+        auto lane0Fresh = std::vector<Frame>(64, Frame{0.0f, 0.0f});
+        lane0Fresh[0] = Frame{1.0f, 0.5f};
+        std::vector<Frame> lane0FreshOut(64, Frame{0.0f, 0.0f});
+        CHECK(session.process(0, newTicket0, InputId::HostMic, 1, 12,
+                              lane0Fresh, lane0FreshOut));
+        CHECK(firstNonzero(lane0FreshOut) == 10);
+        std::vector<Frame> stale(8, Frame{9.0f, 9.0f});
+        CHECK(!session.process(0, ticket0, InputId::HostMic, 1, 4,
+                               impulse(8), stale));
+        CHECK(stale[0].l == 9.0f && stale[7].r == 9.0f);
+    }
+
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "listener_delay_session_tests: ok\n";
     return 0;
