@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// Writer consumer adapter: the only place MultiTrackStaging and
+// MultiTrackTakeCoordinator meet. Header-only, device-free and
+// R&D only; it opens no files, devices or threads, writes no sink
+// directly, and is not wired into Recorder or any host.
+//
+// Staging owns the bounded producer -> writer ring and its
+// request/ack abort handshake; the coordinator owns authorization,
+// ticket validation and sink sealing. This adapter is the single
+// writer (consumer) side of that handshake:
+//
+//   * bind() verifies the current ticket against the coordinator,
+//     the staging generation, and the plan roster, and freezes the
+//     track-kind order for the take. It accepts no ticket the
+//     coordinator has not already issued for a running take.
+//   * pumpOnce() dequeues at most one StagedBlockView, applies its
+//     per-block mute snapshot (by planned kind, before the push,
+//     so the frame core zeroes that track from this batch) and
+//     pushes the block in ring order with the bound ticket. A
+//     staging overflow is surfaced as an abort request, never
+//     pushed past a frame gap.
+//   * drainAndFinish() calls staging.stopDrain() first, drains
+//     every remaining block, and calls coordinator.finish() only
+//     after the ring itself reports closed. A push failure, an
+//     abort or a non-closed ring never reaches finish().
+//   * Abort goes through the staging ack: requestAbort() only
+//     requests; completeAbort() finalizes the staging abort and
+//     only then calls coordinator.abort(), which seals every
+//     sink to the common prefix committed before the abort and
+//     fails the take. Until the producer quiesces, the
+//     coordinator is untouched and pending blocks are retained.
+//
+// Writer-thread only: bind(), pumpOnce(), drainAndFinish() and the
+// abort calls run on the single consumer thread. phase()/error()/
+// ticket() are writer-thread or quiescent reads. No allocation or
+// locking after bind(); not a lock-free or hard-realtime claim.
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+
+#include "multitrack.hpp"
+#include "multitrack_staging.hpp"
+#include "multitrack_take.hpp"
+#include "take_authorization.hpp"
+
+namespace fw::multitrack_writer {
+
+using multitrack_staging::MultiTrackStaging;
+using multitrack_staging::StagedBlockView;
+using multitrack_staging::StagingAbortReason;
+using multitrack_staging::StagingPhase;
+using multitrack_take::AbortReason;
+using multitrack_take::CoordinatorPhase;
+using multitrack_take::MultiTrackTakeCoordinator;
+using take_authorization::TakeError;
+using take_authorization::TakeResult;
+using take_authorization::TakeTicket;
+using take_authorization::TrackKind;
+
+enum class WriterPhase { idle, bound, finished, failed, aborted };
+
+enum class WriterError {
+    none,
+    wrong_state,   // Adapter, staging or coordinator not in a phase this call allows.
+    stale_ticket,  // Ticket is not the coordinator's current ticket.
+    staging,       // Staging reported a shape, generation or bounds problem.
+    coordinator,   // Coordinator rejected the call for another reason.
+    frame_range,   // Block shape or frame order the coordinator refused.
+    sink,          // A sink append failed; the core already sealed the common prefix.
+    seal,          // A sink seal failed during finish/abort; no completion claimed.
+    overflow,      // Staging overflowed; the take must abort, never finish.
+    interrupted,   // Producer reported a disconnect; abort via the staging ack.
+};
+
+struct WriterResult {
+    bool ok = false;
+    WriterError error = WriterError::none;
+    bool hadBlock = false; // pumpOnce() only: a block was dequeued and pushed.
+};
+
+inline WriterResult writerOk(bool hadBlock = false) {
+    return WriterResult{true, WriterError::none, hadBlock};
+}
+inline WriterResult writerFail(WriterError error, bool hadBlock = false) {
+    return WriterResult{false, error, hadBlock};
+}
+
+inline AbortReason toAbortReason(StagingAbortReason reason) noexcept {
+    return reason == StagingAbortReason::overflow ? AbortReason::overflow
+                                                  : AbortReason::interrupted;
+}
+
+class StagingWriterAdapter {
+public:
+    // References only: staging and coordinator (and their sinks)
+    // are caller-owned and must outlive the adapter. No copy or
+    // move: a second adapter over the same ring/coordinator would
+    // race the writer and could finish or abort a take twice.
+    StagingWriterAdapter(MultiTrackStaging& staging, MultiTrackTakeCoordinator& coordinator)
+        : staging_(staging), coordinator_(coordinator) {}
+    StagingWriterAdapter(const StagingWriterAdapter&) = delete;
+    StagingWriterAdapter& operator=(const StagingWriterAdapter&) = delete;
+    StagingWriterAdapter(StagingWriterAdapter&&) = delete;
+    StagingWriterAdapter& operator=(StagingWriterAdapter&&) = delete;
+
+    WriterPhase phase() const noexcept { return phase_; }
+    WriterError error() const noexcept { return error_; }
+    // Valid only while bound; empty otherwise.
+    TakeTicket ticket() const noexcept { return phase_ == WriterPhase::bound ? ticket_ : TakeTicket{}; }
+
+    // Verify and bind one running take. The coordinator must
+    // already be running with this exact ticket, the staging must
+    // be open (or already draining) on the same generation, and
+    // the byte/track geometry must match the armed plan. Freezes
+    // the planned kind order used to translate view.muted[] into
+    // coordinator.setMuted() calls. Returns false with no state
+    // change on any mismatch.
+    bool bind(TakeTicket ticket) {
+        if (phase_ != WriterPhase::idle || !ticket.valid()) return fail(WriterError::wrong_state);
+        const auto coordStatus = coordinator_.status();
+        if (coordStatus.phase != CoordinatorPhase::running || coordStatus.ticket != ticket)
+            return fail(WriterError::stale_ticket);
+        const auto stagingStatus = staging_.status();
+        if (stagingStatus.phase != StagingPhase::open && stagingStatus.phase != StagingPhase::draining)
+            return fail(WriterError::wrong_state);
+        if (!coordStatus.plan.has_value() || coordStatus.plan->generation != ticket.generation ||
+            stagingStatus.generation != ticket.generation)
+            return fail(WriterError::stale_ticket);
+        if (stagingStatus.abortRequested || stagingStatus.abortReason.has_value())
+            return fail(WriterError::wrong_state);
+        if (stagingStatus.overflowed) return fail(WriterError::overflow);
+        if (staging_.bytesPerFrame() != coordinator_.bytesPerFrame() ||
+            staging_.trackCount() != coordStatus.plan->trackCount ||
+            coordStatus.plan->trackCount == 0 || coordStatus.plan->trackCount > kMaxMultiTracks)
+            return fail(WriterError::staging);
+        for (std::size_t i = 0; i < coordStatus.plan->trackCount; ++i) {
+            if (!take_authorization::isValidTrackKind(coordStatus.plan->tracks[i].kind))
+                return fail(WriterError::staging);
+            kinds_[i] = coordStatus.plan->tracks[i].kind;
+        }
+        trackCount_ = coordStatus.plan->trackCount;
+        ticket_ = ticket;
+        error_ = WriterError::none;
+        phase_ = WriterPhase::bound;
+        return true;
+    }
+
+    // Dequeue at most one block and push it. No block in an open
+    // ring is a successful no-op (hadBlock=false); a block in a
+    // draining ring is pushed like any other, and the ring closes
+    // itself when its last block leaves. On a staging overflow the
+    // block is not pushed and an abort is requested (ack still
+    // owed); on a coordinator push failure the adapter fails and
+    // never finishes the take.
+    WriterResult pumpOnce() {
+        if (phase_ != WriterPhase::bound) return writerFail(WriterError::wrong_state);
+        if (staging_.status().overflowed) {
+            // Do not push past a frame gap. Request the abort;
+            // completeAbort() finalizes it once the producer acks.
+            (void)requestAbort(StagingAbortReason::overflow);
+            return writerFail(WriterError::overflow);
+        }
+        StagedBlockView view;
+        if (!staging_.tryDequeue(view)) {
+            const StagingPhase phase = staging_.status().phase;
+            if (phase == StagingPhase::aborting || phase == StagingPhase::aborted)
+                return writerFail(WriterError::wrong_state);
+            // Empty open/draining ring: draining empty closes the
+            // ring inside tryDequeue(), so this is just "nothing
+            // right now" -- drainAndFinish() re-checks closed.
+            return writerOk();
+        }
+        return pushView(view);
+    }
+
+    // stopDrain() first, then drain every remaining block, then
+    // finish() only when the ring reports closed and every push
+    // succeeded. If stopDrain() was already effective and the ring
+    // is closed, finish() may still run. Any push failure, abort
+    // or non-closed ring leaves finish() uncalled.
+    WriterResult drainAndFinish() {
+        if (phase_ != WriterPhase::bound) return writerFail(WriterError::wrong_state);
+        if (staging_.status().overflowed) {
+            (void)requestAbort(StagingAbortReason::overflow);
+            return writerFail(WriterError::overflow);
+        }
+        if (!staging_.stopDrain()) {
+            const StagingPhase phase = staging_.status().phase;
+            if (phase == StagingPhase::aborting || phase == StagingPhase::aborted)
+                return writerFail(WriterError::wrong_state);
+            if (phase != StagingPhase::closed) return writerFail(WriterError::wrong_state);
+            // Already closed (drained earlier): fall through to finish().
+        }
+        for (;;) {
+            StagedBlockView view;
+            if (!staging_.tryDequeue(view)) break;
+            WriterResult pushed = pushView(view);
+            if (!pushed.ok) return pushed;
+        }
+        if (staging_.status().phase != StagingPhase::closed)
+            return writerFail(WriterError::wrong_state);
+        if (staging_.status().overflowed) return writerFail(WriterError::overflow);
+        const TakeResult finished = coordinator_.finish();
+        if (finished.ok && coordinator_.status().phase == CoordinatorPhase::complete) {
+            error_ = WriterError::none;
+            phase_ = WriterPhase::finished;
+            return writerOk();
+        }
+        error_ = coordinator_.status().error == multitrack_take::CoordinatorError::seal
+                     ? WriterError::seal
+                     : WriterError::sink;
+        phase_ = WriterPhase::failed;
+        return writerFail(error_);
+    }
+
+    // Abort phase 1 (writer side): request only. Discards nothing
+    // and touches no sink until the producer quiesces and
+    // completeAbort() runs. Returns false with no adapter state
+    // change when the adapter is not bound or the staging refuses
+    // the request (stale ticket or terminal phase); the first
+    // successful reason is frozen, as in the staging itself.
+    bool requestAbort(StagingAbortReason reason) {
+        if (phase_ != WriterPhase::bound) return false;
+        if (!staging_.requestAbort(ticket_, reason)) return false;
+        if (!abortReason_.has_value()) abortReason_ = reason;
+        return true;
+    }
+
+    // Abort phase 2: finalize only after the producer ack. If the
+    // staging abort cannot complete, the coordinator is untouched
+    // and the take is still running. Once the staging abort is
+    // sealed, coordinator.abort() seals every sink to the common
+    // prefix committed before the abort and fails the take; that
+    // failed coordinator state -- not a successful TakeResult --
+    // is the success criterion here.
+    WriterResult completeAbort() {
+        if (phase_ != WriterPhase::bound) return writerFail(WriterError::wrong_state);
+        if (!staging_.completeAbort(ticket_)) return writerFail(WriterError::wrong_state);
+        const std::optional<StagingAbortReason> frozen = staging_.status().abortReason;
+        // The staging reason is authoritative when present. Under
+        // the sole-writer contract requestAbort() above always
+        // recorded it; if neither source knows the reason, do not
+        // guess one for the coordinator's failure record.
+        if (!frozen.has_value() && !abortReason_.has_value())
+            return writerFail(WriterError::wrong_state);
+        const StagingAbortReason reason = frozen.has_value() ? *frozen : *abortReason_;
+        (void)coordinator_.abort(ticket_, toAbortReason(reason));
+        const auto status = coordinator_.status();
+        if (status.phase == CoordinatorPhase::failed &&
+            (status.error == multitrack_take::CoordinatorError::overflow ||
+             status.error == multitrack_take::CoordinatorError::interrupted)) {
+            error_ = reason == StagingAbortReason::overflow ? WriterError::overflow
+                                                            : WriterError::interrupted;
+            phase_ = WriterPhase::aborted;
+            return writerOk();
+        }
+        if (status.phase == CoordinatorPhase::failed) {
+            error_ = WriterError::seal;
+            phase_ = WriterPhase::failed;
+            return writerFail(WriterError::seal);
+        }
+        error_ = WriterError::wrong_state;
+        return writerFail(WriterError::wrong_state);
+    }
+
+    // Convenience request + complete. Succeeds only when the
+    // producer has already quiesced (producerStop(), stopDrain(),
+    // or a refused tryEnqueue() under the request); otherwise the
+    // request stays pending and the coordinator is untouched.
+    WriterResult abort(StagingAbortReason reason) {
+        if (!requestAbort(reason)) return writerFail(WriterError::wrong_state);
+        return completeAbort();
+    }
+
+private:
+    bool fail(WriterError error) noexcept {
+        error_ = error;
+        return false;
+    }
+
+    // Validate the view against the bound geometry, apply the
+    // frozen per-block mute snapshot, then push with the bound
+    // ticket. Push failures leave the adapter failed: the core
+    // has already sealed the common prefix, so finishing is
+    // forbidden.
+    WriterResult pushView(const StagedBlockView& view) {
+        if (view.generation != ticket_.generation || view.trackCount != trackCount_ ||
+            view.count == 0)
+            return failResult(WriterError::frame_range, true);
+        const std::size_t expected = static_cast<std::size_t>(view.count) * staging_.bytesPerFrame();
+        for (std::size_t i = 0; i < trackCount_; ++i)
+            if (view.tracks[i].size() != expected)
+                return failResult(WriterError::frame_range, true);
+        std::array<fw::MultiTrackFrame, kMaxMultiTracks> frames{};
+        for (std::size_t i = 0; i < trackCount_; ++i) {
+            frames[i] = fw::MultiTrackFrame{view.tracks[i]};
+            if (!coordinator_.setMuted(kinds_[i], view.muted[i]))
+                return failResult(WriterError::wrong_state, true);
+        }
+        const TakeResult pushed = coordinator_.push(
+            ticket_, std::span<const fw::MultiTrackFrame>(frames.data(), trackCount_),
+            view.count, view.firstFrame);
+        if (pushed.ok) return writerOk(true);
+        WriterError error = WriterError::coordinator;
+        if (pushed.error == TakeError::stale_ticket) error = WriterError::stale_ticket;
+        else if (pushed.error == TakeError::bad_frame_count) error = WriterError::frame_range;
+        else if (pushed.error == TakeError::wrong_state) error = WriterError::wrong_state;
+        else if (pushed.error == TakeError::fault) error = WriterError::sink;
+        return failResult(error, true);
+    }
+
+    WriterResult failResult(WriterError error, bool hadBlock) {
+        error_ = error;
+        phase_ = WriterPhase::failed;
+        return writerFail(error, hadBlock);
+    }
+
+    MultiTrackStaging& staging_;
+    MultiTrackTakeCoordinator& coordinator_;
+    std::array<TrackKind, kMaxMultiTracks> kinds_{};
+    std::size_t trackCount_ = 0;
+    TakeTicket ticket_{};
+    std::optional<StagingAbortReason> abortReason_;
+    WriterPhase phase_ = WriterPhase::idle;
+    WriterError error_ = WriterError::none;
+};
+
+} // namespace fw::multitrack_writer
