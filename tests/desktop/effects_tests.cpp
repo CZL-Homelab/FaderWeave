@@ -931,6 +931,147 @@ void historyWetEngineBypass() {
     }
 }
 
+// New boundaries around the local zero-wet reset: a continuous nonzero wet
+// edit keeps the running state exact, an unrelated muted or bypassed route
+// cannot erase another route's history, and a coalesced wet-zero-wet update
+// still clears a boundary exactly once.
+void historyWetContinuity() {
+    struct Case {
+        std::wstring_view name;
+        std::vector<double> params;
+    };
+    const std::array<Case, 6> cases{{
+        {L"delay", {13, 55, 40}},
+        {L"reverb", {45, 35, 55}},
+        {L"chorus", {3, 5, 45}},
+        {L"flanger", {2, 3, 65, 55}},
+        {L"dualEcho", {25, 45, 35, 20, 45}},
+        {L"shortIR", {60}}
+    }};
+    const auto withWet = [](const std::vector<double>& params, double wet) {
+        auto next = params;
+        if (!next.empty()) next[next.size() - 1] = wet;
+        return next;
+    };
+    Block input;
+    for (unsigned n = 0; n < period; ++n)
+        input[n] = {0.03f + float((n % 19) + 1) / 320,
+                    -0.02f - float((n * 3 % 11) + 1) / 256};
+    Block zero{};
+
+    for (const auto& c : cases) {
+        const auto verify = [&](bool pass, const char* what) {
+            if (!pass) {
+                std::cerr << "history continuity case " << (&c - cases.data()) << ": " << what << '\n';
+                std::exit(1);
+            }
+        };
+        const auto plan = [&](double wetA, double wetB) {
+            Matrix m;
+            m.inputs = m.outputs = 2;
+            m.sends[0][0] = m.sends[1][1] = {1, 1};
+            fx::Draft a, b;
+            const Op opA{c.name, 0, 0, withWet(c.params, wetA)};
+            const Op opB{c.name, 0, 0, withWet(c.params, wetB)};
+            check(append(a, opA) && append(b, opB), "valid continuity history instructions");
+            check(m.effects.attach(0, 0, a) && m.effects.attach(1, 1, b),
+                  "attach continuity history routes");
+            return m;
+        };
+        const auto running = plan(45, 45), edited = plan(65, 45);
+        const auto dry = plan(0, 45), allDry = plan(0, 0);
+        const auto rackA = running.effects.rack(0, 0), rackB = running.effects.rack(1, 1);
+        const auto editA = edited.effects.rack(0, 0);
+        check(rackA.front().slot != rackB.front().slot &&
+              rackA.front().history != rackB.front().history,
+              "history routes have distinct node slots and storage");
+
+        auto live = std::make_unique<fx::Engine>(), continuous = std::make_unique<fx::Engine>();
+        for (int n = 0; n < 6; ++n) {
+            Block liveA = input, liveB = input, contA = input, contB = input;
+            live->process(rackA, liveA);
+            live->process(rackB, liveB);
+            continuous->process(editA, contA);
+            continuous->process(rackB, contB);
+        }
+        bool editExact = true;
+        float editedTail = 0;
+        for (int n = 0; n < 3; ++n) {
+            Block a = zero, b = zero, expected = zero;
+            live->process(editA, a);
+            continuous->process(editA, expected);
+            live->process(rackB, b);
+            for (unsigned k = 0; k < period; ++k) {
+                editExact = editExact && a[k].l == expected[k].l && a[k].r == expected[k].r;
+                editedTail = std::max(editedTail, std::max(std::abs(a[k].l), std::abs(a[k].r)));
+            }
+        }
+        verify(editExact, "nonzero wet edit keeps the running state exact");
+        verify(editedTail > 0, "nonzero wet edit retains a live tail");
+
+        auto mixed = std::make_unique<Mixer>(), reference = std::make_unique<Mixer>();
+        mixed->apply(running);
+        reference->apply(running);
+        Block outA, outB, refB, other{};
+        for (int n = 0; n < 8; ++n) {
+            mixed->capture(0, input);
+            mixed->capture(1, input);
+            mixed->render(0, outA);
+            mixed->render(1, outB);
+            reference->capture(0, other);
+            reference->capture(1, input);
+            reference->render(0, outA);
+            reference->render(1, refB);
+        }
+        bool isolated = true;
+        for (int n = 0; n < 12; ++n) {
+            // Muting route A and later bypassing it must not clear route B.
+            if (n >= 3 && n < 6) mixed->capture(0, zero);
+            else if (n >= 6 && n < 9) mixed->capture(0, input);
+            else mixed->capture(0, input);
+            mixed->capture(1, input);
+            if (n < 3 || n >= 9) mixed->render(0, outA);
+            else if (n < 6) mixed->render(0, outA);
+            else {
+                mixed->apply(dry);
+                mixed->render(0, outA);
+                mixed->apply(running);
+            }
+            mixed->render(1, outB);
+            reference->capture(0, other);
+            reference->capture(1, input);
+            reference->render(0, outA);
+            reference->render(1, refB);
+            for (unsigned k = 0; k < period; ++k)
+                isolated = isolated && outB[k].l == refB[k].l && outB[k].r == refB[k].r;
+        }
+        verify(isolated, "muted and bypassed route leaves another route history intact");
+
+        auto coalesced = std::make_unique<Mixer>();
+        coalesced->apply(running);
+        for (int n = 0; n < 10; ++n) {
+            coalesced->capture(0, input);
+            coalesced->capture(1, input);
+            coalesced->render(0, outA);
+            coalesced->render(1, outB);
+        }
+        auto pending = running;
+        pending.replace(allDry);
+        pending.replace(running);
+        coalesced->apply(pending);
+        bool cleared = true;
+        for (int n = 0; n < 6; ++n) {
+            coalesced->capture(0, zero);
+            coalesced->capture(1, zero);
+            coalesced->render(0, outA);
+            coalesced->render(1, outB);
+            for (const auto s : outA) cleared = cleared && s.l == 0 && s.r == 0;
+            for (const auto s : outB) cleared = cleared && s.l == 0 && s.r == 0;
+        }
+        verify(cleared, "coalesced zero-wet edit clears the history boundary once");
+    }
+}
+
 // FX compressor gain reduction is read-only state from the smoothed gain
 // the engine actually applies, keyed by stable DSP slot. It is unavailable
 // before processing, after clear/plan change, and for racks never rendered;
@@ -1007,6 +1148,7 @@ int main() {
     phaserWetBoundary();
     phaserEngineBypass();
     historyWetEngineBypass();
+    historyWetContinuity();
     compressorReadings();
     std::cout << "Bounded stereo racks, topology, sample accuracy, privacy resets and limiting passed. Matrix "
               << sizeof(Matrix) << " bytes.\n";
