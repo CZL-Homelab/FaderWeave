@@ -78,8 +78,13 @@ public:
         // rings (the target lane's old rings are still live while staging)
         // + the candidate lane's rings + the conservative metadata bound.
         // It does not impose or imply a new production capacity limit.
+        // Addition saturates at size_t max instead of wrapping, so an
+        // out-of-range diagnostic candidate can never report a small peak.
         std::size_t replacementPeakBytes(std::size_t candidateSteadyBytes) const noexcept {
-            return totalSteadyBytes + candidateSteadyBytes + metadataBudgetBytes;
+            constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+            if (totalSteadyBytes > kMax - metadataBudgetBytes) return kMax;
+            const std::size_t base = totalSteadyBytes + metadataBudgetBytes;
+            return candidateSteadyBytes > kMax - base ? kMax : base + candidateSteadyBytes;
         }
     };
 
