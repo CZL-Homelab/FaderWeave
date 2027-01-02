@@ -38,6 +38,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -784,6 +785,152 @@ void threeTrackAssemblerPartialStopSealsCompletedPrefixOnly() {
     check(staging->status().enqueued == 2, "partial-stop: partial interval was never enqueued");
 }
 
+// Real three-output Mixer post-limiter blocks through the new
+// capture seam producer (whole-batch validation -> strict
+// little-endian pack -> existing SameClockStemAssembler) into
+// staging/writer/coordinator and in-memory mock sinks. A non-finite
+// source copy is rejected before the good block for the same interval
+// is committed, so both sides of that rejection are checked. The
+// producer path is synchronous and allocation-free per block; this
+// claims no non-blocking, hard-realtime or scheduling bound.
+void threeTrackCaptureSeamProducerMixerEndToEnd() {
+    auto render = std::make_unique<ThreeOutputRender>();
+    const Rendered3 pre = render->tick(0);
+    check(peakOf(pre.programme) == 0 && peakOf(pre.host) == 0 && peakOf(pre.guest) == 0,
+          "capture-seam-mixer: silent FIFO pre-roll");
+    for (std::uint64_t n = 1; n <= 4; ++n) (void)render->tick(n * period);
+    (void)render->readMeters();
+
+    auto programme = std::make_unique<MemorySink>();
+    auto host = std::make_unique<MemorySink>();
+    auto guest = std::make_unique<MemorySink>();
+    auto take = std::make_unique<MultiTrackTakeCoordinator>(8);
+    auto staging = std::make_unique<MultiTrackStaging>(8, 3, 8, period);
+    const TakeTicket ticket =
+        runningThreeTake(*take, *staging, *programme, *host, *guest,
+                         "native-mixer-capture-seam-3", 1);
+    StagingWriterAdapter adapter(*staging, *take);
+    check(adapter.bind(ticket), "capture-seam-mixer: writer binds the authorized take");
+    auto assembler = std::make_unique<SameClockStemAssembler>(*staging, *take, 8, period);
+    auto producer = std::make_unique<fw::test::SameClockSyntheticBlockProducer>(*assembler);
+    const auto roster = programmeHostGuest();
+    check(producer->bind(ticket.generation, ticket, kAssemblerDomain, roster),
+          "capture-seam-mixer: producer binds the exact running roster/ticket/domain");
+
+    std::vector<std::vector<std::uint8_t>> wantP, wantH, wantG;
+    const auto collect = [&](const Rendered3& r) {
+        check(peakOf(r.programme) <= 0.89125094f + 1e-6f &&
+                  peakOf(r.host) <= 0.89125094f + 1e-6f &&
+                  peakOf(r.guest) <= 0.89125094f + 1e-6f,
+              "capture-seam-mixer: post-limiter block never exceeds the ceiling");
+        const auto pBytes = serialize(r.programme);
+        const auto hBytes = serialize(r.host);
+        const auto gBytes = serialize(r.guest);
+        check(pBytes != hBytes && pBytes != gBytes && hBytes != gBytes &&
+                  !allZero(pBytes) && !allZero(hBytes) && !allZero(gBytes),
+              "capture-seam-mixer: three post-limiter signals remain distinct and non-silent");
+        wantP.push_back(pBytes);
+        wantH.push_back(hBytes);
+        wantG.push_back(gBytes);
+        return std::array<std::vector<std::uint8_t>, 3>{pBytes, hBytes, gBytes};
+    };
+    const auto batchOf = [](const Rendered3& r) {
+        return std::array<fw::test::CaptureTrackBlock, 3>{{
+            fw::test::CaptureTrackBlock{TrackKind::Programme, r.programme},
+            fw::test::CaptureTrackBlock{TrackKind::Host, r.host},
+            fw::test::CaptureTrackBlock{TrackKind::Guest, r.guest}}};
+    };
+
+    // Block 0: unmuted straight through.
+    const Rendered3 r0 = render->tick(5 * period);
+    (void)collect(r0);
+    const std::array<bool, 3> unmuted{{false, false, false}};
+    const auto batch0 = batchOf(r0);
+    const auto pushed0 = producer->pushBlock(ticket, kAssemblerDomain, batch0, 0, period, unmuted);
+    check(pushed0.ok && pushed0.committed, "capture-seam-mixer: block 0 commits via capture seam");
+    check(staging->status().pending == 1 && staging->status().enqueued == 1 &&
+              programme->appends.empty() && host->appends.empty() && guest->appends.empty(),
+          "capture-seam-mixer: block 0 stages only, no direct sink write");
+    const WriterResult pumped0 = adapter.pumpOnce();
+    check(pumped0.ok && pumped0.hadBlock &&
+              programme->appends.size() == 1 && host->appends.size() == 1 &&
+              guest->appends.size() == 1,
+          "capture-seam-mixer: block 0 pumps to all three mock sinks");
+    check(programme->appends[0].bytes == wantP[0] &&
+              host->appends[0].bytes == wantH[0] && guest->appends[0].bytes == wantG[0] &&
+              programme->appends[0].firstFrame == 0 && host->appends[0].firstFrame == 0 &&
+              guest->appends[0].firstFrame == 0,
+          "capture-seam-mixer: block 0 reaches every sink bit-exact at frame 0");
+
+    // Block 1: a non-finite copy of Guest is rejected before anything is
+    // stored; the good Guest-muted block then commits for the same interval.
+    const Rendered3 r1 = render->tick(6 * period);
+    (void)collect(r1);
+    Rendered3 bad = r1;
+    bad.guest[5].r = std::numeric_limits<float>::quiet_NaN();
+    const auto badBatch = batchOf(bad);
+    const std::array<bool, 3> guestMuted{{false, false, true}};
+    const auto badPush =
+        producer->pushBlock(ticket, kAssemblerDomain, badBatch, period, period, guestMuted);
+    check(!badPush.ok && !badPush.committed &&
+              badPush.error == fw::test::CaptureBlockError::non_finite &&
+              badPush.trackIndex == 2 && badPush.frameIndex == 5 && badPush.channelIndex == 1,
+          "capture-seam-mixer: non-finite Guest source is rejected with exact location");
+    check(assembler->status().presentTracks == 0 &&
+              assembler->status().expectedFirstFrame == period &&
+              producer->expectedFirstFrame() == period &&
+              staging->status().pending == 0 && staging->status().enqueued == 1 &&
+              staging->status().nextFrame == period &&
+              programme->appends.size() == 1 && host->appends.size() == 1 &&
+              guest->appends.size() == 1,
+          "capture-seam-mixer: rejected bad source leaves assembler/staging/sinks untouched");
+    const auto batch1 = batchOf(r1);
+    const auto pushed1 =
+        producer->pushBlock(ticket, kAssemblerDomain, batch1, period, period, guestMuted);
+    check(pushed1.ok && pushed1.committed && staging->status().pending == 1 &&
+              staging->status().enqueued == 2 &&
+              producer->expectedFirstFrame() == 2 * period,
+          "capture-seam-mixer: good Guest-muted block commits for the same interval");
+    const WriterResult pumped1 = adapter.pumpOnce();
+    check(pumped1.ok && pumped1.hadBlock, "capture-seam-mixer: block 1 pumps");
+    check(programme->appends.size() == 2 && host->appends.size() == 2 &&
+              guest->appends.size() == 2 && programme->appends[1].firstFrame == period &&
+              host->appends[1].firstFrame == period && guest->appends[1].firstFrame == period &&
+              programme->appends[1].bytes == wantP[1] && host->appends[1].bytes == wantH[1],
+          "capture-seam-mixer: block 1 Programme/Host are verbatim at the shared frame");
+    check(guest->appends[1].bytes.size() == wantG[1].size() &&
+              allZero(guest->appends[1].bytes),
+          "capture-seam-mixer: muted Guest is zero-filled at identical length");
+
+    // Block 2: unmuted again, proving the same-block mute did not leak.
+    const Rendered3 r2 = render->tick(7 * period);
+    (void)collect(r2);
+    const auto batch2 = batchOf(r2);
+    const auto pushed2 =
+        producer->pushBlock(ticket, kAssemblerDomain, batch2, 2 * period, period, unmuted);
+    check(pushed2.ok && pushed2.committed && adapter.pumpOnce().ok,
+          "capture-seam-mixer: block 2 commits and pumps after rejected source");
+    check(programme->appends.size() == 3 && host->appends.size() == 3 &&
+              guest->appends.size() == 3 && programme->appends[2].bytes == wantP[2] &&
+              host->appends[2].bytes == wantH[2] && guest->appends[2].bytes == wantG[2] &&
+              !allZero(guest->appends[2].bytes),
+          "capture-seam-mixer: block 2 restores all three bit-exact unmuted tracks");
+
+    const auto stopped = producer->stop();
+    check(stopped.ok && producer->phase() == fw::test::CaptureProducerPhase::stopped,
+          "capture-seam-mixer: producer stop forwards the real ack");
+    check(adapter.drainAndFinish().ok && adapter.phase() == WriterPhase::finished &&
+              take->status().phase == CoordinatorPhase::complete &&
+              take->status().committedFrames == 3 * period &&
+              staging->status().phase == StagingPhase::closed &&
+              staging->status().enqueued == 3,
+          "capture-seam-mixer: complete take seals the common three-block prefix");
+    check(programme->seals.size() == 1 && host->seals.size() == 1 && guest->seals.size() == 1 &&
+              programme->seals[0] == 3 * period && host->seals[0] == 3 * period &&
+              guest->seals[0] == 3 * period,
+          "capture-seam-mixer: every sink sealed exactly once to 1440 frames");
+}
+
 } // namespace
 
 int main() {
@@ -795,6 +942,7 @@ int main() {
         threeTrackSecondBlockFailureSealsCommonPrefix(TrackKind::Guest, "native-mixer-3-guest-fail");
         threeTrackAssemblerOutOfOrderBitExactMutedFinish();
         threeTrackAssemblerPartialStopSealsCompletedPrefixOnly();
+        threeTrackCaptureSeamProducerMixerEndToEnd();
     } catch (const std::exception& e) {
         std::cerr << "Failed: " << e.what() << '\n';
         return 1;
@@ -802,7 +950,7 @@ int main() {
     std::cout << "Multitrack native mixer passed: real Mixer post-limiter blocks through staging/writer/coordinator, "
                  "muted zero-fill, stale-ticket and stop isolation, three-track Guest independence and "
                  "second/third-sink second-block failure sealing to the common prefix, plus the "
-                 "SameClockStemAssembler end-to-end cases (varying chunk order, wrong-domain and "
+                 "capture seam producer and SameClockStemAssembler end-to-end cases (varying chunk order, wrong-domain and "
                  "incomplete intervals never submit, independent mute, partial-stop common prefix, "
                  "real producer ack) under one synthetic shared clock.\n";
     return 0;
