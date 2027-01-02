@@ -58,10 +58,26 @@
 // render() must not run concurrently with bind(), unbind() or
 // another render(). No locks, atomics or I/O are added here.
 //
+// Binding authority: a controlVersion alone does not identify a
+// binding across publisher instances, and local roster ids are
+// reassigned by every conversion (the same local ids can name a
+// different external roster after a rebind). Each publisher
+// therefore owns a process-wide, never-reused saturating owner id
+// (assigned once at construction; exhaustion fails closed), and
+// currentTicket() issues (owner, binding controlVersion) only while
+// a bind is in force. render() requires that exact ticket: a
+// missing, foreign-owner, stale or unbind/late ticket is rejected
+// with stale_ticket, publishes nothing and poisons the scratch.
+// A successful new bind (including stop or mute) advances the
+// version and invalidates the previous ticket. Unknown-source
+// proposals and shape/plan failures leave the publisher unbound,
+// so no ticket is current until a newer successful bind.
+//
 // Bounds (from Executor): roster <= 128 inputs + 128 outputs,
 // block <= 8192 frames. Render performs no heap allocation once
 // bound (the input/output view vectors are pre-sized at bind);
 // poisoning and validation are O(outputs * frames + inputs^2).
+#include "audio/listener_provenance.hpp" // nextOwnerId (shared owner allocator)
 #include "audio/sparse_session_gate.hpp"
 #include <array>
 #include <cstddef>
@@ -89,6 +105,7 @@ struct BlockSink {
 enum class PublishStatus : unsigned {
     published,      // Gate accepted and the sink accepted the block.
     unbound,        // No successful bind is in force; sink not called.
+    stale_ticket,   // Missing, foreign, stale or unbound binding ticket; sink not called.
     shape_mismatch, // Inputs do not match the bound roster/frame count; sink not called.
     gate_rejected,  // SessionGate::process() returned false; sink not called.
     sink_rejected,  // Gate accepted but the sink declined; not published.
@@ -113,7 +130,15 @@ struct BindResult {
 
 class BlockPublisher {
 public:
-    BlockPublisher() = default;
+    struct Ticket {
+        std::uint64_t owner = 0;   // Issuing publisher; 0 = unissued/exhausted.
+        std::uint64_t version = 0; // Control version of the successful bind.
+        bool valid() const noexcept { return owner != 0 && version != 0; }
+        bool operator==(const Ticket&) const = default;
+    };
+
+    BlockPublisher() noexcept
+        : owner_(fw::listener_provenance::detail::nextOwnerId()) {}
     BlockPublisher(const BlockPublisher&) = delete;
     BlockPublisher& operator=(const BlockPublisher&) = delete;
     BlockPublisher(BlockPublisher&&) = delete;
@@ -141,6 +166,13 @@ public:
             return BindResult{false, false, fw::sparse_gate::GateError::none,
                               controlVersion, gate_.highestControlVersion()};
         }
+        if (owner_ == 0) {
+            // Owner id exhausted: fail closed without submitting or
+            // consuming a control version.
+            unbind();
+            return BindResult{false, true, fw::sparse_gate::GateError::invalid_plan,
+                              controlVersion, gate_.highestControlVersion()};
+        }
         fw::sparse_gate::SubmitResult submitted =
             gate_.submitTrusted(state, controlVersion, source);
         if (!submitted.ok) {
@@ -149,6 +181,7 @@ public:
                               submitted.highestControlVersion};
         }
         adoptShape(std::move(inputIds), std::move(outputIds), frames);
+        bindingVersion_ = submitted.controlVersion;
         bound_ = true;
         poisonScratch();
         return BindResult{true, true, fw::sparse_gate::GateError::none,
@@ -159,6 +192,7 @@ public:
     // untouched; a later render reports unbound until bind() succeeds.
     void unbind() noexcept {
         bound_ = false;
+        bindingVersion_ = 0;
         frames_ = 0;
         inputIds_.clear();
         outputIds_.clear();
@@ -172,6 +206,15 @@ public:
     std::span<const std::uint32_t> inputIds() const noexcept { return inputIds_; }
     std::span<const std::uint32_t> outputIds() const noexcept { return outputIds_; }
     bool authorized() const noexcept { return gate_.authorized(); }
+    // Owner-bound ticket of the current successful bind, or an invalid
+    // default ticket when unbound/unauthorised. render() accepts only
+    // this exact ticket; a ticket from before a rebind, unbind or
+    // failure (or from another publisher) is refused.
+    Ticket currentTicket() const noexcept {
+        if (!bound_ || owner_ == 0 || bindingVersion_ == 0 || !gate_.authorized())
+            return Ticket{};
+        return Ticket{owner_, bindingVersion_};
+    }
     std::uint64_t highestControlVersion() const noexcept {
         return gate_.highestControlVersion();
     }
@@ -193,24 +236,30 @@ public:
     // and leaves the scratch sentinel-filled. A successful render
     // fully overwrites the scratch (Executor zeroes before
     // accumulating), so a reused buffer never leaks a previous block.
-    PublishResult render(std::span<const fw::sparse_exec::ConstChannelBlock> inputs,
+    // The caller must present the owner-bound ticket issued by the
+    // bind() it is rendering for. A missing, foreign, stale or
+    // unbound ticket, a shape mismatch, and a gate rejection all call
+    // no sink and leave the scratch sentinel-filled.
+    PublishResult render(const Ticket& expectedTicket,
+                         std::span<const fw::sparse_exec::ConstChannelBlock> inputs,
                          BlockSink& sink) noexcept {
         if (!bound_) {
             poisonScratch();
             return PublishResult{PublishStatus::unbound, 0};
         }
-        if (!shapeMatches(inputs)) {
-            poisonScratch();
-            return PublishResult{PublishStatus::shape_mismatch, 0};
-        }
-        // Poison first: if the gate rejects below, Executor leaves
-        // the outputs byte-identical -- which must mean sentinel,
-        // not the previous block. Only a successful process() may
-        // replace the sentinel with this block's samples.
+        // Poison first: if the ticket, shape or gate rejects below,
+        // Executor leaves the outputs byte-identical -- which must
+        // mean sentinel, not the previous block. Only a successful
+        // process() may replace the sentinel with this block's samples.
         poisonScratch();
-        const std::optional<fw::sparse_exec::Executor::Ticket> ticket = gate_.currentTicket();
-        if (!ticket) return PublishResult{PublishStatus::gate_rejected, 0};
-        if (!gate_.process(*ticket, inputViews_, outputViews_))
+        if (!expectedTicket.valid() || expectedTicket.owner != owner_ ||
+            expectedTicket.version != bindingVersion_)
+            return PublishResult{PublishStatus::stale_ticket, 0};
+        if (!shapeMatches(inputs))
+            return PublishResult{PublishStatus::shape_mismatch, 0};
+        const std::optional<fw::sparse_exec::Executor::Ticket> gateTicket = gate_.currentTicket();
+        if (!gateTicket) return PublishResult{PublishStatus::gate_rejected, 0};
+        if (!gate_.process(*gateTicket, inputViews_, outputViews_))
             return PublishResult{PublishStatus::gate_rejected, 0};
         if (!sink.publish(outputViews_))
             return PublishResult{PublishStatus::sink_rejected, frames_};
@@ -283,6 +332,8 @@ private:
     }
 
     fw::sparse_gate::SessionGate gate_; // Sole instance; never exposed.
+    std::uint64_t owner_ = 0; // Assigned once; never reused; 0 = exhausted.
+    std::uint64_t bindingVersion_ = 0; // Control version of the bound epoch; 0 = unbound.
     bool bound_ = false;
     std::size_t frames_ = 0;
     std::vector<std::uint32_t> inputIds_;

@@ -282,18 +282,25 @@ void denseComparisonThroughPublisher() {
     SpySink sink;
     BindResult bind = publisher.bind(r.state, 1, 4);
     check(bind.ok && publisher.bound(), "publisher binds shadow state");
+    const BlockPublisher::Ticket runningTicket = publisher.currentTicket();
+    check(runningTicket.valid(), "bind issues a valid binding ticket");
     std::vector<Frame> in0(4, {0.25f, -0.5f}), in1(4, {0.75f, 0.125f});
     std::array<fw::sparse_exec::ConstChannelBlock, 2> inputs{
         fw::sparse_exec::ConstChannelBlock{r.inputIds[0], in0},
         fw::sparse_exec::ConstChannelBlock{r.inputIds[1], in1}};
-    check(publisher.render(inputs, sink).published() && sink.calls == 1, "running shadow publishes");
+    check(publisher.render(runningTicket, inputs, sink).published() && sink.calls == 1,
+          "running shadow publishes");
     // Dense reference straight from Matrix.sends, input-major.
     checkApproxFrame(sink.history[0][0][0], {0.25f, -0.5f}, "dense out0 = 1 * in0");
     checkApproxFrame(sink.history[0][1][0], {1.625f, 0.0f}, "dense out1 = 0.5*in0 + 2*in1");
 
     // Stop is a new-version bind: silence is published, not a rejection.
     check(publisher.bind(mustConvert(m, true).state, 2, 4).ok, "stopped bind");
-    check(publisher.render(inputs, sink).published(), "stopped shadow publishes silence");
+    const BlockPublisher::Ticket stoppedTicket = publisher.currentTicket();
+    check(stoppedTicket.valid() && stoppedTicket != runningTicket, "stopped bind issues a new ticket");
+    check(publisher.render(runningTicket, inputs, sink).status == PublishStatus::stale_ticket &&
+          sink.calls == 1, "pre-stop ticket rejected");
+    check(publisher.render(stoppedTicket, inputs, sink).published(), "stopped shadow publishes silence");
     checkApproxFrame(sink.history[1][0][0], {0.0f, 0.0f}, "stopped out0 silent");
     checkApproxFrame(sink.history[1][1][0], {0.0f, 0.0f}, "stopped out1 silent");
 
@@ -301,7 +308,11 @@ void denseComparisonThroughPublisher() {
     inMuted[0] = true;
     ShadowResult muted = convert(m, false, inMuted);
     check(muted.ok && publisher.bind(muted.state, 3, 4).ok, "muted bind");
-    check(publisher.render(inputs, sink).published(), "muted shadow publishes");
+    const BlockPublisher::Ticket mutedTicket = publisher.currentTicket();
+    check(mutedTicket.valid() && mutedTicket != stoppedTicket, "muted bind issues a new ticket");
+    check(publisher.render(stoppedTicket, inputs, sink).status == PublishStatus::stale_ticket &&
+          sink.calls == 2, "pre-mute ticket rejected");
+    check(publisher.render(mutedTicket, inputs, sink).published(), "muted shadow publishes");
     checkApproxFrame(sink.history[2][0][0], {0.0f, 0.0f}, "muted in0 contributes nothing");
     checkApproxFrame(sink.history[2][1][0], {1.5f, 0.25f}, "muted out1 = 2 * in1 only");
 }

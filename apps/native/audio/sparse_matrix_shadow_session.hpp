@@ -121,6 +121,15 @@ struct SessionBindResult {
 
 class MatrixShadowSession {
 public:
+    // Owner-bound ticket of the current binding, issued by the private
+    // publisher. render() accepts only this exact ticket; a ticket from
+    // before a same-owner rebind, unbind or failed proposal, or from
+    // another session (same version, different owner), publishes
+    // nothing. Local ids alone are not binding authority: every
+    // conversion reassigns them, so two snapshots can share local ids
+    // while naming a different external roster.
+    using Ticket = fw::sparse_publish::BlockPublisher::Ticket;
+
     MatrixShadowSession() = default;
     MatrixShadowSession(const MatrixShadowSession&) = delete;
     MatrixShadowSession& operator=(const MatrixShadowSession&) = delete;
@@ -143,6 +152,8 @@ public:
     // untouched -- render() is blocked by the missing binding.
     bool authorized() const noexcept { return bound() && publisher_.authorized(); }
     std::size_t frames() const noexcept { return publisher_.frames(); }
+    // Owner-bound ticket of the current binding; invalid when unbound.
+    Ticket currentTicket() const noexcept { return publisher_.currentTicket(); }
     // Local ids of the current binding, in roster order (empty when
     // unbound). These are this snapshot's ids only; see the lookup
     // methods for external addressing.
@@ -290,15 +301,18 @@ public:
         current_.reset();
     }
 
-    // Block path: forward to the owned publisher. Unbound (never
-    // bound, or failed closed since) publishes nothing and calls no
-    // sink; a successful bind publishes exactly as BlockPublisher
-    // does, including synthesised silence for a newly bound stopped
-    // or muted snapshot.
+    // Block path: forward to the owned publisher with the expected
+    // owner-bound binding ticket. Unbound (never bound, or failed
+    // closed since) publishes nothing and calls no sink; a stale,
+    // foreign or unbind/late ticket is rejected by the publisher and
+    // publishes nothing; the current ticket publishes exactly as
+    // BlockPublisher does, including synthesised silence for a newly
+    // bound stopped or muted snapshot.
     fw::sparse_publish::PublishResult render(
+        const Ticket& expectedTicket,
         std::span<const fw::sparse_exec::ConstChannelBlock> inputs,
         fw::sparse_publish::BlockSink& sink) noexcept {
-        return publisher_.render(inputs, sink);
+        return publisher_.render(expectedTicket, inputs, sink);
     }
 
 private:

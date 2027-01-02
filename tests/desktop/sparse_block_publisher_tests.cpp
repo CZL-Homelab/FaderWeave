@@ -105,7 +105,7 @@ void unboundRenderPublishesNothing() {
     BlockPublisher p; SpySink sink;
     TwoTrack t;
     Inputs inputs = makeInputs(t.in, {kTrack0, kTrack1}, 4);
-    PublishResult r = p.render(inputs.blocks, sink);
+    PublishResult r = p.render(p.currentTicket(), inputs.blocks, sink);
     check(r.status == PublishStatus::unbound && r.frames == 0 && !r.published() && sink.calls == 0 &&
           sink.history.empty() && p.scratchOutput(0).empty(), "unbound render publishes nothing");
 }
@@ -113,18 +113,19 @@ void unboundRenderPublishesNothing() {
 void legalTwoTrackPublishesCurrentBlockOnly() {
     BlockPublisher p; SpySink sink; TwoTrack t;
     mustBind(p, t.state, 1, 4, "bind two-track");
-    check(p.inputIds().size() == t.in.size() && p.outputIds().size() == t.out.size() &&
+    const BlockPublisher::Ticket ticket = p.currentTicket();
+    check(ticket.valid() && p.inputIds().size() == t.in.size() && p.outputIds().size() == t.out.size() &&
           std::equal(p.inputIds().begin(), p.inputIds().end(), t.in.begin()) &&
           std::equal(p.outputIds().begin(), p.outputIds().end(), t.out.begin()),
           "bound roster matches state");
     Inputs first = makeInputs(t.in, {kTrack0, kTrack1}, 4);
-    PublishResult r = p.render(first.blocks, sink);
+    PublishResult r = p.render(ticket, first.blocks, sink);
     check(r.published() && r.frames == 4 && sink.calls == 1, "legal block published once");
     checkAcceptedBlock(sink, 0, {kTrack0, kTrack1}, "first block reproduces distinct tracks");
     // A second legal block with different values must be the only new
     // history entry; the first accepted copy is untouched.
     Inputs second = makeInputs(t.in, {Frame{0.5f, 0.5f}, Frame{-0.25f, -0.25f}}, 4);
-    check(p.render(second.blocks, sink).published(), "second legal block published");
+    check(p.render(ticket, second.blocks, sink).published(), "second legal block published");
     check(sink.calls == 2, "second block published once more");
     checkAcceptedBlock(sink, 0, {kTrack0, kTrack1}, "first block history unchanged");
     checkAcceptedBlock(sink, 1, {Frame{0.5f, 0.5f}, Frame{-0.25f, -0.25f}}, "second block is current, not replayed");
@@ -133,34 +134,35 @@ void legalTwoTrackPublishesCurrentBlockOnly() {
 void shapeMismatchPublishesNothingAndPoisons() {
     BlockPublisher p; SpySink sink; TwoTrack t;
     mustBind(p, t.state, 1, 4, "bind");
+    const BlockPublisher::Ticket ticket = p.currentTicket();
     Inputs good = makeInputs(t.in, {kTrack0, kTrack1}, 4);
-    check(p.render(good.blocks, sink).published(), "seed legal block");
+    check(p.render(ticket, good.blocks, sink).published(), "seed legal block");
     const int callsBefore = sink.calls;
 
     Inputs shortBlock = makeInputs(t.in, {kTrack0, kTrack1}, 2);
-    check(p.render(shortBlock.blocks, sink).status == PublishStatus::shape_mismatch &&
+    check(p.render(ticket, shortBlock.blocks, sink).status == PublishStatus::shape_mismatch &&
           sink.calls == callsBefore, "wrong frame count publishes nothing");
     checkScratchSentinel(p, 2, 4, "scratch poisoned after frame-count rejection");
 
     Inputs missing = makeInputs({t.in[0]}, {kTrack0}, 4);
-    check(p.render(missing.blocks, sink).status == PublishStatus::shape_mismatch &&
+    check(p.render(ticket, missing.blocks, sink).status == PublishStatus::shape_mismatch &&
           sink.calls == callsBefore, "missing input publishes nothing");
     checkScratchSentinel(p, 2, 4, "scratch poisoned after missing-input rejection");
 
     Inputs unknown = makeInputs({t.in[0], 9999u}, {kTrack0, kTrack1}, 4);
-    check(p.render(unknown.blocks, sink).status == PublishStatus::shape_mismatch &&
+    check(p.render(ticket, unknown.blocks, sink).status == PublishStatus::shape_mismatch &&
           sink.calls == callsBefore, "unknown id publishes nothing");
     checkScratchSentinel(p, 2, 4, "scratch poisoned after unknown-id rejection");
 
     Inputs duplicate = makeInputs({t.in[0], t.in[0]}, {kTrack0, kTrack1}, 4);
-    check(p.render(duplicate.blocks, sink).status == PublishStatus::shape_mismatch &&
+    check(p.render(ticket, duplicate.blocks, sink).status == PublishStatus::shape_mismatch &&
           sink.calls == callsBefore, "duplicate id publishes nothing");
     checkScratchSentinel(p, 2, 4, "scratch poisoned after duplicate-id rejection");
 
     // Rejection -> next legal block: current values only, no sentinel,
     // no residue of the pre-rejection block.
     Inputs next = makeInputs(t.in, {Frame{-0.75f, 0.25f}, Frame{0.375f, -0.375f}}, 4);
-    PublishResult r = p.render(next.blocks, sink);
+    PublishResult r = p.render(ticket, next.blocks, sink);
     check(r.published() && sink.calls == callsBefore + 1, "legal block after rejections published");
     checkAcceptedBlock(sink, 1, {Frame{-0.75f, 0.25f}, Frame{0.375f, -0.375f}}, "post-rejection block is current only");
 }
@@ -168,27 +170,29 @@ void shapeMismatchPublishesNothingAndPoisons() {
 void gateRejectedInputPublishesNothingAndPoisons() {
     BlockPublisher p; SpySink sink; TwoTrack t;
     mustBind(p, t.state, 1, 4, "bind");
+    const BlockPublisher::Ticket ticket = p.currentTicket();
     Inputs good = makeInputs(t.in, {kTrack0, kTrack1}, 4);
-    check(p.render(good.blocks, sink).published(), "seed legal block");
+    check(p.render(ticket, good.blocks, sink).published(), "seed legal block");
     const int callsBefore = sink.calls;
 
     for (const float bad : {std::numeric_limits<float>::quiet_NaN(),
                             std::numeric_limits<float>::infinity()}) {
         Inputs illegal = makeInputs(t.in, {Frame{bad, 0.f}, kTrack1}, 4);
-        check(p.render(illegal.blocks, sink).status == PublishStatus::gate_rejected &&
+        check(p.render(ticket, illegal.blocks, sink).status == PublishStatus::gate_rejected &&
               sink.calls == callsBefore, "non-finite input rejected by gate, sink untouched");
         checkScratchSentinel(p, 2, 4, "scratch poisoned after gate rejection, not old audio");
     }
     Inputs next = makeInputs(t.in, {Frame{0.125f, 0.125f}, Frame{-0.5f, 0.75f}}, 4);
-    check(p.render(next.blocks, sink).published(), "legal block after gate rejections published");
+    check(p.render(ticket, next.blocks, sink).published(), "legal block after gate rejections published");
     checkAcceptedBlock(sink, 1, {Frame{0.125f, 0.125f}, Frame{-0.5f, 0.75f}}, "post-gate-rejection block is current only");
 }
 
 void staleAndInvalidBindsUnbind() {
     BlockPublisher p; SpySink sink; TwoTrack t;
     mustBind(p, t.state, 1, 4, "bind v1");
+    const BlockPublisher::Ticket oldTicket = p.currentTicket();
     Inputs good = makeInputs(t.in, {kTrack0, kTrack1}, 4);
-    check(p.render(good.blocks, sink).published(), "v1 block published");
+    check(p.render(oldTicket, good.blocks, sink).published(), "v1 block published");
     const int callsBefore = sink.calls;
 
     // Duplicate version: gate revokes, publisher unbinds. The old
@@ -196,7 +200,9 @@ void staleAndInvalidBindsUnbind() {
     BindResult dup = p.bind(t.state, 1, 4);
     check(!dup.ok && dup.shapeValid && dup.error == GateError::stale_control && !p.bound() &&
           !p.authorized(), "duplicate bind fails closed and unbinds");
-    check(p.render(good.blocks, sink).status == PublishStatus::unbound && sink.calls == callsBefore,
+    check(!oldTicket.valid() || p.currentTicket() == BlockPublisher::Ticket{} || p.currentTicket() != oldTicket,
+          "old binding ticket is no longer current after stale bind");
+    check(p.render(oldTicket, good.blocks, sink).status == PublishStatus::unbound && sink.calls == callsBefore,
           "render after stale bind publishes nothing (old ticket dead)");
     check(p.scratchOutput(0).empty(), "unbound publisher exposes no scratch");
 
@@ -209,66 +215,90 @@ void staleAndInvalidBindsUnbind() {
     bad = mustOk(start(bad), "bad start");
     BindResult invalid = p.bind(bad, 2, 4);
     check(!invalid.ok && invalid.error == GateError::invalid_plan && !p.bound(), "invalid-plan bind unbinds");
-    check(p.render(good.blocks, sink).status == PublishStatus::unbound && sink.calls == callsBefore,
+    check(p.render(oldTicket, good.blocks, sink).status == PublishStatus::unbound && sink.calls == callsBefore,
           "render after invalid bind publishes nothing");
     mustBind(p, t.state, 3, 4, "recovery bind v3");
-    check(p.render(good.blocks, sink).published(), "recovery bind publishes again");
+    const BlockPublisher::Ticket recovered = p.currentTicket();
+    check(recovered.valid() && recovered != oldTicket, "recovery bind issues a fresh ticket");
+    check(p.render(oldTicket, good.blocks, sink).status == PublishStatus::stale_ticket &&
+          sink.calls == callsBefore, "old ticket rejected after recovery bind");
+    check(p.render(recovered, good.blocks, sink).published(), "recovery bind publishes again");
     checkAcceptedBlock(sink, 1, {kTrack0, kTrack1}, "recovered block is current");
 }
 
 void unknownSourceUnbindsWithoutConsuming() {
     BlockPublisher p; SpySink sink; TwoTrack t;
     mustBind(p, t.state, 1, 4, "bind v1");
+    const BlockPublisher::Ticket oldTicket = p.currentTicket();
     Inputs good = makeInputs(t.in, {kTrack0, kTrack1}, 4);
-    check(p.render(good.blocks, sink).published(), "v1 block published");
+    check(p.render(oldTicket, good.blocks, sink).published(), "v1 block published");
     // Unknown source: the gate refuses without touching its ticket,
     // but the publisher still unbinds -- its binding was vouched by a
     // proposal it cannot trust -- and version 99 is not consumed.
     BindResult unknown = p.bind(t.state, 99, 4, static_cast<ControlSource>(99));
     check(!unknown.ok && unknown.shapeValid && unknown.error == GateError::unknown_source &&
           !p.bound() && p.highestControlVersion() == 1, "unknown-source bind unbinds, version not consumed");
-    check(p.render(good.blocks, sink).status == PublishStatus::unbound, "render unbound after unknown source");
+    check(p.render(oldTicket, good.blocks, sink).status == PublishStatus::unbound,
+          "render unbound after unknown source");
     mustBind(p, t.state, 2, 4, "next trusted version 2 still works");
-    check(p.render(good.blocks, sink).published(), "block published after unknown-source attempt");
+    const BlockPublisher::Ticket next = p.currentTicket();
+    check(next.valid() && next != oldTicket, "next bind issues a fresh ticket");
+    check(p.render(oldTicket, good.blocks, sink).status == PublishStatus::stale_ticket &&
+          sink.calls == 1, "old ticket rejected after unknown-source rebind");
+    check(p.render(next, good.blocks, sink).published(), "block published after unknown-source attempt");
 }
 
 void stopAndMuteNewTicketsPublishSilenceOrPartial() {
     BlockPublisher p; SpySink sink; TwoTrack t;
     mustBind(p, t.state, 1, 4, "bind running");
+    BlockPublisher::Ticket ticket = p.currentTicket();
     Inputs live = makeInputs(t.in, {kTrack0, kTrack1}, 4);
-    check(p.render(live.blocks, sink).published(), "live block published");
+    check(p.render(ticket, live.blocks, sink).published(), "live block published");
 
     // Stop under a new version: published silence, NOT a rejection.
     SparseState stopped = mustOk(stop(t.state), "stop");
     mustBind(p, stopped, 2, 4, "bind stop v2");
-    PublishResult rs = p.render(live.blocks, sink);
+    const BlockPublisher::Ticket stoppedTicket = p.currentTicket();
+    check(p.render(ticket, live.blocks, sink).status == PublishStatus::stale_ticket &&
+          sink.calls == 1, "pre-stop ticket rejected, publishes nothing");
+    PublishResult rs = p.render(stoppedTicket, live.blocks, sink);
     check(rs.published() && rs.frames == 4 && sink.calls == 2, "stopped ticket publishes silence");
     checkAcceptedBlock(sink, 1, {Frame{0.f, 0.f}, Frame{0.f, 0.f}}, "stop synthesises zeros on both tracks");
+    ticket = stoppedTicket;
 
     // Mute track 0 under a new version: legal partial -- track 0
     // silent, track 1 still carries its distinct samples.
     SparseState muted = mustOk(setMuted(t.state, t.in[0], true), "mute track 0");
     mustBind(p, muted, 3, 4, "bind mute v3");
-    check(p.render(live.blocks, sink).published(), "muted ticket publishes partial block");
+    const BlockPublisher::Ticket mutedTicket = p.currentTicket();
+    check(p.render(ticket, live.blocks, sink).status == PublishStatus::stale_ticket &&
+          sink.calls == 2, "pre-mute ticket rejected, publishes nothing");
+    check(p.render(mutedTicket, live.blocks, sink).published(), "muted ticket publishes partial block");
     checkAcceptedBlock(sink, 2, {Frame{0.f, 0.f}, kTrack1}, "mute silences only its track, other track legal");
+    ticket = mutedTicket;
 
     // Restore under a new version: both tracks live again.
     mustBind(p, t.state, 4, 4, "bind restore v4");
-    check(p.render(live.blocks, sink).published(), "restored block published");
+    const BlockPublisher::Ticket restoredTicket = p.currentTicket();
+    check(restoredTicket.valid() && restoredTicket != ticket, "restore issues a fresh ticket");
+    check(p.render(ticket, live.blocks, sink).status == PublishStatus::stale_ticket &&
+          sink.calls == 3, "pre-restore ticket rejected, publishes nothing");
+    check(p.render(restoredTicket, live.blocks, sink).published(), "restored block published");
     checkAcceptedBlock(sink, 3, {kTrack0, kTrack1}, "restore reproduces both tracks");
 }
 
 void sinkRejectionIsNotPublished() {
     BlockPublisher p; SpySink sink; TwoTrack t;
     mustBind(p, t.state, 1, 4, "bind");
+    const BlockPublisher::Ticket ticket = p.currentTicket();
     sink.accept = false;
     Inputs first = makeInputs(t.in, {kTrack0, kTrack1}, 4);
-    PublishResult r = p.render(first.blocks, sink);
+    PublishResult r = p.render(ticket, first.blocks, sink);
     check(r.status == PublishStatus::sink_rejected && r.frames == 4 && sink.calls == 1 &&
           sink.history.empty(), "sink decline is distinct from gate rejection and not recorded");
     sink.accept = true;
     Inputs second = makeInputs(t.in, {Frame{0.5f, -0.25f}, Frame{-0.125f, 0.625f}}, 4);
-    check(p.render(second.blocks, sink).published(), "block after sink decline published");
+    check(p.render(ticket, second.blocks, sink).published(), "block after sink decline published");
     check(sink.history.size() == 1, "declined block never entered history");
     checkAcceptedBlock(sink, 0, {Frame{0.5f, -0.25f}, Frame{-0.125f, 0.625f}}, "only the accepted block is recorded");
 }
@@ -276,19 +306,25 @@ void sinkRejectionIsNotPublished() {
 void shapeChangeAndInvalidShape() {
     BlockPublisher p; SpySink sink; TwoTrack t;
     mustBind(p, t.state, 1, 4, "bind frames 4");
-    check(p.render(makeInputs(t.in, {kTrack0, kTrack1}, 4).blocks, sink).published(), "frames-4 block");
+    const BlockPublisher::Ticket firstTicket = p.currentTicket();
+    check(p.render(firstTicket, makeInputs(t.in, {kTrack0, kTrack1}, 4).blocks, sink).published(),
+          "frames-4 block");
     // Same roster, new frame count: rebind reallocates scratch and
     // the new shape governs immediately.
     mustBind(p, t.state, 2, 2, "rebind frames 2");
+    const BlockPublisher::Ticket secondTicket = p.currentTicket();
     Inputs two = makeInputs(t.in, {kTrack0, kTrack1}, 2);
-    check(p.render(two.blocks, sink).published() && sink.history.back().size() == 2 &&
+    check(p.render(firstTicket, two.blocks, sink).status == PublishStatus::stale_ticket,
+          "old-shape ticket rejected after shape change");
+    check(p.render(secondTicket, two.blocks, sink).published() && sink.history.back().size() == 2 &&
           sink.history.back()[0].size() == 2, "frames-2 block after shape change");
     check(p.frames() == 2, "bound frame count follows rebind");
     // Zero / oversized frame counts are shape failures, not gate
     // submissions: they unbind without consuming a control version.
     BindResult zero = p.bind(t.state, 3, 0);
     check(!zero.ok && !zero.shapeValid && !p.bound(), "zero frames unbinds");
-    check(p.render(two.blocks, sink).status == PublishStatus::unbound, "render unbound after zero-frame bind");
+    check(p.render(secondTicket, two.blocks, sink).status == PublishStatus::unbound,
+          "render unbound after zero-frame bind");
     BindResult huge = p.bind(t.state, 3, fw::sparse_exec::kMaxBlockFrames + 1);
     check(!huge.ok && !huge.shapeValid && p.highestControlVersion() == 2,
           "oversized frames unbinds without consuming version 3");
@@ -301,10 +337,12 @@ void zeroVersionIsStaleOnFreshPublisher() {
     check(!zero.ok && zero.shapeValid && zero.error == GateError::stale_control &&
           !p.bound() && !p.authorized() && p.highestControlVersion() == 0 && !p.savedState(),
           "zero control version rejected on fresh publisher without binding");
-    check(p.render(good.blocks, sink).status == PublishStatus::unbound && sink.calls == 0,
-          "render after fresh zero-version bind publishes nothing");
+    check(p.render(p.currentTicket(), good.blocks, sink).status == PublishStatus::unbound &&
+          sink.calls == 0, "render after fresh zero-version bind publishes nothing");
     mustBind(p, t.state, 1, 4, "version 1 is first accepted publisher epoch");
-    check(p.render(good.blocks, sink).published() && sink.calls == 1,
+    const BlockPublisher::Ticket ticket = p.currentTicket();
+    check(ticket.valid(), "first accepted publisher epoch issues a ticket");
+    check(p.render(ticket, good.blocks, sink).published() && sink.calls == 1,
           "v1 publisher publishes after zero-version rejection");
 }
 } // namespace
