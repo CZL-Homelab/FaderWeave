@@ -97,19 +97,32 @@ void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
     recordable = 0;
     for (unsigned j = 0; j < matrix.outputs; ++j)
         if (probe || patch.outputs[j].kind == Kind::output) recordable |= 1u << j;
-    report = {Phase::opening};
-    replacing = false;
-    request = {};
-    requestedMeter.reset();
-    meterChanged = false;
-    changed = false;
-    controlPending.store(false,std::memory_order_relaxed);
-    pending = matrix;
-    attachAlignment();
+    {
+        std::lock_guard lock(mutex);
+        issuedPlanSerial = 0;
+        pendingPlanSerial = 0;
+        appliedPlanSerial = 0;
+        planSerialExhausted = false;
+        report = {Phase::opening};
+        replacing = false;
+        request = {};
+        requestedMeter.reset();
+        meterChanged = false;
+        changed = false;
+        controlPending.store(false,std::memory_order_relaxed);
+        pending = matrix;
+        attachAlignment();
+        if (const auto serial = nextPlanSerial(issuedPlanSerial, planSerialExhausted)) {
+            issuedPlanSerial = serial;
+            pendingPlanSerial = serial;
+        }
+    }
     try {
         worker = std::thread(&Session::run, this, patch, probe);
     } catch (...) {
         backend.reset();
+        issuedPlanSerial = pendingPlanSerial = appliedPlanSerial = 0;
+        planSerialExhausted = false;
         report = {};
         throw;
     }
@@ -119,7 +132,7 @@ Matrix Session::effectivePlan() {
     return pending;
 }
 
-void Session::apply(const Matrix& matrix) {
+std::uint64_t Session::apply(const Matrix& matrix) {
     if (matrix.inputs>maxInputs || matrix.outputs>maxOutputs) throw std::invalid_argument("Channel count");
     prepareStorage(matrix);
     std::lock_guard lock(mutex);
@@ -128,6 +141,24 @@ void Session::apply(const Matrix& matrix) {
     attachAlignment();
     changed = true;
     controlPending.store(true,std::memory_order_release);
+    // The Matrix path above is unchanged: a late or closing apply still
+    // lands in pending as before (the next start replaces it). Only a
+    // clearly live run issues a receipt; closing/failed/stopped/late
+    // requests return 0 and leave the terminal receipt alone.
+    if (!quit && (report.phase == Phase::opening || report.phase == Phase::running)) {
+        if (const auto serial = nextPlanSerial(issuedPlanSerial, planSerialExhausted)) {
+            issuedPlanSerial = serial;
+            pendingPlanSerial = serial;
+            return serial;
+        }
+        // Exhausted: fail closed for the rest of this run. Both receipts
+        // are unknown (0); the Matrix above still took effect, but an old
+        // unpublished applied serial must not be backfilled later.
+        pendingPlanSerial = 0;
+        appliedPlanSerial = 0;
+        return 0;
+    }
+    return 0;
 }
 std::optional<Matrix> Session::rehearsalPlan() {
     // Snapshot gated sends, including temporary closures, from the effective
@@ -198,6 +229,8 @@ Status Session::poll() {
         if (!changed) for (unsigned j=0; j<pending.outputs; ++j)
             if (!pending.alignment[j].frames && syncStorage[j]) retired[j]=std::move(syncStorage[j]);
         result = report;
+        result.planAccepted = pendingPlanSerial;
+        result.planApplied = appliedPlanSerial;
         report.swapTicket = 0;
         report.swapFault = Fault::none;
         report.updated = false;
@@ -210,6 +243,8 @@ Status Session::poll() {
         // close() releases streams on the worker. Drop the owner-side buffers
         // and wake handles now too, even if Studio stays idle until exit.
         std::lock_guard lock(mutex);
+        issuedPlanSerial = pendingPlanSerial = appliedPlanSerial = 0;
+        planSerialExhausted = false;
         requestedMeter.reset();
         backend.reset();
         syncStorage = {};
@@ -447,11 +482,18 @@ void Session::run(Patch patch, bool probe) noexcept {
         flushDenormals();
         auto mixer = std::make_unique<Mixer>(&branchStorage);
         Matrix next; // Reuse startup storage for later control updates.
+        std::uint64_t initialSerial = 0;
         {
             std::lock_guard lock(mutex);
             next = pending;
+            initialSerial = pendingPlanSerial;
         }
         mixer->apply(next);
+        {
+            // First block, before any render: a blocking lock is fine.
+            std::lock_guard lock(mutex);
+            if (!planSerialExhausted && initialSerial > appliedPlanSerial) appliedPlanSerial = initialSerial;
+        }
         Probe source;
         std::unique_ptr<ProgrammeMeter> programme;
         Feed feed(*mixer, recorder);
@@ -497,6 +539,7 @@ void Session::run(Patch patch, bool probe) noexcept {
             auto lastPublication = Clock::now();
             auto lastTick = lastPublication;
             WorkerLoad load;
+            std::uint64_t unpublishedApplied = 0; // Applied, awaiting a try-lock.
             for (;;) {
                 if (probe) {
                     std::unique_lock lock(mutex);
@@ -509,11 +552,20 @@ void Session::run(Patch patch, bool probe) noexcept {
                     }
                 } else backend->wait(50);
                 if (quit) break;
+                if (unpublishedApplied) {
+                    // Publication deferred by a failed try-lock below; retry
+                    // on the next block, still without blocking the pump.
+                    if (std::unique_lock lock(mutex, std::try_to_lock); lock) {
+                        if (!planSerialExhausted && unpublishedApplied > appliedPlanSerial) appliedPlanSerial = unpublishedApplied;
+                        unpublishedApplied = 0;
+                    }
+                }
                 const auto epoch = loadEpoch.load(std::memory_order_relaxed);
                 const bool measure = (epoch & 1u) != 0;
                 const auto began = measure ? Clock::now() : Clock::time_point{};
                 bool update = false;
                 unsigned swappedOutput = maxOutputs;
+                std::uint64_t takenSerial = 0;
                 if (controlPending.load(std::memory_order_acquire)) {
                     std::unique_lock lock(mutex, std::try_to_lock);
                     if (lock) {
@@ -522,6 +574,7 @@ void Session::run(Patch patch, bool probe) noexcept {
                     }
                     if (lock && changed) {
                         next = pending;
+                        takenSerial = pendingPlanSerial;
                         pending.restart = {};
                         for (auto& alignment : pending.alignment) alignment.reset=false;
                         changed = false;
@@ -540,7 +593,14 @@ void Session::run(Patch patch, bool probe) noexcept {
                         remaining &= ~early;
                     }
                     if (swappedOutput!=maxOutputs) mixer->replacePort(swappedOutput,true);
-                    if (update) mixer->apply(next);
+                    if (update) {
+                        mixer->apply(next);
+                        unpublishedApplied = takenSerial;
+                        if (std::unique_lock lock(mutex, std::try_to_lock); lock) {
+                            if (!planSerialExhausted && takenSerial > appliedPlanSerial) appliedPlanSerial = takenSerial;
+                            unpublishedApplied = 0;
+                        }
+                    }
                 }
                 if (probe) {
                     const auto take = recorder.ticket();
@@ -582,6 +642,8 @@ void Session::run(Patch patch, bool probe) noexcept {
         error = failure.fault == Fault::none ? stage : failure.fault;
     } catch (...) { error = Fault::init; }
     std::lock_guard lock(mutex);
+    issuedPlanSerial = pendingPlanSerial = appliedPlanSerial = 0;
+    planSerialExhausted = false;
     if (quit && !pumpFailed) error = Fault::none;
     recorder.stop(error == Fault::none ? RecordError::none : RecordError::interrupted);
     Status terminal{error == Fault::none ? Phase::stopped : Phase::failed, error};

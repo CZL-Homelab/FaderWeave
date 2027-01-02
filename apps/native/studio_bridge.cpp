@@ -461,6 +461,7 @@ void StudioBridge::swapRequest(const Value& msg, std::wstring_view action) {
                review.revision==version && Clock::now()<review.expires);
         expect(audio.replace(ticket,review.output,review.index,review.candidate));
         transfer=std::move(review);
+        invalidatePlanReceipt();
         if (reading.valid() && blockedDiagnostic(!readingInput,readSlot)) readRun=0;
         review={};
         scanId=0;
@@ -476,6 +477,7 @@ void StudioBridge::pollSwap(const Status& status) {
     if (status.swapTicket && status.swapTicket==transfer.ticket) {
         auto done=std::move(transfer);
         transfer={};
+        invalidatePlanReceipt();
         if (status.swapFault==Fault::none) {
             auto& device=done.output ? bindings.outputs[done.index] : bindings.inputs[done.index];
             // A reconnect can fail again before the next UI poll. Repeat
@@ -489,6 +491,7 @@ void StudioBridge::pollSwap(const Status& status) {
         swapReply(false,done.scan,done.ticket,faultName(status.swapFault));
     }
     if (status.phase!=Phase::running || (!repeatLoss && unavailable==status.unavailable)) return;
+    invalidatePlanReceipt();
     review={};
     unavailable=status.unavailable;
     if (reading.valid() && blockedDiagnostic(!readingInput,readSlot)) readRun=0;
@@ -667,6 +670,7 @@ void StudioBridge::request(std::wstring_view json) noexcept {
             epoch = 0;
             runId = lastRun = id;
             version = 0;
+            invalidatePlanReceipt();
             last = Phase::idle;
         } else if (action == L"mix") {
             if (!active() || stopping || number(request,L"run") != runId) return;
@@ -674,8 +678,11 @@ void StudioBridge::request(std::wstring_view json) noexcept {
             if (revision <= version) return;
             current = decode(request[L"plan"], inputs, outputs);
             knownInterviewRoutes = rehearsal && knownInterviewPlan(request[L"plan"]);
-            updateAudio();
+            updateAudio(true, revision);
             version = revision;
+        } else if (action == L"planReceipt") {
+            // A bad optional diagnostic must not tear down a running mix.
+            try { planReceiptRequest(request); } catch (...) { return; }
         } else if (action == L"panelLoad") {
             // An invalid optional display request must never interrupt audio.
             try {
@@ -818,6 +825,7 @@ void StudioBridge::pollRecording() {
 }
 
 void StudioBridge::stop() {
+    invalidatePlanReceipt();
     mediaReview=0;
     mediaUrl.clear();
     review={};
@@ -840,19 +848,102 @@ void StudioBridge::resetKeys() noexcept {
     toggle.clear();
 }
 
-void StudioBridge::updateAudio() {
+void StudioBridge::updateAudio(bool rendererMix, unsigned revision) {
     // An approval opened for an earlier set of sends cannot start playback
     // after a concurrent shortcut, remote gain edit or routing change.
     mediaReview=0;
     mediaUrl.clear();
     review={};
-    if ((held && slot) || hold.closed()) {
-        auto safe = current;
-        if (held && slot) safe.sends[slot-1] = {};
-        if (hold.closed()) safe.sends[hold.slot-1] = {};
-        audio.apply(safe);
-    } else audio.apply(current);
+    const bool safe = (held && slot) || hold.closed();
+    const bool genuine = rendererMix && !safe && !transfer.ticket && unavailable == 0;
+    std::uint64_t serial = 0;
+    if (safe) {
+        auto gated = current;
+        if (held && slot) gated.sends[slot-1] = {};
+        if (hold.closed()) gated.sends[hold.slot-1] = {};
+        serial = audio.apply(gated);
+    } else {
+        serial = audio.apply(current);
+    }
+    // A serial is only a submission acknowledgement. It becomes an
+    // applied receipt only when a later poll observes both Session
+    // receipts exactly equal to it for this run, revision and binding.
+    if (genuine && serial != 0)
+        planReceipt = {true, false, runId, revision, binding, serial};
+    else
+        invalidatePlanReceipt();
     discardComparison(true);
+}
+
+void StudioBridge::updatePlanReceipt(const Status& status) {
+    if (!planReceipt.present) return;
+    // Re-judge confirmation from this poll's exact status on every call:
+    // a `confirmed` from an earlier poll must never stick across a phase
+    // change, a lost receipt or a superseded accepted serial. Only an
+    // opening or running status whose accepted receipt still maps exactly
+    // to the recorded serial keeps the receipt at all; closing, terminal
+    // or idle phases, an identity mismatch, an unknown (0) accepted
+    // receipt, or an accepted receipt that has moved on all invalidate it.
+    // `opening` may stay pending while the worker catches up. In
+    // `running`, confirmation requires both receipts exactly equal to
+    // the recorded serial: a lagging applied receipt only un-confirms
+    // (the receipt stays pending), while a running status with no
+    // applied receipt at all (0) has lost the receipt and invalidates.
+    // Confirmation is cache-only state; it changes no audio, swap or
+    // recording path.
+    if (status.phase != Phase::opening && status.phase != Phase::running) {
+        invalidatePlanReceipt();
+        return;
+    }
+    if (planReceipt.run != runId || planReceipt.revision != version || planReceipt.binding != binding ||
+        planReceipt.serial == 0 || status.planAccepted == 0 || status.planAccepted != planReceipt.serial) {
+        invalidatePlanReceipt();
+        return;
+    }
+    if (status.phase == Phase::running && status.planApplied == 0) {
+        invalidatePlanReceipt();
+        return;
+    }
+    planReceipt.confirmed = status.phase == Phase::running && status.planApplied == planReceipt.serial;
+}
+
+void StudioBridge::planReceiptRequest(const Value& request) {
+    // Read-only diagnostic. Malformed or stale requests report unknown
+    // and never reach the outer fail-stop handler. The Session serial is
+    // a uint64 and is deliberately not sent: only the state is reported.
+    // `query` is the JS-owned bounded sequence (1..INT32_MAX, never
+    // reused or wrapped by the JS cache; exhaustion fails closed
+    // there). It is validated and echoed so the caller can match the
+    // one outstanding response and reject old, reordered or duplicate
+    // replies; the bridge keeps no query history, so a remounted
+    // caller starting again at 1 is not rejected here.
+    unsigned wantedRun = 0, wantedRevision = 0, wantedQuery = 0;
+    bool valid = false, queryValid = false;
+    if (request.size() == 4) {
+        try {
+            const auto take = [&](const wchar_t* key, unsigned& out, unsigned low) {
+                const double n = request[key].number();
+                if (!(n >= low && n <= 2147483647 && n == std::floor(n)))
+                    throw std::invalid_argument("Studio request");
+                out = static_cast<unsigned>(n);
+            };
+            take(L"run", wantedRun, 0);
+            take(L"revision", wantedRevision, 0);
+            take(L"query", wantedQuery, 1);
+            valid = queryValid = true;
+        } catch (...) { valid = queryValid = false; }
+    }
+    auto out = message(L"planReceipt");
+    out.set(L"run", runId);
+    out.set(L"revision", version);
+    if (queryValid) out.set(L"query", wantedQuery);
+    if (binding) out.set(L"binding", binding);
+    const wchar_t* state = L"unknown";
+    if (valid && wantedRun == runId && wantedRevision == version && planReceipt.present &&
+        planReceipt.run == runId && planReceipt.revision == version && planReceipt.binding == binding)
+        state = planReceipt.confirmed ? L"applied" : L"pending";
+    out.set(L"state", state);
+    publish(out.text().c_str());
 }
 
 void StudioBridge::publishKeys() {
@@ -954,6 +1045,7 @@ void StudioBridge::poll(bool background) {
         const auto status = audio.poll();
         if (review.ticket && (!canSwap() || Clock::now()>=review.expires)) review={};
         pollSwap(status);
+        updatePlanReceipt(status);
         if (status.phase != last) {
             last = status.phase;
             if (last != Phase::running) { resetHold(); resetKeys(); }
@@ -968,6 +1060,7 @@ void StudioBridge::poll(bool background) {
             out.set(L"output", status.output);
             publish(out.text().c_str());
             if (last == Phase::failed || last == Phase::stopped) {
+                invalidatePlanReceipt();
                 runId = 0;
                 mediaSlot = 0;
                 bindings={};

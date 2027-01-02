@@ -270,6 +270,8 @@ bool rewired(Rack before, Rack after) noexcept {
         if ((a.kind == Kind::gain || a.kind == Kind::mix) && (a.basic.x == 0) != (b.basic.x == 0)) return true;
         if (a.kind == Kind::mix && (a.basic.y == 0) != (b.basic.y == 0)) return true;
         if (a.history != b.history || (usesHistory(a.kind) && (wetness(a) == 0) != (wetness(b) == 0))) return true;
+        // Zero range is denoise bypass; reopening must start with fresh history.
+        if (a.kind == Kind::denoise && (a.noise.floor == 1) != (b.noise.floor == 1)) return true;
     }
     return false;
 }
@@ -334,7 +336,11 @@ Frame Engine::earlyRoom(History& h, Frame s) noexcept {
 }
 
 Frame Engine::denoise(const Node& n, State& state, Frame s) noexcept {
-    if (n.noise.floor == 1) return s;
+    if (n.noise.floor == 1) {
+        if (state.active) state = {};
+        return s;
+    }
+    state.active = true;
     // Three complementary bands (300 Hz and 3 kHz). After the first nonzero
     // sample, learn the quietest of ten 50 ms windows per band. Keep only
     // linked stereo peak statistics, bounded by the user's threshold.
@@ -403,7 +409,11 @@ Frame Engine::modulate(const Node& n, State& state, History& h, Frame s) noexcep
 void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
     std::array<Frame, maxLength + 1> values;
     for (auto& sample : frames) {
-        values[0] = sample;
+        // The mixer sanitizes captured frames, but the portable engine can be
+        // called directly. Bound before the first node so one malformed or
+        // extreme sample cannot poison its persistent state or leak through
+        // an empty rack.
+        values[0] = {bounded(sample.l), bounded(sample.r)};
         unsigned count = 0;
         for (const auto& n : rack) {
             Frame s = values[n.a];

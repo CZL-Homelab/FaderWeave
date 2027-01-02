@@ -50,6 +50,15 @@ public:
     static constexpr std::size_t kLaneCount = 2;
     using Epoch = std::uint64_t;
 
+    // Single-owner state: copying or moving would duplicate the per-lane
+    // epochs, allowed masks and pending delay history (or leave a moved-from
+    // object still advertising the old ticket), so clones are refused.
+    ListenerDelaySession() = default;
+    ListenerDelaySession(const ListenerDelaySession&) = delete;
+    ListenerDelaySession& operator=(const ListenerDelaySession&) = delete;
+    ListenerDelaySession(ListenerDelaySession&&) = delete;
+    ListenerDelaySession& operator=(ListenerDelaySession&&) = delete;
+
     // Trusted attribution of one independent plan edge to its input source.
     // Identity is the explicit InputId enum, never a display name. Bindings
     // must be unique legal plan edges with a valid source allowed by this

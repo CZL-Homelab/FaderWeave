@@ -53,6 +53,7 @@ const files = [
   'apps/studio/template-revisions.mjs', 'apps/studio/canvas-style.mjs', 'apps/studio/canvas-style.css',
   'apps/studio/patch-menu.mjs', 'apps/studio/patch-menu.css', 'apps/studio/canvas-library.mjs', 'apps/studio/canvas-library.css', 'apps/studio/canvas-find-nodes.mjs', 'apps/studio/canvas-find-dialog.mjs', 'apps/studio/canvas-find-dialog.css', 'apps/studio/canvas-reroute-draft.mjs', 'apps/studio/canvas-anchored-draft.mjs', 'apps/studio/graph-tools.mjs',
   'apps/studio/workflow.mjs', 'apps/studio/workflow.css', 'apps/studio/workflow-host.mjs', 'apps/studio/curves.mjs', 'apps/studio/recorder.mjs',
+  'apps/studio/plan-receipt.mjs', 'apps/studio/stem-selection-review.mjs',
   'apps/studio/mic-sharing.mjs', 'apps/studio/programme.mjs', 'apps/studio/programme.css',
   'apps/studio/audition.mjs', 'apps/studio/submix.mjs', 'apps/studio/ambience.mjs',
   'packages/routes/workflow.mjs', 'third_party/litegraph/order.js', 'third_party/litegraph/groups.js',

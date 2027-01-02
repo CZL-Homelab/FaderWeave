@@ -15,6 +15,7 @@ import { desktopPanels } from './panel-owner.mjs';
 import { interviewMix } from './interview.mjs';
 import { mountRemote } from './remote.mjs';
 import { recorderTransport } from './recorder.mjs';
+import { createPlanReceiptQuery } from './plan-receipt.mjs';
 import { workflowHost } from './workflow-host.mjs';
 import { graphTools } from './graph-tools.mjs';
 import { host } from './host.mjs';
@@ -56,6 +57,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     if (edge) apply(() => { edge.enabled = !edge.enabled; },false,canvas);
   };
   model.inUse = false;
+  model.switching = '';
   changeContext(main, 'in1');
 
   const warning = key => {
@@ -100,10 +102,31 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   const globals = globalShortcuts({model,state,post,fire:button=>macros.fireGlobal(button),
     refresh() { macros.refresh(); render(); }});
   const macros = mountMacros({model,panel,apply,show,globals});
-  const recorder = recorderTransport({model,state,post,changed:deck.record});
+  // Read-only stem diagnostic snapshot over the private sendMix counters.
+  // Never flushes: unlike the device-picker revision closure, calling
+  // sendMix here would post a mix plan. `queued` is booleanized so the
+  // recorder can only pass it to the diagnostic gate, not schedule work.
+  // Active read-only plan-receipt query over the private sendMix
+  // counters. Built from the same live revision/queued/state the
+  // stem snapshot reads, but it posts only on an explicit query and
+  // never flushes: it asks native whether a posted plan was applied.
+  // Safety coverage mirrors the native genuine-plan rule: while a swap
+  // is in flight, a port is unavailable or a hold gate is bound, no
+  // cached receipt may be reported. `latest`/`pending` re-judge these
+  // on every read; the explicit invalidate() calls below also cover
+  // coverage that ends before the next read.
+  const planReceipt = createPlanReceiptQuery({ post, current: () => ({
+    inUse: model.inUse, phase: state.phase, run: state.run, revision,
+    binding: state.binding ?? 0, queued: !!queued,
+    switching: !!model.switching, unavailable: !!(model.unavailable?.size), hold: !!(model.holdKeys || state.hold) }) });
+  const recorder = recorderTransport({model,state,post,changed:deck.record,
+    stemSnapshot: () => ({ revision, queued: !!queued, binding: state.binding ?? 0 }), planReceipt});
   const picker = devicePicker({model,state,panel,show,close,post,recorder,query,commit:commitDevices,
     stop:()=>action('stop-engine'),render,revision:()=>{ if (queued) sendMix(); return revision; },
     changed(id) {
+      // A successful swap changed the binding; any receipt for the old
+      // binding is withdrawn even if the next read would re-judge it.
+      planReceipt.invalidate();
       // A late drag, stale diagnostic or recall preview cannot restore an
       // old endpoint. Keep the current layout, controls, hold and alignment.
       bindingChanged(id);
@@ -306,6 +329,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       if (interview) { model.view = 'graph'; model.zoom = 'fit'; }
     }
     model.inUse = true;
+    planReceipt.invalidate();
     revision = limitedUntil = 0;
     if (!probe) { model.past.length = 0; model.future.length = 0; }
     Object.assign(state, { error:'', slot:'', detail:'', phase:'opening', sync:0, buffer:0, run:state.run + 1 });
@@ -325,6 +349,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     if (lastPlan === key) return;
     lastPlan = key;
     programme.audition.invalidate();
+    planReceipt.invalidate();
     post({action:'mix', run:state.run, revision:++revision, plan:patch});
   }
   function update() {
@@ -343,6 +368,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     signals.levels(null);
     if (panel.open && panel.dataset.form==='signals') close();
     recorder.ending();
+    planReceipt.invalidate();
     editor.close();
     model.inUse = false;
     globals.reset();
@@ -509,6 +535,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       case 'dismiss-studio': state.error = ''; state.swapError=''; render(); break;
       case 'stop-engine':
         if (inUse) {
+          planReceipt.invalidate();
           state.phase = 'closing';
           globals.reset();
           post({action:'stop'});
@@ -591,15 +618,33 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       return;
     }
     switch (data.type) {
-      case 'hold': case 'application': case 'captureMute': case 'playback': signals.receive(data); break;
+      case 'hold':
+        // A hold gate applies a non-renderer safe plan natively; the
+        // receipt for the ungated plan no longer describes the mix.
+        planReceipt.invalidate();
+        signals.receive(data); break;
+      case 'application': case 'captureMute': case 'playback': signals.receive(data); break;
       case 'catalog': catalog(data.devices,data.run===state.run && Number.isSafeInteger(data.scan) && data.scan>0 ? data.scan : 0); break;
-      case 'swapReview': case 'swapResult': case 'portStatus': picker.receive(data); break;
+      case 'swapReview': picker.receive(data); break;
+      case 'swapResult': case 'portStatus':
+        // Swap completion (success or fault) and a changed unavailable
+        // mask invalidate the native receipt; withdraw the cache here
+        // so a same-identity return cannot revive it. A review alone
+        // changes no plan and is left alone.
+        planReceipt.invalidate();
+        picker.receive(data); break;
       case 'scanFailed': catalog(null); break;
       case 'engine': advance(data); break;
-      case 'hotkeys': case 'hotkey': globals.receive(data); break;
+      case 'hotkeys': globals.receive(data); break;
+      case 'hotkey':
+        // A dispatched hotkey applies a non-renderer safe plan natively
+        // (and may repost via sendMix); withdraw the cache either way.
+        planReceipt.invalidate();
+        globals.receive(data); break;
       case 'shortcutTimeout': state.timeout = true; break;
       case 'media': media.receive(data); break;
       case 'record': recorder.receive(data); break;
+      case 'planReceipt': recorder.receivePlanReceipt(data); break;
       case 'levels': meters(data); break;
       case 'programme': programme.receive(data); break;
       case 'audition': programme.audition.receive(data); break;
@@ -634,6 +679,22 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       !mix.macros?.some(button=>model.holdKeys?.includes(button.key)),
     syncDeck() { strips.refresh(); media.routes(); signals.refresh(); deck.sync(); remote.sync(); editor.refresh(); recorder.refresh(); },
     commit() { sendMix(); globals.sync(); return baseline !== serialize(model.mix); },
+    // Read-only diagnostic for review paths: query native for the
+    // latest posted plan's apply receipt, or read the last matched
+    // receipt. No UI, recording or audio control is attached.
+    planReceiptDiagnostic: {
+      query: () => recorder.queryPlanReceipt(),
+      latest: () => recorder.planReceiptLatest()
+    },
+    // Read-only stem diagnostics over the same private owner state.
+    // review/recheck stay snapshot-only; preflight/recheckApplied add
+    // the mount-owned native receipt and never authorize a take.
+    stemDiagnostic: {
+      review: selection => recorder.reviewStemSelection(selection),
+      recheck: (prior, selection) => recorder.recheckStemSelection(prior, selection),
+      preflight: (review, selection) => recorder.preflightStemApplied(review, selection),
+      recheckApplied: (prior, selection) => recorder.recheckStemApplied(prior, selection)
+    },
     notice:() => ui.notice(model,state), tools:() => ui.tools(model,state),
     toolbar() { programme.sync(); return ui.toolbar(model,state); },
     footer:() => ui.footer(model,state)

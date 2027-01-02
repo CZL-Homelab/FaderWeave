@@ -31,6 +31,13 @@ inline constexpr unsigned inputBit(InputId input) noexcept {
     return 1u << static_cast<unsigned>(input);
 }
 
+// Only the fixed voice inputs may trigger a duck detector. The OBS return
+// is unverified and the player track is not a voice; neither may become a
+// trigger even when a listener exclusion mask leaves them observable.
+inline constexpr unsigned kVoiceMask =
+    inputBit(InputId::HostMic) | inputBit(InputId::PhoneMic) |
+    inputBit(InputId::TabletMic);
+
 inline constexpr bool isValidListener(unsigned listener) noexcept {
     return listener >= 1 && listener <= kListenerCount;
 }
@@ -190,7 +197,7 @@ struct Evaluator {
     const std::array<int, kMaxNodes>& indexById;
     const unsigned openMask;
     const unsigned excluded;
-    const unsigned voicesMask; // openMask & ~excluded (5 bits).
+    const unsigned voicesMask; // Open, non-excluded voice inputs only.
     std::array<Evaluation, kMaxNodes> eval{};
     std::array<unsigned char, kMaxNodes> state{}; // 0 unseen, 1 visiting, 2 done.
     std::array<unsigned, kMaxNodes> closed{};
@@ -289,7 +296,8 @@ inline TraceResult traceGraph(const Graph& graph, const ListenerConfig& config,
         if (node.kind == NodeKind::Duck && !validSource(node.key)) return invalid;
     }
 
-    detail::Evaluator evaluator{graph, indexById, openMask, *excluded, openMask & ~*excluded & kInputMask};
+    detail::Evaluator evaluator{graph, indexById, openMask, *excluded,
+                                openMask & ~*excluded & kVoiceMask};
     for (unsigned i = 0; i < graph.count; ++i) {
         if (evaluator.failed) return invalid;
         evaluator.evaluate(i); // Visit every node: disconnected cycles fail too.
@@ -316,11 +324,17 @@ inline TraceResult trace(const Graph& graph, const ListenerConfig& config,
 // trusted probe/rehearsal configuration. begin() and reset() both start
 // a NEW generation: nextFrame returns to 0 and every accepted-frame and
 // closed-history entry from the previous generation is discarded, so
-// stale history can never leak into a new generation.
+// stale history can never leak into a new generation. Copying or moving
+// would duplicate the live generation, frame position and history, so
+// the clock is single-owner and cannot be cloned or moved.
 class ListenerClock {
 public:
     ListenerClock(unsigned listener, bool probe, bool rehearsal) noexcept
         : listener_(listener), probe_(probe), rehearsal_(rehearsal) {}
+    ListenerClock(const ListenerClock&) = delete;
+    ListenerClock& operator=(const ListenerClock&) = delete;
+    ListenerClock(ListenerClock&&) = delete;
+    ListenerClock& operator=(ListenerClock&&) = delete;
 
     unsigned listener() const noexcept { return listener_; }
     bool probe() const noexcept { return probe_; }

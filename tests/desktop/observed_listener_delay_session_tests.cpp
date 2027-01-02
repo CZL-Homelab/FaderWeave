@@ -302,6 +302,79 @@ int main() {
         CHECK(firstNonzero(lane1Tail) == 6);
     }
 
+    // Guest previews reject the unverified OBS return: a previously usable
+    // plan with a pending impulse cannot keep publishing after the return is
+    // added, and rebinding on a fresh generation with a different synthetic
+    // signal/delay must not contain the old tail.
+    {
+        ObservedListenerDelaySession session;
+        Matrix clean = probeMatrix();
+        open(clean, InputId::HostMic, 3);
+        CHECK(session.configure(0, 1, clean, trusted(3), delayPlan(37),
+                                bindBoth(InputId::HostMic)));
+        const auto oldEpoch = session.epoch(0);
+        std::vector<Frame> pending(20, Frame{0.0f, 0.0f});
+        pending[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(0, oldEpoch, InputId::HostMic, 1, 3,
+                              pending, pending)); // In-place old pending tail.
+
+        Matrix withReturn = probeMatrix();
+        open(withReturn, InputId::HostMic, 3);
+        open(withReturn, InputId::ObsReturn, 3);
+        CHECK(!session.configure(0, 2, withReturn, trusted(3), delayPlan(37),
+                                 bindBoth(InputId::HostMic)));
+        CHECK(!session.configured(0));
+        CHECK(session.epoch(0) == oldEpoch + 1);
+        CHECK(session.highestControlVersion(0) == 2);
+        CHECK(session.openMask(0) == 0 && session.allowedMask(0) == 0);
+        expectRefused(session, 0, oldEpoch, InputId::HostMic);
+        expectRefused(session, 0, session.epoch(0), InputId::HostMic);
+
+        // Rebind only after the return is removed, with a different delay and
+        // a different impulse (negative left / positive right).
+        CHECK(session.configure(0, 3, clean, trusted(3), delayPlan(11),
+                                bindBoth(InputId::HostMic)));
+        CHECK(session.configured(0));
+        std::vector<Frame> fresh(64, Frame{0.0f, 0.0f});
+        fresh[0] = Frame{-0.75f, 0.25f};
+        std::vector<Frame> out(64, Frame{0.0f, 0.0f});
+        CHECK(session.process(0, session.epoch(0), InputId::HostMic, 1, 3, fresh, out));
+        CHECK(firstNonzero(out) == 11);
+        CHECK(out[11].l == -0.75f && out[11].r == 0.25f);
+        CHECK(out[17].l == 0.0f && out[17].r == 0.0f); // Old 37-frame tail at 17 is gone.
+        expectRefused(session, 0, oldEpoch, InputId::HostMic);
+        expectRefused(session, 0, oldEpoch + 1, InputId::HostMic);
+    }
+
+    // An unknown source attribution (invalid InputId) on a new control
+    // version invalidates the old plan and cannot reuse its pending delay.
+    {
+        ObservedListenerDelaySession session;
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        CHECK(session.configure(0, 1, matrix, trusted(1), delayPlan(37),
+                                bindBoth(InputId::HostMic)));
+        const auto oldEpoch = session.epoch(0);
+        std::vector<Frame> pending(15, Frame{0.0f, 0.0f});
+        pending[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(0, oldEpoch, InputId::HostMic, 1, 3,
+                              pending, pending));
+        const std::vector<Binding> unknown = {
+            {1, 3, static_cast<InputId>(99)}, {2, 3, InputId::HostMic}};
+        CHECK(!session.configure(0, 2, matrix, trusted(1), delayPlan(37), unknown));
+        CHECK(!session.configured(0));
+        CHECK(session.epoch(0) == oldEpoch + 1);
+        CHECK(session.highestControlVersion(0) == 2);
+        expectRefused(session, 0, oldEpoch, InputId::HostMic);
+        expectRefused(session, 0, session.epoch(0), InputId::HostMic);
+        CHECK(session.configure(0, 3, matrix, trusted(1), delayPlan(11),
+                                bindBoth(InputId::HostMic)));
+        std::vector<Frame> out = run(session, 0, session.epoch(0), InputId::HostMic,
+                                     impulse(64));
+        CHECK(firstNonzero(out) == 11);
+        CHECK(out[22].l == 0.0f && out[22].r == 0.0f); // Old 37-frame tail at 22 gone.
+    }
+
     // UINT64_MAX is a valid final new control version. After it succeeds,
     // wrapping to 0, repeating MAX or presenting a lower version must revoke
     // that lane's authorization instead of continuing it; the other lane can

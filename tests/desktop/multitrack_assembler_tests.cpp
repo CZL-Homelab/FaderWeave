@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Standalone synthetic tests for fw::multitrack_assembler. No
-// devices, permissions, files, audio or threads: compile directly
-// with
-//   g++ -std=c++20 -Iapps/native tests/desktop/multitrack_assembler_tests.cpp apps/native/audio/multitrack.cpp -o multitrack_assembler_tests
+// devices, permissions, files, audio or recordings; two small
+// deterministic two-thread cases use in-memory sinks and bounded
+// test barriers only. Compile directly with
+//   g++ -std=c++20 -pthread -Iapps/native tests/desktop/multitrack_assembler_tests.cpp apps/native/audio/multitrack.cpp -o multitrack_assembler_tests
 // The assembler is exercised only against the real
 // MultiTrackStaging and a real running MultiTrackTakeCoordinator:
 // bind() is authorized by the coordinator's current plan, never
@@ -10,20 +11,28 @@
 // per track make a swapped, duplicated or zero-filled submission
 // visible. This is device-independent: chunks assert a shared
 // clock domain, but no real asynchronous clock synchronisation
-// is claimed.
+// is claimed. The threaded cases are synthetic producer ->
+// SameClockStemAssembler -> bounded staging -> StagingWriterAdapter
+// -> coordinator -> in-memory mock sinks; they claim no
+// hard-realtime or scheduling-latency bound.
 #include "audio/multitrack_assembler.hpp"
 #include "audio/multitrack_writer.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <initializer_list>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 // Synthetic allocation probe: only the allocation-failure bind
@@ -104,7 +113,7 @@ struct AppendRecord {
     std::uint32_t firstFrame = 0;
 };
 
-class RecordingSink final : public MultiTrackSink {
+class RecordingSink : public MultiTrackSink {
 public:
     std::vector<AppendRecord> appends;
     std::vector<std::uint32_t> seals;
@@ -115,6 +124,80 @@ public:
     bool seal(std::uint32_t committed) noexcept override {
         seals.push_back(committed);
         return true;
+    }
+};
+
+// Tiny two-party test barrier with a finite wait. The timeout is only
+// a deadlock guard, never a timing threshold for the assertions: the
+// blocked writer is held at a barrier until the producer has observed
+// its bounded accept() results. A timed-out barrier releases every
+// waiter instead of hanging forever.
+class BoundedBarrier {
+public:
+    explicit BoundedBarrier(std::size_t parties) : parties_(parties) {}
+    BoundedBarrier(const BoundedBarrier&) = delete;
+    BoundedBarrier& operator=(const BoundedBarrier&) = delete;
+
+    bool arriveAndWait() noexcept {
+        try {
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (timedOut_) return false;
+            const std::uint64_t generation = generation_;
+            if (++arrived_ == parties_) {
+                arrived_ = 0;
+                ++generation_;
+                cv_.notify_all();
+                return true;
+            }
+            const bool woke = cv_.wait_for(lock, std::chrono::seconds(5), [&] {
+                return generation_ != generation || timedOut_;
+            });
+            if (!woke || timedOut_) {
+                timedOut_ = true;
+                arrived_ = 0;
+                ++generation_;
+                cv_.notify_all();
+                return false;
+            }
+            return true;
+        } catch (...) {
+            timedOut_ = true;
+            return false;
+        }
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::size_t parties_;
+    std::size_t arrived_ = 0;
+    std::uint64_t generation_ = 0;
+    bool timedOut_ = false;
+};
+
+// Reuses RecordingSink but stalls on its first append until the test
+// orchestrator releases the explicit barrier. The sink is held while
+// its consumer thread is inside coordinator.push(); the producer
+// thread therefore runs the real assembler/staging boundary while
+// the sink is deterministically still blocked.
+class StallingRecordingSink final : public RecordingSink {
+public:
+    BoundedBarrier* stallEntered = nullptr;
+    BoundedBarrier* stallRelease = nullptr;
+    std::atomic<bool> stallTimedOut{false};
+    std::atomic<bool> appendReturned{false};
+
+    bool append(std::span<const std::uint8_t> bytes, std::uint32_t firstFrame) noexcept override {
+        if (stallEntered && stallRelease) {
+            BoundedBarrier* entered = stallEntered;
+            BoundedBarrier* release = stallRelease;
+            stallEntered = nullptr;
+            stallRelease = nullptr;
+            if (!entered->arriveAndWait() || !release->arriveAndWait())
+                stallTimedOut.store(true);
+            appendReturned.store(true);
+        }
+        return RecordingSink::append(bytes, firstFrame);
     }
 };
 
@@ -327,6 +410,174 @@ void stagingFullDropsPendingAndFailsClosed() {
     check(staging.tryDequeue(view) && toVec(view.tracks[0]) == p0 && toVec(view.tracks[1]) == h0,
           "only the first block was ever staged");
     check(!staging.tryDequeue(view), "faulted period 1 never appears in staging");
+}
+
+void stagingFullRecordsProducerQuiesceSoWriterCanAbort() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    MultiTrackStaging staging(1, 2, 2, 8); // Capacity one block.
+    const TakeTicket ticket =
+        runProgrammeHost(take, staging, programme, host, "assembler-full-writer-abort");
+    auto assembler = boundAssembler(staging, take, 2, 4, ticket, programmeHost());
+    StagingWriterAdapter writer(staging, take);
+    check(writer.bind(ticket), "writer binds the overflow fixture");
+
+    const auto p0 = pattern(4, 2, 0x11), h0 = pattern(4, 2, 0x77);
+    const auto p1 = pattern(4, 2, 0x33), h1 = pattern(4, 2, 0x99);
+    const auto p2 = pattern(4, 2, 0x55), h2 = pattern(4, 2, 0xAB);
+    check(assembler->accept(ticket, kDomain, TrackKind::Programme, p0, 0, 4).ok, "interval 0 Programme");
+    check(assembler->accept(ticket, kDomain, TrackKind::Host, h0, 0, 4).committed, "interval 0 commits");
+    const WriterResult pumped0 = writer.pumpOnce();
+    check(pumped0.ok && pumped0.hadBlock, "writer delivers the completed prefix block");
+    check(assembler->accept(ticket, kDomain, TrackKind::Programme, p1, 4, 4).ok, "interval 1 Programme");
+    check(assembler->accept(ticket, kDomain, TrackKind::Host, h1, 4, 4).committed, "interval 1 staged");
+    check(assembler->accept(ticket, kDomain, TrackKind::Programme, p2, 8, 4).ok, "interval 2 Programme");
+    checkErr(assembler->accept(ticket, kDomain, TrackKind::Host, h2, 8, 4),
+             AssemblerError::staging_full, "interval 2 rejected by the full ring");
+    check(assembler->status().phase == AssemblerPhase::failed &&
+              staging.status().overflowed && staging.status().producerQuiesced,
+          "failed assembler records the producer quiesce on the still-bound staging");
+    check(staging.status().phase == StagingPhase::open &&
+              !staging.status().abortRequested && !staging.status().abortReason.has_value(),
+          "producer quiesce is an ack only: it neither requests abort nor decides the first reason");
+
+    const WriterResult overflow = writer.pumpOnce();
+    check(!overflow.ok && overflow.error == WriterError::overflow && !overflow.hadBlock,
+          "writer surfaces the overflow request");
+    check(staging.status().phase == StagingPhase::aborting &&
+              staging.status().abortReason.has_value() &&
+              *staging.status().abortReason == StagingAbortReason::overflow &&
+              take.status().phase == CoordinatorPhase::running,
+          "writer owns the first abort reason and leaves the coordinator running until completion");
+    const WriterResult aborted = writer.completeAbort();
+    check(aborted.ok, "writer completes the abort via the assembler's recorded producer quiesce");
+    check(writer.phase() == WriterPhase::aborted && writer.error() == WriterError::overflow,
+          "writer finishes aborted as overflow");
+    check(staging.status().phase == StagingPhase::aborted && staging.status().dropped == 1,
+          "staging aborts and drops only the staged, undelivered block");
+    check(take.status().phase == CoordinatorPhase::failed &&
+              take.status().error == CoordinatorError::overflow,
+          "coordinator fails as overflow, never complete");
+    check(programme.seals.size() == 1 && programme.seals[0] == 4 &&
+              host.seals.size() == 1 && host.seals[0] == 4,
+          "both sinks seal exactly once to the delivered 4-frame prefix");
+    check(!assembler->stop().ok && assembler->status().phase == AssemblerPhase::failed,
+          "failed assembler refuses revival through stop");
+}
+
+void writerAbortAndDrainAcceptRefusalAcksProducer() {
+    // A writer-side abort or drain can close staging while the
+    // assembler still believes it is open. The producer's next
+    // accept() is refused; it must also record the producer quiesce
+    // so the writer's handshake completes instead of waiting forever
+    // for an acknowledgement that never reaches staging.
+    {
+        RecordingSink programme, host;
+        MultiTrackTakeCoordinator take(2);
+        MultiTrackStaging staging(4, 2, 2, 8);
+        const TakeTicket ticket =
+            runProgrammeHost(take, staging, programme, host, "assembler-writer-abort-accept");
+        auto assembler = boundAssembler(staging, take, 2, 4, ticket, programmeHost());
+        StagingWriterAdapter writer(staging, take);
+        check(writer.bind(ticket), "abort fixture writer binds");
+
+        const auto p0 = pattern(4, 2, 0x11), h0 = pattern(4, 2, 0x77);
+        const auto p1 = pattern(4, 2, 0x33), h1 = pattern(4, 2, 0x99);
+        const auto p2 = pattern(4, 2, 0x55), h2 = pattern(4, 2, 0xAB);
+        check(assembler->accept(ticket, kDomain, TrackKind::Programme, p0, 0, 4).ok,
+              "abort fixture interval 0 Programme");
+        check(assembler->accept(ticket, kDomain, TrackKind::Host, h0, 0, 4).committed,
+              "abort fixture interval 0 commits");
+        check(writer.pumpOnce().hadBlock, "abort fixture writer pumps the prefix");
+        check(assembler->accept(ticket, kDomain, TrackKind::Programme, p1, 4, 4).ok,
+              "abort fixture interval 1 Programme");
+        check(assembler->accept(ticket, kDomain, TrackKind::Host, h1, 4, 4).committed,
+              "abort fixture interval 1 staged");
+
+        check(writer.requestAbort(StagingAbortReason::interrupted),
+              "writer requests abort while the assembler is open");
+        check(staging.status().phase == StagingPhase::aborting && !staging.status().producerQuiesced,
+              "abort request alone does not acknowledge the producer");
+        checkErr(assembler->accept(ticket, kDomain, TrackKind::Programme, p2, 8, 4),
+                 AssemblerError::wrong_state,
+                 "accept after writer abort request is refused");
+        check(assembler->status().phase == AssemblerPhase::failed &&
+                  assembler->status().presentTracks == 0,
+              "refused accept fails the assembler closed and drops its pending partial");
+        check(staging.status().producerQuiesced && staging.status().phase == StagingPhase::aborting &&
+                  staging.status().pending == 1 && staging.status().nextFrame == 8,
+              "refused accept acks the abort without staging the rejected interval");
+        check(writer.completeAbort().ok, "writer completes the abort through the accept ack");
+        check(writer.phase() == WriterPhase::aborted &&
+                  writer.error() == WriterError::interrupted,
+              "writer records the frozen interrupted reason");
+        check(staging.status().phase == StagingPhase::aborted && staging.status().dropped == 1,
+              "only the previously staged block is dropped");
+        check(take.status().phase == CoordinatorPhase::failed &&
+                  take.status().error == CoordinatorError::interrupted &&
+                  take.status().committedFrames == 4,
+              "coordinator seals the delivered 4-frame prefix as interrupted");
+        check(programme.appends.size() == 1 && programme.appends[0].bytes == p0 &&
+                  host.appends.size() == 1 && host.appends[0].bytes == h0,
+              "rejected interval 2 never enters either sink");
+        check(programme.seals.size() == 1 && programme.seals[0] == 4 &&
+                  host.seals.size() == 1 && host.seals[0] == 4,
+              "abort seals each sink once to the committed prefix");
+        check(assembler->accept(ticket, kDomain, TrackKind::Host, h2, 8, 4).error ==
+                  AssemblerError::wrong_state,
+              "failed assembler stays closed after the refusal");
+    }
+
+    {
+        RecordingSink programme, host;
+        MultiTrackTakeCoordinator take(2);
+        MultiTrackStaging staging(4, 2, 2, 8);
+        const TakeTicket ticket =
+            runProgrammeHost(take, staging, programme, host, "assembler-writer-drain-accept");
+        auto assembler = boundAssembler(staging, take, 2, 4, ticket, programmeHost());
+        StagingWriterAdapter writer(staging, take);
+        check(writer.bind(ticket), "drain fixture writer binds");
+
+        const auto p0 = pattern(4, 2, 0x11), h0 = pattern(4, 2, 0x77);
+        const auto p1 = pattern(4, 2, 0x33), h1 = pattern(4, 2, 0x99);
+        const auto p2 = pattern(4, 2, 0x55), h2 = pattern(4, 2, 0xAB);
+        check(assembler->accept(ticket, kDomain, TrackKind::Programme, p0, 0, 4).ok &&
+                  assembler->accept(ticket, kDomain, TrackKind::Host, h0, 0, 4).committed,
+              "drain fixture interval 0 commits");
+        check(assembler->accept(ticket, kDomain, TrackKind::Programme, p1, 4, 4).ok &&
+                  assembler->accept(ticket, kDomain, TrackKind::Host, h1, 4, 4).committed,
+              "drain fixture interval 1 commits");
+        check(assembler->accept(ticket, kDomain, TrackKind::Programme, p2, 8, 4).ok,
+              "drain fixture interval 2 partial is pending");
+        const WriterResult premature = writer.drainAndFinish();
+        check(!premature.ok && premature.error == WriterError::wrong_state,
+              "drain waits for the real producer ack after draining committed blocks");
+        check(staging.status().phase == StagingPhase::draining && !staging.status().producerQuiesced &&
+                  programme.appends.size() == 2 && host.appends.size() == 2 &&
+                  programme.seals.empty() && host.seals.empty(),
+              "committed blocks are delivered but not sealed before the ack");
+        checkErr(assembler->accept(ticket, kDomain, TrackKind::Host, h2, 8, 4),
+                 AssemblerError::wrong_state,
+                 "accept under writer-side drain is refused and acks");
+        check(assembler->status().phase == AssemblerPhase::failed &&
+                  staging.status().producerQuiesced &&
+                  staging.status().phase == StagingPhase::draining &&
+                  staging.status().pending == 0 && staging.status().nextFrame == 8,
+              "refusal acks the drain; the partial interval was never staged");
+        check(writer.drainAndFinish().ok,
+              "writer retries the drain after the accept ack and finishes");
+        check(writer.phase() == WriterPhase::finished &&
+                  take.status().phase == CoordinatorPhase::complete &&
+                  take.status().committedFrames == 8,
+              "coordinator completes to the two committed blocks only");
+        check(programme.appends.size() == 2 && programme.appends[0].bytes == p0 &&
+                  programme.appends[1].bytes == p1 && host.appends.size() == 2 &&
+                  host.appends[0].bytes == h0 && host.appends[1].bytes == h1,
+              "only intervals 0 and 1 reach the sinks");
+        check(programme.seals.size() == 1 && programme.seals[0] == 8 &&
+                  host.seals.size() == 1 && host.seals[0] == 8,
+              "finished drain seals each sink once to 8 frames");
+    }
 }
 
 void stopDiscardsPartialAndAcksProducerDrainOnly() {
@@ -623,6 +874,325 @@ void threeTrackAssemblerThroughWriterFinishes() {
           "real staging/writer path completes to 8 frames");
 }
 
+// Real two-thread boundary: one producer thread (the main test
+// thread) and one writer thread, with a barrier-stalled in-memory
+// sink. While the sink is deterministically blocked inside
+// append(), the producer calls the real SameClockStemAssembler with
+// strict intervals and the same ticket and must return from each
+// bounded accept(); one full two-track interval is staged and a
+// half interval stays pending. Releasing the barrier then drains
+// the completed prefix and seals both sinks exactly once. No
+// scheduling-latency or hard-realtime bound is claimed.
+void threadedSinkStallKeepsProducerBoundedAndFinishes() {
+    StallingRecordingSink programme;
+    RecordingSink host;
+    MultiTrackTakeCoordinator take(2);
+    MultiTrackStaging staging(2, 2, 2, 8);
+    const TakeTicket ticket =
+        runProgrammeHost(take, staging, programme, host, "assembler-thread-stall");
+    auto assembler = boundAssembler(staging, take, 2, 4, ticket, programmeHost());
+    StagingWriterAdapter writer(staging, take);
+    check(writer.bind(ticket), "threaded stall writer binds");
+
+    const auto p0 = pattern(4, 2, 0x11), h0 = pattern(4, 2, 0x77);
+    const auto p1 = pattern(4, 2, 0x33), h1 = pattern(4, 2, 0x99);
+    const auto p2 = pattern(4, 2, 0x55);
+    check(!assembler->accept(ticket, kDomain, TrackKind::Host, h0, 0, 4).committed,
+          "threaded stall block 0 Host first");
+    check(assembler->accept(ticket, kDomain, TrackKind::Programme, p0, 0, 4).committed,
+          "threaded stall block 0 commits before the writer starts");
+
+    BoundedBarrier sinkEntered(2), sinkRelease(2);
+    programme.stallEntered = &sinkEntered;
+    programme.stallRelease = &sinkRelease;
+    WriterResult pumped{};
+    std::atomic<bool> writerReturned{false};
+    std::thread writerThread([&] {
+        pumped = writer.pumpOnce();
+        writerReturned.store(true);
+    });
+
+    const bool entered = sinkEntered.arriveAndWait();
+    // The writer is inside ProgrammeSink::append() and cannot return
+    // until the producer reaches sinkRelease below.
+    const AssemblerResult wrongRange =
+        assembler->accept(ticket, kDomain, TrackKind::Host, h1, 8, 4);
+    const AssemblerResult wrongTicket = assembler->accept(
+        TakeTicket{ticket.generation, ticket.serial + 1, ticket.issuer},
+        kDomain, TrackKind::Host, h1, 4, 4);
+    const AssemblerResult halfOne =
+        assembler->accept(ticket, kDomain, TrackKind::Host, h1, 4, 4);
+    const AssemblerResult fullOne =
+        assembler->accept(ticket, kDomain, TrackKind::Programme, p1, 4, 4);
+    const AssemblerResult halfTwo =
+        assembler->accept(ticket, kDomain, TrackKind::Programme, p2, 8, 4);
+
+    const bool sinkStillBlocked =
+        entered && !programme.appendReturned.load() && programme.appends.empty() &&
+        host.appends.empty() && programme.seals.empty() && host.seals.empty() &&
+        !writerReturned.load();
+    const StagingStatus blockedStaging = staging.status();
+    const AssemblerStatus blockedAssembler = assembler->status();
+    const bool release = sinkRelease.arriveAndWait();
+    writerThread.join();
+
+    check(release && !programme.stallTimedOut.load(),
+          "threaded stall barrier released without timeout");
+    check(sinkStillBlocked,
+          "producer accept returns while the consumer sink is deterministically blocked");
+    check(!wrongRange.ok && wrongRange.error == AssemblerError::wrong_frame_range &&
+              !wrongRange.committed,
+          "threaded stall rejects a skipped interval while the sink is blocked");
+    check(!wrongTicket.ok && wrongTicket.error == AssemblerError::stale_ticket &&
+              !wrongTicket.committed,
+          "threaded stall rejects a foreign ticket while the sink is blocked");
+    check(halfOne.ok && !halfOne.committed && fullOne.ok && fullOne.committed &&
+              halfTwo.ok && !halfTwo.committed,
+          "threaded stall accepts one complete two-track interval and one partial interval");
+    check(blockedStaging.phase == StagingPhase::open && blockedStaging.pending == 1 &&
+              blockedStaging.enqueued == 2 && blockedStaging.nextFrame == 8 &&
+              !blockedStaging.overflowed,
+          "blocked sink bounds staging to the completed interval; partial is not staged");
+    check(blockedAssembler.phase == AssemblerPhase::open &&
+              blockedAssembler.expectedFirstFrame == 8 &&
+              blockedAssembler.presentTracks == 1,
+          "blocked sink leaves strict interval and pending partial on the assembler");
+    check(pumped.ok && pumped.hadBlock,
+          "threaded writer completes the stalled block only after release");
+
+    const AssemblerResult stopped = assembler->stop();
+    check(stopped.ok, "threaded stall stop discards the partial and acks the producer");
+    check(writer.drainAndFinish().ok, "threaded stall drains the completed prefix and finishes");
+    check(writer.phase() == WriterPhase::finished &&
+              take.status().phase == CoordinatorPhase::complete &&
+              take.status().committedFrames == 8 &&
+              staging.status().phase == StagingPhase::closed,
+          "threaded stall completes only the two committed intervals");
+    check(programme.appends.size() == 2 && programme.appends[0].bytes == p0 &&
+              programme.appends[0].firstFrame == 0 && programme.appends[1].bytes == p1 &&
+              programme.appends[1].firstFrame == 4,
+          "Programme sink receives intervals 0 and 1; partial interval 2 never enters");
+    check(host.appends.size() == 2 && host.appends[0].bytes == h0 &&
+              host.appends[0].firstFrame == 0 && host.appends[1].bytes == h1 &&
+              host.appends[1].firstFrame == 4,
+          "Host sink receives intervals 0 and 1; wrong and partial chunks never enter");
+    check(programme.seals.size() == 1 && programme.seals[0] == 8 &&
+              host.seals.size() == 1 && host.seals[0] == 8,
+          "threaded stall seals each sink exactly once to the common 8-frame prefix");
+}
+
+// Ring full and consumer-abort handshakes at the same two-thread
+// boundary. Both cases use only synthetic patterns, an in-memory
+// sink and bounded test barriers; every barrier is released and the
+// waits time out rather than hang if an assertion fails.
+void threadedRingFullAndConsumerAbortSynchronized() {
+    {
+        // Capacity one ring, sink stalled on block 0. The producer
+        // fills the freed slot with interval 1, then interval 2 is
+        // rejected as full while the sink is still blocked; the
+        // rejected complete interval never enters staging or sinks
+        // and the assembler records the producer quiesce so the
+        // consumer's overflow abort handshake completes.
+        StallingRecordingSink programme;
+        RecordingSink host;
+        MultiTrackTakeCoordinator take(2);
+        MultiTrackStaging staging(1, 2, 2, 8);
+        const TakeTicket ticket =
+            runProgrammeHost(take, staging, programme, host, "assembler-thread-ring-full");
+        auto assembler = boundAssembler(staging, take, 2, 4, ticket, programmeHost());
+        StagingWriterAdapter writer(staging, take);
+        check(writer.bind(ticket), "threaded ring-full writer binds");
+
+        const auto p0 = pattern(4, 2, 0x11), h0 = pattern(4, 2, 0x77);
+        const auto p1 = pattern(4, 2, 0x33), h1 = pattern(4, 2, 0x99);
+        const auto p2 = pattern(4, 2, 0x55), h2 = pattern(4, 2, 0xAB);
+        check(assembler->accept(ticket, kDomain, TrackKind::Host, h0, 0, 4).ok &&
+                  assembler->accept(ticket, kDomain, TrackKind::Programme, p0, 0, 4).committed,
+              "threaded ring-full block 0 staged before the writer starts");
+
+        BoundedBarrier sinkEntered(2), sinkRelease(2);
+        programme.stallEntered = &sinkEntered;
+        programme.stallRelease = &sinkRelease;
+        WriterResult pumped{};
+        std::atomic<bool> writerReturned{false};
+        std::thread writerThread([&] {
+            pumped = writer.pumpOnce();
+            writerReturned.store(true);
+        });
+
+        const bool entered = sinkEntered.arriveAndWait();
+        const AssemblerResult halfOne =
+            assembler->accept(ticket, kDomain, TrackKind::Host, h1, 4, 4);
+        const AssemblerResult fullOne =
+            assembler->accept(ticket, kDomain, TrackKind::Programme, p1, 4, 4);
+        const AssemblerResult halfTwo =
+            assembler->accept(ticket, kDomain, TrackKind::Host, h2, 8, 4);
+        const AssemblerResult fullTwo =
+            assembler->accept(ticket, kDomain, TrackKind::Programme, p2, 8, 4);
+
+        const bool sinkStillBlocked =
+            entered && !programme.appendReturned.load() && programme.appends.empty() &&
+            host.appends.empty() && programme.seals.empty() && host.seals.empty() &&
+            !writerReturned.load();
+        const StagingStatus blockedStaging = staging.status();
+        const AssemblerStatus blockedAssembler = assembler->status();
+        const bool release = sinkRelease.arriveAndWait();
+        writerThread.join();
+
+        check(release && !programme.stallTimedOut.load(),
+              "threaded ring-full sink barrier released without timeout");
+        check(sinkStillBlocked, "threaded ring-full sink stays blocked through the full rejection");
+        check(halfOne.ok && !halfOne.committed && fullOne.ok && fullOne.committed,
+              "threaded ring-full interval 1 fills the slot freed by the stalled consumer");
+        check(halfTwo.ok && !halfTwo.committed && !fullTwo.ok &&
+                  fullTwo.error == AssemblerError::staging_full && !fullTwo.committed,
+              "threaded ring-full rejects interval 2 explicitly and drops its pending partial");
+        check(blockedStaging.phase == StagingPhase::open && blockedStaging.overflowed &&
+                  blockedStaging.overflowCount == 1 && blockedStaging.pending == 1 &&
+                  blockedStaging.enqueued == 2 && blockedStaging.nextFrame == 8 &&
+                  blockedStaging.producerQuiesced,
+              "threaded ring-full keeps only interval 1 staged and acks producer quiesce");
+        check(blockedAssembler.phase == AssemblerPhase::failed &&
+                  blockedAssembler.presentTracks == 0 &&
+                  blockedAssembler.expectedFirstFrame == 8,
+              "threaded ring-full fails the assembler closed without advancing its interval");
+        check(pumped.ok && pumped.hadBlock, "threaded ring-full releases block 0 intact");
+
+        check(writer.requestAbort(StagingAbortReason::overflow),
+              "threaded ring-full consumer requests overflow abort");
+        check(writer.completeAbort().ok,
+              "overflow abort completes through the assembler's recorded producer quiesce");
+        check(writer.phase() == WriterPhase::aborted &&
+                  writer.error() == WriterError::overflow,
+              "threaded ring-full writer ends aborted as overflow");
+        check(take.status().phase == CoordinatorPhase::failed &&
+                  take.status().error == CoordinatorError::overflow &&
+                  take.status().committedFrames == 4,
+              "threaded ring-full coordinator seals the delivered 4-frame prefix as overflow");
+        const StagingStatus finalStaging = staging.status();
+        check(finalStaging.phase == StagingPhase::aborted && finalStaging.dropped == 1 &&
+                  finalStaging.pending == 0 && finalStaging.enqueued == 2,
+              "threaded ring-full abort drops only staged interval 1; rejected interval 2 never staged");
+        check(programme.appends.size() == 1 && programme.appends[0].bytes == p0 &&
+                  programme.appends[0].firstFrame == 0 && host.appends.size() == 1 &&
+                  host.appends[0].bytes == h0 && host.appends[0].firstFrame == 0,
+              "threaded ring-full sinks contain only delivered block 0");
+        check(programme.seals.size() == 1 && programme.seals[0] == 4 &&
+                  host.seals.size() == 1 && host.seals[0] == 4,
+              "threaded ring-full seals each sink exactly once to the common prefix");
+    }
+
+    {
+        // Consumer-side abort handshake synchronized with the live
+        // producer: the writer delivers block 0, requests abort,
+        // and completeAbort refuses until the producer's next
+        // accept() observes aborting, refuses the chunk, drops its
+        // partial and records the quiesce. Only then may the writer
+        // seal the common prefix and fail the take as interrupted.
+        RecordingSink programme, host;
+        MultiTrackTakeCoordinator take(2);
+        MultiTrackStaging staging(2, 2, 2, 8);
+        const TakeTicket ticket =
+            runProgrammeHost(take, staging, programme, host, "assembler-thread-abort-sync");
+        auto assembler = boundAssembler(staging, take, 2, 4, ticket, programmeHost());
+        StagingWriterAdapter writer(staging, take);
+        check(writer.bind(ticket), "threaded abort-sync writer binds");
+
+        const auto p0 = pattern(4, 2, 0x11), h0 = pattern(4, 2, 0x77);
+        const auto p1 = pattern(4, 2, 0x33), h1 = pattern(4, 2, 0x99);
+        const auto p2 = pattern(4, 2, 0x55), h2 = pattern(4, 2, 0xAB);
+        check(assembler->accept(ticket, kDomain, TrackKind::Host, h0, 0, 4).ok &&
+                  assembler->accept(ticket, kDomain, TrackKind::Programme, p0, 0, 4).committed,
+              "threaded abort-sync block 0 commits");
+        check(assembler->accept(ticket, kDomain, TrackKind::Host, h1, 4, 4).ok &&
+                  assembler->accept(ticket, kDomain, TrackKind::Programme, p1, 4, 4).committed,
+              "threaded abort-sync block 1 stages");
+        check(assembler->accept(ticket, kDomain, TrackKind::Programme, p2, 8, 4).ok,
+              "threaded abort-sync partial interval 2 is pending");
+
+        BoundedBarrier abortRequested(2), producerAcked(2);
+        WriterResult pumped{};
+        WriterResult refusedComplete{};
+        WriterResult finalComplete{};
+        bool requestOk = false;
+        bool firstBarrier = false;
+        bool secondBarrier = false;
+        std::thread writerThread([&] {
+            pumped = writer.pumpOnce();
+            requestOk = writer.requestAbort(StagingAbortReason::interrupted);
+            refusedComplete = writer.completeAbort();
+            firstBarrier = abortRequested.arriveAndWait();
+            secondBarrier = producerAcked.arriveAndWait();
+            if (secondBarrier) finalComplete = writer.completeAbort();
+        });
+
+        const bool first = abortRequested.arriveAndWait();
+        const StagingStatus beforeAck = staging.status();
+        const CoordinatorStatus coordBeforeAck = take.status();
+        const AssemblerStatus assemblerBeforeAck = assembler->status();
+        const bool noSealBeforeAck =
+            programme.appends.size() == 1 && host.appends.size() == 1 &&
+            programme.appends[0].bytes == p0 && host.appends[0].bytes == h0 &&
+            programme.seals.empty() && host.seals.empty();
+        const AssemblerResult refused =
+            assembler->accept(ticket, kDomain, TrackKind::Host, h2, 8, 4);
+        const StagingStatus afterRefusal = staging.status();
+        const AssemblerStatus assemblerAfterRefusal = assembler->status();
+        const bool noSinkOnRefusal =
+            programme.appends.size() == 1 && host.appends.size() == 1 &&
+            programme.seals.empty() && host.seals.empty();
+        const bool second = producerAcked.arriveAndWait();
+        writerThread.join();
+
+        check(first && second, "threaded abort-sync barriers released without timeout");
+        check(pumped.ok && pumped.hadBlock && requestOk,
+              "threaded abort-sync writer delivers block 0 and requests abort");
+        check(!refusedComplete.ok && refusedComplete.error == WriterError::wrong_state,
+              "threaded abort-sync completeAbort refuses before the producer ack");
+        check(beforeAck.phase == StagingPhase::aborting && beforeAck.abortRequested &&
+                  beforeAck.abortReason.has_value() &&
+                  *beforeAck.abortReason == StagingAbortReason::interrupted &&
+                  !beforeAck.producerQuiesced && beforeAck.pending == 1 &&
+                  beforeAck.enqueued == 2 && beforeAck.nextFrame == 8,
+              "threaded abort-sync request holds pending block 1 and awaits the producer ack");
+        check(coordBeforeAck.phase == CoordinatorPhase::running && noSealBeforeAck,
+              "threaded abort-sync coordinator stays running without sealing before the ack");
+        check(assemblerBeforeAck.phase == AssemblerPhase::open &&
+                  assemblerBeforeAck.presentTracks == 1 &&
+                  assemblerBeforeAck.expectedFirstFrame == 8,
+              "threaded abort-sync assembler still holds the partial interval before refusal");
+        check(!refused.ok && refused.error == AssemblerError::wrong_state && !refused.committed,
+              "threaded abort-sync accept under the abort request is refused");
+        check(afterRefusal.phase == StagingPhase::aborting && afterRefusal.producerQuiesced &&
+                  afterRefusal.pending == 1 && afterRefusal.enqueued == 2 &&
+                  afterRefusal.nextFrame == 8,
+              "threaded abort-sync refusal acks the abort without staging the rejected chunk");
+        check(assemblerAfterRefusal.phase == AssemblerPhase::failed &&
+                  assemblerAfterRefusal.presentTracks == 0 &&
+                  assemblerAfterRefusal.expectedFirstFrame == 8 && noSinkOnRefusal,
+              "threaded abort-sync refusal drops the pending partial and writes no sink");
+        check(finalComplete.ok &&
+                  writer.phase() == WriterPhase::aborted &&
+                  writer.error() == WriterError::interrupted,
+              "threaded abort-sync completes only after the producer ack");
+        const StagingStatus finalStaging = staging.status();
+        check(finalStaging.phase == StagingPhase::aborted && finalStaging.dropped == 1 &&
+                  finalStaging.enqueued == 2,
+              "threaded abort-sync abort drops pending block 1; rejected interval 2 never staged");
+        check(take.status().phase == CoordinatorPhase::failed &&
+                  take.status().error == CoordinatorError::interrupted &&
+                  take.status().committedFrames == 4,
+              "threaded abort-sync coordinator seals the delivered 4-frame prefix as interrupted");
+        check(programme.appends.size() == 1 && programme.appends[0].bytes == p0 &&
+                  programme.appends[0].firstFrame == 0 && host.appends.size() == 1 &&
+                  host.appends[0].bytes == h0 && host.appends[0].firstFrame == 0,
+              "threaded abort-sync sinks contain only delivered block 0");
+        check(programme.seals.size() == 1 && programme.seals[0] == 4 &&
+                  host.seals.size() == 1 && host.seals[0] == 4,
+              "threaded abort-sync seals each sink exactly once to the common prefix");
+    }
+}
+
 void constructionBoundsThrow() {
     RecordingSink programme, host;
     MultiTrackTakeCoordinator take(2);
@@ -660,6 +1230,8 @@ int main() {
         skipWrongLengthAndStaleTicketRejected();
         differentPeriodWhilePendingIsRejected();
         stagingFullDropsPendingAndFailsClosed();
+        stagingFullRecordsProducerQuiesceSoWriterCanAbort();
+        writerAbortAndDrainAcceptRefusalAcksProducer();
         stopDiscardsPartialAndAcksProducerDrainOnly();
         abortReturnsFailureAndWriterCompletesTheHandshake();
         bindRejectsBadRostersDomainsAndTickets();
@@ -670,6 +1242,8 @@ int main() {
         oldAcceptDoesNotCopyIntoNewTake();
         newAssemblerPartialStopOnlyTruncatesCompletedIntervals();
         threeTrackAssemblerThroughWriterFinishes();
+        threadedSinkStallKeepsProducerBoundedAndFinishes();
+        threadedRingFullAndConsumerAbortSynchronized();
         constructionBoundsThrow();
         std::cout << "multitrack_assembler: bounded same-clock stem assembly ok\n";
         return 0;

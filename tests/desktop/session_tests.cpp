@@ -2,6 +2,8 @@
 #include "audio/session.hpp"
 #include <chrono>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 
 namespace {
@@ -21,7 +23,32 @@ void until(fw::Session& session, Predicate success) {
 }
 }
 
+// Fails on enter(), before any stream, with quit untouched.
+class FaultingBackend final : public fw::Backend {
+public:
+    void enter() override { throw fw::Failure{fw::Fault::none, 42}; }
+    unsigned open(fw::Backend::Side, unsigned, const fw::Device&) override { return 0; }
+    void start(fw::Backend::Side, unsigned) override {}
+    void ready() override {}
+    void wait(unsigned) override {}
+    void read(unsigned, fw::Feed&) override {}
+    void write(unsigned, fw::Feed&) override {}
+    void close() noexcept override {}
+    void cancel() noexcept override {}
+};
+std::unique_ptr<fw::Backend> createFaulting() { return std::make_unique<FaultingBackend>(); }
+
 int main() try {
+    // Receipt serial boundary, exercised directly (not 2^64 calls):
+    // 0 -> 1, ordinary increment, UINT64_MAX exhausts instead of wrapping.
+    {
+        bool exhausted = false;
+        check(fw::nextPlanSerial(0, exhausted) == 1 && !exhausted, "first receipt serial is not 1");
+        check(fw::nextPlanSerial(41, exhausted) == 42 && !exhausted, "receipt serial did not increment");
+        check(fw::nextPlanSerial(std::numeric_limits<std::uint64_t>::max(), exhausted) == 0 && exhausted,
+              "receipt serial wrapped at UINT64_MAX");
+        check(fw::nextPlanSerial(1, exhausted) == 0 && exhausted, "exhausted receipt serial recovered");
+    }
     fw::WorkerLoad load;
     check(load.percent()<0, "empty load");
     load.add(1, 1ms, 10ms);
@@ -70,6 +97,81 @@ int main() try {
         session.stop();
         until(session, [](auto status) { return status.phase == fw::Phase::stopped; });
     }
+    // Plan receipt: accepted is issued on submit, applied only after the
+    // worker finishes Mixer::apply. Serials are per-run, starting at 1.
+    session.start({}, matrix, true);
+    {
+        auto first = session.poll();
+        check(first.planAccepted == 1, "initial receipt serial is not 1");
+        check(first.planApplied <= first.planAccepted, "applied ran ahead of accepted");
+    }
+    until(session, [](auto status) {
+        return status.phase == fw::Phase::running && status.updated &&
+               status.planAccepted == 1 && status.planApplied == 1;
+    });
+    // Two quick submissions, no poll between: only the last must be
+    // applied, and intermediate serials may be coalesced away.
+    auto muted = matrix;
+    muted.sends[0][0] = {};
+    const auto firstSerial = session.apply(muted);
+    const auto lastSerial = session.apply(matrix);
+    check(firstSerial == 2 && lastSerial == 3, "receipt serials are not monotonic within the run");
+    until(session, [&](auto status) {
+        return status.planAccepted == lastSerial && status.planApplied == lastSerial &&
+               status.updated && status.meters.outputs[0].r > 0;
+    });
+    // A rejected shape must not advance the accepted serial.
+    auto bad = matrix;
+    ++bad.inputs;
+    bool rejected = false;
+    try { session.apply(bad); } catch (const std::logic_error&) { rejected = true; }
+    check(rejected, "shape change accepted in receipt probe");
+    check(session.poll().planAccepted == lastSerial, "rejected shape advanced the receipt");
+    session.stop();
+    until(session, [](auto status) { return status.phase == fw::Phase::stopped; });
+    {
+        auto terminal = session.poll();
+        check(terminal.planAccepted == 0 && terminal.planApplied == 0, "terminal leaked the old receipt");
+    }
+    // Late apply after a stopped terminal: the original Matrix path does
+    // not throw, but no receipt may be issued or pollute the terminal.
+    {
+        auto late = matrix;
+        late.sends[0][0] = {};
+        check(session.apply(late) == 0, "late apply after stop issued a receipt");
+        auto afterLate = session.poll();
+        check(afterLate.phase == fw::Phase::stopped && afterLate.planAccepted == 0 && afterLate.planApplied == 0,
+              "late apply polluted the terminal receipt");
+    }
+    // Fault terminal with quit still false: a late apply must likewise
+    // return 0 and leave both receipts unknown, then a fresh probe start
+    // recovers the receipt at 1 (covered by the restart below).
+    {
+        fw::Session faulted(createFaulting);
+        faulted.start({}, matrix, false);
+        fw::Status terminal;
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        do {
+            terminal = faulted.poll();
+            if (terminal.phase == fw::Phase::failed) break;
+            std::this_thread::sleep_for(5ms);
+        } while (std::chrono::steady_clock::now() < deadline);
+        check(terminal.phase == fw::Phase::failed && terminal.planAccepted == 0 && terminal.planApplied == 0,
+              "fault terminal leaked a receipt");
+        check(faulted.apply(matrix) == 0, "late apply after fault issued a receipt");
+        auto afterLate = faulted.poll();
+        check(afterLate.phase == fw::Phase::failed && afterLate.planAccepted == 0 && afterLate.planApplied == 0,
+              "late apply polluted the fault receipt");
+    }
+    // Restart: the receipt restarts at 1 and goes unknown (0 applied)
+    // to actual only after the new run applies its first plan.
+    session.start({}, matrix, true);
+    until(session, [](auto status) {
+        return status.phase == fw::Phase::running && status.updated &&
+               status.planAccepted == 1 && status.planApplied == 1;
+    });
+    session.stop();
+    until(session, [](auto status) { return status.phase == fw::Phase::stopped; });
     session.start({}, matrix, true);
     session.stop();
     until(session, [](auto status) { return status.phase == fw::Phase::stopped; });

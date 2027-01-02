@@ -167,6 +167,8 @@ struct Host final : StudioBridge {
     bool foreground=true;
     unsigned catalog=0, scanId=0, reply=0, ticket=0, loss=0, keys=0, registrations=0;
     unsigned diagnostics=0, gaps=0;
+    std::wstring receiptState;
+    unsigned receiptQuery = 0;
     std::wstring why, recording, reason, phase, fault;
     unsigned detail=0, accepted=0;
     std::unique_ptr<RecordSink> sink;
@@ -196,7 +198,8 @@ struct Host final : StudioBridge {
         else if (kind==L"captureMute" || kind==L"playback") {
             if (m[L"state"].string()!=L"unmuted") ++seen.errors;
             ++diagnostics;
-        } else if (kind==L"hotkey") ++keys;
+        } else if (kind==L"planReceipt") receiptState=m[L"state"].string();
+        else if (kind==L"hotkey") ++keys;
         else if (kind==L"rejected") ++seen.errors;
     },{[]()->std::unique_ptr<Backend>{return std::make_unique<Fake>();},scan,muteReading}) {}
     bool canSwap() const noexcept override { return foreground; }
@@ -210,6 +213,22 @@ struct Host final : StudioBridge {
     void until(Done done,bool hidden=true) {
         for (int i=0;i<1500 && !done();++i) { std::this_thread::sleep_for(2ms); poll(hidden); }
         check(done(),"timeout");
+    }
+    std::wstring queryReceipt(unsigned revision) {
+        receiptState.clear();
+        json::Value msg;
+        msg.set(L"action",L"planReceipt"); msg.set(L"run",1u); msg.set(L"revision",revision);
+        msg.set(L"query",++receiptQuery);
+        request(msg.text());
+        return receiptState;
+    }
+    bool waitReceipt(unsigned revision) {
+        for (int i=0;i<1500;++i) {
+            std::this_thread::sleep_for(2ms);
+            poll(true);
+            if (queryReceipt(revision)==L"applied") return true;
+        }
+        return false;
     }
     void readMute(bool output) {
         request(output ? LR"({"action":"playback","run":1,"slot":6,"ticket":8})"
@@ -318,6 +337,54 @@ bool finishSwap(Ending ending) {
     if (ending==Ending::busy && h.why!=L"deviceBusy") return false;
     if (fatal) return h.phase==L"failed" && h.fault==L"streamError" && h.detail==731;
     return h.phase==L"stopped" && h.fault.empty();
+}
+
+// A renderer mix applied by the real worker is confirmed only through a
+// poll. Swap acceptance, the resulting binding change and an unavailable
+// port each invalidate it; a new genuine mix recovers. Simulated ports
+// only -- no device, recording or authorization is involved.
+bool receiptSwapInvalidation() {
+    Host h;
+    startMix(h);
+    auto sendMix = [&](unsigned revision) {
+        json::Value plan;
+        json::Value::Array sends;
+        for (unsigned i = 0; i < 18; ++i) {
+            json::Value::Array row{0.0, 0.0};
+            if (i == 0) row = {1.0, 1.0};
+            if (i == 5) row = {1.0, 0.0};
+            if (i == 11) row = {0.0, 1.0};
+            sends.push_back(json::Value(std::move(row)));
+        }
+        plan.set(L"syncMs", json::Value::Array{10.0, 0.0, 0.0, 0.0, 0.0, 20.0});
+        plan.set(L"sends", std::move(sends));
+        json::Value::Array processing;
+        for (unsigned i = 0; i < 3; ++i)
+            processing.push_back(json::Value(json::Value::Array{false, false, false}));
+        plan.set(L"processing", std::move(processing));
+        json::Value msg;
+        msg.set(L"action", L"mix"); msg.set(L"run", 1u); msg.set(L"revision", revision);
+        msg.set(L"plan", std::move(plan));
+        h.request(msg.text());
+    };
+    sendMix(1);
+    check(h.queryReceipt(1) == L"pending", "renderer mix was not pending before poll");
+    check(h.waitReceipt(1), "renderer mix did not reach applied");
+    h.browse();
+    h.review(L"mic", L"next", false, 1);
+    check(h.why.empty(), "receipt swap review");
+    h.commit();
+    check(h.queryReceipt(1) == L"unknown", "swap acceptance did not invalidate receipt");
+    h.until([&] { return h.accepted > 0; });
+    check(h.queryReceipt(1) == L"unknown", "swap binding did not invalidate receipt");
+    sendMix(2);
+    check(h.waitReceipt(2), "recovery mix did not reach applied");
+    seen.unplugMic = true;
+    h.until([&] { return h.loss == 2; });
+    check(h.queryReceipt(2) == L"unknown", "unavailable port did not invalidate receipt");
+    h.stop();
+    h.until([&] { return !h.active(); });
+    return !seen.errors;
 }
 } // namespace
 
@@ -516,7 +583,8 @@ int main() try {
     std::cout<<"Cancel blocked prepare on fault "<<fatal<<", keep first fault "<<stopped
              <<", output "<<output<<", swap before stop (polled / delayed) "
              <<polled<<" / "<<late<<", stop pending "<<cancelled<<", reject busy "<<busy<<'\n';
-    check(fatal && stopped && output && polled && late && cancelled && busy &&
+    const bool receiptSwap = receiptSwapInvalidation();
+    check(fatal && stopped && output && polled && late && cancelled && busy && receiptSwap &&
           !seen.errors && seen.created==seen.destroyed,
           "terminal swap outcome or cleanup");
     return 0;
