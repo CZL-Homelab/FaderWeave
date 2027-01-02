@@ -131,7 +131,11 @@ private:
     // an explicit approval and a second, live issuance matches
     // the recorded owner, Session, identity, epoch and serial
     // exactly. Rejection, cancellation, a moved-from handle, or
-    // any change in between returns nullopt. No renderer
+    // any change in between returns nullopt. Exactly one review
+    // is live at a time: a successful begin supersedes every
+    // earlier handle, whose decide then fails closed without
+    // disturbing the current review; a failed begin changes
+    // nothing. No renderer
     // request can begin or decide one: no host UI is wired to
     // this contract, so it adds no request or record
     // permission. Host thread only.
@@ -140,6 +144,11 @@ private:
     std::optional<OwnerIssuedObservation> decideMockConsent(MockConsent consent,
                                                             MockConsentDecision decision) noexcept;
     std::uint64_t nextConsentNonce_ = 1;
+    // Nonce of the one live MockConsent, if any. Only a
+    // successful begin sets it (superseding earlier handles);
+    // deciding the live handle clears it. A superseded or
+    // already-decided handle no longer matches it.
+    std::uint64_t activeConsentNonce_ = 0;
     std::uint64_t ownerId() const noexcept { return ownerId_; }
     static std::uint64_t nextOwnerId() noexcept {
         static std::atomic<std::uint64_t> counter{1};

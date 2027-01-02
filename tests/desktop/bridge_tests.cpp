@@ -835,21 +835,41 @@ static bool mockConsentRepeatedCyclesAndSingleUse() {
         auto captured = gate.captureFromIssuedOwner(PlanIdentity{1, 1, 0, 1}, std::move(*token));
         if (!captured.has_value() || !gate.cancelReview(*captured)) return false;
     }
-    // Two reviews over unchanged state, decided in order: both
-    // yield tokens, the first capture cancels cleanly and the
-    // second still arms through the same gate.
+    // A second begin over unchanged state supersedes the first:
+    // only the latest review can be decided. The superseded
+    // approval fails closed, the live one yields a token that
+    // arms through the same gate, and deciding the superseded
+    // handle first does not veto the live one.
     {
         auto first = begin(1, 1, 0);
         auto second = begin(1, 1, 0);
         if (!first.has_value() || !second.has_value()) return false;
-        auto tokenA = decide(*first, MockConsentDecision::approved);
+        if (decide(*first, MockConsentDecision::approved).has_value()) return false;
         auto tokenB = decide(*second, MockConsentDecision::approved);
-        if (!tokenA.has_value() || !tokenB.has_value()) return false;
-        auto capturedA = gate.captureFromIssuedOwner(PlanIdentity{1, 1, 0, 1}, std::move(*tokenA));
-        if (!capturedA.has_value() || !gate.cancelReview(*capturedA)) return false;
+        if (!tokenB.has_value()) return false;
         auto capturedB = gate.captureFromIssuedOwner(PlanIdentity{1, 1, 0, 1}, std::move(*tokenB));
         if (!capturedB.has_value() || !armWith(gate, *capturedB, 1, 1, 0, 1)) return false;
         if (!gate.stop().ok) return false;
+    }
+    {
+        auto first = begin(1, 1, 0);
+        auto second = begin(1, 1, 0);
+        if (!first.has_value() || !second.has_value()) return false;
+        if (decide(*first, MockConsentDecision::rejected).has_value()) return false;
+        auto token = decide(*second, MockConsentDecision::approved);
+        if (!token.has_value()) return false;
+        auto captured = gate.captureFromIssuedOwner(PlanIdentity{1, 1, 0, 1}, std::move(*token));
+        if (!captured.has_value() || !gate.cancelReview(*captured)) return false;
+    }
+    // A failed begin (wrong identity) supersedes nothing: the
+    // review already open can still be decided.
+    {
+        auto consent = begin(1, 1, 0);
+        if (!consent.has_value() || begin(1, 2, 0).has_value()) return false;
+        auto token = decide(*consent, MockConsentDecision::approved);
+        if (!token.has_value()) return false;
+        auto captured = gate.captureFromIssuedOwner(PlanIdentity{1, 1, 0, 1}, std::move(*token));
+        if (!captured.has_value() || !gate.cancelReview(*captured)) return false;
     }
     // A second bridge with identical run/revision/binding
     // decides its own token, but the first bridge's gate
@@ -895,6 +915,83 @@ static bool mockConsentRepeatedCyclesAndSingleUse() {
         for (int tick = 0; tick < 400 && other.active(); ++tick) { pause(5); other.poll(); }
         if (other.active()) return false;
     }
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return !bridge.active();
+}
+
+// Supersession across a restart: the Session epoch is
+// lifetime-monotonic, so a consent opened before a stop
+// cannot be decided after the restart even though the plan
+// serial is re-issued from 1. A fresh begin on the
+// restarted run decides normally.
+static bool mockConsentSupersessionAndRestart() {
+    using fw::json::Value;
+    using namespace fw::multitrack_take;
+    using namespace fw::take_authorization;
+    using namespace fw::take_freshness;
+    std::wstring receiptState;
+    TestBridge bridge([&](std::wstring_view text) {
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() == L"planReceipt") receiptState = data[L"state"].string();
+    }, {}, true);
+    auto waitApplied = [&](unsigned run, unsigned revision) {
+        for (int tick = 0; tick < 400; ++tick) {
+            pause(5);
+            bridge.poll();
+            receiptState.clear();
+            bridge.request(L"{\"action\":\"planReceipt\",\"run\":" + std::to_wstring(run) +
+                           L",\"revision\":" + std::to_wstring(revision) + L",\"query\":1}");
+            if (receiptState == L"applied") return true;
+        }
+        return false;
+    };
+    auto startRun = [&](unsigned run) {
+        bridge.request(L"{\"action\":\"start\",\"run\":" + std::to_wstring(run) +
+                       L",\"probe\":true,\"inputs\":[\"x\"],\"outputs\":[\"y\"],"
+                       L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+        for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+        return bridge.running();
+    };
+    using fw::MockConsent;
+    using fw::MockConsentDecision;
+    const auto begin = [&](unsigned run, unsigned revision, unsigned binding) {
+        return fw::Simulation::beginMockConsent(bridge, run, revision, binding);
+    };
+    const auto decide = [&](MockConsent& consent, MockConsentDecision decision) {
+        return fw::Simulation::decideMockConsent(bridge, std::move(consent), decision);
+    };
+    if (!startRun(1)) return false;
+    bridge.request(L"{\"action\":\"mix\",\"run\":1,\"revision\":1,\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    if (!waitApplied(1, 1)) return false;
+    const auto beforeRestart = fw::Simulation::session(bridge).planReceiptSnapshot();
+    if (beforeRestart.runEpoch == 0 || beforeRestart.planApplied == 0) return false;
+    auto stale = begin(1, 1, 0);
+    if (!stale.has_value()) return false;
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    if (bridge.active()) return false;
+    // Restart re-issues the same serial under a new epoch:
+    // the old consent must not decide. (Run numbers are monotonic in
+    // StudioBridge, so the restart uses run 2; the epoch
+    // snapshot below is what distinguishes the reused serial.)
+    if (!startRun(2)) return false;
+    bridge.request(L"{\"action\":\"mix\",\"run\":2,\"revision\":1,\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    if (!waitApplied(2, 1)) return false;
+    const auto afterRestart = fw::Simulation::session(bridge).planReceiptSnapshot();
+    // The restart replays start+mix, so the serial returns
+    // to the same value under a strictly newer epoch.
+    if (afterRestart.planApplied != beforeRestart.planApplied ||
+        afterRestart.runEpoch <= beforeRestart.runEpoch) return false;
+    if (decide(*stale, MockConsentDecision::approved).has_value()) return false;
+    auto consent = begin(2, 1, 0);
+    if (!consent.has_value()) return false;
+    auto token = decide(*consent, MockConsentDecision::approved);
+    if (!token.has_value()) return false;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, fw::Simulation::session(bridge), fw::Simulation::ownerId(bridge));
+    auto captured = gate.captureFromIssuedOwner(PlanIdentity{2, 1, 0, 1}, std::move(*token));
+    if (!captured.has_value() || !gate.cancelReview(*captured)) return false;
     bridge.stop();
     for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
     return !bridge.active();
@@ -977,6 +1074,7 @@ int main() {
     if (!mockConsentContract()) return 25;
     if (!mockConsentBindingChange()) return 28;
     if (!mockConsentRepeatedCyclesAndSingleUse()) return 29;
+    if (!mockConsentSupersessionAndRestart()) return 30;
     if (!ownerIssuancePreservesPollEvents()) return 26;
     if (!consentHasNoRequestEntry()) return 27;
     int rejected = 0, levels = 0, events = 0;

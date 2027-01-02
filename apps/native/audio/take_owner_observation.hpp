@@ -172,7 +172,10 @@ enum class MockConsentDecision { approved, rejected, cancelled };
 // fresh OwnerIssuedObservation only when an explicit approval
 // arrives and the live state matches this record exactly, so
 // any plan, binding, hold, transfer, stop or restart change
-// between begin and decision fails closed. No heap, no public
+// between begin and decision fails closed. Only the latest
+// successful begin is live: a new begin supersedes every
+// earlier handle, whose decide then fails closed without
+// disturbing the current review. No heap, no public
 // constructor, no public fields: only StudioBridge can create
 // one, and moving zeroes the source.
 class MockConsent {

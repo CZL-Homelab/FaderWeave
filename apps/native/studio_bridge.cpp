@@ -939,13 +939,26 @@ std::optional<MockConsent> StudioBridge::beginMockConsent(unsigned run, unsigned
     if (!eligibility.has_value() || eligibility->run_ != run || eligibility->revision_ != revision ||
         eligibility->binding_ != binding)
         return std::nullopt;
-    return MockConsent{ownerId_, eligibility->sessionId_, nextConsentNonce_++, run, revision,
+    // Only a successful begin opens a review: it supersedes every
+    // earlier handle, whose decide now fails closed. A failed
+    // begin above returns before this point and changes nothing.
+    const std::uint64_t nonce = nextConsentNonce_++;
+    activeConsentNonce_ = nonce;
+    return MockConsent{ownerId_, eligibility->sessionId_, nonce, run, revision,
                        binding, eligibility->epoch_, eligibility->serial_};
 }
 
 std::optional<OwnerIssuedObservation> StudioBridge::decideMockConsent(MockConsent consent,
                                                                        MockConsentDecision decision) noexcept {
-    if (!consent.issued() || decision != MockConsentDecision::approved) return std::nullopt;
+    if (!consent.issued()) return std::nullopt;
+    // Only the live (latest successful) begin may be decided.
+    // A superseded handle fails closed and, crucially, does not
+    // clear the current review: its rejection or cancellation
+    // cannot veto a newer begin. Deciding the live handle
+    // consumes it by move, so clear the slot before deciding.
+    if (consent.nonce_ != activeConsentNonce_) return std::nullopt;
+    activeConsentNonce_ = 0;
+    if (decision != MockConsentDecision::approved) return std::nullopt;
     auto live = issueOwnerObservation();
     if (!live.has_value() || live->ownerId_ != consent.ownerId_ || live->sessionId_ != consent.sessionId_ ||
         live->run_ != consent.run_ || live->revision_ != consent.revision_ ||
