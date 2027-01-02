@@ -98,7 +98,7 @@ inline void accumulate(Frame& peak, Frame value) noexcept {
 class Channel {
     Processing switches{};
     Frame previous{}, high{};
-    float detector = 0, gain = 1;
+    float detector = 0, gateDetector = 0, gain = 1;
     double envelope = 0;
     unsigned hold = 0;
 public:

@@ -92,9 +92,11 @@ void Channel::configure(Processing next) noexcept {
     if (remap || switches.highPass != next.highPass) previous = high = {};
     if (remap) detector = 0;
     // A new gate run or a switch to the smoothed detector must not reopen
-    // from the hidden detector history of a previous run. Leave the shared
-    // detector running when the compressor stays active across the edit.
+    // from the hidden detector history of a previous run. The gate keeps
+    // its own smoothed state, so a compressor that stays active across the
+    // edit can keep its running detector.
     else if (!next.compressor && (gateEnabled || detectorShape)) detector = 0;
+    if (remap || gateChanged || detectorShape) gateDetector = 0;
     // A live gate shape edit keeps its running envelope and hold. A gate
     // bypass or remap starts again from the new closed level.
     if (remap || gateChanged) {
@@ -111,7 +113,8 @@ bool Channel::sameState(const Channel& other) const noexcept {
     return previous.l==other.previous.l && previous.r==other.previous.r &&
            high.l==other.high.l && high.r==other.high.r &&
            detector==other.detector && (!switches.compressor || gain==other.gain) &&
-           (!switches.gate || (envelope==other.envelope && hold==other.hold));
+           (!switches.gate ||
+            (gateDetector==other.gateDetector && envelope==other.envelope && hold==other.hold));
 }
 
 Frame Channel::process(Frame s, CapturePeaks* peaks) noexcept {
@@ -127,12 +130,17 @@ Frame Channel::process(Frame s, CapturePeaks* peaks) noexcept {
         s = high;
     }
     if (peaks) accumulate(peaks->preGate,s);
-    if (!switches.compressor && !switches.gate) { detector = 0; return s; }
+    if (!switches.compressor && !switches.gate) {
+        detector = 0;
+        gateDetector = 0;
+        return s;
+    }
     const float peak = std::max(std::abs(s.l), std::abs(s.r));
     detector += (peak - detector) * (peak > detector ? 0.01036f : 0.00026f);
     if (switches.gate) {
+        gateDetector += (peak - gateDetector) * (peak > gateDetector ? 0.01036f : 0.00026f);
         const auto& shape = switches.shape;
-        const bool above = (shape.usePeak ? peak : detector) > shape.threshold;
+        const bool above = (shape.usePeak ? peak : gateDetector) > shape.threshold;
         if (!above && hold > shape.hold) hold = shape.hold;
         const bool pass = above || hold != 0;
         if (above) hold = shape.hold;
