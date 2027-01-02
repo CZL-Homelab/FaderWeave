@@ -9,9 +9,22 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace {
 using namespace fw::take_authorization;
+
+// A gate owns one issuer identity: copying or moving it would
+// duplicate the issuer (and the live ticket it names), breaking
+// the uniqueness that separates independent gates.
+static_assert(!std::is_copy_constructible_v<TakeAuthorization>,
+              "gate must not be copy-constructible");
+static_assert(!std::is_copy_assignable_v<TakeAuthorization>,
+              "gate must not be copy-assignable");
+static_assert(!std::is_move_constructible_v<TakeAuthorization>,
+              "gate must not be move-constructible");
+static_assert(!std::is_move_assignable_v<TakeAuthorization>,
+              "gate must not be move-assignable");
 
 void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -391,6 +404,33 @@ void destinationHistoryBounded() {
           "evicted destination may be armed again");
 }
 
+// There is no clone operation: a freshly constructed gate is a
+// new, unauthorized gate. It gets a new issuer, starts Stopped
+// with no ticket, and accepts nothing from the gate it replaces --
+// even though both start at generation 1 / serial 1.
+void freshGateCarriesNoInheritedAuthorization() {
+    const auto roster = twoTracks();
+    TakeAuthorization a;
+    check(a.arm(request(TakeSource::LocalForeground, true, roster, "fresh-a", 1)).ok, "arm gate A");
+    const auto ticketA = a.begin(1).ticket;
+    check(ticketA.issuer == a.issuer() && ticketA.issuer != 0, "gate A ticket carries its issuer");
+
+    TakeAuthorization fresh;
+    check(fresh.issuer() != 0 && fresh.issuer() != a.issuer(),
+          "fresh gate gets a new, distinct issuer");
+    check(fresh.state() == TakeState::Stopped, "fresh gate starts Stopped");
+    checkEq(fresh.nextGeneration(), 1, "fresh gate restarts generations");
+    check(!fresh.currentTicket().valid(), "fresh gate has no ticket");
+    check(!fresh.armedPlan().has_value() && !fresh.lastFinishedPlan().has_value(),
+          "fresh gate inherits no plan or history");
+    check(!fresh.destinationUsed("fresh-a"), "fresh gate inherits no destination history");
+    checkError(fresh.accept(ticketA, 10), TakeError::stale_ticket,
+               "replaced gate's ticket is refused by the fresh gate");
+    checkEq(fresh.acceptedFrames(), 0, "refused ticket moves no counter on the fresh gate");
+    check(a.accept(ticketA, 10).ok, "original gate still accepts its own ticket");
+    checkEq(a.acceptedFrames(), 10, "original gate counter advances independently");
+}
+
 void foreignGateTicketWithSameGenerationAndSerialRefused() {
     const auto roster = twoTracks();
     TakeAuthorization a, b;
@@ -431,6 +471,7 @@ int main() {
         stopFromArmedConsumesGeneration();
         destinationHistoryBounded();
         foreignGateTicketWithSameGenerationAndSerialRefused();
+        freshGateCarriesNoInheritedAuthorization();
         std::cout << "take authorization: approval, generations, tickets, destinations ok\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
