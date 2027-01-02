@@ -159,9 +159,26 @@ function summarizeWindow(name, candidateResults) {
   });
 }
 
+function summarizeCoverage(candidateResults) {
+  let validCount = 0;
+  for (const result of candidateResults)
+    if (result.ok) validCount += 1;
+  const totalCount = candidateResults.length;
+  const invalidCount = totalCount - validCount;
+  return Object.freeze({
+    totalCount,
+    validCount,
+    invalidCount,
+    // Silent candidates are valid zero-retention readings, not invalid data.
+    hasComparableCandidates: validCount > 0,
+    allInvalid: invalidCount === totalCount
+  });
+}
+
 // Compare the same reference against every candidate in input order.
 // Structural batch errors reject the call. Per-candidate failures are reported
 // as invalid reasons and excluded from that window's counts and medians.
+// Coverage reports result availability only; metrics are not a listening ranking.
 export function compareSpeechProxyBatch(options) {
   const checked = validateBatch(options);
   if (checked.error) return checked.error;
@@ -210,6 +227,7 @@ export function compareSpeechProxyBatch(options) {
   return Object.freeze({
     ok: true,
     candidates: Object.freeze(candidateResults),
-    windows: Object.freeze(windows)
+    windows: Object.freeze(windows),
+    coverage: summarizeCoverage(candidateResults)
   });
 }
