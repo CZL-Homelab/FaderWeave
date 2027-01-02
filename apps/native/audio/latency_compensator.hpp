@@ -24,10 +24,13 @@ namespace fw {
 // LatencyAlignment::maxProcessingLatency (48000 frames), ring capacity
 // delay+1 per sub-channel. Total storage is fixed at
 // 2 * (48000 + 1) * sizeof(float) = 384008 bytes per instance, i.e. one
-// instance per compensation edge, regardless of the configured delay;
-// unused ring slots stay zero. A full 128-edge graph would therefore
-// cost up to ~47 MiB if every edge got its own instance, so a full-graph
-// allocation strategy is deliberately not implemented here yet.
+// instance per compensation edge, regardless of the configured delay.
+// reset() invalidates history with two scalar stores (cursor and valid
+// frame count) instead of writing all 2 * 48001 floats (384008 bytes);
+// stale slots are never read before a full delay of new input has been
+// written. A full 128-edge graph would therefore cost up to ~47 MiB if
+// every edge got its own instance, so a full-graph allocation strategy
+// is deliberately not implemented here yet.
 class LatencyCompensator {
 public:
     static constexpr unsigned maxDelayFrames = LatencyAlignment::maxProcessingLatency;
@@ -53,10 +56,11 @@ public:
         return true;
     }
 
-    // Clear history only; the configured delay is preserved.
+    // Clear history only; the configured delay is preserved. No ring slot
+    // is read until delay fresh frames have been written after this reset.
     void reset() noexcept {
-        for (auto& ring : rings_) ring.fill(0.0f);
         write_ = 0;
+        validFrames_ = 0;
     }
 
     // Delay one block. No allocation, no I/O. Returns true only when
@@ -83,14 +87,17 @@ public:
         }
         for (std::size_t i = 0; i < input.size(); ++i) {
             const float in[2] = {input[i].l, input[i].r};
-            float out[2];
-            for (std::size_t ch = 0; ch < subChannels; ++ch) {
+            float out[2] = {0.0f, 0.0f};
+            if (validFrames_ >= delay_) {
                 const auto read = (write_ + ringCapacity - delay_) % ringCapacity;
-                out[ch] = rings_[ch][read];
-                rings_[ch][write_] = in[ch];
+                for (std::size_t ch = 0; ch < subChannels; ++ch)
+                    out[ch] = rings_[ch][read];
             }
+            for (std::size_t ch = 0; ch < subChannels; ++ch)
+                rings_[ch][write_] = in[ch];
             output[i] = Frame{out[0], out[1]};
             if (++write_ == ringCapacity) write_ = 0;
+            if (validFrames_ < delay_) ++validFrames_;
         }
         return true;
     }
@@ -101,6 +108,7 @@ private:
     std::array<std::array<float, ringCapacity>, subChannels> rings_{};
     std::size_t write_ = 0;
     unsigned delay_ = 0;
+    unsigned validFrames_ = 0; // Fresh frames written since reset, capped at delay_.
     bool configured_ = false;
 };
 
