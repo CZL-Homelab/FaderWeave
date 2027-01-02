@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "audio/mixer.hpp"
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -623,6 +624,118 @@ void clocks(unsigned blocks) {
     for (int i = 0; i < 6; ++i) line.read(slow, samples, b, {1,1}, resyncs);
     check(!slow.primed && b.l == 0, "no replay on underflow");
 }
+// Two distinct synthetic sources with independent stateful effects and
+// channel diagnostics. Muting, bypassing, resynchronizing or rebinding route
+// A must leave route B sample-for-sample bit-identical to an untouched
+// reference mixer, including B's compressor diagnostic readings.
+void isolatedRouteBitExact() {
+    const auto build = [](bool aOpen, bool aEffect) {
+        Matrix m;
+        m.inputs = m.outputs = 2;
+        m.sends[0][0] = aOpen ? Frame{1, 1} : Frame{};
+        m.sends[1][1] = {1, 1};
+        m.processing[1].compressor = true;
+        fx::Draft bSend, bBus;
+        const std::array<double, 2> color{0.2, 0.6};
+        check(bSend.append(L"voiceColor", 0, 0, color), "valid B send effect");
+        check(m.effects.attach(1, 1, bSend), "attach B send effect");
+        const std::array<double, 6> busComp{-12, 2, 5, 120, 2, 4};
+        check(bBus.append(L"compressor", 0, 0, busComp), "valid B bus compressor");
+        check(m.effects.attach(fx::bus, 1, bBus), "attach B bus compressor");
+        if (aEffect) {
+            fx::Draft a;
+            const std::array<double, 6> params{-20, 2, 0, 100, 0, 0};
+            check(a.append(L"compressor", 0, 0, params), "valid A send effect");
+            check(m.effects.attach(0, 0, a), "attach A send effect");
+        }
+        return m;
+    };
+    Matrix initial = build(true, true);
+    const unsigned aSlot = initial.effects.rack(0, 0).front().slot;
+    const auto bBus = initial.effects.rack(fx::bus, 1);
+    check(!bBus.empty(), "B bus compressor exists");
+    const unsigned bSlot = bBus.front().slot;
+    check(aSlot != bSlot, "independent routes own distinct compressor slots");
+    auto mixed = std::make_unique<Mixer>();
+    auto reference = std::make_unique<Mixer>();
+    mixed->apply(initial);
+    reference->apply(initial);
+    Matrix control = initial;
+    const auto applyNext = [&](const Matrix& next) {
+        Matrix pending = control;
+        pending.replace(next);
+        mixed->apply(pending);
+        control = pending;
+        control.restart = {};
+    };
+    const auto same = [](Frame a, Frame b) {
+        return std::bit_cast<std::uint32_t>(a.l) == std::bit_cast<std::uint32_t>(b.l) &&
+               std::bit_cast<std::uint32_t>(a.r) == std::bit_cast<std::uint32_t>(b.r);
+    };
+    Block srcA, srcB, outA, outB, refA, refB;
+    const auto block = [&](unsigned index) {
+        for (unsigned n = 0; n < period; ++n) {
+            const auto t = static_cast<double>(index * period + n);
+            srcA[n] = {static_cast<float>(std::sin(t * 0.017) * 0.32),
+                       static_cast<float>(std::cos(t * 0.031) * 0.22)};
+            srcB[n] = {static_cast<float>((static_cast<int>((index * period + n) % 97) - 48) / 320.0),
+                       static_cast<float>(std::sin(t * 0.047) * 0.27)};
+        }
+        // Preserve signed zero and a subnormal in the untouched source.
+        srcB[7] = {-0.f, std::numeric_limits<float>::denorm_min()};
+        srcB[211] = {std::numeric_limits<float>::denorm_min(), -0.f};
+    };
+    const auto tick = [&](unsigned index) {
+        block(index);
+        mixed->capture(0, srcA);
+        mixed->capture(1, srcB);
+        mixed->render(0, outA);
+        mixed->render(1, outB);
+        reference->capture(0, srcA);
+        reference->capture(1, srcB);
+        reference->render(0, refA);
+        reference->render(1, refB);
+        for (unsigned n = 0; n < period; ++n)
+            check(same(outB[n], refB[n]), "independent route B stayed bit-exact");
+        const auto m = mixed->readMeters();
+        const auto r = reference->readMeters();
+        check(m.compressorLive[1] == r.compressorLive[1] &&
+              std::bit_cast<std::uint32_t>(m.compressorGain[1]) ==
+                  std::bit_cast<std::uint32_t>(r.compressorGain[1]),
+              "route B channel compressor diagnostic unchanged");
+        check(m.fxCompressor[bSlot].live == r.fxCompressor[bSlot].live &&
+              std::bit_cast<std::uint32_t>(m.fxCompressor[bSlot].gain) ==
+                  std::bit_cast<std::uint32_t>(r.fxCompressor[bSlot].gain),
+              "route B FX compressor diagnostic unchanged");
+        return m;
+    };
+    for (unsigned i = 0; i < 6; ++i) tick(i);
+    applyNext(build(false, true));
+    tick(6);
+    check(outA.back().l == 0 && outA.back().r == 0, "muted route A is silent");
+    applyNext(build(true, false));
+    tick(7);
+    mixed->discontinuity(0);
+    auto meter = tick(8);
+    check(meter.resyncs > 0, "route A resync actually occurred");
+    mixed->replacePort(0, false);
+    tick(9);
+    mixed->replacePort(0, true);
+    tick(10);
+    {
+        Matrix closed = control;
+        closed.sends[0][0] = {};
+        auto pending = control;
+        pending.replace(closed);
+        pending.replace(initial);
+        mixed->apply(pending);
+        control = pending;
+        control.restart = {};
+    }
+    tick(11);
+    for (unsigned i = 12; i < 20; ++i) tick(i);
+}
+
 void compressorReductionReading() {
     constexpr float threshold = 0.12589254f; // The channel compressor's -18 dBFS knee.
     const auto steady = [threshold](float level) {
@@ -722,6 +835,7 @@ int main(int argc, char** argv) {
     replacementHistory();
     channelModes();
     gateSettings();
+    isolatedRouteBitExact();
     compressorReductionReading();
     protection();
     midBlockPeak();
