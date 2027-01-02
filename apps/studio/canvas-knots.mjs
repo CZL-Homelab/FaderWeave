@@ -31,6 +31,16 @@ const handleLength = (p, q) => Math.max(46, Math.abs(q.x - p.x) * 0.46);
 // value) is the spline, so existing callers keep their exact output.
 const renderModeOf = mode => mode === 'straight' || mode === 'linear' ? mode : 'spline';
 
+// The one legal knot list every geometry consumer sees: non-finite
+// entries dropped, capped at MAX_POINTS - 2, order and object identity
+// (including a shared `p.shared` anchor id) preserved. wirePath,
+// wireSegment and insertKnot all go through this so picking indexes
+// the same points the path draws; canvas-wires points() uses it too
+// so knot handles are built for exactly the rendered points. A
+// non-array input is an empty list rather than a throw.
+export const normalizeKnots = knots => (Array.isArray(knots) ? knots : [])
+  .filter(isPoint).slice(0, MAX_POINTS - 2);
+
 // The rendered polyline points of one segment, endpoints included.
 // 'straight' is the segment itself; 'linear' turns once at the midpoint
 // x, so every leg is axis-aligned and the segment still passes exactly
@@ -127,8 +137,7 @@ function segmentDistance(p, q, pt, mode) {
 export function wirePath(a, b, knots = [], mode = 'spline') {
   requirePoint(a, 'wirePath start');
   requirePoint(b, 'wirePath end');
-  const used = (Array.isArray(knots) ? knots : []).filter(isPoint).slice(0, MAX_POINTS - 2);
-  const pts = [a, ...used, b];
+  const pts = [a, ...normalizeKnots(knots), b];
   const renderMode = renderModeOf(mode);
   if (renderMode === 'spline') {
     let d = 'M' + pts[0].x + ',' + pts[0].y;
@@ -149,7 +158,7 @@ export function wirePath(a, b, knots = [], mode = 'spline') {
 // f139c90, resolve folds on the drawn curve and prefer the first tied span.
 // Shift-drag needs the same interval as Alt-click even on a full cable.
 export function wireSegment(a, b, knots, point, mode = 'spline') {
-  const poly = [a, ...knots.slice(0, MAX_POINTS - 2), b];
+  const poly = [a, ...normalizeKnots(knots), b];
   const renderMode = renderModeOf(mode);
   let best = 0, bestDist = Infinity;
   for (let i = 0; i < poly.length - 1; i++) {
@@ -163,7 +172,7 @@ export function wireSegment(a, b, knots, point, mode = 'spline') {
 export function insertKnot(a, b, knots, point, mode = 'spline') {
   requirePoint(a, 'insertKnot start');
   requirePoint(b, 'insertKnot end');
-  const list = Array.isArray(knots) ? knots.filter(isPoint).slice(0, MAX_POINTS - 2) : [];
+  const list = normalizeKnots(knots);
   if (!isPoint(point) || list.length >= MAX_POINTS - 2) return list;
   list.splice(wireSegment(a, b, list, point, mode), 0, point);
   return list;

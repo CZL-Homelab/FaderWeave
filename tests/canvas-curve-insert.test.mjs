@@ -68,7 +68,7 @@ const chosenIndex = (out, point) => out.findIndex(p => p === point);
 
 // ---- Shared hit testing and rendering --------------------------------------
 test('insertion and branch selection share the bounded wire geometry API', () => {
-  assert.deepEqual(Object.keys(knotsModule).sort(), ['MAX_POINTS', 'insertKnot', 'wirePath', 'wireSegment']);
+  assert.deepEqual(Object.keys(knotsModule).sort(), ['MAX_POINTS', 'insertKnot', 'normalizeKnots', 'wirePath', 'wireSegment']);
   assert.equal(MAX_POINTS, 8);
 });
 
