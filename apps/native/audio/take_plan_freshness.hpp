@@ -55,14 +55,18 @@
 // only, exactly like Session::poll, and the bridge holds no
 // threads, timers, queues or sinks of its own. The referenced
 // Session and coordinator must outlive the bridge. A
-// diagnostic receipt alone never authorizes a take: capture
-// still requires the explicit source and confirmation
-// values, and only armFresh forwards to the gate. The
-// source / confirmation presented at capture are caller
-// assertions checked against a fresh snapshot; they are not proof
-// that a real foreground window owner approved the take. No
-// real host authorization is wired to this R&D gate, and that
-// owner proof remains pending. There is exactly one foreground
+// diagnostic receipt alone never authorizes a take, and only
+// armFresh forwards to the gate. Production-shaped capture
+// goes through captureFromIssuedOwner() with an opaque token
+// issued by the bound StudioBridge and re-checked against a
+// fresh snapshot of this gate's own Session; the R&D
+// assertion capture() trusts caller-supplied source and
+// confirmation values and is not a production safety entry.
+// Mock foreground consent (begin/decide on StudioBridge) only
+// yields such a token after an explicit approval and a second
+// live issuance matching the first exactly. No real host
+// authorization or consent UI is wired to this R&D gate, and
+// real user consent remains unverified.
 // owner review at a time: a successful capture supersedes every
 // earlier unused capture, owner cancelReview() /
 // revokeAllCaptures() revoke unused captures, and finish() /
