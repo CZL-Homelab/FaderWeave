@@ -15,6 +15,7 @@ import { desktopPanels } from './panel-owner.mjs';
 import { interviewMix } from './interview.mjs';
 import { mountRemote } from './remote.mjs';
 import { recorderTransport } from './recorder.mjs';
+import { createPlanReceiptQuery } from './plan-receipt.mjs';
 import { workflowHost } from './workflow-host.mjs';
 import { graphTools } from './graph-tools.mjs';
 import { host } from './host.mjs';
@@ -104,8 +105,15 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   // Never flushes: unlike the device-picker revision closure, calling
   // sendMix here would post a mix plan. `queued` is booleanized so the
   // recorder can only pass it to the diagnostic gate, not schedule work.
+  // Active read-only plan-receipt query over the private sendMix
+  // counters. Built from the same live revision/queued/state the
+  // stem snapshot reads, but it posts only on an explicit query and
+  // never flushes: it asks native whether a posted plan was applied.
+  const planReceipt = createPlanReceiptQuery({ post, current: () => ({
+    inUse: model.inUse, phase: state.phase, run: state.run, revision,
+    binding: state.binding ?? 0, queued: !!queued }) });
   const recorder = recorderTransport({model,state,post,changed:deck.record,
-    stemSnapshot: () => ({ revision, queued: !!queued })});
+    stemSnapshot: () => ({ revision, queued: !!queued }), planReceipt});
   const picker = devicePicker({model,state,panel,show,close,post,recorder,query,commit:commitDevices,
     stop:()=>action('stop-engine'),render,revision:()=>{ if (queued) sendMix(); return revision; },
     changed(id) {
@@ -311,6 +319,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       if (interview) { model.view = 'graph'; model.zoom = 'fit'; }
     }
     model.inUse = true;
+    planReceipt.invalidate();
     revision = limitedUntil = 0;
     if (!probe) { model.past.length = 0; model.future.length = 0; }
     Object.assign(state, { error:'', slot:'', detail:'', phase:'opening', sync:0, buffer:0, run:state.run + 1 });
@@ -348,6 +357,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     signals.levels(null);
     if (panel.open && panel.dataset.form==='signals') close();
     recorder.ending();
+    planReceipt.invalidate();
     editor.close();
     model.inUse = false;
     globals.reset();
@@ -605,6 +615,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       case 'shortcutTimeout': state.timeout = true; break;
       case 'media': media.receive(data); break;
       case 'record': recorder.receive(data); break;
+      case 'planReceipt': recorder.receivePlanReceipt(data); break;
       case 'levels': meters(data); break;
       case 'programme': programme.receive(data); break;
       case 'audition': programme.audition.receive(data); break;
@@ -639,6 +650,13 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       !mix.macros?.some(button=>model.holdKeys?.includes(button.key)),
     syncDeck() { strips.refresh(); media.routes(); signals.refresh(); deck.sync(); remote.sync(); editor.refresh(); recorder.refresh(); },
     commit() { sendMix(); globals.sync(); return baseline !== serialize(model.mix); },
+    // Read-only diagnostic for review paths: query native for the
+    // latest posted plan's apply receipt, or read the last matched
+    // receipt. No UI, recording or audio control is attached.
+    planReceiptDiagnostic: {
+      query: () => recorder.queryPlanReceipt(),
+      latest: () => recorder.planReceiptLatest()
+    },
     notice:() => ui.notice(model,state), tools:() => ui.tools(model,state),
     toolbar() { programme.sync(); return ui.toolbar(model,state); },
     footer:() => ui.footer(model,state)
