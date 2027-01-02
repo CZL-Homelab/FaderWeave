@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <iostream>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 using namespace fw;
@@ -17,6 +18,11 @@ using fw::listener_provenance::ListenerConfig;
 using LA = LatencyAlignment;
 using Node = LA::Node;
 using NodeClass = LA::NodeClass;
+
+static_assert(!std::is_copy_constructible_v<ListenerDelaySession>, "session cannot be copied");
+static_assert(!std::is_copy_assignable_v<ListenerDelaySession>, "session cannot be copy-assigned");
+static_assert(!std::is_move_constructible_v<ListenerDelaySession>, "session cannot be moved");
+static_assert(!std::is_move_assignable_v<ListenerDelaySession>, "session cannot be move-assigned");
 
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { ++failures; \
