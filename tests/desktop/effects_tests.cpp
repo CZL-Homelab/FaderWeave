@@ -1383,6 +1383,47 @@ void neutralVoiceColor() {
 // the engine actually applies, keyed by stable DSP slot. It is unavailable
 // before processing, after clear/plan change, and for racks never rendered;
 // it is never estimated from input or output peaks.
+// Direct Engine callers can supply a malformed rack without Plan::attach.
+// Out-of-range slots, histories, operand indices or rack length must not
+// write fixed arrays; the bounded dry fallback stays finite and deterministic.
+void malformedRackBounds() {
+    auto engine = std::make_unique<fx::Engine>();
+    Block input{}, output{};
+    for (unsigned n = 0; n < period; ++n) {
+        input[n] = {float((n % 17) + 1) / 32, -float((n % 13) + 1) / 32};
+    }
+    input[3] = {std::numeric_limits<float>::quiet_NaN(),
+                std::numeric_limits<float>::infinity()};
+    input[5] = {std::numeric_limits<float>::max(), -std::numeric_limits<float>::max()};
+    const auto bounded = [](float x) {
+        if (std::abs(x) <= 65536.f) return x;
+        if (!std::isfinite(x)) return 0.f;
+        return x < 0 ? -65536.f : 65536.f;
+    };
+    const auto expectDry = [&](const char* what) {
+        for (unsigned n = 0; n < period; ++n)
+            check(output[n].l == bounded(input[n].l) &&
+                  output[n].r == bounded(input[n].r), what);
+    };
+    fx::Node bad{};
+    bad.kind = fx::Kind::delay;
+    bad.slot = fx::maxNodes;
+    bad.history = fx::maxDelays;
+    bad.a = 2;
+    output = input;
+    engine->process(std::span(&bad, 1), output);
+    expectDry("malformed slot/operand/history rack falls back to bounded dry");
+    engine->clear(std::span(&bad, 1));
+    output = input;
+    engine->process(std::span(&bad, 1), output);
+    expectDry("malformed rack clear stays bounded");
+    std::array<fx::Node, fx::maxLength + 1> oversized{};
+    for (auto& node : oversized) node.kind = fx::Kind::invert;
+    output = input;
+    engine->process(oversized, output);
+    expectDry("oversized rack falls back to bounded dry");
+}
+
 void compressorReadings() {
     const auto comp = Op{L"compressor", 0, 0, {-20, 2, 0, 100, 0, 0}};
     Matrix matrix;
@@ -1694,6 +1735,7 @@ int main() {
     historyWetContinuity();
     dynamicsStateIsolation();
     neutralVoiceColor();
+    malformedRackBounds();
     compressorReadings();
     std::cout << "Bounded stereo racks, topology, sample accuracy, privacy resets and limiting passed. Matrix "
               << sizeof(Matrix) << " bytes.\n";
