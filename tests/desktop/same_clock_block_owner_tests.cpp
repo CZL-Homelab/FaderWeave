@@ -224,11 +224,190 @@ void mixerCallbackSubmitsOneCompleteCoherentBlock() {
           "owner: submit after stop is refused without mutating the take");
 }
 
+
+void structuralRejectionsPreserveRetryAndAcceptIndependentSilence() {
+    constexpr std::uint32_t kFrames = 4;
+    constexpr std::uint32_t kBytesPerFrame = 8;
+    auto programme = std::make_unique<MemorySink>();
+    auto host = std::make_unique<MemorySink>();
+    auto take = std::make_unique<MultiTrackTakeCoordinator>(kBytesPerFrame);
+    auto staging = std::make_unique<MultiTrackStaging>(4, 2, kBytesPerFrame, kFrames);
+    const auto roster = programmeHost();
+    check(take->arm(ArmRequest{TakeSource::LocalForeground, true, roster,
+                               "owner-structural-validation", 1})
+              .ok,
+          "structural: reviewed two-track take arms");
+    const std::array<SinkBinding, 2> bindings{{
+        SinkBinding{TrackKind::Programme, programme.get()},
+        SinkBinding{TrackKind::Host, host.get()}}};
+    check(take->bindSinks(bindings, "owner-structural-validation", 1).ok,
+          "structural: sinks bind in plan order");
+    const auto [beginResult, ticketOpt] = take->begin(1);
+    check(beginResult.ok && ticketOpt.has_value(), "structural: begin issues ticket");
+    const TakeTicket ticket = *ticketOpt;
+    check(staging->start(1, ticket), "structural: staging starts");
+    auto assembler = std::make_unique<SameClockStemAssembler>(*staging, *take, kBytesPerFrame,
+                                                              kFrames);
+    SameClockBlockOwner owner(*assembler);
+    StagingWriterAdapter writer(*staging, *take);
+    check(writer.bind(ticket), "structural: writer binds");
+    const ClockDomain domain{71, true};
+    check(owner.bind(1, ticket, domain, roster), "structural: owner binds");
+    check(!owner.bind(1, ticket, domain, roster),
+          "structural: a second bind is refused without rebinding");
+
+    const auto makeBytes = [](std::uint8_t seed) {
+        std::array<std::uint8_t, 4 * kBytesPerFrame> bytes{};
+        for (std::size_t i = 0; i < bytes.size(); ++i)
+            bytes[i] = static_cast<std::uint8_t>(seed ^ static_cast<std::uint8_t>(i * 13));
+        return bytes;
+    };
+    const auto p0 = makeBytes(0x11), h0 = makeBytes(0x77);
+    const auto p1 = makeBytes(0x33), h1 = makeBytes(0x99);
+    const auto g1 = makeBytes(0xC3);
+    const auto asSpan = [](const auto& bytes) {
+        return std::span<const std::uint8_t>(bytes.data(), bytes.size());
+    };
+    const std::array<OutputBlock, 2> block0{{
+        OutputBlock{TrackKind::Programme, asSpan(p0)},
+        OutputBlock{TrackKind::Host, asSpan(h0)}}};
+    check(owner.submit(ticket, domain, block0, 0, kFrames).committed,
+          "structural: a valid block commits before the failure-prefix checks");
+    check(writer.pumpOnce().ok && programme->appends.size() == 1 && host->appends.size() == 1 &&
+              programme->appends[0].bytes == std::vector<std::uint8_t>(p0.begin(), p0.end()) &&
+              host->appends[0].bytes == std::vector<std::uint8_t>(h0.begin(), h0.end()),
+          "structural: committed prefix reaches each sink with its own bytes");
+
+    const auto expectStructuralReject = [&](std::span<const OutputBlock> outputs,
+                                            std::uint32_t firstFrame, std::uint32_t count,
+                                            OwnerError expected, std::size_t trackIndex,
+                                            const char* message) {
+        const OwnerResult result = owner.submit(ticket, domain, outputs, firstFrame, count);
+        check(!result.ok && !result.committed && result.error == expected &&
+                  result.trackIndex == trackIndex &&
+                  ownerErrorName(expected) != "none",
+              message);
+        const OwnerStatus status = owner.status();
+        const StagingStatus staged = staging->status();
+        check(status.phase == OwnerPhase::open && status.expectedFirstFrame == kFrames &&
+                  status.lastError == expected && staged.pending == 0 &&
+                  staged.enqueued == 1 && staged.nextFrame == kFrames &&
+                  assembler->status().phase == AssemblerPhase::open &&
+                  assembler->status().presentTracks == 0 &&
+                  programme->appends.size() == 1 && host->appends.size() == 1,
+              "structural: rejected callback leaves prefix, partial and retry state intact");
+    };
+
+    // One extra track (3 views for a 2-track roster).
+    const std::array<OutputBlock, 3> extra{{
+        OutputBlock{TrackKind::Programme, asSpan(p1)},
+        OutputBlock{TrackKind::Host, asSpan(h1)},
+        OutputBlock{TrackKind::Guest, asSpan(g1)}}};
+    expectStructuralReject(extra, kFrames, kFrames, OwnerError::extra_track, 2,
+                           "structural: one extra track is reported explicitly");
+
+    // One missing track (1 view for a 2-track roster).
+    const std::array<OutputBlock, 1> missing{{
+        OutputBlock{TrackKind::Programme, asSpan(p1)}}};
+    expectStructuralReject(missing, kFrames, kFrames, OwnerError::missing_track, 1,
+                           "structural: one missing track is reported explicitly");
+
+    // Duplicate kind, different kind/order and unknown identifier.
+    const std::array<OutputBlock, 2> duplicated{{
+        OutputBlock{TrackKind::Programme, asSpan(p1)},
+        OutputBlock{TrackKind::Programme, asSpan(h1)}}};
+    expectStructuralReject(duplicated, kFrames, kFrames, OwnerError::duplicate_track, 1,
+                           "structural: duplicate track identifier is rejected");
+    const std::array<OutputBlock, 2> swapped{{
+        OutputBlock{TrackKind::Host, asSpan(h1)},
+        OutputBlock{TrackKind::Programme, asSpan(p1)}}};
+    expectStructuralReject(swapped, kFrames, kFrames, OwnerError::order_mismatch, 0,
+                           "structural: swapped track order is rejected");
+    const std::array<OutputBlock, 2> unknown{{
+        OutputBlock{TrackKind::Programme, asSpan(p1)},
+        OutputBlock{static_cast<TrackKind>(99), asSpan(h1)}}};
+    expectStructuralReject(unknown, kFrames, kFrames, OwnerError::unknown_kind, 1,
+                           "structural: unknown track identifier is rejected");
+
+    // Duplicate view: the same bytes handed to two tracks, and an
+    // overlapping subspan, are both refused before any copy.
+    const std::array<OutputBlock, 2> sameView{{
+        OutputBlock{TrackKind::Programme, asSpan(p1)},
+        OutputBlock{TrackKind::Host, asSpan(p1)}}};
+    expectStructuralReject(sameView, kFrames, kFrames, OwnerError::duplicate_view, 1,
+                           "structural: duplicate output view is rejected");
+    std::array<std::uint8_t, 4 * kBytesPerFrame + 4> sharedBytes{};
+    for (std::size_t i = 0; i < sharedBytes.size(); ++i)
+        sharedBytes[i] = static_cast<std::uint8_t>(0x5A + i);
+    const std::span<const std::uint8_t> overlapFirst(sharedBytes.data(), 4 * kBytesPerFrame);
+    const std::span<const std::uint8_t> overlapSecond(sharedBytes.data() + 4, 4 * kBytesPerFrame);
+    const std::array<OutputBlock, 2> overlapView{{
+        OutputBlock{TrackKind::Programme, overlapFirst},
+        OutputBlock{TrackKind::Host, overlapSecond}}};
+    expectStructuralReject(overlapView, kFrames, kFrames, OwnerError::duplicate_view, 1,
+                           "structural: overlapping output views are rejected");
+
+    // Wrong length/count shape is rejected without consuming the interval.
+    const std::span<const std::uint8_t> shortHost(h1.data(), h1.size() - 1);
+    const std::array<OutputBlock, 2> shortView{{
+        OutputBlock{TrackKind::Programme, asSpan(p1)},
+        OutputBlock{TrackKind::Host, shortHost}}};
+    expectStructuralReject(shortView, kFrames, kFrames, OwnerError::bad_shape, 1,
+                           "structural: one short output view rejects the whole callback");
+    expectStructuralReject(block0, 0, kFrames, OwnerError::late_block, 0,
+                           "structural: replaying the committed interval is late");
+
+    // Future retry for the same interval still commits once.
+    const std::array<OutputBlock, 2> block1{{
+        OutputBlock{TrackKind::Programme, asSpan(p1)},
+        OutputBlock{TrackKind::Host, asSpan(h1)}}};
+    const OwnerResult retry = owner.submit(ticket, domain, block1, kFrames, kFrames);
+    check(retry.ok && retry.committed && owner.expectedFirstFrame() == 2 * kFrames &&
+              staging->status().pending == 1 && staging->status().enqueued == 2 &&
+              writer.pumpOnce().ok && programme->appends.size() == 2 &&
+              host->appends.size() == 2 &&
+              programme->appends[1].bytes == std::vector<std::uint8_t>(p1.begin(), p1.end()) &&
+              host->appends[1].bytes == std::vector<std::uint8_t>(h1.begin(), h1.end()),
+          "structural: a future retry commits the intended interval after all rejections");
+
+    // Independent spans carrying equal legal digital silence (including
+    // negative zero) are a valid callback; identical content is not an
+    // alias when the storage is distinct.
+    std::array<std::uint8_t, 4 * kBytesPerFrame> silentA{};
+    for (std::size_t f = 0; f < kFrames; ++f) {
+        silentA[f * 8 + 3] = 0x00; // +0.0f / +0.0f
+        silentA[f * 8 + 7] = 0x80; // right -0.0f
+    }
+    const auto silentB = silentA;
+    check(silentA.data() != silentB.data() &&
+              std::equal(silentA.begin(), silentA.end(), silentB.begin()),
+          "structural: silent fixtures are equal at distinct addresses");
+    const std::array<OutputBlock, 2> silence{{
+        OutputBlock{TrackKind::Programme, asSpan(silentA)},
+        OutputBlock{TrackKind::Host, asSpan(silentB)}}};
+    const OwnerResult silent = owner.submit(ticket, domain, silence, 2 * kFrames, kFrames);
+    check(silent.ok && silent.committed && owner.expectedFirstFrame() == 3 * kFrames &&
+              writer.pumpOnce().ok && programme->appends.size() == 3 &&
+              host->appends.size() == 3 &&
+              programme->appends[2].bytes == std::vector<std::uint8_t>(silentA.begin(), silentA.end()) &&
+              host->appends[2].bytes == std::vector<std::uint8_t>(silentB.begin(), silentB.end()),
+          "structural: independent equal silent buffers are accepted bit-exactly");
+
+    check(owner.stop().ok && writer.drainAndFinish().ok &&
+              writer.phase() == WriterPhase::finished &&
+              take->status().phase == CoordinatorPhase::complete &&
+              take->status().committedFrames == 3 * kFrames &&
+              programme->seals.size() == 1 && programme->seals[0] == 3 * kFrames &&
+              host->seals.size() == 1 && host->seals[0] == 3 * kFrames,
+          "structural: only the three accepted coherent blocks complete and seal once");
+}
+
 } // namespace
 
 int main() {
     try {
         mixerCallbackSubmitsOneCompleteCoherentBlock();
+        structuralRejectionsPreserveRetryAndAcceptIndependentSilence();
         std::cout << "same_clock_block_owner: one-callback coherent block facade ok\n";
         return 0;
     } catch (const std::exception& error) {

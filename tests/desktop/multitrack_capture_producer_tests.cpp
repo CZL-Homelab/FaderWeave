@@ -296,6 +296,14 @@ void validatesCompleteBatchBeforeAssemblerAndPreservesMute() {
                  "producer: duplicate role in batch is rejected");
     check(duplicateResult.trackIndex == 1, "producer: duplicate role reports the offending slot");
     assertUntouched("producer: duplicate role leaves all state unchanged");
+    const std::array<CaptureTrackBlock, 3> duplicateView{{
+        goodBatch[0], goodBatch[1], CaptureTrackBlock{TrackKind::Guest, pFrames}}};
+    const auto duplicateViewResult = push(duplicateView, 0, kFrames);
+    expectReject(duplicateViewResult, CaptureBlockError::duplicate_view,
+                 "producer: duplicate source view under another role is rejected");
+    check(duplicateViewResult.trackIndex == 2,
+          "producer: duplicate source view reports the offending slot");
+    assertUntouched("producer: duplicate source view leaves all state unchanged");
     const std::array<CaptureTrackBlock, 3> unknownBatch{{
         goodBatch[0], goodBatch[1],
         CaptureTrackBlock{static_cast<TrackKind>(99), gFrames}}};
@@ -321,11 +329,11 @@ void validatesCompleteBatchBeforeAssemblerAndPreservesMute() {
     expectReject(push(goodBatch, kFrames, kFrames), CaptureBlockError::wrong_frame_range,
                  "producer: out-of-sequence firstFrame is rejected");
     assertUntouched("producer: wrong frame position leaves all state unchanged");
-    const std::array<Frame, kFrames - 1> threeFrames{};
+    const std::array<Frame, kFrames - 1> threeFramesP{}, threeFramesH{}, threeFramesG{};
     const std::array<CaptureTrackBlock, 3> threeFrameBatch{{
-        CaptureTrackBlock{TrackKind::Programme, threeFrames},
-        CaptureTrackBlock{TrackKind::Host, threeFrames},
-        CaptureTrackBlock{TrackKind::Guest, threeFrames}}};
+        CaptureTrackBlock{TrackKind::Programme, threeFramesP},
+        CaptureTrackBlock{TrackKind::Host, threeFramesH},
+        CaptureTrackBlock{TrackKind::Guest, threeFramesG}}};
     expectReject(push(threeFrameBatch, 0, kFrames - 1), CaptureBlockError::wrong_frame_range,
                  "producer: count differing from the fixed block period is rejected");
     assertUntouched("producer: wrong count leaves all state unchanged");
