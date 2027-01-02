@@ -1515,6 +1515,318 @@ void preparedHandoffGateRollbackAndProducerWriterRetry() {
     }
 }
 
+void preparedControlLifecycleCoversFailuresTerminalAndNextTakeReset() {
+    using namespace fw::multitrack_control;
+    const auto roster = programmeHost();
+    const ClockDomain domain{81, true};
+
+    // Pre-provision validation/arm failures own no files/sinks and
+    // leave the coordinator idle. A valid arm is prepared-but-not-running:
+    // no sink is touched and callback handoff is refused until activation.
+    {
+        auto programme = std::make_unique<MemorySink>();
+        auto host = std::make_unique<MemorySink>();
+        MultiTrackTakeCoordinator take(8);
+        MultiTrackStaging staging(4, 2, 8, 4);
+        SameClockStemAssembler assembler(staging, take, 8, 4);
+        SameClockBlockOwner owner(assembler);
+        StagingWriterAdapter writer(staging, take);
+        check(!validatePreparedControl(0, 4, 4, roster).ok &&
+                  !validatePreparedControl(8, 0, 4, roster).ok &&
+                  !validatePreparedControl(8, 4, 0, roster).ok,
+              "lifecycle: invalid geometry is rejected before any object changes");
+        const auto badDestination = armPreparedTake(take, roster, "../escape", 1);
+        check(!badDestination.ok &&
+                  badDestination.error == PreparedTakeError::destination_rejected &&
+                  badDestination.rolledBack && take.phase() == CoordinatorPhase::idle,
+              "lifecycle: destination rejection leaves an idle coordinator");
+        const auto wrongGeneration = armPreparedTake(take, roster, "lifecycle-wrong-gen", 2);
+        check(!wrongGeneration.ok && wrongGeneration.error == PreparedTakeError::arm_rejected &&
+                  wrongGeneration.rolledBack && take.phase() == CoordinatorPhase::idle,
+              "lifecycle: arm rejection consumes no generation and stays idle");
+        const auto armed = armPreparedTake(take, roster, "lifecycle-armed", 1);
+        check(armed.ok && !armed.rolledBack && take.phase() == CoordinatorPhase::armed &&
+                  staging.status().phase == StagingPhase::idle &&
+                  owner.status().phase == OwnerPhase::idle && writer.phase() == WriterPhase::idle &&
+                  programme->appends.empty() && host->appends.empty() &&
+                  programme->seals.empty() && host->seals.empty() &&
+                  !callbackHandoffReady(take, staging, owner, writer, 1, TakeTicket{}, domain),
+              "lifecycle: prepared-but-not-running owns no sink and is not handoff-ready");
+        check(take.stop().ok && take.phase() == CoordinatorPhase::idle &&
+                  staging.status().phase == StagingPhase::idle &&
+                  programme->seals.empty() && host->seals.empty(),
+              "lifecycle: abandoning an armed take resets the coordinator without touching sinks");
+        check(armPreparedTake(take, roster, "lifecycle-invalid-activation", 2).ok,
+              "lifecycle: next prepared take arms after reset");
+        const PreparedActivation invalid{roster, std::span<const SinkBinding>{},
+                                         "lifecycle-invalid-activation", 2, domain};
+        const auto failed = activatePreparedTake(take, staging, owner, writer, invalid);
+        check(!failed.ok && failed.error == PreparedTakeError::invalid_parameters &&
+                  failed.rolledBack && take.phase() == CoordinatorPhase::idle &&
+                  staging.status().phase == StagingPhase::idle &&
+                  owner.status().phase == OwnerPhase::idle && writer.phase() == WriterPhase::idle &&
+                  programme->appends.empty() && host->appends.empty() &&
+                  programme->seals.empty() && host->seals.empty(),
+              "lifecycle: invalid activation rolls back the armed coordinator only");
+    }
+
+    // Bind rejection happens before any MultiTrack/sink binding exists.
+    {
+        auto programme = std::make_unique<MemorySink>();
+        auto host = std::make_unique<MemorySink>();
+        MultiTrackTakeCoordinator take(8);
+        MultiTrackStaging staging(4, 2, 8, 4);
+        SameClockStemAssembler assembler(staging, take, 8, 4);
+        SameClockBlockOwner owner(assembler);
+        StagingWriterAdapter writer(staging, take);
+        check(armPreparedTake(take, roster, "lifecycle-bind-ok", 1).ok,
+              "lifecycle-bind: prepared take arms");
+        const std::array<SinkBinding, 2> bindings{{
+            SinkBinding{TrackKind::Programme, programme.get()},
+            SinkBinding{TrackKind::Host, host.get()}}};
+        const PreparedActivation wrongDestination{roster, bindings,
+                                                  "lifecycle-bind-wrong", 1, domain};
+        const auto failed =
+            activatePreparedTake(take, staging, owner, writer, wrongDestination);
+        check(!failed.ok && failed.error == PreparedTakeError::bind_rejected &&
+                  failed.rolledBack && take.phase() == CoordinatorPhase::idle &&
+                  staging.status().phase == StagingPhase::idle &&
+                  owner.status().phase == OwnerPhase::idle && writer.phase() == WriterPhase::idle &&
+                  programme->appends.empty() && host->appends.empty() &&
+                  programme->seals.empty() && host->seals.empty(),
+              "lifecycle-bind: rejected binding rolls back coordinator without touching sinks");
+    }
+
+    // Staging start failure occurs after begin bound the sinks; rollback
+    // stops the coordinator and seals the bound sinks once at prefix 0.
+    {
+        auto programme = std::make_unique<MemorySink>();
+        auto host = std::make_unique<MemorySink>();
+        MultiTrackTakeCoordinator take(8);
+        MultiTrackStaging staging(4, 2, 8, 4);
+        SameClockStemAssembler assembler(staging, take, 8, 4);
+        SameClockBlockOwner owner(assembler);
+        StagingWriterAdapter writer(staging, take);
+        const TakeTicket prior{1, 1, 9999};
+        check(staging.start(1, prior) &&
+                  staging.requestAbort(prior, StagingAbortReason::interrupted),
+              "lifecycle-start: staging pre-bound to a prior generation");
+        staging.producerStop();
+        check(staging.completeAbort(prior) &&
+                  staging.status().phase == StagingPhase::aborted,
+              "lifecycle-start: prior staging is terminal before activation");
+        check(armPreparedTake(take, roster, "lifecycle-start", 1).ok,
+              "lifecycle-start: prepared take arms");
+        const std::array<SinkBinding, 2> bindings{{
+            SinkBinding{TrackKind::Programme, programme.get()},
+            SinkBinding{TrackKind::Host, host.get()}}};
+        const PreparedActivation activation{roster, bindings, "lifecycle-start", 1, domain};
+        const auto failed = activatePreparedTake(take, staging, owner, writer, activation);
+        check(!failed.ok && failed.error == PreparedTakeError::staging_start_failed &&
+                  failed.rolledBack && take.phase() == CoordinatorPhase::idle &&
+                  staging.status().phase == StagingPhase::aborted &&
+                  owner.status().phase == OwnerPhase::idle && writer.phase() == WriterPhase::idle &&
+                  programme->appends.empty() && host->appends.empty() &&
+                  programme->seals.size() == 1 && programme->seals[0] == 0 &&
+                  host->seals.size() == 1 && host->seals[0] == 0,
+              "lifecycle-start: start failure resets coordinator and seals bound sinks once");
+    }
+
+    // Owner bind failure aborts the started staging and resets the
+    // coordinator; the failed owner stays idle.
+    {
+        auto programme = std::make_unique<MemorySink>();
+        auto host = std::make_unique<MemorySink>();
+        MultiTrackTakeCoordinator take(8);
+        MultiTrackStaging staging(4, 2, 8, 4);
+        SameClockStemAssembler assembler(staging, take, 8, 4);
+        SameClockBlockOwner owner(assembler);
+        StagingWriterAdapter writer(staging, take);
+        check(armPreparedTake(take, roster, "lifecycle-owner-bind", 1).ok,
+              "lifecycle-owner: prepared take arms");
+        const std::array<SinkBinding, 2> bindings{{
+            SinkBinding{TrackKind::Programme, programme.get()},
+            SinkBinding{TrackKind::Host, host.get()}}};
+        const PreparedActivation activation{roster, bindings, "lifecycle-owner-bind", 1,
+                                            ClockDomain{82, false}};
+        const auto failed = activatePreparedTake(take, staging, owner, writer, activation);
+        check(!failed.ok && failed.error == PreparedTakeError::owner_bind_failed &&
+                  failed.rolledBack && take.phase() == CoordinatorPhase::idle &&
+                  staging.status().phase == StagingPhase::aborted &&
+                  owner.status().phase == OwnerPhase::idle && writer.phase() == WriterPhase::idle &&
+                  programme->appends.empty() && host->appends.empty() &&
+                  programme->seals.size() == 1 && programme->seals[0] == 0 &&
+                  host->seals.size() == 1 && host->seals[0] == 0,
+              "lifecycle-owner: untrusted domain aborts staging and resets coordinator");
+    }
+
+    // Writer bind failure happens after owner bind succeeded. Rollback
+    // must also quiesce that owner so no open owner remains on aborted
+    // staging, while leaving the pre-existing writer binding untouched.
+    {
+        auto oldProgramme = std::make_unique<MemorySink>();
+        auto oldHost = std::make_unique<MemorySink>();
+        auto programme = std::make_unique<MemorySink>();
+        auto host = std::make_unique<MemorySink>();
+        MultiTrackTakeCoordinator take(8);
+        MultiTrackStaging staging(4, 2, 8, 4);
+        SameClockStemAssembler assembler(staging, take, 8, 4);
+        SameClockBlockOwner owner(assembler);
+        StagingWriterAdapter writer(staging, take);
+        check(armPreparedTake(take, roster, "lifecycle-writer-old", 1).ok,
+              "lifecycle-writer: prior take arms");
+        const std::array<SinkBinding, 2> oldBindings{{
+            SinkBinding{TrackKind::Programme, oldProgramme.get()},
+            SinkBinding{TrackKind::Host, oldHost.get()}}};
+        check(take.bindSinks(oldBindings, "lifecycle-writer-old", 1).ok,
+              "lifecycle-writer: prior sinks bind");
+        const auto [oldBegin, oldTicketOpt] = take.begin(1);
+        check(oldBegin.ok && oldTicketOpt.has_value(), "lifecycle-writer: prior take begins");
+        const TakeTicket oldTicket = *oldTicketOpt;
+        check(staging.start(1, oldTicket) && writer.bind(oldTicket),
+              "lifecycle-writer: prior writer binds and stays bound");
+        check(staging.requestAbort(oldTicket, StagingAbortReason::interrupted),
+              "lifecycle-writer: prior staging closes");
+        staging.producerStop();
+        check(staging.completeAbort(oldTicket) && take.stop().ok &&
+                  take.phase() == CoordinatorPhase::idle,
+              "lifecycle-writer: prior take resets for a new generation");
+        check(armPreparedTake(take, roster, "lifecycle-writer-fail", 2).ok,
+              "lifecycle-writer: new take arms without reusing the old writer");
+        const std::array<SinkBinding, 2> bindings{{
+            SinkBinding{TrackKind::Programme, programme.get()},
+            SinkBinding{TrackKind::Host, host.get()}}};
+        const PreparedActivation activation{roster, bindings, "lifecycle-writer-fail", 2, domain};
+        const auto failed = activatePreparedTake(take, staging, owner, writer, activation);
+        check(!failed.ok && failed.error == PreparedTakeError::writer_bind_failed &&
+                  failed.rolledBack && take.phase() == CoordinatorPhase::idle &&
+                  staging.status().phase == StagingPhase::aborted &&
+                  owner.status().phase == OwnerPhase::aborted &&
+                  owner.status().lastError == OwnerError::abort_pending &&
+                  writer.phase() == WriterPhase::bound && writer.ticket() == oldTicket &&
+                  programme->appends.empty() && host->appends.empty() &&
+                  programme->seals.size() == 1 && programme->seals[0] == 0 &&
+                  host->seals.size() == 1 && host->seals[0] == 0,
+              "lifecycle-writer: failed writer bind quiesces owner and resets coordinator");
+    }
+
+    // Successful activation is handoff-ready before any callback; a
+    // terminal drained take exposes read-only terminal status, rejects
+    // revival, and resets staging/coordinator for a clean next take
+    // driven through the real capture producer/writer/assembler code.
+    {
+        auto programme = std::make_unique<MemorySink>();
+        auto host = std::make_unique<MemorySink>();
+        MultiTrackTakeCoordinator take(8);
+        MultiTrackStaging staging(4, 2, 8, 4);
+        SameClockStemAssembler assembler(staging, take, 8, 4);
+        SameClockBlockOwner owner(assembler);
+        StagingWriterAdapter writer(staging, take);
+        check(armPreparedTake(take, roster, "lifecycle-success-1", 1).ok,
+              "lifecycle-success: take arms");
+        const std::array<SinkBinding, 2> bindings{{
+            SinkBinding{TrackKind::Programme, programme.get()},
+            SinkBinding{TrackKind::Host, host.get()}}};
+        const PreparedActivation activation{roster, bindings, "lifecycle-success-1", 1, domain};
+        const auto active = activatePreparedTake(take, staging, owner, writer, activation);
+        check(active.ok && !active.rolledBack &&
+                  take.phase() == CoordinatorPhase::running &&
+                  staging.status().phase == StagingPhase::open && staging.status().nextFrame == 0 &&
+                  owner.status().phase == OwnerPhase::open && writer.phase() == WriterPhase::bound &&
+                  programme->appends.empty() && host->appends.empty() &&
+                  programme->seals.empty() && host->seals.empty(),
+              "lifecycle-success: activation binds all controls before any sink write");
+        const TakeTicket ticket = take.currentTicket();
+        check(ticket.valid() &&
+                  callbackHandoffReady(take, staging, owner, writer, 1, ticket, domain),
+              "lifecycle-success: fully activated take is allocation-free handoff-ready");
+        std::array<std::array<std::uint8_t, 4 * 8>, 2> bytes{};
+        for (std::size_t t = 0; t < bytes.size(); ++t)
+            for (std::size_t i = 0; i < bytes[t].size(); ++i)
+                bytes[t][i] = static_cast<std::uint8_t>(0x23 + t * 71 + i * 3);
+        const std::array<OutputBlock, 2> outputs{{
+            OutputBlock{TrackKind::Programme,
+                        std::span<const std::uint8_t>(bytes[0].data(), bytes[0].size())},
+            OutputBlock{TrackKind::Host,
+                        std::span<const std::uint8_t>(bytes[1].data(), bytes[1].size())}}};
+        check(owner.submit(ticket, domain, outputs, 0, 4).committed &&
+                  writer.pumpOnce().hadBlock &&
+                  take.status().phase == CoordinatorPhase::running,
+              "lifecycle-success: one coherent callback commits and pumps once");
+        check(owner.stop().ok && writer.drainAndFinish().ok &&
+                  writer.phase() == WriterPhase::finished &&
+                  take.status().phase == CoordinatorPhase::complete &&
+                  take.status().committedFrames == 4 &&
+                  take.status().boundTrackCount == 2 &&
+                  take.status().boundDestination == "lifecycle-success-1" &&
+                  !take.status().ticket.valid() &&
+                  programme->appends.size() == 1 && host->appends.size() == 1 &&
+                  programme->seals.size() == 1 && programme->seals[0] == 4 &&
+                  host->seals.size() == 1 && host->seals[0] == 4,
+              "lifecycle-success: explicit stop and writer ack finish terminal take");
+        const CoordinatorStatus beforeStatus = take.status();
+        const CoordinatorStatus afterStatus = take.status();
+        check(beforeStatus.phase == afterStatus.phase &&
+                  beforeStatus.committedFrames == afterStatus.committedFrames &&
+                  beforeStatus.boundDestination == afterStatus.boundDestination &&
+                  !owner.submit(ticket, domain, outputs, 4, 4).ok &&
+                  owner.status().phase == OwnerPhase::stopped &&
+                  !writer.drainAndFinish().ok && writer.phase() == WriterPhase::finished &&
+                  take.status().phase == CoordinatorPhase::complete,
+              "lifecycle-success: terminal status is read-only and revival is refused");
+        check(take.stop().ok && take.phase() == CoordinatorPhase::idle &&
+                  staging.status().phase == StagingPhase::closed &&
+                  programme->appends.size() == 1 && host->appends.size() == 1,
+              "lifecycle-success: reset after terminal drain keeps old sink artifacts untouched");
+
+        // Fresh next-take objects over the recycled staging/coordinator,
+        // driven by the real capture producer (provider), writer and
+        // assembler implementation instead of the owner facade.
+        auto nextProgramme = std::make_unique<MemorySink>();
+        auto nextHost = std::make_unique<MemorySink>();
+        SameClockStemAssembler assembler2(staging, take, 8, 4);
+        fw::test::SameClockSyntheticBlockProducer producer2(assembler2);
+        StagingWriterAdapter writer2(staging, take);
+        check(armPreparedTake(take, roster, "lifecycle-success-2", 2).ok,
+              "lifecycle-next: recycled take arms generation 2");
+        const std::array<SinkBinding, 2> nextBindings{{
+            SinkBinding{TrackKind::Programme, nextProgramme.get()},
+            SinkBinding{TrackKind::Host, nextHost.get()}}};
+        check(take.bindSinks(nextBindings, "lifecycle-success-2", 2).ok,
+              "lifecycle-next: next sinks bind");
+        const auto [nextBegin, nextTicketOpt] = take.begin(2);
+        check(nextBegin.ok && nextTicketOpt.has_value() &&
+                  staging.start(2, *nextTicketOpt) &&
+                  producer2.bind(2, *nextTicketOpt, domain, roster) &&
+                  writer2.bind(*nextTicketOpt),
+              "lifecycle-next: real provider/writer/assembler bind the new generation");
+        const TakeTicket ticket2 = *nextTicketOpt;
+        std::array<std::array<Frame, 4>, 2> frames{};
+        for (std::size_t t = 0; t < frames.size(); ++t)
+            for (std::size_t i = 0; i < 4; ++i)
+                frames[t][i] = Frame{0.11f + static_cast<float>(t) * 0.2f +
+                                         static_cast<float>(i) * 0.01f,
+                                     -0.07f - static_cast<float>(i) * 0.02f};
+        const std::array<fw::test::CaptureTrackBlock, 2> batch{{
+            fw::test::CaptureTrackBlock{TrackKind::Programme, frames[0]},
+            fw::test::CaptureTrackBlock{TrackKind::Host, frames[1]}}};
+        const std::array<bool, 2> unmuted{{false, false}};
+        check(producer2.pushBlock(ticket2, domain, batch, 0, 4, unmuted).committed &&
+                  writer2.pumpOnce().hadBlock && producer2.stop().ok &&
+                  writer2.drainAndFinish().ok &&
+                  writer2.phase() == WriterPhase::finished &&
+                  take.status().phase == CoordinatorPhase::complete &&
+                  take.status().generation == 2 &&
+                  take.status().committedFrames == 4 &&
+                  take.status().boundDestination == "lifecycle-success-2" &&
+                  nextProgramme->appends.size() == 1 && nextHost->appends.size() == 1 &&
+                  nextProgramme->seals.size() == 1 && nextProgramme->seals[0] == 4 &&
+                  nextHost->seals.size() == 1 && nextHost->seals[0] == 4 &&
+                  programme->appends.size() == 1 && programme->seals[0] == 4,
+              "lifecycle-next: explicit provider stop -> writer ack completes next take");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1528,6 +1840,7 @@ int main() {
         stalledWriterKeepsOwnerSubmitAllocationFreeAndExplicitlyFull();
         boundedSyntheticCopyByteCountForOneTwoThreeTracks();
         preparedHandoffGateRollbackAndProducerWriterRetry();
+        preparedControlLifecycleCoversFailuresTerminalAndNextTakeReset();
         std::cout << "same_clock_block_owner: one-callback coherent block facade ok\n";
         return 0;
     } catch (const std::exception& error) {

@@ -141,38 +141,60 @@ namespace prepared_control_detail {
 
 inline PreparedControlResult rollback(
     MultiTrackTakeCoordinator& take, MultiTrackStaging* startedStaging,
-    TakeTicket ticket, PreparedTakeError error, std::size_t trackIndex) noexcept {
+    block_owner::SameClockBlockOwner* boundOwner, TakeTicket ticket,
+    PreparedTakeError error, std::size_t trackIndex) noexcept {
+    // Quiesce only objects this activation actually bound. A caller's
+    // pre-existing owner/writer/staging is never touched on an early
+    // failure before this activation acquired it.
+    bool ownerClosed = true;
+    if (boundOwner != nullptr) {
+        if (boundOwner->status().phase == block_owner::OwnerPhase::open) {
+            // Producer abort quiesce only: the writer handshake is not
+            // faked here, but the owner must not remain open on a
+            // rolled-back staging/take.
+            (void)boundOwner->abort();
+        }
+        ownerClosed = boundOwner->status().phase != block_owner::OwnerPhase::open;
+    }
     bool stagingClosed = true;
     if (startedStaging != nullptr) {
-        const auto stagingStatus = startedStaging->status();
-        if (stagingStatus.phase == StagingPhase::open) {
+        auto stagingStatus = startedStaging->status();
+        if (stagingStatus.phase == StagingPhase::open ||
+            stagingStatus.phase == StagingPhase::draining) {
             (void)startedStaging->requestAbort(
                 ticket, multitrack_staging::StagingAbortReason::interrupted);
+            stagingStatus = startedStaging->status();
+        }
+        if (stagingStatus.phase == StagingPhase::aborting) {
             startedStaging->producerStop();
             stagingClosed = startedStaging->completeAbort(ticket);
-        } else if (stagingStatus.phase == StagingPhase::draining) {
-            startedStaging->producerStop();
-            const auto after = startedStaging->status();
-            stagingClosed = after.phase == StagingPhase::closed;
         } else {
             stagingClosed = stagingStatus.phase == StagingPhase::closed ||
                             stagingStatus.phase == StagingPhase::aborted ||
                             stagingStatus.phase == StagingPhase::idle;
         }
     }
-    (void)take.stop();
+    if (!take.stop().ok && take.phase() != multitrack_take::CoordinatorPhase::idle) {
+        // A seal failure during cancel keeps the failed core as evidence
+        // on the first stop; the documented second stop confirms reset.
+        (void)take.stop();
+    }
     const bool coordinatorReset =
         take.phase() == multitrack_take::CoordinatorPhase::idle;
-    return {false, error, trackIndex, stagingClosed && coordinatorReset};
+    return {false, error, trackIndex,
+            ownerClosed && stagingClosed && coordinatorReset};
 }
 
 } // namespace prepared_control_detail
 
 // Bind supplied sinks and start the existing controls in their strict
-// order. On any failure the already-started control objects are
-// rolled back (staging aborted, coordinator stopped/cancelled), so a
-// failed activation cannot remain running; caller-owned files are
-// rolled back by the caller that created them.
+// order. On any failure only the objects this activation actually
+// acquired are rolled back: a bound owner is quiesced, started staging
+// is aborted, the coordinator is stopped/reset to idle, and an
+// untouched pre-existing owner/writer/staging is left alone. A failed
+// activation therefore cannot leave an open owner on aborted staging
+// or a running coordinator; caller-owned files are rolled back by the
+// caller that created them.
 inline PreparedControlResult activatePreparedTake(
     MultiTrackTakeCoordinator& take, MultiTrackStaging& staging,
     block_owner::SameClockBlockOwner& owner, StagingWriterAdapter& writer,
@@ -181,30 +203,30 @@ inline PreparedControlResult activatePreparedTake(
         activation.roster.size() > take_authorization::kMaxTakeTracks ||
         activation.generation == 0)
         return prepared_control_detail::rollback(
-            take, nullptr, TakeTicket{}, PreparedTakeError::invalid_parameters, 0);
+            take, nullptr, nullptr, TakeTicket{}, PreparedTakeError::invalid_parameters, 0);
     const auto bind = take.bindSinks(activation.bindings, activation.destination,
                                      activation.generation);
     if (!bind.ok) {
         return prepared_control_detail::rollback(
-            take, nullptr, TakeTicket{}, PreparedTakeError::bind_rejected, 0);
+            take, nullptr, nullptr, TakeTicket{}, PreparedTakeError::bind_rejected, 0);
     }
     const auto [beginResult, ticket] = take.begin(activation.generation);
     if (!beginResult.ok || !ticket.has_value()) {
         return prepared_control_detail::rollback(
-            take, nullptr, TakeTicket{}, PreparedTakeError::begin_rejected, 0);
+            take, nullptr, nullptr, TakeTicket{}, PreparedTakeError::begin_rejected, 0);
     }
     if (!staging.start(activation.generation, *ticket)) {
         return prepared_control_detail::rollback(
-            take, nullptr, *ticket, PreparedTakeError::staging_start_failed, 0);
+            take, nullptr, nullptr, *ticket, PreparedTakeError::staging_start_failed, 0);
     }
     if (!owner.bind(activation.generation, *ticket, activation.domain,
                     activation.roster)) {
         return prepared_control_detail::rollback(
-            take, &staging, *ticket, PreparedTakeError::owner_bind_failed, 0);
+            take, &staging, nullptr, *ticket, PreparedTakeError::owner_bind_failed, 0);
     }
     if (!writer.bind(*ticket)) {
         return prepared_control_detail::rollback(
-            take, &staging, *ticket, PreparedTakeError::writer_bind_failed, 0);
+            take, &staging, &owner, *ticket, PreparedTakeError::writer_bind_failed, 0);
     }
     return {true, PreparedTakeError::none, 0, false};
 }

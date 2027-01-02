@@ -2771,6 +2771,35 @@ void preparedTakeCaptureAbortPrefixAndReadFailureClassification() {
           "capture-abort: rejected read failure leaves current state and files unchanged");
 }
 
+void preparedTakeActivationFailureRollsBackOwnedSinks() {
+    using namespace assembler_test;
+    const std::array<auth::TakeTrack, 2> roster{
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Host)};
+    TempDir dir;
+    PreparedWavTakeRequest request;
+    request.directory = dir.path;
+    request.destination = "prepared-activation-rollback";
+    request.roster = roster;
+    request.channels = 1;
+    request.sampleRate = 48000;
+    request.bytesPerFrame = 4;
+    request.framesPerBlock = 4;
+    request.capacityBlocks = 4;
+    request.generation = 1;
+    request.domain = ma::ClockDomain{181, false}; // Owner bind rejects untrusted domain.
+    const auto failed = PreparedWavTake::create(request);
+    bool directoryEmpty = true;
+    for (const auto& entry : std::filesystem::directory_iterator(dir.path)) {
+        (void)entry;
+        directoryEmpty = false;
+    }
+    check(!failed.ok && !failed.take &&
+              failed.error == PreparedTakeError::owner_bind_failed &&
+              failed.trackIndex == 0 && failed.filesCleaned && directoryEmpty,
+          "prepared-activation: failed owner bind rolls back both owned sinks and all files");
+}
+
 void disposableSinkAndPreparedCleanupRespectOwnedFilesAndPaths() {
     using namespace assembler_test;
     const std::vector<std::uint8_t> sentinel{'S', 'E', 'N', 'T', 'I', 'N', 'E', 'L'};
@@ -3010,6 +3039,7 @@ int main() {
     preparedWavTakePreprovisionsAndRollsBackFailedCreation();
     preparedTakeManifestRequiresSameOwnerGenerationAndLayout();
     preparedTakeCaptureAbortPrefixAndReadFailureClassification();
+    preparedTakeActivationFailureRollsBackOwnedSinks();
     fileFinalizationFaultsAreTerminalAndPreserveExistingArtifacts();
     preparedTakeFailedCreatePreservesExistingCompletedArtifacts();
     disposableSinkAndPreparedCleanupRespectOwnedFilesAndPaths();
