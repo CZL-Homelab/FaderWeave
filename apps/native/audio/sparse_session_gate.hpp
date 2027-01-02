@@ -49,15 +49,16 @@
 //     source values (including casts from unknown enumerators)
 //     without touching state.
 //   * The single owner assigns every control command an explicit,
-//     strictly increasing controlVersion. The gate keeps only the
-//     high-water mark of control versions it has seen from a
-//     trusted source (highestControlVersion()). A command is a new
-//     epoch only when its version is strictly greater than that
-//     mark. Equal (duplicate) or lower (stale/delayed) versions are
+//     strictly increasing controlVersion starting above zero. The
+//     gate keeps only the high-water mark of control versions it
+//     has seen from a trusted source (highestControlVersion()). A
+//     command is a new epoch only when its version is strictly
+//     greater than that mark. Version 0 (the default/unset value)
+//     and equal (duplicate) or lower (stale/delayed) versions are
 //     rejected with stale_control and never install, never issue a
-//     ticket and never move the mark. A replayed command can
-//     therefore never be mistaken for a new authorisation, no
-//     matter which SparseState it carries.
+//     ticket and never move the mark. A replayed or unversioned
+//     command can therefore never be mistaken for a new
+//     authorisation, no matter which SparseState it carries.
 //   * The mark is recorded BEFORE install, so it advances even
 //     when a newer command's plan is illegal. A failed high-version
 //     proposal permanently consumes its version: the old state
@@ -143,7 +144,8 @@ public:
 
     // Highest trusted-source controlVersion seen so far (0 before
     // any trusted proposal). Never decreases, never wraps: a
-    // strictly greater version is required for a new epoch.
+    // strictly greater version is required for a new epoch, so
+    // version 0 is stale even on a fresh gate.
     std::uint64_t highestControlVersion() const noexcept { return highestControlVersion_; }
     // True only while a ticket issued by the latest successful
     // trusted proposal is still current. Any trusted failure
@@ -189,15 +191,14 @@ public:
         // install, so a failure below can never leave the old
         // ticket usable.
         currentTicket_.reset();
-        if (hasControlVersion_ && controlVersion <= highestControlVersion_) {
-            // Duplicate or delayed command: reject, do not install,
-            // do not issue a ticket, do not move the mark.
+        if (controlVersion <= highestControlVersion_) {
+            // Unversioned, duplicate or delayed command: reject, do
+            // not install, do not issue a ticket, do not move the mark.
             return SubmitResult{false, GateError::stale_control, controlVersion,
                                 highestControlVersion_, std::nullopt};
         }
         // New epoch: record the high-water mark BEFORE install,
         // so an illegal plan still consumes this version.
-        hasControlVersion_ = true;
         highestControlVersion_ = controlVersion;
         try {
             SparseState draft = state; // Copy before install: a throw here
@@ -236,7 +237,6 @@ private:
     std::optional<SparseState> savedState_; // Last successful plan, verbatim.
     std::optional<fw::sparse_exec::Executor::Ticket> currentTicket_;
     std::uint64_t highestControlVersion_ = 0; // High-water mark, see header.
-    bool hasControlVersion_ = false;          // Whether any trusted version seen.
 };
 
 } // namespace fw::sparse_gate

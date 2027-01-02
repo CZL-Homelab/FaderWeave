@@ -442,6 +442,48 @@ void publisherAllocationFailureFailsClosed() {
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "alloc: recovery bind v3");
     check(session.render(good.blocks, sink).published(), "alloc: recovered bind publishes again");
 }
+void zeroVersionIsNeverAnEpoch() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    // Zero is the default/unset control version. Even a request that
+    // would otherwise fail missing-roster must be rejected as stale,
+    // before conversion, and must not authorize or bind anything.
+    SessionBindResult zero = session.bind(unmappedRequest(m), 0, 4);
+    check(!zero.ok && zero.error == SessionError::stale_control &&
+          zero.controlVersion == 0 && zero.highestControlVersion == 0 &&
+          !session.bound() && !session.authorized() &&
+          session.highestControlVersion() == 0 && session.currentSnapshot() == nullptr,
+          "zero control version rejected on fresh session without converting");
+    checkNoSnapshot(session, "zero-version fresh rejection leaves no snapshot");
+    checkUnboundRender(session, sink, "render after fresh zero-version rejection publishes nothing");
+
+    // Version 1 is still the first valid epoch after the rejected zero.
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok,
+          "version 1 is first accepted session epoch");
+    Inputs good = makeInputs({*session.localInputIdFor(1001), *session.localInputIdFor(1002)},
+                             {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(good.blocks, sink).published() && sink.calls == 1,
+          "v1 session publishes after zero-version rejection");
+
+    // On a bound session zero is stale like any other lower version:
+    // the old snapshot/ticket are dropped, high-water stays at 1, and
+    // the previous roster is not re-authorised by zero.
+    SessionBindResult staleZero = session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 0, 4);
+    check(!staleZero.ok && staleZero.error == SessionError::stale_control &&
+          staleZero.controlVersion == 0 && staleZero.highestControlVersion == 1 &&
+          session.highestControlVersion() == 1,
+          "zero control version is stale on a bound session and does not move high-water");
+    checkNoSnapshot(session, "zero-version stale proposal drops binding and snapshot");
+    checkUnboundRender(session, sink, "render after stale zero-version proposal publishes nothing");
+
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).ok,
+          "recovery bind v2 after stale zero-version proposal");
+    Inputs recovered = makeInputs({*session.localInputIdFor(1001), *session.localInputIdFor(1002)},
+                                  {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(recovered.blocks, sink).published() && sink.calls == 2,
+          "recovered v2 session publishes again");
+}
 } // namespace
 
 int main() {
@@ -457,6 +499,7 @@ int main() {
     explicitUnbindDropsSnapshotWithoutConsuming();
     conversionAllocationFailureFailsClosed();
     publisherAllocationFailureFailsClosed();
+    zeroVersionIsNeverAnEpoch();
     std::cout << "sparse_matrix_shadow_session_tests: all checks passed\n";
     return 0;
 }

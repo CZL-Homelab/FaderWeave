@@ -47,15 +47,16 @@
 // Authority: external control versions, as in SessionGate.
 //
 //   * The single owner assigns every bind an explicit, strictly
-//     increasing controlVersion. The session keeps only the
-//     high-water mark of trusted versions it has seen
-//     (highestControlVersion()). A bind is a new epoch only when
-//     its version is strictly greater than that mark. Equal
-//     (duplicate) or lower (stale/delayed) versions are rejected
-//     with stale_control, unbind the publisher and clear the
-//     snapshot without converting anything. A replay can therefore
-//     never re-authorise a superseded roster, no matter which
-//     Matrix it carries.
+//     increasing controlVersion starting above zero. The session
+//     keeps only the high-water mark of trusted versions it has
+//     seen (highestControlVersion()). A bind is a new epoch only
+//     when its version is strictly greater than that mark.
+//     Version 0 (the default/unset value) and equal (duplicate) or
+//     lower (stale/delayed) versions are rejected with
+//     stale_control, unbind the publisher and clear the snapshot
+//     without converting anything. A replay or unversioned command
+//     can therefore never re-authorise a superseded roster, no
+//     matter which Matrix it carries.
 //   * The mark is recorded BEFORE conversion and publisher bind,
 //     so every trusted new-version attempt -- missing roster,
 //     conversion failure, publisher shape failure or invalid
@@ -128,7 +129,8 @@ public:
 
     // Session high-water mark: highest trusted controlVersion seen
     // (0 before any trusted proposal). Never decreases; a strictly
-    // greater version is required for a new bind epoch.
+    // greater version is required for a new bind epoch, so version 0
+    // is stale even before any bind.
     std::uint64_t highestControlVersion() const noexcept { return highestControlVersion_; }
 
     // True only while a snapshot is bound and its publisher binding
@@ -207,8 +209,9 @@ public:
                                      fw::sparse_gate::GateError::none,
                                      controlVersion, highestControlVersion_};
         }
-        if (hasControlVersion_ && controlVersion <= highestControlVersion_) {
-            // Old/duplicate command: fail closed without converting.
+        if (controlVersion <= highestControlVersion_) {
+            // Unversioned/old/duplicate command: fail closed without
+            // converting.
             failClosed();
             return SessionBindResult{false, SessionError::stale_control,
                                      fw::sparse_shadow::ShadowError::none,
@@ -217,7 +220,6 @@ public:
         }
         // New trusted epoch: record the mark before any work, so a
         // failure below still consumes this version.
-        hasControlVersion_ = true;
         highestControlVersion_ = controlVersion;
         if (!request.externalIdentity.has_value()) {
             failClosed();
@@ -311,7 +313,6 @@ private:
     fw::sparse_publish::BlockPublisher publisher_; // Sole instance; never exposed.
     std::optional<fw::sparse_shadow::ShadowResult> current_; // Current binding only.
     std::uint64_t highestControlVersion_ = 0; // External control high-water mark.
-    bool hasControlVersion_ = false;          // Whether any trusted version seen.
 };
 
 } // namespace fw::sparse_shadow_session
