@@ -230,9 +230,13 @@ void Matrix::replace(const Matrix& next) noexcept {
     auto updated = next.effects;
     updated.retainSlots(effects);
     modes = next.modes;
-    std::array<bool, maxOutputs> busChanged{};
+    std::array<bool, maxOutputs> busStructural{};
     for (unsigned j=0; j<outputs; ++j) {
-        busChanged[j] = fx::rewired(effects.rack(fx::bus, j), updated.rack(fx::bus, j));
+        const auto before = effects.rack(fx::bus, j), after = updated.rack(fx::bus, j);
+        busStructural[j] = fx::structural(before, after);
+        if (busStructural[j]) restart.localBus[j] = 0;
+        else restart.localBus[j] |= fx::localBypassChanges(before, after);
+        restart.localBus[j] |= next.restart.localBus[j];
         const bool reset = alignment[j].reset || alignment[j].frames != next.alignment[j].frames;
         alignment[j] = next.alignment[j];
         alignment[j].reset |= reset;
@@ -240,10 +244,16 @@ void Matrix::replace(const Matrix& next) noexcept {
     for (unsigned i = 0; i < inputs; ++i) {
         processing[i] = next.processing[i];
         for (unsigned j = 0; j < outputs; ++j) {
+            auto& flag = restart[i][j];
+            const auto before = effects.rack(i, j), after = updated.rack(i, j);
+            const bool structural = fx::structural(before, after);
+            const auto local = fx::localBypassChanges(before, after);
             // A branch may close and reopen in two UI updates within a
-            // single packet. Keep the privacy boundary until consumed.
-            restart[i][j] = restart[i][j] || next.restart[i][j] || !open(next.sends[i][j]) ||
-                busChanged[j] || fx::rewired(effects.rack(i, j), updated.rack(i, j));
+            // single packet. Keep that privacy boundary separate from a
+            // local wet/bypass boundary until consumed.
+            flag.hard = flag.hard || next.restart[i][j].hard ||
+                !open(next.sends[i][j]) || busStructural[j] || structural;
+            flag.local |= local | next.restart[i][j].local;
             sends[i][j] = next.sends[i][j];
         }
     }
@@ -339,7 +349,7 @@ void Mixer::apply(const Matrix& next) noexcept {
     if (next.inputs != mix.inputs || next.outputs != mix.outputs)
         meters.fxCompressor.fill({});
     std::array<bool, maxOutputs> resetBus{};
-    std::array<bool, maxOutputs> localBus{};
+    std::array<bool, maxOutputs> finalBusLocal{};
     for (unsigned j = 0; j < next.outputs; ++j) {
         const auto before = mix.effects.rack(fx::bus, j), after = next.effects.rack(fx::bus, j);
         resetBus[j] = fx::structural(before, after);
@@ -349,8 +359,9 @@ void Mixer::apply(const Matrix& next) noexcept {
             clearFxCompressor(after);
         }
         const auto local = fx::localBypassChanges(before, after);
-        localBus[j] = !resetBus[j] && local != 0;
-        if (localBus[j]) clearLocal(before, after, local);
+        finalBusLocal[j] = !resetBus[j] && local != 0;
+        const auto pending = resetBus[j] ? 0 : (local | next.restart.localBus[j]);
+        if (pending) clearLocal(before, after, pending);
         if (relocated(before, after) || mix.modes[j] != next.modes[j]) {
             effects.clear(after);
             clearFxCompressor(after);
@@ -369,11 +380,14 @@ void Mixer::apply(const Matrix& next) noexcept {
             const bool structural = fx::structural(before, after);
             const auto local = fx::localBypassChanges(before, after);
             const bool localOnly = !structural && local != 0;
+            const bool hard = next.restart[i][j].hard;
+            const bool legacyRestart = next.restart[i][j].local != 0 ||
+                next.restart.localBus[j] != 0;
             // A local wet/bypass change must not cut the route path or reset
             // neighboring processors. Coalesced route restarts still flush.
-            const bool ignoreRestart = localOnly || (localBus[j] && !structural);
-            if ((next.restart[i][j] && !ignoreRestart) || !open(next.sends[i][j]) || !wasOpen ||
-                resetBus[j] || structural) {
+            const bool ignoreRestart = localOnly || (finalBusLocal[j] && !structural);
+            if (hard || !open(next.sends[i][j]) || !wasOpen || resetBus[j] || structural ||
+                (legacyRestart && !ignoreRestart)) {
                 path.gain = {};
                 path.cursor.skip(sources[i].end());
                 path.clearDelay();
@@ -387,8 +401,8 @@ void Mixer::apply(const Matrix& next) noexcept {
                 // Do not keep flushing a shared return just because some
                 // unrelated send on this bus was already closed.
                 if (wasOpen) clearBus[j] = true;
-            } else if (localOnly) {
-                clearLocal(before, after, local);
+            } else if (localOnly || next.restart[i][j].local != 0) {
+                clearLocal(before, after, local | next.restart[i][j].local);
             } else if (relocated(before, after)) {
                 effects.clear(after);
                 clearFxCompressor(after);
