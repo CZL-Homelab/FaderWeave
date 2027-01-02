@@ -914,6 +914,70 @@ int main() {
         CHECK(session.epoch(1) == epoch1 && session.currentTicket(1) == ticket1);
     }
 
+    // Budget arithmetic never wraps or underflows, and an estimate is a
+    // bounded snapshot rather than an authorization: a saturated candidate
+    // cannot report a small peak, an empty target lane reports zero lane
+    // bytes with the peer counted as other, and a later lane replacement is
+    // re-evaluated from fresh committed state instead of reusing the old
+    // snapshot.
+    {
+        ListenerDelaySession session;
+        CHECK(session.configure(0, trusted(1), 31, delayPlan(37),
+                                bindings(InputId::HostMic, InputId::HostMic)));
+        const auto before = session.resourceBudget();
+        constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+        CHECK(before.replacementPeakBytes(0) ==
+              before.totalSteadyBytes + before.metadataBudgetBytes);
+        CHECK(before.replacementPeakBytes(kMax) == kMax);
+        CHECK(before.replacementPeakBytes(kMax - before.totalSteadyBytes) == kMax);
+        CHECK(before.metadataBudgetBytes ==
+              LatencyCompensatorBank::metadataBudgetBytes);
+        CHECK(before.metadataBudgetBytes < kMax / 2); // Constant itself did not wrap.
+
+        const auto emptyOther = session.estimateConfigure(
+            1, trusted(2), 31, delayPlan(11),
+            bindings(InputId::HostMic, InputId::HostMic));
+        CHECK(emptyOther.ok());
+        CHECK(emptyOther.laneSteadyBytes == 0);
+        CHECK(emptyOther.otherLaneSteadyBytes ==
+              LatencyCompensator::storageBytes);
+        CHECK(emptyOther.totalSteadyBytes ==
+              emptyOther.laneSteadyBytes + emptyOther.otherLaneSteadyBytes);
+        CHECK(emptyOther.replacementPeakBytes ==
+              emptyOther.totalSteadyBytes +
+                  emptyOther.bank.nextSteadyBytes +
+                  emptyOther.metadataBudgetBytes);
+
+        const auto ticket0 = session.currentTicket(0);
+        const auto epoch0 = session.epoch(0);
+        const auto oldEstimate = session.estimateConfigure(
+            0, trusted(1), 31, fanPlan(2, 10),
+            bindJoins(2, InputId::HostMic));
+        CHECK(oldEstimate.ok() &&
+              oldEstimate.bank.currentSteadyBytes ==
+                  LatencyCompensator::storageBytes);
+        CHECK(session.currentTicket(0) == ticket0 && session.epoch(0) == epoch0);
+
+        CHECK(session.configure(0, trusted(1), 31, fanPlan(3, 10),
+                                bindJoins(3, InputId::HostMic)));
+        const auto freshEstimate = session.estimateConfigure(
+            0, trusted(1), 31, fanPlan(2, 10),
+            bindJoins(2, InputId::HostMic));
+        CHECK(freshEstimate.ok() &&
+              freshEstimate.bank.currentSteadyBytes ==
+                  3 * LatencyCompensator::storageBytes);
+        CHECK(freshEstimate.totalSteadyBytes ==
+              3 * LatencyCompensator::storageBytes);
+        CHECK(oldEstimate.bank.currentSteadyBytes ==
+              LatencyCompensator::storageBytes); // Pure value, never re-read as authority.
+        CHECK(session.configure(0, trusted(1), 31, fanPlan(2, 10),
+                                bindJoins(2, InputId::HostMic)));
+        const auto fresh = session.resourceBudget();
+        CHECK(fresh.lanes[0].nonZeroEdges == 2 &&
+              fresh.lanes[1].steadyBytes == 0 &&
+              fresh.totalSteadyBytes == 2 * LatencyCompensator::storageBytes);
+    }
+
     // Read-only estimate/prepare consistency with an existing different old
     // lane across 0/1/10/11 non-zero edges and failed/invalid/moved-from
     // candidates. Query and failure never alter either lane's ticket/history;
