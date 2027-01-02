@@ -489,6 +489,90 @@ void checkOrderedDeliveryGate(const std::vector<std::uint8_t>& programme,
               silentResult.info.originFrame == origin,
           "delivery-gate: equal silent data from independent identities is accepted");
 }
+
+// Rebuild a tiny valid fixture with a different committed frame count
+// and fwck origin, copying only synthetic bytes already produced by the
+// disposable sink. Handy for boundary checks without creating files.
+std::vector<std::uint8_t> rewriteWavFrames(const std::vector<std::uint8_t>& source,
+                                           std::uint32_t frames, std::uint32_t origin) {
+    check(source.size() >= 44 + 24, "range-fixture: source has header + fwck");
+    const std::size_t sourceFwck = source.size() - 24;
+    const std::uint32_t sourceDataBytes = readU32LE(source, 40);
+    check(sourceFwck == 44 + sourceDataBytes && sourceDataBytes != 0,
+          "range-fixture: source has a non-empty data payload");
+    const std::uint32_t bytesPerFrame = readU16LE(source, 32);
+    const std::size_t dataBytes = static_cast<std::size_t>(frames) * bytesPerFrame;
+    check(dataBytes <= static_cast<std::size_t>(UINT32_MAX - 36 - 24),
+          "range-fixture: requested data fits RIFF");
+    std::vector<std::uint8_t> out(44 + dataBytes + 24, 0);
+    std::copy(source.begin(), source.begin() + 44, out.begin());
+    for (std::size_t i = 0; i < dataBytes; ++i)
+        out[44 + i] = source[44 + (i % sourceDataBytes)];
+    const std::size_t fwck = 44 + dataBytes;
+    std::copy(source.begin() + static_cast<std::ptrdiff_t>(sourceFwck), source.end(),
+              out.begin() + static_cast<std::ptrdiff_t>(fwck));
+    writeU32LE(out, 4, static_cast<std::uint32_t>(36 + dataBytes + 24));
+    writeU32LE(out, 40, static_cast<std::uint32_t>(dataBytes));
+    writeU32LE(out, fwck + 8, origin);
+    writeU32LE(out, fwck + 20, frames);
+    return out;
+}
+
+void checkBoundedMetadataRange(const std::vector<std::uint8_t>& source,
+                               std::uint32_t origin) {
+    const auto expectAccepted = [](const std::vector<std::uint8_t>& bytes,
+                                   std::uint32_t frames, std::uint32_t expectedOrigin,
+                                   std::uint64_t expectedEnd, const char* message) {
+        const std::array<std::span<const std::uint8_t>, 2> tracks{
+            std::span<const std::uint8_t>(bytes), std::span<const std::uint8_t>(bytes)};
+        const WavDeliveryResult result = validateWavDelivery(tracks);
+        check(result.ok && result.error == WavDeliveryError::none &&
+                  result.info.originFrame == expectedOrigin &&
+                  result.info.committedFrames == frames &&
+                  result.info.metadataRangeStart == expectedOrigin &&
+                  result.info.metadataRangeEnd == expectedEnd,
+              message);
+    };
+    const auto expectFailure = [](const std::vector<std::uint8_t>& bytes,
+                                  WavDeliveryError expected, const char* message) {
+        const std::vector<std::uint8_t> snapshot = bytes;
+        const std::array<std::span<const std::uint8_t>, 2> tracks{
+            std::span<const std::uint8_t>(bytes), std::span<const std::uint8_t>(bytes)};
+        const WavDeliveryResult result = validateWavDelivery(tracks);
+        check(!result.ok && result.error == expected &&
+                  wavDeliveryErrorName(result.error) != "none" && bytes == snapshot,
+              message);
+    };
+
+    const std::uint32_t maxTake = auth::kMaxTakeFrames;
+    expectAccepted(source, 8, origin, static_cast<std::uint64_t>(origin) + 8,
+                   "metadata-range: normal fixture range is origin + committed");
+    const std::vector<std::uint8_t> zeroPrefix = rewriteWavFrames(source, 0, origin);
+    expectAccepted(zeroPrefix, 0, origin, origin,
+                   "metadata-range: zero-frame prefix is a valid empty metadata interval");
+    const std::vector<std::uint8_t> shortPrefix = rewriteWavFrames(source, 4, origin);
+    expectAccepted(shortPrefix, 4, origin, static_cast<std::uint64_t>(origin) + 4,
+                   "metadata-range: short recovered prefix stays valid metadata");
+
+    const std::vector<std::uint8_t> nearMax = rewriteWavFrames(source, 4, 0xFFFFFFFCu);
+    expectAccepted(nearMax, 4, 0xFFFFFFFCu, std::uint64_t{0x100000000ULL},
+                   "metadata-range: near-max origin uses a 64-bit exclusive end");
+    const std::vector<std::uint8_t> maxIndex = rewriteWavFrames(source, 1, 0xFFFFFFFFu);
+    expectAccepted(maxIndex, 1, 0xFFFFFFFFu, std::uint64_t{0x100000000ULL},
+                   "metadata-range: last uint32 frame index fits one frame");
+    const std::vector<std::uint8_t> overflow = rewriteWavFrames(source, 2, 0xFFFFFFFFu);
+    expectFailure(overflow, WavDeliveryError::absolute_interval_overflow,
+                  "metadata-range: interval past the uint32 frame space is rejected");
+
+    const std::vector<std::uint8_t> maxCommitted = rewriteWavFrames(source, maxTake, origin);
+    expectAccepted(maxCommitted, maxTake,
+                   origin, static_cast<std::uint64_t>(origin) + maxTake,
+                   "metadata-range: committed at kMaxTakeFrames is accepted");
+    const std::vector<std::uint8_t> tooMany =
+        rewriteWavFrames(source, maxTake + 1, origin);
+    expectFailure(tooMany, WavDeliveryError::committed_out_of_range,
+                  "metadata-range: committed past kMaxTakeFrames is rejected");
+}
 } // namespace assembler_test
 
 void assemblerWriterDisposableWavEndToEnd() {
@@ -586,12 +670,16 @@ void assemblerWriterDisposableWavEndToEnd() {
               delivery.info.sampleRate == f.kSampleRate &&
               delivery.info.bytesPerFrame == f.kBytesPerFrame &&
               delivery.info.committedFrames == 8 && delivery.info.dataBytes == 32 &&
-              delivery.info.riffSize == 36 + 32 + 24,
+              delivery.info.riffSize == 36 + 32 + 24 &&
+              delivery.info.metadataRangeStart == f.kOriginFrame &&
+              delivery.info.metadataRangeEnd ==
+                  static_cast<std::uint64_t>(f.kOriginFrame) + 8,
           "assembler-wav: delivery gate accepts the shared origin/rate/bytes/frames/lengths");
     checkDeliveryRejections(programmeFile, hostFile, f.kOriginFrame, f.kSampleRate,
                             f.kBytesPerFrame, 8);
     checkOrderedDeliveryGate(programmeFile, hostFile, f.kOriginFrame, f.kSampleRate,
                              f.kBytesPerFrame, 8);
+    checkBoundedMetadataRange(hostFile, f.kOriginFrame);
     check(readFile(f.programme.path()) == programmeFile &&
               readFile(f.host.path()) == hostFile,
           "assembler-wav: delivery gate leaves both temporary wav files byte-for-byte unchanged");
