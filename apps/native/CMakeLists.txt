@@ -90,6 +90,12 @@ add_executable(fw_echo_reference_capture_timing_tests ../../tests/desktop/echo_r
 target_include_directories(fw_echo_reference_capture_timing_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME echo-reference-capture-timing COMMAND fw_echo_reference_capture_timing_tests)
 set_tests_properties(echo-reference-capture-timing PROPERTIES TIMEOUT 30)
+# Header-only host-consent decision mapping: test-only entry, linked
+# into no library or host, like the listener-provenance entries above.
+add_executable(fw_host_consent_tests ../../tests/desktop/host_consent_tests.cpp)
+target_include_directories(fw_host_consent_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME host-consent COMMAND fw_host_consent_tests)
+set_tests_properties(host-consent PROPERTIES TIMEOUT 30)
 # Header-only take authorization gate: test-only entry, linked into no
 # library or host, like echo-reference-admission above.
 add_executable(fw_take_authorization_tests ../../tests/desktop/take_authorization_tests.cpp)
