@@ -1,6 +1,6 @@
 name: Bug report · 问题反馈
 description: Report a reproducible defect in the mixer, graph, launchers or MCP.
-labels: ["bug", "needs triage"]
+labels: ["bug", "priority: untriaged", "needs triage"]
 body:
   - type: markdown
     attributes:
@@ -8,6 +8,45 @@ body:
         **This report is public. 可以用中文填写。**
         Use synthetic labels. Omit codes, launch links, user paths, recordings and session files.
         [Report vulnerabilities privately](https://github.com/CZL-Homelab/FaderWeave/security/advisories/new).
+
+        Use a plain title. Maintainers assign the ID and check labels.
+        标题无需自行编号。维护者按 [Issue 登记与标签规范 / Registration guide](https://github.com/CZL-Homelab/FaderWeave/blob/main/docs/feedback-register.md) 核对编号和标签。
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected areas · 涉及模块
+      multiple: true
+      options:
+        - Node canvas · 节点画布
+        - Presets · 预设管理
+        - Rendering · 界面渲染
+        - Mixer and inspector · 混音台与检查器
+        - Routing and matrix · 路由与矩阵
+        - Hydra integration · Hydra 集成
+        - MCP inspection · MCP 检查
+        - UI and translation · 界面与翻译
+        - Tests · 测试代码
+        - CI and packaging · 自动检查与打包
+        - Release · 版本分发
+        - Documentation · 文档
+        - Other or unsure · 其他或不确定
+    validations:
+      required: true
+  - type: dropdown
+    id: topics
+    attributes:
+      label: Topics and requirements · 功能与专项要求
+      description: Choose only what applies. 可选，多选，仅勾选本次涉及的内容。
+      multiple: true
+      options:
+        - Import and export · 导入导出
+        - Preview before applying · 应用前预览
+        - Wiring · 端口与连线
+        - Mixing sources · 多路混音
+        - Static analysis · 静态分析
+        - Experiment · 原型实验
+        - Performance · 性能
+        - Accessibility · 无障碍
   - type: dropdown
     id: mode
     attributes:
