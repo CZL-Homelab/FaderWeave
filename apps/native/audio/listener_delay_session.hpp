@@ -31,12 +31,14 @@
 #include "latency_bank.hpp"
 #include "listener_provenance.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <span>
+#include <utility>
 
 namespace fw {
 
@@ -210,22 +212,37 @@ private:
     static bool validBindings(const LatencyAlignment::Plan& plan, unsigned allowedMask,
                               std::span<const EdgeSourceBinding> bindings) noexcept {
         if (bindings.size() > LatencyAlignment::maxEdges) return false;
-        for (std::size_t i = 0; i < bindings.size(); ++i) {
+        // Index the bounded binding set once: validate each item, sort by
+        // edge identity, reject adjacent duplicates and binary-search the
+        // plan's stateful edges. No allocation runs here (control side).
+        struct EdgeKey {
+            unsigned from = 0;
+            unsigned to = 0;
+        };
+        const auto less = [](const EdgeKey& a, const EdgeKey& b) noexcept {
+            return a.from != b.from ? a.from < b.from : a.to < b.to;
+        };
+        std::array<EdgeKey, LatencyAlignment::maxEdges> indexed{};
+        const std::size_t count = bindings.size();
+        for (std::size_t i = 0; i < count; ++i) {
             const auto& b = bindings[i];
-            if (!plan.hasLegalEdge(b.from, b.to)) return false;
             const unsigned raw = static_cast<unsigned>(b.source);
             if (raw >= listener_provenance::kInputCount) return false;
             if ((allowedMask & (1u << raw)) == 0) return false; // Excluded source attribution.
-            for (std::size_t j = 0; j < i; ++j)
-                if (bindings[j].from == b.from && bindings[j].to == b.to)
-                    return false; // Duplicate/ambiguous edge attribution.
+            if (!plan.hasLegalEdge(b.from, b.to)) return false;
+            indexed[i] = EdgeKey{b.from, b.to};
         }
+        const std::span<EdgeKey> sorted(indexed.data(), count);
+        std::sort(sorted.begin(), sorted.end(), less);
+        for (std::size_t i = 1; i < count; ++i)
+            if (sorted[i].from == sorted[i - 1].from && sorted[i].to == sorted[i - 1].to)
+                return false; // Duplicate/ambiguous edge attribution.
         // Every stateful edge must be explicitly attributed before install.
         for (const auto& c : plan.compensations()) {
-            bool bound = false;
-            for (const auto& b : bindings)
-                if (b.from == c.from && b.to == c.to) { bound = true; break; }
-            if (!bound) return false;
+            const auto it = std::lower_bound(sorted.begin(), sorted.end(),
+                                             EdgeKey{c.from, c.to}, less);
+            if (it == sorted.end() || it->from != c.from || it->to != c.to)
+                return false;
         }
         return true;
     }
