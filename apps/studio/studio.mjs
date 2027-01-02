@@ -100,7 +100,12 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   const globals = globalShortcuts({model,state,post,fire:button=>macros.fireGlobal(button),
     refresh() { macros.refresh(); render(); }});
   const macros = mountMacros({model,panel,apply,show,globals});
-  const recorder = recorderTransport({model,state,post,changed:deck.record});
+  // Read-only stem diagnostic snapshot over the private sendMix counters.
+  // Never flushes: unlike the device-picker revision closure, calling
+  // sendMix here would post a mix plan. `queued` is booleanized so the
+  // recorder can only pass it to the diagnostic gate, not schedule work.
+  const recorder = recorderTransport({model,state,post,changed:deck.record,
+    stemSnapshot: () => ({ revision, queued: !!queued })});
   const picker = devicePicker({model,state,panel,show,close,post,recorder,query,commit:commitDevices,
     stop:()=>action('stop-engine'),render,revision:()=>{ if (queued) sendMix(); return revision; },
     changed(id) {
