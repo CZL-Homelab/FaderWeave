@@ -1748,6 +1748,45 @@ int main() {
         CHECK(peerTailOut[6].l == 0.75f && peerTailOut[6].r == -0.25f);
     }
 
+    // Bounded control/projection path: read-only receipt/budget queries,
+    // compensation lookup, approved projection and one planned edge process
+    // perform no heap allocation (assertion uses the same counting operator
+    // new; armed with an unreachable fail index so it only counts).
+    {
+        using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+        static_assert(std::is_trivially_copyable_v<Scope::PlanReceipt>);
+        static_assert(sizeof(Scope::PlanReceipt) <= 64);
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        auto bank = std::make_unique<SyncBank>();
+        ObservedListenerDelaySession session;
+        Scope lane(1, session, 0);
+        const auto bind = bindBoth(InputId::HostMic);
+        const auto plan = delayPlan(37);
+        CHECK(lane.beginClock() && lane.configureApproved(1, matrix, plan, bind));
+        const auto receipt = lane.planReceipt();
+        std::vector<Frame> block(64, Frame{0.0f, 0.0f});
+        block[0] = Frame{1.0f, 0.5f};
+        Matrix projected = matrix;
+        unsigned frames = 0;
+        const std::size_t metadata = ListenerDelaySession::metadataBudgetBytes;
+        armAllocationFault(std::numeric_limits<std::size_t>::max());
+        const bool ok =
+            receipt.valid() && lane.planReceipt() == receipt &&
+            lane.compensation(receipt, 1, 3, frames) && frames == 37 &&
+            session.estimateConfigure(0, 1, matrix, trusted(1), plan, bind).problem ==
+                ObservedListenerDelaySession::EstimateProblem::staleControlVersion &&
+            session.resourceBudget().metadataBudgetBytes == metadata &&
+            lane.projectNativeAlignment(projected, receipt, 0, 1, 3, bank.get()) &&
+            projected.alignment[0].frames == 37 &&
+            lane.processPlanned(receipt, InputId::HostMic, 1, 3,
+                                std::span<const Frame>(block.data(), block.size()),
+                                std::span<Frame>(block.data(), block.size()));
+        const auto allocations = allocationFaultCount;
+        allocationFaultArmed = false;
+        CHECK(ok && allocations == 0);
+    }
+
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "observed_listener_delay_session_tests: ok\n";
     return 0;
