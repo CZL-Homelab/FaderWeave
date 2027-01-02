@@ -44,6 +44,21 @@ static LA::Plan delayPlan(unsigned proc) {
         {{1, 3}, {2, 3}});
 }
 
+// Dry node 1 fans out to `joins` processing branches of `proc` frames, so
+// each dry edge 1->join needs `proc` frames of compensation.
+static LA::Plan fanPlan(unsigned joins, unsigned proc) {
+    std::vector<Node> nodes{nd(1, NodeClass::passthrough)};
+    std::vector<LA::Edge> edges;
+    for (unsigned j = 0; j < joins; ++j) {
+        const unsigned src = 2 + j, join = 2 + joins + j;
+        nodes.push_back(nd(src, NodeClass::processing, proc));
+        nodes.push_back(nd(join, NodeClass::passthrough));
+        edges.push_back({1, join});
+        edges.push_back({src, join});
+    }
+    return LA::compute(nodes, edges);
+}
+
 static Matrix probeMatrix() {
     Matrix matrix;
     matrix.inputs = 5;
@@ -64,6 +79,18 @@ static std::vector<Frame> impulse(std::size_t n) {
 using Binding = ObservedListenerDelaySession::EdgeSourceBinding;
 static std::vector<Binding> bindBoth(InputId source) {
     return {{1, 3, source}, {2, 3, source}};
+}
+static std::vector<Binding> bindJoins(unsigned joins, InputId source) {
+    std::vector<Binding> bindings;
+    bindings.reserve(joins);
+    for (unsigned j = 0; j < joins; ++j)
+        bindings.push_back({1, 2 + joins + j, source});
+    return bindings;
+}
+static bool sameFrames(const std::vector<Frame>& a, const std::vector<Frame>& b) {
+    return a.size() == b.size() &&
+           std::equal(a.begin(), a.end(), b.begin(),
+                      [](Frame x, Frame y) { return x.l == y.l && x.r == y.r; });
 }
 
 template <typename T>
@@ -635,6 +662,128 @@ int main() {
         const auto lane1Tail = run(session, 1, lane1Ticket, InputId::HostMic,
                                    impulse(64));
         CHECK(firstNonzero(lane1Tail) == 6); // Lane 1 history survived all.
+    }
+
+    // Resource-budget prepare failure and zero-copy zero-delay edges in the
+    // real dual-lane observed session. Lane 0's 11-non-zero-edge replacement
+    // exceeds the bank budget: the wrapper consumes the version and
+    // invalidates Lane 0 (old ticket refused, old pending impulse never
+    // leaks), while Lane 1 keeps its exact ticket, epoch and pending tail.
+    // After Lane 0 recovers on a newer version and source, Lane 1's legal
+    // zero-delay edge is zero-copy in place for its bound source only, and
+    // wrong ticket/source, unknown edge and partial overlap publish nothing.
+    {
+        ObservedListenerDelaySession session;
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        open(matrix, InputId::PhoneMic, 1);
+        open(matrix, InputId::HostMic, 2);
+        open(matrix, InputId::PhoneMic, 2);
+        CHECK(session.configure(0, 1, matrix, trusted(1), delayPlan(37),
+                                bindBoth(InputId::HostMic)));
+        CHECK(session.configure(1, 1, matrix, trusted(2), delayPlan(11),
+                                bindBoth(InputId::HostMic)));
+        const auto lane0Ticket = session.currentTicket(0);
+        const auto lane1Ticket = session.currentTicket(1);
+        const auto lane0Epoch = session.epoch(0);
+        const auto lane1Epoch = session.epoch(1);
+        const unsigned bothBits =
+            (1u << static_cast<unsigned>(InputId::HostMic)) |
+            (1u << static_cast<unsigned>(InputId::PhoneMic));
+        CHECK(session.allowedMask(0) == bothBits);
+        CHECK(session.allowedMask(1) == bothBits);
+
+        std::vector<Frame> pending0(20, Frame{0.0f, 0.0f});
+        pending0[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(0, lane0Ticket, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(pending0.data(), pending0.size()),
+                              std::span<Frame>(pending0.data(), pending0.size())));
+        CHECK(firstNonzero(pending0) == -1);
+        std::vector<Frame> pending1(5, Frame{0.0f, 0.0f});
+        pending1[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(1, lane1Ticket, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(pending1.data(), pending1.size()),
+                              std::span<Frame>(pending1.data(), pending1.size())));
+        CHECK(firstNonzero(pending1) == -1);
+
+        const auto overBudget = fanPlan(11, 10);
+        CHECK(overBudget.ok());
+        CHECK(overBudget.compensations().size() == 11);
+        CHECK(!session.configure(0, 2, matrix, trusted(1), overBudget,
+                                 bindJoins(11, InputId::HostMic)));
+        CHECK(!session.configured(0));
+        CHECK(session.epoch(0) == lane0Epoch + 1);
+        CHECK(session.highestControlVersion(0) == 2);
+        CHECK(session.openMask(0) == 0 && session.allowedMask(0) == 0);
+        CHECK(!session.currentTicket(0).valid());
+        expectRefused(session, 0, lane0Ticket, InputId::HostMic);
+        expectRefused(session, 0, lane0Ticket, InputId::PhoneMic);
+
+        CHECK(session.configured(1));
+        CHECK(session.epoch(1) == lane1Epoch);
+        CHECK(session.highestControlVersion(1) == 1);
+        CHECK(session.currentTicket(1) == lane1Ticket);
+        CHECK(session.openMask(1) == bothBits && session.allowedMask(1) == bothBits);
+
+        // Fresh Lane 0 plan/source on a strictly newer version; the old
+        // pending impulse (which would surface at frame 17 here) never leaks.
+        CHECK(session.configure(0, 3, matrix, trusted(1), delayPlan(37),
+                                bindBoth(InputId::PhoneMic)));
+        CHECK(session.configured(0));
+        const auto recoveredTicket = session.currentTicket(0);
+        CHECK(recoveredTicket.valid() && recoveredTicket != lane0Ticket);
+        CHECK(session.epoch(0) == lane0Epoch + 2);
+        std::vector<Frame> fresh(64, Frame{0.0f, 0.0f});
+        fresh[0] = Frame{-0.75f, 0.25f};
+        CHECK(session.process(0, recoveredTicket, InputId::PhoneMic, 1, 3,
+                              std::span<const Frame>(fresh.data(), fresh.size()),
+                              std::span<Frame>(fresh.data(), fresh.size())));
+        CHECK(firstNonzero(fresh) == 37);
+        CHECK(fresh[37].l == -0.75f && fresh[37].r == 0.25f);
+        CHECK(fresh[17].l == 0.0f && fresh[17].r == 0.0f);
+        expectRefused(session, 0, lane0Ticket, InputId::PhoneMic);
+
+        // Lane 1 legal zero-delay edge (2->3) is transparent in place for its
+        // bound source and does not drain its pending delayed edge (1->3).
+        std::vector<Frame> zeroIn = impulse(12);
+        const auto zeroSnapshot = zeroIn;
+        CHECK(session.process(1, lane1Ticket, InputId::HostMic, 2, 3,
+                              std::span<const Frame>(zeroIn.data(), zeroIn.size()),
+                              std::span<Frame>(zeroIn.data(), zeroIn.size())));
+        CHECK(sameFrames(zeroIn, zeroSnapshot));
+        CHECK(session.process(1, lane1Ticket, InputId::HostMic, 2, 3,
+                              std::span<const Frame>{}, std::span<Frame>{}));
+
+        // PhoneMic is allowed by Lane 1's observed mask but not bound to
+        // either edge; wrong ticket, unknown edge and partial overlap also
+        // write nothing.
+        std::vector<Frame> refused = zeroSnapshot;
+        const auto refuseIn = std::span<const Frame>(refused.data(), refused.size());
+        const auto refuseOut = std::span<Frame>(refused.data(), refused.size());
+        CHECK(!session.process(1, lane1Ticket, InputId::PhoneMic, 2, 3,
+                               refuseIn, refuseOut));
+        CHECK(!session.process(1, lane1Ticket, InputId::PhoneMic, 1, 3,
+                               refuseIn, refuseOut));
+        CHECK(!session.process(1, recoveredTicket, InputId::HostMic, 2, 3,
+                               refuseIn, refuseOut));
+        CHECK(!session.process(1, lane1Ticket, InputId::HostMic, 1, 9,
+                               refuseIn, refuseOut));
+        CHECK(sameFrames(refused, zeroSnapshot));
+
+        std::vector<Frame> shared(16, Frame{9.0f, 9.0f});
+        shared[0] = Frame{1.0f, 0.0f};
+        CHECK(!session.process(1, lane1Ticket, InputId::HostMic, 2, 3,
+                               std::span<const Frame>(shared.data(), 8),
+                               std::span<Frame>(shared.data() + 4, 8)));
+        CHECK(shared[0].l == 1.0f && shared[4].l == 9.0f && shared[11].r == 9.0f);
+
+        // Lane 1's original pending impulse still surfaces exactly at frame 6.
+        std::vector<Frame> lane1Tail(64, Frame{0.0f, 0.0f});
+        CHECK(session.process(1, lane1Ticket, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(lane1Tail.data(), lane1Tail.size()),
+                              std::span<Frame>(lane1Tail.data(), lane1Tail.size())));
+        CHECK(firstNonzero(lane1Tail) == 6);
+        CHECK(lane1Tail[6].l == 1.0f && lane1Tail[6].r == 0.5f);
     }
 
     // Owner-bound tickets distinguish independent observed sessions that
