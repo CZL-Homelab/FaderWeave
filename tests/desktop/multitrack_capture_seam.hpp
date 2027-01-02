@@ -85,6 +85,52 @@ struct FramePackResult {
     std::uint32_t channelIndex = 0; // 0 = left, 1 = right.
 };
 
+// Explicit mapping from a capture-relative block offset to the absolute
+// frame interval recorded by the WAV fwck origin metadata. All sums are
+// computed in 64 bits: the absolute half-open interval [begin, end)
+// must stay within the uint32 frame space (begin <= UINT32_MAX and
+// end <= 2^32), matching validateWavDelivery(). The origin itself is
+// caller-declared metadata, not proof of a hardware clock or source.
+enum class CaptureFrameMapError {
+    none = 0,
+    absolute_overflow,
+};
+
+inline constexpr std::string_view captureFrameMapErrorName(
+    CaptureFrameMapError error) noexcept {
+    switch (error) {
+        case CaptureFrameMapError::none: return "none";
+        case CaptureFrameMapError::absolute_overflow: return "absolute_overflow";
+    }
+    return "unknown";
+}
+
+struct CaptureFrameMapping {
+    bool ok = false;
+    CaptureFrameMapError error = CaptureFrameMapError::none;
+    std::uint64_t absoluteFirstFrame = 0;
+    std::uint64_t absoluteEndFrame = 0; // Exclusive, <= 2^32 when ok.
+};
+
+inline CaptureFrameMapping mapCaptureRelativeFrameRange(
+    std::uint32_t originFrame, std::uint32_t relativeFirstFrame,
+    std::uint32_t count) noexcept {
+    CaptureFrameMapping out;
+    const std::uint64_t begin =
+        static_cast<std::uint64_t>(originFrame) + static_cast<std::uint64_t>(relativeFirstFrame);
+    const std::uint64_t end = begin + static_cast<std::uint64_t>(count);
+    if (begin > std::numeric_limits<std::uint32_t>::max() ||
+        end > (std::uint64_t{1} << 32)) {
+        out.error = CaptureFrameMapError::absolute_overflow;
+        return out;
+    }
+    out.ok = true;
+    out.error = CaptureFrameMapError::none;
+    out.absoluteFirstFrame = begin;
+    out.absoluteEndFrame = end;
+    return out;
+}
+
 namespace capture_seam_detail {
 
 // The wire format is exactly IEEE-754 binary32 little-endian; reject
@@ -213,9 +259,9 @@ inline FramePackResult packStereoFloat32LE(std::span<const fw::Frame> frames,
 // for the entire synchronous pushBlock() call and must not mutate or
 // invalidate them until it returns (validation, transform and the
 // assembler copy all happen inside that call; there is no async
-// snapshot). The ticket/domain/roster are caller assertions, not proof
-// of a real shared hardware clock or authorization beyond the existing
-// assembler/coordinator gates.
+// snapshot). The ticket/domain/roster/origin are caller assertions, not
+// proof of a real shared hardware clock, ordered roster or artifact
+// provenance beyond the existing assembler/coordinator/readback gates.
 enum class CaptureProducerPhase { idle, open, stopped, failed };
 
 enum class CaptureBlockError {
@@ -232,6 +278,7 @@ enum class CaptureBlockError {
     staging_full,
     staging_error,
     assembler_rejected,
+    absolute_range_overflow, // Declared origin + relative offset + count past uint32 frames.
 };
 
 inline constexpr std::string_view captureBlockErrorName(CaptureBlockError error) noexcept {
@@ -249,6 +296,7 @@ inline constexpr std::string_view captureBlockErrorName(CaptureBlockError error)
         case CaptureBlockError::staging_full: return "staging_full";
         case CaptureBlockError::staging_error: return "staging_error";
         case CaptureBlockError::assembler_rejected: return "assembler_rejected";
+        case CaptureBlockError::absolute_range_overflow: return "absolute_range_overflow";
     }
     return "unknown";
 }
@@ -306,7 +354,26 @@ public:
         ticket_ = ticket;
         domain_ = domain;
         expectedFirstFrame_ = 0;
+        hasOriginFrame_ = false;
+        originFrame_ = 0;
         phase_ = CaptureProducerPhase::open;
+        return true;
+    }
+
+    // Optional control-period declaration of the WAV fwck origin frame
+    // that anchors relative capture block 0. Only accepted on an open
+    // producer before its first block; the origin is caller-asserted
+    // metadata, not a clock or authorization proof. When declared,
+    // pushBlock() maps firstFrame/count against it with
+    // mapCaptureRelativeFrameRange() and rejects an out-of-range batch
+    // before packing or touching the assembler, so the rejection
+    // consumes no block.
+    bool setOriginFrame(std::uint32_t originFrame) noexcept {
+        if (phase_ != CaptureProducerPhase::open || expectedFirstFrame_ != 0 ||
+            hasOriginFrame_)
+            return false;
+        hasOriginFrame_ = true;
+        originFrame_ = originFrame;
         return true;
     }
 
@@ -364,6 +431,12 @@ public:
         if (count != framesPerBlock_ || firstFrame != expectedFirstFrame_ ||
             firstFrame > kMultiTrackCapacityFrames - count)
             return fail(CaptureBlockError::wrong_frame_range);
+        if (hasOriginFrame_) {
+            const auto mapped =
+                mapCaptureRelativeFrameRange(originFrame_, firstFrame, count);
+            if (!mapped.ok)
+                return fail(CaptureBlockError::absolute_range_overflow);
+        }
 
         // The whole batch is validated above, so write each track through
         // the private LE transform without the public packer's second
@@ -443,6 +516,8 @@ private:
     take_authorization::TakeTicket ticket_{};
     multitrack_assembler::ClockDomain domain_{};
     std::uint32_t expectedFirstFrame_ = 0;
+    std::uint32_t originFrame_ = 0;
+    bool hasOriginFrame_ = false;
     CaptureProducerPhase phase_ = CaptureProducerPhase::idle;
 };
 

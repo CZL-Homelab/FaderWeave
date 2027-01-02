@@ -692,6 +692,88 @@ void staleProducerStopCannotQuiesceNewTake() {
           "stop-new: new producer still commits normally after the stale stop");
 }
 
+void originBoundaryRejectionConsumesNoBlock() {
+    constexpr std::uint32_t kNearMaxOrigin = 0xFFFFFFFCu;
+    auto programme = std::make_unique<MemorySink>();
+    auto host = std::make_unique<MemorySink>();
+    auto guest = std::make_unique<MemorySink>();
+    auto take = std::make_unique<MultiTrackTakeCoordinator>(kBytesPerFrame);
+    auto staging = std::make_unique<MultiTrackStaging>(2, 3, kBytesPerFrame, kFrames);
+    const TakeTicket ticket = startThreeTake(*take, *staging, *programme, *host, *guest,
+                                             "capture-producer-origin-boundary", 1);
+    auto assembler = std::make_unique<SameClockStemAssembler>(*staging, *take,
+                                                              kBytesPerFrame, kFrames);
+    auto producer = std::make_unique<SameClockSyntheticBlockProducer>(*assembler);
+    const auto roster = programmeHostGuest();
+    check(!producer->setOriginFrame(kNearMaxOrigin),
+          "origin-boundary: origin cannot be declared before bind");
+    check(producer->bind(1, ticket, kDomain, roster), "origin-boundary: producer binds");
+    const bool originSet = producer->setOriginFrame(kNearMaxOrigin);
+    const bool duplicateOrigin = producer->setOriginFrame(kNearMaxOrigin);
+    check(originSet && !duplicateOrigin,
+          "origin-boundary: origin can be declared once before the first block");
+    const CaptureFrameMapping firstMap =
+        mapCaptureRelativeFrameRange(kNearMaxOrigin, 0, kFrames);
+    check(firstMap.ok && firstMap.absoluteFirstFrame == kNearMaxOrigin &&
+              firstMap.absoluteEndFrame == 0x100000000ULL,
+          "origin-boundary: origin plus first 4-frame block fits uint32 end");
+
+    std::array<Frame, kFrames> p0{}, h0{}, g0{}, p1{}, h1{}, g1{};
+    fillSource(p0, TrackKind::Programme, 0.18f);
+    fillSource(h0, TrackKind::Host, 0.22f);
+    fillSource(g0, TrackKind::Guest, 0.26f);
+    fillSource(p1, TrackKind::Programme, 0.58f);
+    fillSource(h1, TrackKind::Host, 0.62f);
+    fillSource(g1, TrackKind::Guest, 0.66f);
+    const std::array<CaptureTrackBlock, 3> batch0{{
+        {TrackKind::Programme, p0}, {TrackKind::Host, h0}, {TrackKind::Guest, g0}}};
+    const std::array<CaptureTrackBlock, 3> batch1{{
+        {TrackKind::Programme, p1}, {TrackKind::Host, h1}, {TrackKind::Guest, g1}}};
+    const auto first = producer->pushBlock(ticket, kDomain, batch0, 0, kFrames);
+    check(first.ok && first.committed, "origin-boundary: first block commits");
+    StagingWriterAdapter writer(*staging, *take);
+    check(writer.bind(ticket) && writer.pumpOnce().ok,
+          "origin-boundary: first block writes to mock sinks");
+    const auto firstP = packedExpected(p0);
+    const auto firstH = packedExpected(h0);
+    const auto firstG = packedExpected(g0);
+    check(programme->appends.size() == 1 && host->appends.size() == 1 &&
+              guest->appends.size() == 1 &&
+              programme->appends[0].bytes == firstP &&
+              host->appends[0].bytes == firstH &&
+              guest->appends[0].bytes == firstG,
+          "origin-boundary: first committed block is exact in all sinks");
+
+    const CaptureFrameMapping nextMap =
+        mapCaptureRelativeFrameRange(kNearMaxOrigin, kFrames, kFrames);
+    check(!nextMap.ok && nextMap.error == CaptureFrameMapError::absolute_overflow,
+          "origin-boundary: next 4-frame block would cross the uint32 origin end");
+    const auto rejected = producer->pushBlock(ticket, kDomain, batch1, kFrames, kFrames);
+    check(!rejected.ok && !rejected.committed &&
+              rejected.error == CaptureBlockError::absolute_range_overflow &&
+              captureBlockErrorName(rejected.error) == "absolute_range_overflow",
+          "origin-boundary: producer rejects the out-of-range block explicitly");
+    check(producer->phase() == CaptureProducerPhase::open &&
+              producer->expectedFirstFrame() == kFrames &&
+              assembler->status().phase == AssemblerPhase::open &&
+              assembler->status().presentTracks == 0 &&
+              assembler->status().expectedFirstFrame == kFrames &&
+              staging->status().phase == StagingPhase::open &&
+              staging->status().pending == 0 && staging->status().enqueued == 1 &&
+              staging->status().nextFrame == kFrames &&
+              programme->appends.size() == 1 && host->appends.size() == 1 &&
+              guest->appends.size() == 1 && programme->seals.empty() &&
+              host->seals.empty() && guest->seals.empty(),
+          "origin-boundary: boundary rejection consumes no block or sink write");
+    check(producer->stop().ok && writer.drainAndFinish().ok &&
+              take->status().phase == CoordinatorPhase::complete &&
+              take->status().committedFrames == kFrames &&
+              programme->seals.size() == 1 && host->seals.size() == 1 &&
+              guest->seals.size() == 1 && programme->seals[0] == kFrames &&
+              host->seals[0] == kFrames && guest->seals[0] == kFrames,
+          "origin-boundary: the already committed 4-frame prefix still seals once");
+}
+
 void threadedProducerDrainRefusalKeepsCommittedPrefixOnce() {
     auto programme = std::make_unique<StallingMemorySink>();
     auto host = std::make_unique<MemorySink>();
@@ -996,6 +1078,7 @@ int main() {
         producerTransformPreservesFiniteExtremeBitsWithoutAllocation();
         oldProducerCannotPolluteNewTake();
         staleProducerStopCannotQuiesceNewTake();
+        originBoundaryRejectionConsumesNoBlock();
         threadedProducerDrainRefusalKeepsCommittedPrefixOnce();
         threadedProducerAbortRefusalSealsOnlyCommittedPrefix();
         threadedProducerRingFullRefusalSealsOnlyDeliveredPrefix();
@@ -1006,7 +1089,8 @@ int main() {
     std::cout << "Multitrack capture producer passed (whole-batch role/shape/finite/frame validation "
                  "including bad last track, wrong ticket/clock/duplicate/half rejection, "
                  "zero-allocation bit-exact push, existing mute, no direct sink, stale producer "
-                 "push/stop isolated from new take, threaded writer drain/abort/full refusal "
-                 "with exact error mapping and one prefix seal).\n";
+                 "push/stop isolated from new take, WAV origin boundary rejection consuming no "
+                 "block, threaded writer drain/abort/full refusal with exact error mapping and "
+                 "one prefix seal).\n";
     return 0;
 }

@@ -1796,6 +1796,148 @@ void exclusiveCreateSealRoundTrip() {
     verifyWavHeader(readFile(overshoot.path()), 1, 48000, 2);
 }
 
+// Explicit capture-relative-to-WAV-origin mapping at the uint32 frame
+// boundary, tied to real tiny synthetic disposable WAV readback. The
+// clock domain and ordered roster remain caller-asserted metadata, not
+// a hardware clock or provenance proof.
+void captureRelativeOffsetMapsToNearMaxWavOriginReadback() {
+    using namespace assembler_test;
+    constexpr std::uint32_t kBytesPerFrame = 8; // stereo float32
+    constexpr std::uint32_t kFrames = 4;
+    constexpr std::uint32_t kOrigin = 0xFFFFFFFCu; // +4 reaches exclusive 2^32
+    constexpr char kDestination[] = "capture-origin-near-max";
+    TempDir dir;
+    DisposableWavSink programme(dir.path, "programme.wav", 2, 48000);
+    DisposableWavSink host(dir.path, "host.wav", 2, 48000);
+    check(programme.ok() && host.ok(),
+          "origin-map-wav: two disposable stereo sinks created");
+    programme.setOriginFrame(kOrigin);
+    host.setOriginFrame(kOrigin);
+    mt::MultiTrackTakeCoordinator take(kBytesPerFrame);
+    st::MultiTrackStaging staging(4, 2, kBytesPerFrame, kFrames);
+    const std::array<auth::TakeTrack, 2> roster{
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Host)};
+    const std::array<mt::SinkBinding, 2> bindings{{
+        mt::SinkBinding{auth::TrackKind::Programme, &programme},
+        mt::SinkBinding{auth::TrackKind::Host, &host}}};
+    const ma::ClockDomain domain{41, true}; // Caller assertion only.
+    ma::SameClockStemAssembler assembler(staging, take, kBytesPerFrame, kFrames);
+    fw::test::SameClockSyntheticBlockProducer producer(assembler);
+    mw::StagingWriterAdapter writer(staging, take);
+    check(take.arm(auth::ArmRequest{auth::TakeSource::LocalForeground, true, roster,
+                                    kDestination, 1})
+              .ok,
+          "origin-map-wav: reviewed two-track take arms");
+    check(take.bindSinks(bindings, kDestination, 1).ok,
+          "origin-map-wav: ordered sinks bind in plan order");
+    const auto [beginResult, ticketOpt] = take.begin(1);
+    check(beginResult.ok && ticketOpt.has_value(),
+          "origin-map-wav: begin issues ticket");
+    const auth::TakeTicket ticket = *ticketOpt;
+    check(staging.start(1, ticket), "origin-map-wav: staging starts");
+    check(producer.bind(1, ticket, domain, roster),
+          "origin-map-wav: producer binds caller-asserted domain and ordered roster");
+    check(producer.setOriginFrame(kOrigin),
+          "origin-map-wav: producer declares the WAV fwck origin anchor");
+    check(writer.bind(ticket), "origin-map-wav: writer binds");
+
+    const CaptureFrameMapping firstMap =
+        mapCaptureRelativeFrameRange(kOrigin, 0, kFrames);
+    check(firstMap.ok && firstMap.error == CaptureFrameMapError::none &&
+              firstMap.absoluteFirstFrame == kOrigin &&
+              firstMap.absoluteEndFrame == 0x100000000ULL,
+          "origin-map-wav: relative block 0 maps to a 64-bit exclusive end at 2^32");
+
+    const CaptureFrames p0 = captureFrames(auth::TrackKind::Programme, 0);
+    const CaptureFrames h0 = captureFrames(auth::TrackKind::Host, 0);
+    const CaptureFrames p1 = captureFrames(auth::TrackKind::Programme, 4);
+    const CaptureFrames h1 = captureFrames(auth::TrackKind::Host, 4);
+    const std::array<fw::test::CaptureTrackBlock, 2> batch0{{
+        fw::test::CaptureTrackBlock{auth::TrackKind::Programme, p0},
+        fw::test::CaptureTrackBlock{auth::TrackKind::Host, h0}}};
+    const std::array<fw::test::CaptureTrackBlock, 2> batch1{{
+        fw::test::CaptureTrackBlock{auth::TrackKind::Programme, p1},
+        fw::test::CaptureTrackBlock{auth::TrackKind::Host, h1}}};
+    const auto pushed0 = producer.pushBlock(ticket, domain, batch0, 0, kFrames);
+    check(pushed0.ok && pushed0.committed && writer.pumpOnce().ok,
+          "origin-map-wav: block 0 commits and writes to both WAV sinks");
+
+    const auto expectedP0 = capturePacked(p0);
+    const auto expectedH0 = capturePacked(h0);
+    check(programme.writtenFrames() == kFrames && host.writtenFrames() == kFrames &&
+              programme.writtenBytes() == kFrames * kBytesPerFrame &&
+              host.writtenBytes() == kFrames * kBytesPerFrame,
+          "origin-map-wav: block 0 writes exactly one stereo block to each sink");
+
+    const CaptureFrameMapping nextMap =
+        mapCaptureRelativeFrameRange(kOrigin, kFrames, kFrames);
+    check(!nextMap.ok && nextMap.error == CaptureFrameMapError::absolute_overflow,
+          "origin-map-wav: relative block 1 would overflow the uint32 frame space");
+    const auto rejected = producer.pushBlock(ticket, domain, batch1, kFrames, kFrames);
+    check(!rejected.ok && !rejected.committed &&
+              rejected.error == CaptureBlockError::absolute_range_overflow &&
+              producer.phase() == fw::test::CaptureProducerPhase::open &&
+              producer.expectedFirstFrame() == kFrames,
+          "origin-map-wav: boundary overflow is rejected without consuming block 1");
+    check(assembler.status().phase == ma::AssemblerPhase::open &&
+              assembler.status().presentTracks == 0 &&
+              assembler.status().expectedFirstFrame == kFrames &&
+              staging.status().phase == st::StagingPhase::open &&
+              staging.status().pending == 0 && staging.status().enqueued == 1 &&
+              staging.status().nextFrame == kFrames &&
+              programme.writtenFrames() == kFrames && host.writtenFrames() == kFrames,
+          "origin-map-wav: rejected boundary block leaves staging and WAV writes untouched");
+
+    check(producer.stop().ok && writer.drainAndFinish().ok &&
+              writer.phase() == mw::WriterPhase::finished,
+          "origin-map-wav: committed prefix stops, drains and finishes");
+    const mt::CoordinatorStatus status = take.status();
+    check(status.phase == mt::CoordinatorPhase::complete &&
+              status.error == mt::CoordinatorError::none &&
+              status.acceptedFrames == kFrames && status.committedFrames == kFrames,
+          "origin-map-wav: coordinator completes only the 4-frame prefix");
+    const auto pFile = readFile(programme.path());
+    const auto hFile = readFile(host.path());
+    verifyWavHeaderWithOrigin(pFile, 2, 48000, kFrames, kOrigin);
+    verifyWavHeaderWithOrigin(hFile, 2, 48000, kFrames, kOrigin);
+    check(pFile.size() == 44 + expectedP0.size() + 24 &&
+              hFile.size() == 44 + expectedH0.size() + 24 &&
+              std::equal(expectedP0.begin(), expectedP0.end(), pFile.begin() + 44) &&
+              std::equal(expectedH0.begin(), expectedH0.end(), hFile.begin() + 44),
+          "origin-map-wav: sealed files carry only the exact first-block payloads");
+    const std::array<std::span<const std::uint8_t>, 2> delivered{
+        std::span<const std::uint8_t>(pFile), std::span<const std::uint8_t>(hFile)};
+    const WavDeliveryResult delivery = validateWavDelivery(delivered);
+    check(delivery.ok && delivery.error == WavDeliveryError::none &&
+              delivery.info.channels == 2 && delivery.info.bytesPerFrame == kBytesPerFrame &&
+              delivery.info.originFrame == kOrigin &&
+              delivery.info.committedFrames == kFrames &&
+              delivery.info.metadataRangeStart == kOrigin &&
+              delivery.info.metadataRangeEnd == 0x100000000ULL,
+          "origin-map-wav: sealed readback keeps the exact near-max absolute interval");
+    const WavSampleResult samples = validateWavSampleIntegrity(delivered);
+    check(samples.ok && samples.error == WavSampleError::none &&
+              samples.scannedTracks == 2 && samples.scannedFrames == 2 * kFrames,
+          "origin-map-wav: tiny synthetic WAV sample scan accepts the sealed prefix");
+    const std::array<auth::TrackKind, 2> expectedRoster{
+        auth::TrackKind::Programme, auth::TrackKind::Host};
+    const auto spanOf = [](const std::vector<std::uint8_t>& bytes) {
+        return std::span<const std::uint8_t>(bytes);
+    };
+    const std::array<WavDeliveryArtifact, 2> artifacts{{
+        WavDeliveryArtifact{auth::TrackKind::Programme, WavArtifactIdentity{801}, spanOf(pFile)},
+        WavDeliveryArtifact{auth::TrackKind::Host, WavArtifactIdentity{802}, spanOf(hFile)}}};
+    const TakeReadbackResult readback =
+        validateTakeReadback(status, expectedRoster, artifacts);
+    check(readback.outcome == TakeReadbackOutcome::complete && readback.complete &&
+              readback.artifactsValid && readback.error == TakeReadbackError::none &&
+              readback.delivery.info.originFrame == kOrigin &&
+              readback.delivery.info.metadataRangeEnd == 0x100000000ULL,
+          "origin-map-wav: existing tiny synthetic take readback accepts the prefix");
+    checkOnlyExpectedWavFiles(dir.path);
+}
+
 } // namespace
 
 int main() {
@@ -1817,6 +1959,7 @@ int main() {
     assemblerWriterMockSinkFailureRecoversCommonPrefix();
     captureSeamDisposableWavCompleteAndMetadataClassification();
     captureSeamDisposableWavShortWriteRecoversPrefix();
+    captureRelativeOffsetMapsToNearMaxWavOriginReadback();
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";
     return 0;
 }

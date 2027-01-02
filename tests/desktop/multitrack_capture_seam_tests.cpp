@@ -275,6 +275,49 @@ void rejectsNonFiniteWithoutPartialWrite() {
           "first non-finite frame/channel is reported and no earlier frame is written");
 }
 
+void mapsRelativeCaptureFramesIntoWavAbsoluteOriginRange() {
+    const CaptureFrameMapping normal = mapCaptureRelativeFrameRange(480, 4, 4);
+    check(normal.ok && normal.error == CaptureFrameMapError::none &&
+              normal.absoluteFirstFrame == 484 && normal.absoluteEndFrame == 488,
+          "mapping adds the relative offset to the declared origin");
+    const CaptureFrameMapping nearMax = mapCaptureRelativeFrameRange(0xFFFFFFFCu, 0, 4);
+    check(nearMax.ok && nearMax.error == CaptureFrameMapError::none &&
+              nearMax.absoluteFirstFrame == 0xFFFFFFFCULL &&
+              nearMax.absoluteEndFrame == 0x100000000ULL,
+          "near-UINT32_MAX origin plus count keeps a 64-bit exclusive end");
+    const CaptureFrameMapping lastFrame = mapCaptureRelativeFrameRange(0xFFFFFFFFu, 0, 1);
+    check(lastFrame.ok && lastFrame.error == CaptureFrameMapError::none &&
+              lastFrame.absoluteFirstFrame == 0xFFFFFFFFULL &&
+              lastFrame.absoluteEndFrame == 0x100000000ULL,
+          "last uint32 frame maps to the 2^32 exclusive boundary without wrapping");
+    const CaptureFrameMapping emptyAtMax = mapCaptureRelativeFrameRange(0xFFFFFFFFu, 0, 0);
+    check(emptyAtMax.ok && emptyAtMax.error == CaptureFrameMapError::none &&
+              emptyAtMax.absoluteFirstFrame == 0xFFFFFFFFULL &&
+              emptyAtMax.absoluteEndFrame == 0xFFFFFFFFULL,
+          "zero-frame relative block at the last index stays an empty range");
+
+    const CaptureFrameMapping pastOrigin = mapCaptureRelativeFrameRange(0xFFFFFFFCu, 4, 0);
+    check(!pastOrigin.ok && pastOrigin.error == CaptureFrameMapError::absolute_overflow &&
+              pastOrigin.absoluteFirstFrame == 0 && pastOrigin.absoluteEndFrame == 0 &&
+              captureFrameMapErrorName(pastOrigin.error) == "absolute_overflow",
+          "relative offset at 2^32 is rejected even for an empty block");
+    const CaptureFrameMapping pastCount = mapCaptureRelativeFrameRange(0xFFFFFFFCu, 4, 1);
+    check(!pastCount.ok && pastCount.error == CaptureFrameMapError::absolute_overflow &&
+              pastCount.absoluteFirstFrame == 0 && pastCount.absoluteEndFrame == 0,
+          "boundary overflow is rejected without wrapping the absolute range");
+    const CaptureFrameMapping maxPast = mapCaptureRelativeFrameRange(0xFFFFFFFFu, 1, 1);
+    check(!maxPast.ok && maxPast.error == CaptureFrameMapError::absolute_overflow,
+          "origin max plus relative 1 overflows before count is added");
+    const CaptureFrameMapping maxCount = mapCaptureRelativeFrameRange(0xFFFFFFFFu, 0, 2);
+    check(!maxCount.ok && maxCount.error == CaptureFrameMapError::absolute_overflow,
+          "origin max plus count 2 overflows by one frame");
+    const CaptureFrameMapping huge = mapCaptureRelativeFrameRange(
+        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    check(!huge.ok && huge.error == CaptureFrameMapError::absolute_overflow &&
+              captureFrameMapErrorName(CaptureFrameMapError::none) == "none",
+          "large relative/count sum is rejected in 64 bits without wrapping");
+}
+
 } // namespace
 
 int main() {
@@ -284,12 +327,14 @@ int main() {
         rejectsShapeCapacityAndOverlapWithoutWriting();
         acceptsAdjacentSpansButRejectsEveryOverlap();
         rejectsNonFiniteWithoutPartialWrite();
+        mapsRelativeCaptureFramesIntoWavAbsoluteOriginRange();
     } catch (const std::exception& e) {
         std::cerr << "Failed: " << e.what() << '\n';
         return 1;
     }
     std::cout << "Multitrack capture seam packer passed (little-endian bit-exact, finite/silence, "
                  "shape/capacity/non-finite rejection with no partial write, adjacent spans legal, "
-                 "all in-place/partial overlaps rejected untouched).\n";
+                 "all in-place/partial overlaps rejected untouched, 64-bit WAV origin mapping "
+                 "with boundary overflow rejection).\n";
     return 0;
 }
