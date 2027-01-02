@@ -18,7 +18,7 @@ synchronisation or hard-realtime guarantee is claimed.
 | `SameClockStemAssembler` (`apps/native/audio/multitrack_assembler.hpp`) | Pre-allocated per-track staging buffers | Check bound ticket/domain/kind/frame/count; store each planned track once; call `MultiTrackStaging::tryEnqueue()` once when all tracks are present; discard pending partial on stop/abort; fail closed on staging error | Issue tickets, call `start()`, enqueue a partial block, or retry rejected payload into a later interval |
 | `MultiTrackStaging` (`apps/native/audio/multitrack_staging.hpp`) | Bounded SPSC ring slots + one consumer scratch slot | Producer writes while open and `head - tail < capacity`; consumer copies to scratch then releases `tail`; return explicit `full` and sticky overflow; use `requestAbort()` → producer quiesce → `completeAbort()`; `start()` only from quiescent terminal empty ring | Overwrite an old block, silently drop on full, start a new generation while non-quiescent, or accept a stale/foreign ticket |
 | `StagingWriterAdapter` (`apps/native/audio/multitrack_writer.hpp`) | References to staging and coordinator; single consumer thread | Bind a running coordinator ticket matching the staging binding; dequeue one block per `pumpOnce()`; apply per-block mute by planned kind; surface overflow as non-retryable and finish only after producer ack + closed empty ring | Call producer-only `stopDrain()`/`producerStop()`, seal twice, finish after failure/abort, or rebind a terminal adapter |
-| `MultiTrackTakeCoordinator` / `fw::MultiTrack` | Authorization gate, sink bindings, common committed prefix | Accept only the current ticket; append every track for one shared frame range; seal each sink exactly once to the last common committed prefix; distinguish complete from recovered prefix | Treat a failed/cancelled seal as complete, write after terminal failure, or reuse a generation/ticket |
+| `MultiTrackTakeCoordinator` / `fw::MultiTrack` | Authorization gate, sink bindings, common committed prefix | Accept only the current ticket; append every track for one shared frame range and seal each sink exactly once to the last common committed prefix; distinguish complete from recovered prefix and explicit failed-seal disposition | Treat a failed/cancelled seal as complete, write after terminal failure, or reuse a generation/ticket |
 
 Ownership/quiescence: the staging and coordinator outlive the assembler,
 owner and writer adapter. One producer thread calls producer entry
@@ -70,4 +70,57 @@ Hot-path notes:
 - `tests/desktop/multitrack_wav_tests.cpp`: varied block sizes
   (1, 3, 48, 480, 4096 frames), near-max 64-bit origin interval through
   exclusive 2^32, stop/seal small disposable WAV readback, boundary
-  retry, and old-token rejection on a newer take.
+  retry, old-token rejection on a newer take, transactional prepared
+  take creation/rollback, ordered manifest readback, combined nth-track
+  flush/seal failure disposition, and recyclable reset without
+  overwriting retained files.
+- `tests/desktop/multitrack_prepared_take.hpp` (test seam): validates
+  geometry and roster before creating disposable sinks, registers only
+  a fully bound take, and rolls back only files created by that failed
+  attempt; a pre-existing file is never overwritten or removed.
+- `tests/desktop/multitrack_take_readback.hpp`:
+  `buildTakeReadbackManifest()` records the observed generation,
+  ordered roster, shared origin interval, common committed prefix and
+  explicit complete/incomplete reason from a real coordinator snapshot
+  plus readback-validated artifacts. Metadata alone never fabricates a
+  track, file or complete outcome.
+- `tests/desktop/same_clock_block_owner_tests.cpp`: preparation
+  allocation fault injection leaves the old take untouched, refuses
+  partial owner/producer binding, and requires an explicit fresh token
+  before any newer take can produce.
+
+## Next minimal native callback/worker interface (R&D, unwired) · 下一阶段最小回调/工作线程接口
+
+The next integration step stays offline and device-free until a
+separate reviewed change wires it; none of the interfaces below exists
+in production or in Session/Recorder today.
+
+- **Capture callback boundary** (`NativeCaptureWorker`, single
+  producer thread): a reviewed capture source calls one method per
+  complete callback with the already-bound generation/ticket and
+  caller-asserted trusted clock domain:
+  `OwnerResult onBlock(std::uint64_t generation, TakeTicket ticket,
+  ClockDomain assertedDomain, std::span<const OutputBlock> orderedOutputs,
+  std::uint32_t firstFrame, std::uint32_t count,
+  std::span<const bool> muted);`
+  It forwards to `SameClockBlockOwner::submit()` exactly once. The
+  callback must supply every planned track once in roster order, must
+  not allocate, open files, take sinks or lock, and must return an
+  explicit refusal without retrying into a later interval. `stop()` and
+  `abort()` forward producer quiesce only; the writer owns the terminal
+  seal/ack.
+- **Writer worker boundary** (`NativeWriteWorker`, single consumer
+  thread): owns `StagingWriterAdapter` over caller-owned staging and
+  coordinator; exposes `bool bind(TakeTicket)`, `WriterResult
+  pumpOnce()`, `WriterResult drainAndFinish()`, and the existing
+  request/complete abort handshake. A host worker loop decides when to
+  pump; it never creates sinks, opens paths, touches Session/Recorder
+  or trusts metadata as provenance. Staging and coordinator outlive the
+  worker, one producer thread calls capture entries sequentially and one
+  consumer thread calls writer entries sequentially.
+- **Required before wiring:** a reviewed production sink factory and
+  file ownership/permission/cleanup policy, user-visible fault and
+  incomplete-prefix reporting, a real shared-clock verification layer
+  beyond the caller assertion, and a separate device-trial review.
+  Nothing here claims hard real-time scheduling, real device capture or
+  cross-platform file success.
