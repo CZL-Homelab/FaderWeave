@@ -1444,6 +1444,62 @@ static bool hostConsentCallbackContract() {
     return !bridge.active() && !fw::Simulation::consentPending(bridge);
 }
 
+
+// Foreground loss during the prompt: an approved report from a
+// host that is no longer foreground fails the deciding
+// re-issuance (canSwap() is re-read), while restoring
+// foreground and asking again yields a capturable token.
+// Distinct from hostConsentCallbackContract, which moves
+// binding, serial and run/epoch during the prompt.
+static bool hostConsentForegroundLossDuringPrompt() {
+    using fw::json::Value;
+    using namespace fw::multitrack_take;
+    using namespace fw::take_authorization;
+    using namespace fw::take_freshness;
+    std::wstring receiptState;
+    TestBridge bridge([&](std::wstring_view text) {
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() == L"planReceipt") receiptState = data[L"state"].string();
+    }, {}, true);
+    auto startRun = [&] {
+        bridge.request(LR"({"action":"start","run":1,"probe":true,"inputs":["x"],"outputs":["y"],"plan":{"sends":[[1,1]],"processing":[[false,false,false]]}})");
+        for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+        return bridge.running();
+    };
+    auto waitApplied = [&] {
+        for (int tick = 0; tick < 400; ++tick) {
+            pause(5);
+            bridge.poll();
+            receiptState.clear();
+            bridge.request(LR"({"action":"planReceipt","run":1,"revision":1,"query":1})");
+            if (receiptState == L"applied") return true;
+        }
+        return false;
+    };
+    if (!startRun()) return false;
+    bridge.request(LR"({"action":"mix","run":1,"revision":1,"plan":{"sends":[[1,1]],"processing":[[false,false,false]]}})");
+    if (!waitApplied()) return false;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, fw::Simulation::session(bridge), fw::Simulation::ownerId(bridge));
+    bridge.consentOutcome = fw::OwnerConsentOutcome::approved;
+    bridge.consentAction = [](TestBridge& host) { host.foreground = false; };
+    if (fw::Simulation::requestOwnerConsent(bridge, 1, 1, 0).has_value()) return false;
+    bridge.consentAction = nullptr;
+    bridge.foreground = true;
+    auto token = fw::Simulation::requestOwnerConsent(bridge, 1, 1, 0);
+    if (!token.has_value()) return false;
+    const auto roster = std::vector<TakeTrack>{TakeTrack::reviewedTrack(TrackKind::Programme),
+                                               TakeTrack::reviewedTrack(TrackKind::Host)};
+    auto captured = gate.captureFromIssuedOwner(PlanIdentity{1, 1, 0, 1}, std::move(*token));
+    if (!captured.has_value() ||
+        !gate.armFresh(*captured, PlanIdentity{1, 1, 0, 1},
+                       ArmRequest{TakeSource::LocalForeground, true, roster, "host-fg", 1}).ok ||
+        !gate.stop().ok) return false;
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return !bridge.active() && !fw::Simulation::consentPending(bridge);
+}
+
 // No consent request exists: the mock consent contract is
 // reachable only through the owner's private C++ pair, never
 // through the renderer request surface, so such actions are
@@ -1477,6 +1533,7 @@ int main() {
     if (!ownerIssuancePreservesPollEvents()) return 26;
     if (!consentHasNoRequestEntry()) return 27;
     if (!hostConsentCallbackContract()) return 34;
+    if (!hostConsentForegroundLossDuringPrompt()) return 35;
     int rejected = 0, levels = 0, events = 0;
     int measured = 0, inspected = 0;
     if (!fw::panelRequest(std::wstring(256,L'{')) || fw::panelRequest(std::wstring(257,L'{'))) return 90;
