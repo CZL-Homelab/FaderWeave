@@ -11,10 +11,12 @@
 // writer (consumer) side of that handshake:
 //
 //   * bind() verifies the current ticket against the coordinator,
-//     the staging generation and bound ticket serial, and the plan
-//     roster, and freezes the track-kind order for the take. It
-//     accepts no ticket the
-//     coordinator has not already issued for a running take.
+//     the staging issuer/generation and bound ticket serial, and
+//     the plan roster, and freezes the track-kind order for the
+//     take. It accepts no ticket the coordinator has not already
+//     issued for a running take, and no staging bound by a
+//     different gate that merely shares a generation and serial:
+//     the issuer must match on both sides.
 //   * pumpOnce() dequeues at most one StagedBlockView, applies its
 //     per-block mute snapshot (by planned kind, before the push,
 //     so the frame core zeroes that track from this batch) and
@@ -153,7 +155,9 @@ public:
             return fail(WriterError::wrong_state);
         if (!coordStatus.plan.has_value() || coordStatus.plan->generation != ticket.generation ||
             stagingStatus.generation != ticket.generation ||
-            stagingStatus.boundSerial != ticket.serial)
+            stagingStatus.boundSerial != ticket.serial ||
+            stagingStatus.boundIssuer != ticket.issuer ||
+            coordStatus.issuer != ticket.issuer)
             return fail(WriterError::stale_ticket);
         if (stagingStatus.abortRequested || stagingStatus.abortReason.has_value())
             return fail(WriterError::wrong_state);
@@ -350,10 +354,12 @@ private:
         return false;
     }
 
-    // The bound ticket must still be the running coordinator's current
-    // ticket and the staging must still be bound to its exact serial.
-    // Checked before every dequeue, mutation, finish and overflow seal
-    // so a stale adapter cannot act on a newer take.
+    // The bound ticket must still be the running coordinator's
+    // current (issuer, generation, serial) ticket and the staging
+    // must still be bound to that exact issuer, generation and
+    // serial. Checked before every dequeue, mutation, finish and
+    // overflow seal so a stale or foreign adapter cannot act on a
+    // newer take or on another gate's staging.
     WriterError activeTicketError() const noexcept {
         const auto coord = coordinator_.status();
         if (coord.phase != CoordinatorPhase::running) return WriterError::wrong_state;
@@ -362,7 +368,8 @@ private:
             return WriterError::stale_ticket;
         const auto stagingStatus = staging_.status();
         if (stagingStatus.generation != ticket_.generation ||
-            stagingStatus.boundSerial != ticket_.serial)
+            stagingStatus.boundSerial != ticket_.serial ||
+            stagingStatus.boundIssuer != ticket_.issuer)
             return WriterError::stale_ticket;
         return WriterError::none;
     }
@@ -409,6 +416,8 @@ private:
     WriterResult pushView(const StagedBlockView& view) {
         const WriterError active = activeTicketError();
         if (active != WriterError::none) return failResult(active, true);
+        if (view.issuer != ticket_.issuer)
+            return failResult(WriterError::stale_ticket, true);
         if (view.generation != ticket_.generation || view.trackCount != trackCount_ ||
             view.count == 0)
             return failResult(WriterError::frame_range, true);

@@ -7,8 +7,12 @@
 //   * fw::take_authorization::TakeAuthorization decides only whether
 //     a take may be armed, begun and have frames accepted: local
 //     foreground approval, an ordered reviewed roster, a monotonic
-//     generation, and a (generation, serial) ticket. It touches no
-//     sinks and no samples.
+//     generation, and an (issuer, generation, serial) ticket. The
+//     issuer distinguishes this coordinator's gate from an
+//     independent one that happens to issue the same generation
+//     and serial: push() and abort() compare the full ticket, so
+//     a foreign ticket is rejected before any sink is touched.
+//     It touches no sinks and no samples.
 //   * fw::MultiTrack appends one batch per registered track for a
 //     shared frame range, zero-fills muted tracks, and seals every
 //     sink to the last common committed prefix on any failure. It
@@ -88,6 +92,7 @@ struct CoordinatorStatus {
     CoordinatorPhase phase = CoordinatorPhase::idle;
     CoordinatorError error = CoordinatorError::none;
     TakeError authorizationError = TakeError::none;
+    std::uint64_t issuer = 0; // This coordinator's gate issuer identity.
     std::uint64_t generation = 0; // Last issued generation; 0 = none.
     std::uint64_t nextGeneration = 1;
     // Gate-accepted frames. After a sink failure this can exceed
@@ -148,6 +153,7 @@ public:
         out.phase = phase_;
         out.error = error_;
         out.authorizationError = authorization_.status().lastError;
+        out.issuer = authorization_.issuer();
         out.generation = authorization_.generation();
         out.nextGeneration = authorization_.nextGeneration();
         out.acceptedFrames = authorization_.acceptedFrames();
@@ -248,11 +254,14 @@ public:
     }
 
     // Running only. Pre-checks the whole batch against the accepted
-    // counter before anything is written: ticket validity is decided
-    // by the gate, shape by this layer. A rejected push writes no
-    // sink and moves no counter. An accepted push that a sink,
-    // allocation or other fault then refuses or throws fails the gate
-    // and the coordinator: the frame core seals every sink once to
+    // counter before anything is written: ticket validity (issuer,
+    // generation and serial, via the gate) is decided by the gate,
+    // shape by this layer. A rejected push -- including one
+    // carrying a foreign gate's ticket with the same generation
+    // and serial -- writes no sink and moves no counter. An accepted
+    // push that a sink, allocation or other fault then refuses or
+    // throws fails the gate and the coordinator: the frame core
+    // seals every sink once to
     // the common prefix, and the take is failed, never complete.
     TakeResult push(TakeTicket ticket, std::span<const MultiTrackFrame> frames,
                     std::uint32_t count, std::uint32_t firstFrame) {
@@ -395,7 +404,9 @@ public:
         return {true, TakeError::none};
     }
 
-    // Running only, with the current ticket. The producer reports
+    // Running only, with the current (issuer, generation, serial)
+    // ticket. A foreign ticket, even with the same generation and
+    // serial, is rejected before anything is sealed. The producer reports
     // an overrun or a disconnect; unlike an illegal push (rejected,
     // run survives), an accepted abort seals every sink exactly
     // once through the core to the common prefix committed so far

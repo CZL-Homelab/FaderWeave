@@ -792,6 +792,90 @@ void failedFinishSealReportsSealDetail() {
           "both sinks sealed once to the committed prefix");
 }
 
+void foreignCoordinatorTicketCannotCrossWrite() {
+    // Two independent coordinators, each with its own two-track
+    // staging and sinks, both issue generation 1 / serial 1.
+    // Only the issuer distinguishes them; every cross use of a
+    // ticket must be refused with no sink, counter or phase change.
+    RecordingSink pa, ha, pb, hb;
+    MultiTrackTakeCoordinator takeA(2), takeB(2);
+    MultiTrackStaging stagingA(4, 2, 2, 4), stagingB(4, 2, 2, 4);
+    const TakeTicket ticketA = runningTake(takeA, stagingA, pa, ha, "cross-a");
+    const TakeTicket ticketB = runningTake(takeB, stagingB, pb, hb, "cross-b");
+    checkEq(ticketA.generation, ticketB.generation, "both coordinators issue generation 1");
+    checkEq(ticketA.serial, ticketB.serial, "both coordinators issue serial 1");
+    check(ticketA.issuer != 0 && ticketB.issuer != 0 && ticketA.issuer != ticketB.issuer,
+          "issuers distinguish the two gates");
+    check(takeA.status().issuer == ticketA.issuer && takeB.status().issuer == ticketB.issuer,
+          "coordinator status reports its issuer");
+
+    const std::array<bool, 2> unmuted{false, false};
+    const auto p = pattern(4, 2, 0x11), h = pattern(4, 2, 0x77);
+
+    // Coordinator push with a foreign ticket: no sink, no counter.
+    check(takeB.push(ticketA, framesOf({&p, &h}), 4, 0).error == TakeError::stale_ticket,
+          "foreign ticket cannot push coordinator B");
+    check(takeA.push(ticketB, framesOf({&p, &h}), 4, 0).error == TakeError::stale_ticket,
+          "foreign ticket cannot push coordinator A");
+    check(takeA.status().acceptedFrames == 0 && takeB.status().acceptedFrames == 0 &&
+              takeA.status().phase == CoordinatorPhase::running &&
+              takeB.status().phase == CoordinatorPhase::running,
+          "foreign pushes move no counter or phase");
+    check(pa.appends.empty() && ha.appends.empty() && pb.appends.empty() && hb.appends.empty(),
+          "foreign pushes touch no sink");
+
+    // Foreign abort seals nothing and leaves the take running.
+    check(takeA.abort(ticketB, AbortReason::overflow).error == TakeError::stale_ticket,
+          "foreign ticket cannot abort coordinator A");
+    check(takeA.status().phase == CoordinatorPhase::running && pa.seals.empty() && ha.seals.empty(),
+          "foreign abort seals nothing");
+
+    // Staging bound by A rejects B's ticket (and vice versa).
+    check(stagingA.tryEnqueue(ticketB, framesOf({&p, &h}), 4, 0, unmuted) == StagingError::stale_ticket,
+          "foreign ticket cannot enqueue into staging A");
+    check(stagingB.tryEnqueue(ticketA, framesOf({&p, &h}), 4, 0, unmuted) == StagingError::stale_ticket,
+          "foreign ticket cannot enqueue into staging B");
+    check(stagingA.status().enqueued == 0 && stagingA.status().nextFrame == 0 &&
+              stagingA.status().phase == StagingPhase::open,
+          "foreign enqueue leaves staging A untouched");
+    check(!stagingA.requestAbort(ticketB, StagingAbortReason::overflow) &&
+              !stagingA.completeAbort(ticketB),
+          "foreign ticket cannot abort staging A");
+    check(stagingA.status().phase == StagingPhase::open, "foreign staging abort changes nothing");
+
+    // The cross-wiring itself: an adapter on B's coordinator over
+    // A's staging (and the reverse) must refuse B's/A's ticket.
+    StagingWriterAdapter cross(stagingA, takeB);
+    check(!cross.bind(ticketB), "adapter on B over A's staging refuses B's ticket");
+    check(cross.phase() == WriterPhase::idle && cross.error() == WriterError::stale_ticket,
+          "cross bind stays idle with stale_ticket");
+    StagingWriterAdapter reverse(stagingB, takeA);
+    check(!reverse.bind(ticketA), "adapter on A over B's staging refuses A's ticket");
+    StagingWriterAdapter adapterA(stagingA, takeA);
+    check(!adapterA.bind(ticketB), "adapter on A refuses B's ticket");
+    check(adapterA.bind(ticketA), "correct adapter still binds after foreign refusals");
+
+    // Each pair then writes only its own sinks.
+    StagingWriterAdapter adapterB(stagingB, takeB);
+    check(adapterB.bind(ticketB), "adapter B binds its own ticket");
+    check(stagingA.tryEnqueue(ticketA, framesOf({&p, &h}), 4, 0, unmuted) == StagingError::none,
+          "own ticket enqueues into staging A");
+    check(stagingB.tryEnqueue(ticketB, framesOf({&p, &h}), 4, 0, unmuted) == StagingError::none,
+          "own ticket enqueues into staging B");
+    const WriterResult pumpedA = adapterA.pumpOnce();
+    check(pumpedA.ok && pumpedA.hadBlock, "pump A writes its block");
+    check(pa.appends.size() == 1 && pa.appends[0].bytes == p && ha.appends.size() == 1 &&
+              ha.appends[0].bytes == h,
+          "A's sinks receive A's block");
+    check(pb.appends.empty() && hb.appends.empty(), "pumping A writes nothing to B");
+    const WriterResult pumpedB = adapterB.pumpOnce();
+    check(pumpedB.ok && pumpedB.hadBlock, "pump B writes its block");
+    check(pb.appends.size() == 1 && pb.appends[0].bytes == p && hb.appends.size() == 1 &&
+              hb.appends[0].bytes == h,
+          "B's sinks receive B's block");
+    check(pa.appends.size() == 1 && ha.appends.size() == 1, "pumping B writes nothing more to A");
+}
+
 } // namespace
 
 int main() {
@@ -813,6 +897,7 @@ int main() {
         drainCannotAcknowledgeAbortForProducer();
         overflowAfterClosedRingSealsRunningCoordinatorOnce();
         failedFinishSealReportsSealDetail();
+        foreignCoordinatorTicketCannotCrossWrite();
         std::cout << "multitrack_writer: staging -> coordinator adapter ok\n";
         return 0;
     } catch (const std::exception& error) {
