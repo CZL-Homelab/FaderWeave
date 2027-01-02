@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// Multitrack take coordinator: binds the local authorization gate to
+// the multi-track frame core. Header-only, device-free, R&D only.
+//
+// The two underlying contracts are independent by design:
+//   * fw::take_authorization::TakeAuthorization decides only whether
+//     a take may be armed, begun and have frames accepted: local
+//     foreground approval, an ordered reviewed roster, a monotonic
+//     generation, and a (generation, serial) ticket. It touches no
+//     sinks and no samples.
+//   * fw::MultiTrack appends one batch per registered track for a
+//     shared frame range, zero-fills muted tracks, and seals every
+//     sink to the last common committed prefix on any failure. It
+//     knows nothing about approval, generations or tickets.
+//
+// This coordinator is the only place the two meet. It owns its
+// authorization gate, so no caller can arm, begin or accept around
+// it. A sink is registered only after a successful arm, in exactly
+// the plan's roster order; a push is written only after the frame
+// shape is pre-checked against the accepted counter and the ticket
+// is accepted by the gate; a take is reported complete only when
+// both the frame core and the gate finish. A single-track write
+// failure leaves the frame core sealed to the common prefix and
+// the coordinator in an explicit failed state -- never complete.
+// It opens no files, devices, threads or permissions, and is not
+// wired into Recorder or any host.
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <utility>
+
+#include "multitrack.hpp"
+#include "take_authorization.hpp"
+
+namespace fw::multitrack_take {
+
+using take_authorization::TakeAuthorization;
+using take_authorization::TakeError;
+using take_authorization::TakePlan;
+using take_authorization::TakeResult;
+using take_authorization::TakeState;
+using take_authorization::TakeTicket;
+using take_authorization::TakeTrack;
+using take_authorization::TrackKind;
+
+enum class CoordinatorPhase { idle, armed, bound, running, complete, failed, cancelled };
+
+enum class CoordinatorError {
+    none,
+    authorization,   // The authorization gate rejected the call.
+    roster_mismatch, // Sink roster does not match the armed plan exactly.
+    sink_roster,     // Null or duplicate sink in the sink roster.
+    frame_range,     // Shape / ordering / capacity of a push is invalid.
+    sink,            // A sink append failed; the run is failed.
+    seal,            // A sink seal failed; completion is forbidden.
+    wrong_state,     // Call not allowed from the current phase.
+};
+
+// One sink bound to one planned track kind, in plan order.
+struct SinkBinding {
+    TrackKind kind = TrackKind::Programme;
+    MultiTrackSink* sink = nullptr;
+};
+
+// bindSinks() outcome, in coordinator terms: the gate's TakeError
+// vocabulary has no "sink roster does not match the plan" code, so
+// binding reports CoordinatorError instead of inventing one.
+struct BindResult {
+    bool ok = false;
+    CoordinatorError error = CoordinatorError::none;
+};
+
+struct CoordinatorStatus {
+    CoordinatorPhase phase = CoordinatorPhase::idle;
+    CoordinatorError error = CoordinatorError::none;
+    TakeError authorizationError = TakeError::none;
+    std::uint64_t generation = 0; // Last issued generation; 0 = none.
+    std::uint64_t nextGeneration = 1;
+    std::uint64_t acceptedFrames = 0; // Gate counter, mirrored by the core.
+    std::optional<TakePlan> plan; // Armed / bound / running only.
+    std::optional<MultiTrackStatus> multi; // Present once sinks are bound.
+    TakeTicket ticket; // Current ticket; valid only while running.
+};
+
+inline const char* trackId(TrackKind kind) noexcept {
+    switch (kind) {
+        case TrackKind::Programme: return "programme";
+        case TrackKind::Host: return "host";
+        case TrackKind::Guest: return "guest";
+    }
+    return nullptr; // Unknown kind: cannot be bound.
+}
+
+class MultiTrackTakeCoordinator {
+public:
+    // Fixed bytes per frame for the whole take (1..kMaxBytesPerFrame).
+    // An out-of-range value fails bindSinks() before any sink exists.
+    explicit MultiTrackTakeCoordinator(std::uint32_t bytesPerFrame)
+        : bytesPerFrame_(bytesPerFrame) {}
+
+    const TakeAuthorization& authorization() const noexcept { return authorization_; }
+    std::uint32_t bytesPerFrame() const noexcept { return bytesPerFrame_; }
+
+    CoordinatorStatus status() const {
+        CoordinatorStatus out;
+        out.phase = phase_;
+        out.error = error_;
+        out.authorizationError = authorization_.status().lastError;
+        out.generation = authorization_.generation();
+        out.nextGeneration = authorization_.nextGeneration();
+        out.acceptedFrames = authorization_.acceptedFrames();
+        if (phase_ == CoordinatorPhase::armed || phase_ == CoordinatorPhase::bound ||
+            phase_ == CoordinatorPhase::running) {
+            out.plan = authorization_.currentPlan();
+        }
+        if (multi_.has_value()) out.multi = multi_->status();
+        out.ticket = phase_ == CoordinatorPhase::running ? authorization_.currentTicket() : TakeTicket{};
+        return out;
+    }
+
+    // Stopped -> Armed through the gate only. No MultiTrack exists
+    // yet, so a rejected approval cannot reach any sink.
+    TakeResult arm(const take_authorization::ArmRequest& request) {
+        if (phase_ != CoordinatorPhase::idle) return {false, TakeError::wrong_state};
+        const TakeResult result = authorization_.arm(request);
+        if (!result.ok) return result;
+        phase_ = CoordinatorPhase::armed;
+        return result;
+    }
+
+    // Armed -> Bound. The sink roster must match the armed plan's
+    // roster exactly: same count, same kinds in the same order,
+    // non-null distinct sinks. Any mismatch leaves the gate Armed
+    // and no MultiTrack (and therefore no sink) is created. The
+    // per-track id handed to MultiTrack is derived from the kind.
+    BindResult bindSinks(std::span<const SinkBinding> bindings) {
+        if (phase_ != CoordinatorPhase::armed) return {false, CoordinatorError::wrong_state};
+        const std::optional<TakePlan> plan = authorization_.armedPlan();
+        if (!plan.has_value()) return {false, CoordinatorError::wrong_state};
+        if (bytesPerFrame_ == 0 || bytesPerFrame_ > kMaxBytesPerFrame)
+            return {false, CoordinatorError::frame_range};
+        if (bindings.size() != plan->trackCount)
+            return {false, CoordinatorError::roster_mismatch};
+        for (std::size_t i = 0; i < bindings.size(); ++i) {
+            if (!bindings[i].sink) return {false, CoordinatorError::sink_roster};
+            if (!take_authorization::isValidTrackKind(bindings[i].kind) ||
+                trackId(bindings[i].kind) == nullptr ||
+                bindings[i].kind != plan->roster()[i].kind) {
+                return {false, CoordinatorError::roster_mismatch};
+            }
+            for (std::size_t j = 0; j < i; ++j)
+                if (bindings[j].sink == bindings[i].sink)
+                    return {false, CoordinatorError::sink_roster};
+        }
+        MultiTrack multi(bytesPerFrame_);
+        for (const SinkBinding& binding : bindings)
+            if (!multi.addTrack(trackId(binding.kind), binding.sink))
+                return {false, CoordinatorError::sink_roster};
+        boundGeneration_ = plan->generation;
+        boundKinds_ = plan->tracks;
+        boundCount_ = plan->trackCount;
+        multi_ = std::move(multi);
+        phase_ = CoordinatorPhase::bound;
+        return {true, CoordinatorError::none};
+    }
+
+    // Bound -> Running. The generation must be the one allocated by
+    // the arm and bound by bindSinks(); the gate issues the ticket
+    // only after that check, and the frame core starts only after
+    // the gate runs.
+    std::pair<TakeResult, std::optional<TakeTicket>> begin(std::uint64_t expectedGeneration) {
+        if (phase_ != CoordinatorPhase::bound || !multi_.has_value())
+            return {{false, TakeError::wrong_state}, std::nullopt};
+        if (expectedGeneration != boundGeneration_)
+            return {{false, TakeError::wrong_generation}, std::nullopt};
+        const auto begun = authorization_.begin(expectedGeneration);
+        if (!begun.ok) return {{begun.ok, begun.error}, std::nullopt};
+        if (!multi_->begin()) {
+            authorization_.fail(TakeError::fault);
+            error_ = CoordinatorError::authorization;
+            phase_ = CoordinatorPhase::failed;
+            return {{false, TakeError::fault}, std::nullopt};
+        }
+        ticket_ = begun.ticket;
+        error_ = CoordinatorError::none;
+        phase_ = CoordinatorPhase::running;
+        return {{true, TakeError::none}, ticket_};
+    }
+
+    // Running only. Pre-checks the whole batch against the accepted
+    // counter before anything is written: ticket validity is decided
+    // by the gate, shape by this layer. A rejected push writes no
+    // sink and moves no counter. An accepted push that a sink then
+    // refuses fails the gate and the coordinator: the frame core
+    // has already sealed every sink to the common prefix, and the
+    // take is failed, never complete.
+    TakeResult push(TakeTicket ticket, std::span<const MultiTrackFrame> frames,
+                    std::uint32_t count, std::uint32_t firstFrame) {
+        if (phase_ != CoordinatorPhase::running || !multi_.has_value())
+            return {false, TakeError::wrong_state};
+        const std::uint64_t accepted = authorization_.acceptedFrames();
+        const MultiTrackStatus core = multi_->status();
+        if (count == 0 || frames.size() != core.tracks ||
+            firstFrame != accepted || core.accepted != accepted)
+            return {false, TakeError::bad_frame_count};
+        if (count > take_authorization::kMaxTakeFrames - accepted) return {false, TakeError::bad_frame_count};
+        const std::size_t expected = static_cast<std::size_t>(count) * bytesPerFrame_;
+        for (const MultiTrackFrame& frame : frames)
+            if (frame.bytes.size() != expected) return {false, TakeError::bad_frame_count};
+        const TakeResult acceptedResult = authorization_.accept(ticket, count);
+        if (!acceptedResult.ok) return acceptedResult;
+        if (multi_->push(frames, count, firstFrame)) return {true, TakeError::none};
+        // The core failed and sealed to the common prefix. Fail the
+        // gate with the same outcome; report the detail here.
+        const MultiTrackStatus failed = multi_->status();
+        error_ = failed.reason == MultiTrackError::capacity ? CoordinatorError::frame_range
+                                                            : CoordinatorError::sink;
+        authorization_.fail(failed.reason == MultiTrackError::capacity
+                                ? TakeError::bad_frame_count : TakeError::fault);
+        ticket_ = TakeTicket{};
+        phase_ = CoordinatorPhase::failed;
+        return {false, failed.reason == MultiTrackError::capacity
+                           ? TakeError::bad_frame_count : TakeError::fault};
+    }
+
+    // Running -> Complete only when the frame core completes (all
+    // tracks aligned, every seal succeeded) and the gate finishes.
+    // A seal failure fails the gate and reports failed, never
+    // complete.
+    TakeResult finish() {
+        if (phase_ != CoordinatorPhase::running || !multi_.has_value())
+            return {false, TakeError::wrong_state};
+        multi_->finish();
+        if (multi_->status().phase == MultiTrackPhase::complete) {
+            const TakeResult result = authorization_.finish();
+            if (!result.ok) { // Unreachable while phases stay in lockstep.
+                error_ = CoordinatorError::authorization;
+                phase_ = CoordinatorPhase::failed;
+                return result;
+            }
+            ticket_ = TakeTicket{};
+            error_ = CoordinatorError::none;
+            phase_ = CoordinatorPhase::complete;
+            return result;
+        }
+        error_ = CoordinatorError::sink;
+        authorization_.fail(TakeError::fault);
+        ticket_ = TakeTicket{};
+        phase_ = CoordinatorPhase::failed;
+        return {false, TakeError::fault};
+    }
+
+    // Running -> Cancelled. Seals every sink exactly once through
+    // the core, then stops the gate. A seal failure fails instead.
+    TakeResult cancel() {
+        if (phase_ != CoordinatorPhase::running || !multi_.has_value())
+            return {false, TakeError::wrong_state};
+        multi_->cancel();
+        ticket_ = TakeTicket{};
+        if (multi_->status().phase == MultiTrackPhase::cancelled) {
+            authorization_.stop();
+            error_ = CoordinatorError::none;
+            phase_ = CoordinatorPhase::cancelled;
+            return {true, TakeError::none};
+        }
+        error_ = CoordinatorError::seal;
+        authorization_.fail(TakeError::fault);
+        phase_ = CoordinatorPhase::failed;
+        return {false, TakeError::fault};
+    }
+
+    // Any non-idle phase -> idle. Stops the gate (invalidating the
+    // ticket and clearing the accepted counter) and drops the frame
+    // core. A failed take must be stopped before a new arm. Idempotent.
+    TakeResult stop() {
+        authorization_.stop();
+        multi_.reset();
+        ticket_ = TakeTicket{};
+        boundGeneration_ = 0;
+        boundKinds_ = {};
+        boundCount_ = 0;
+        error_ = CoordinatorError::none;
+        phase_ = CoordinatorPhase::idle;
+        return {true, TakeError::none};
+    }
+
+    // Running only, by planned kind. Mute is a frame-core concern:
+    // the muted track receives zero bytes of identical length from
+    // the next batch boundary and every other track is unaffected.
+    bool setMuted(TrackKind kind, bool muted) {
+        if (phase_ != CoordinatorPhase::running || !multi_.has_value()) return false;
+        for (std::size_t i = 0; i < boundCount_; ++i)
+            if (boundKinds_[i].kind == kind) {
+                multi_->setMuted(i, muted);
+                return true;
+            }
+        return false;
+    }
+
+private:
+    TakeAuthorization authorization_;
+    std::uint32_t bytesPerFrame_;
+    std::optional<MultiTrack> multi_;
+    std::array<TakeTrack, take_authorization::kMaxTakeTracks> boundKinds_{};
+    std::size_t boundCount_ = 0;
+    std::uint64_t boundGeneration_ = 0;
+    TakeTicket ticket_{};
+    CoordinatorPhase phase_ = CoordinatorPhase::idle;
+    CoordinatorError error_ = CoordinatorError::none;
+};
+
+} // namespace fw::multitrack_take
