@@ -293,6 +293,40 @@ void dataRevisionIsNotAuthorization() {
           "same state under stale control version rejected");
 }
 
+void zeroVersionIsNeverAnEpoch() {
+    // The 8x8 plan is the current production shape; a zero/unset
+    // control version must not install on a fresh gate or re-authorise
+    // an existing plan.
+    Roster r(16, 8, 8);
+    for (auto to : r.out)
+        for (std::size_t i = 0; i < 8; ++i)
+            connectOk(r.state, r.in[i], to, -6.0 + 1.0 * static_cast<double>(i % 4));
+    r.state = mustOk(start(r.state), "zero-version 8x8 start");
+
+    SessionGate fresh;
+    SubmitResult z = fresh.submitTrusted(r.state, 0);
+    check(!z.ok && z.error == GateError::stale_control && !z.ticket &&
+          !fresh.authorized() && fresh.highestControlVersion() == 0 && !fresh.savedState(),
+          "zero control version rejected on fresh gate without installing");
+    auto first = mustSubmit(fresh, r.state, "first accepted 8x8 version is 1");
+    check(fresh.savedState() && *fresh.savedState() == r.state,
+          "8x8 saved verbatim under first accepted version");
+    Blocks live = makeBlocks(r.in, r.out, 4, true);
+    checkDense(fresh, first, r.state, live, r.in, r.out);
+
+    SubmitResult staleZero = fresh.submitTrusted(r.state, 0);
+    check(!staleZero.ok && staleZero.error == GateError::stale_control && !staleZero.ticket &&
+          !fresh.authorized() && fresh.highestControlVersion() == 1 &&
+          fresh.savedState() && *fresh.savedState() == r.state,
+          "zero control version is stale on a bound 8x8 gate and preserves saved plan");
+    Blocks dead = makeBlocks(r.in, r.out, 4, true);
+    checkRejected(fresh, first, dead, "old 8x8 ticket dead after zero-version proposal");
+
+    auto recovered = mustSubmit(fresh, *fresh.savedState(), "recovery 8x8 under version 2");
+    Blocks rb = makeBlocks(r.in, r.out, 4, true);
+    checkDense(fresh, recovered, r.state, rb, r.in, r.out);
+}
+
 void highWaterSurvivesInvalidPlan() {
     Roster r(16, 1, 1); connectOk(r.state, r.in[0], r.out[0]); r.state = mustOk(start(r.state), "start");
     SessionGate gate; mustSubmit(gate, r.state, "initial");
@@ -314,6 +348,7 @@ int main() {
     normalAnd8x8(); revocationAndReauthorisation(); rosterChangeRequiresNewTicket();
     failureRecoveryAndForeign(); staleDuplicateRevokesWithoutGranting();
     recoveryPreservesMuteAndStop(); dataRevisionIsNotAuthorization();
+    zeroVersionIsNeverAnEpoch();
     highWaterSurvivesInvalidPlan();
     std::cout << "sparse_session_gate_tests: all checks passed\n";
     return 0;

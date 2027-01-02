@@ -294,6 +294,19 @@ void shapeChangeAndInvalidShape() {
           "oversized frames unbinds without consuming version 3");
     mustBind(p, t.state, 3, 4, "version 3 still available after shape failures");
 }
+void zeroVersionIsStaleOnFreshPublisher() {
+    BlockPublisher p; SpySink sink; TwoTrack t;
+    Inputs good = makeInputs(t.in, {kTrack0, kTrack1}, 4);
+    BindResult zero = p.bind(t.state, 0, 4);
+    check(!zero.ok && zero.shapeValid && zero.error == GateError::stale_control &&
+          !p.bound() && !p.authorized() && p.highestControlVersion() == 0 && !p.savedState(),
+          "zero control version rejected on fresh publisher without binding");
+    check(p.render(good.blocks, sink).status == PublishStatus::unbound && sink.calls == 0,
+          "render after fresh zero-version bind publishes nothing");
+    mustBind(p, t.state, 1, 4, "version 1 is first accepted publisher epoch");
+    check(p.render(good.blocks, sink).published() && sink.calls == 1,
+          "v1 publisher publishes after zero-version rejection");
+}
 } // namespace
 int main() {
     unboundRenderPublishesNothing();
@@ -305,6 +318,7 @@ int main() {
     stopAndMuteNewTicketsPublishSilenceOrPartial();
     sinkRejectionIsNotPublished();
     shapeChangeAndInvalidShape();
+    zeroVersionIsStaleOnFreshPublisher();
     std::cout << "sparse_block_publisher_tests: all checks passed\n";
     return 0;
 }
