@@ -1748,6 +1748,71 @@ int main() {
         CHECK(peerTailOut[6].l == 0.75f && peerTailOut[6].r == -0.25f);
     }
 
+    // Staged multi-output projection for one approved plan validates every
+    // target before committing: distinct outputs update together, while a
+    // duplicate/conflicting same-output or bad final target leaves all
+    // previous native alignments, storage and reset flags untouched.
+    {
+        using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+        const auto dualJoin = LA::compute(
+            {nd(1, NodeClass::passthrough), nd(2, NodeClass::processing, 37),
+             nd(3, NodeClass::passthrough), nd(4, NodeClass::processing, 11),
+             nd(5, NodeClass::passthrough)},
+            {{1, 3}, {2, 3}, {1, 5}, {4, 5}});
+        const std::vector<Binding> bindings{
+            {1, 3, InputId::HostMic}, {2, 3, InputId::HostMic},
+            {1, 5, InputId::HostMic}, {4, 5, InputId::HostMic}};
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        ObservedListenerDelaySession session;
+        Scope lane(1, session, 0);
+        CHECK(lane.beginClock() &&
+              lane.configureApproved(1, matrix, dualJoin, bindings));
+        const auto receipt = lane.planReceipt();
+        CHECK(dualJoin.ok() && receipt.valid());
+
+        auto bank0 = std::make_unique<SyncBank>();
+        auto bank1 = std::make_unique<SyncBank>();
+        auto sentinel = std::make_unique<SyncBank>();
+        Matrix native = matrix;
+        native.alignment[2] = {7, sentinel.get(), false};
+        const Scope::NativeAlignmentTarget targets[]{
+            {0, 1, 3, bank0.get()}, {1, 1, 5, bank1.get()}};
+        CHECK(lane.projectNativeAlignments(native, receipt, targets));
+        CHECK(native.alignment[0].frames == 37 &&
+              native.alignment[0].storage == bank0.get() &&
+              native.alignment[0].reset &&
+              native.alignment[1].frames == 11 &&
+              native.alignment[1].storage == bank1.get() &&
+              native.alignment[1].reset &&
+              native.alignment[2].frames == 7 &&
+              native.alignment[2].storage == sentinel.get() &&
+              !native.alignment[2].reset);
+
+        const auto committed = native.alignment;
+        const Scope::NativeAlignmentTarget duplicateSame[]{
+            {0, 1, 5, bank0.get()}, {0, 1, 5, bank0.get()}};
+        const Scope::NativeAlignmentTarget conflicting[]{
+            {0, 1, 3, bank0.get()}, {1, 1, 5, bank1.get()},
+            {1, 1, 3, bank0.get()}};
+        const Scope::NativeAlignmentTarget badLast[]{
+            {0, 1, 3, bank0.get()}, {1, 1, 5, bank1.get()},
+            {2, 3, 5, sentinel.get()}}; // 3->5 is not a legal plan edge.
+        const Scope::NativeAlignmentTarget missingStorage[]{
+            {0, 1, 3, bank0.get()}, {1, 1, 5, nullptr}};
+        CHECK(!lane.projectNativeAlignments(native, receipt, duplicateSame));
+        CHECK(!lane.projectNativeAlignments(native, receipt, conflicting));
+        CHECK(!lane.projectNativeAlignments(native, receipt, badLast));
+        CHECK(!lane.projectNativeAlignments(native, receipt, missingStorage));
+        for (unsigned i = 0; i < maxOutputs; ++i) {
+            CHECK(native.alignment[i].frames == committed[i].frames &&
+                  native.alignment[i].storage == committed[i].storage &&
+                  native.alignment[i].reset == committed[i].reset);
+        }
+        CHECK(!lane.projectNativeAlignments(
+            native, receipt, std::span<const Scope::NativeAlignmentTarget>{}));
+    }
+
     // Bounded control/projection path: read-only receipt/budget queries,
     // compensation lookup, approved projection and one planned edge process
     // perform no heap allocation (assertion uses the same counting operator
