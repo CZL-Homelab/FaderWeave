@@ -2,12 +2,7 @@
 // Standalone synthetic tests for the R&D one-callback block owner.
 // No devices, files, permissions, audio or recordings: real fw::Mixer
 // output blocks and synthetic metadata only. Compile directly:
-//   g++ -std=c++20 -pthread -Iapps/native tests/desktop/same_clock_block_owner_tests.cpp \
-//     apps/native/audio/mixer.cpp apps/native/audio/effects.cpp \
-//     apps/native/audio/programme.cpp apps/native/audio/audition.cpp \
-//     apps/native/audio/ambience.cpp apps/native/audio/short_ir.cpp \
-//     apps/native/audio/true_peak.cpp apps/native/audio/multitrack.cpp \
-//     -o same_clock_block_owner_tests
+//   g++ -std=c++20 -pthread -Iapps/native tests/desktop/same_clock_block_owner_tests.cpp apps/native/audio/mixer.cpp apps/native/audio/effects.cpp apps/native/audio/programme.cpp apps/native/audio/audition.cpp apps/native/audio/ambience.cpp apps/native/audio/short_ir.cpp apps/native/audio/true_peak.cpp apps/native/audio/multitrack.cpp -o same_clock_block_owner_tests
 #include "audio/mixer.hpp"
 #include "audio/multitrack_assembler.hpp"
 #include "audio/multitrack_writer.hpp"
@@ -23,6 +18,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -287,7 +283,7 @@ void structuralRejectionsPreserveRetryAndAcceptIndependentSilence() {
         const OwnerResult result = owner.submit(ticket, domain, outputs, firstFrame, count);
         check(!result.ok && !result.committed && result.error == expected &&
                   result.trackIndex == trackIndex &&
-                  ownerErrorName(expected) != "none",
+                  std::string_view(ownerErrorName(expected)) != "none",
               message);
         const OwnerStatus status = owner.status();
         const StagingStatus staged = staging->status();
@@ -761,7 +757,7 @@ void lateGapAndMixedClockRejectedWithoutFabricatingFrames() {
     const OwnerResult initialGap = f.owner->submit(f.ticket, f.domain, b0, 4, 4);
     check(!initialGap.ok && !initialGap.committed &&
               initialGap.error == OwnerError::frame_gap &&
-              ownerErrorName(initialGap.error) == "frame_gap" &&
+              std::string_view(ownerErrorName(initialGap.error)) == "frame_gap" &&
               f.owner->status().expectedFirstFrame == 0 &&
               f.owner->status().lastError == OwnerError::frame_gap,
           "late-gap: initial frame gap is reported explicitly");
@@ -771,7 +767,7 @@ void lateGapAndMixedClockRejectedWithoutFabricatingFrames() {
     // partial track is stored; no async different-clock stitching.
     const OwnerResult mixed = f.owner->submit(f.ticket, ClockDomain{72, true}, b0, 0, 4);
     check(!mixed.ok && mixed.error == OwnerError::mixed_clock_domain &&
-              ownerErrorName(mixed.error) == "mixed_clock_domain" &&
+              std::string_view(ownerErrorName(mixed.error)) == "mixed_clock_domain" &&
               f.owner->status().expectedFirstFrame == 0,
           "late-gap: a different trusted clock domain is rejected as mixed");
     const OwnerResult untrusted = f.owner->submit(f.ticket, ClockDomain{71, false}, b0, 0, 4);
@@ -788,7 +784,7 @@ void lateGapAndMixedClockRejectedWithoutFabricatingFrames() {
     // overwrite or advance; a gap ahead must not synthesize skipped frames.
     const OwnerResult late = f.owner->submit(f.ticket, f.domain, b0, 0, 4);
     check(!late.ok && !late.committed && late.error == OwnerError::late_block &&
-              ownerErrorName(late.error) == "late_block" &&
+              std::string_view(ownerErrorName(late.error)) == "late_block" &&
               f.owner->status().expectedFirstFrame == 4 &&
               f.owner->status().lastError == OwnerError::late_block,
           "late-gap: late block is reported explicitly");

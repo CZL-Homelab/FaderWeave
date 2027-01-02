@@ -422,6 +422,8 @@ public:
             return fail(CaptureBlockError::bad_shape);
         // Distinct output identities must not alias one source view;
         // equal content in separate spans (legal silence) stays legal.
+        // This is a strict R&D model rule, not a production requirement:
+        // production may legally route one tap/buffer to several tracks.
         for (std::size_t i = 0; i < trackCount_; ++i) {
             for (std::size_t j = 0; j < i; ++j) {
                 if (capture_seam_detail::byteRangesOverlap(

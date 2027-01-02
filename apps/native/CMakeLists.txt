@@ -267,6 +267,16 @@ target_include_directories(fw_multitrack_capture_producer_tests PRIVATE "${CMAKE
 target_link_libraries(fw_multitrack_capture_producer_tests PRIVATE Threads::Threads)
 add_test(NAME multitrack-capture-producer COMMAND fw_multitrack_capture_producer_tests)
 set_tests_properties(multitrack-capture-producer PROPERTIES TIMEOUT 30)
+# Test-only one-callback coherent block owner over the real Mixer and
+# same-clock assembler: compile multitrack.cpp and link fw_mix/Threads
+# like the coordinator-backed targets. The R&D owner header stays out of
+# fw_mix, every host library and production entry points.
+add_executable(fw_same_clock_block_owner_tests ../../tests/desktop/same_clock_block_owner_tests.cpp
+    audio/multitrack.cpp)
+target_include_directories(fw_same_clock_block_owner_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_same_clock_block_owner_tests PRIVATE fw_mix Threads::Threads)
+add_test(NAME same-clock-block-owner COMMAND fw_same_clock_block_owner_tests)
+set_tests_properties(same-clock-block-owner PROPERTIES TIMEOUT 30)
 add_executable(fw_programme_bench EXCLUDE_FROM_ALL ../../tests/desktop/programme_bench.cpp)
 target_link_libraries(fw_programme_bench PRIVATE fw_mix)
 add_executable(fw_effects_tests ../../tests/desktop/effects_tests.cpp)

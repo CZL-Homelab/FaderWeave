@@ -28,7 +28,11 @@
 //   * Admission is whole-block: all views are validated before the
 //     assembler is touched, duplicate/overlapping output views are
 //     refused, and equal content in genuinely distinct spans (for
-//     example independent legal silence) is still accepted. A rejected
+//     example independent legal silence) is still accepted. This
+//     one-source-view-per-track alias rule is an intentionally strict
+//     R&D model contract, not a production requirement or claim: a
+//     production mixer may legally route the same tap/buffer to several
+//     tracks and would need its own ownership/copy rule. A rejected
 //     submission copies no bytes and advances no interval; only a
 //     complete valid block is passed to the assembler, which makes the
 //     one staging enqueue.
