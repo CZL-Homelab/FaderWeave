@@ -891,7 +891,7 @@ int main() {
         CHECK(before.lanes[0].steadyBytes == edgeBytes &&
               before.lanes[1].steadyBytes == edgeBytes);
         CHECK(before.metadataBudgetBytes ==
-              LatencyCompensatorBank::metadataBudgetBytes);
+              ListenerDelaySession::metadataBudgetBytes);
 
         const auto overBudget = fanPlan(11, 10);
         CHECK(overBudget.ok());
@@ -912,7 +912,7 @@ int main() {
               rejectedEstimate.lane.otherLaneSteadyBytes == edgeBytes);
         CHECK(rejectedEstimate.lane.replacementPeakBytes ==
               13 * edgeBytes +
-                  LatencyCompensatorBank::metadataBudgetBytes);
+                  ListenerDelaySession::metadataBudgetBytes);
         // Read-only estimate consumed nothing: the real configure(6) still
         // sees version 6 as new, then consumes it and fails closed.
         CHECK(session.highestControlVersion(0) == 5 &&
@@ -962,7 +962,7 @@ int main() {
               validEstimate.lane.totalSteadyBytes == 2 * edgeBytes);
         CHECK(validEstimate.lane.replacementPeakBytes ==
               3 * edgeBytes +
-                  LatencyCompensatorBank::metadataBudgetBytes);
+                  ListenerDelaySession::metadataBudgetBytes);
         CHECK(session.highestControlVersion(0) == 6 &&
               !session.configured(0) && session.epoch(0) == epoch0 + 1);
         CHECK(session.highestControlVersion(1) == 10 &&
