@@ -41,6 +41,7 @@ import { resetViewChecks } from './reset_view_checks.mjs';
 import { moveSelectionChecks } from './move_selection_checks.mjs';
 import { linkVisibilityChecks } from './link_visibility_checks.mjs';
 import { linkVisibilityCountChecks } from './link_visibility_count_checks.mjs';
+import { linkRenderModesChecks } from './link_render_modes_checks.mjs';
 import { swapChecks } from './swap_checks.mjs';
 import { listenerAllChecks } from './listener_all_checks.mjs';
 
@@ -1685,6 +1686,11 @@ async function run() {
     console.log('PASS link visibility hidden-count checks');
     return;
   }
+  if (process.argv.includes('--link-render-modes-only')) {
+    await linkRenderModesChecks(await create());
+    console.log('PASS link render modes checks');
+    return;
+  }
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
   if (process.argv.includes('--studio-tail-only')) return studioTail();
@@ -1731,6 +1737,24 @@ async function run() {
     console.log('PASS interrupted pointer gestures');
     await viewModeChecks(await create());
     console.log('PASS Select / Hand tools');
+    console.log('START anchored draft checks');
+    await anchoredDraftChecks(await create());
+    console.log('PASS anchored draft checks');
+    console.log('START reset view checks');
+    await resetViewChecks(await create());
+    console.log('PASS reset view checks');
+    console.log('START move selection checks');
+    await moveSelectionChecks(await create());
+    console.log('PASS move selection checks');
+    console.log('START link visibility checks');
+    await linkVisibilityChecks(await create());
+    console.log('PASS link visibility checks');
+    console.log('START link visibility hidden-count checks');
+    await linkVisibilityCountChecks(await create());
+    console.log('PASS link visibility hidden-count checks');
+    console.log('START link render modes checks');
+    await linkRenderModesChecks(await create());
+    console.log('PASS link render modes checks');
     console.log('START node library checks');
     await libraryChecks(await create());
     console.log('PASS node library checks');

@@ -7,6 +7,7 @@
 // hide still wins in showAll, and selection, focus, card positions and
 // the route snapshot stay put across cycles.
 import assert from 'node:assert/strict';
+import { hiddenCardFixture } from './canvas_hidden_fixture.mjs';
 
 export async function linkVisibilityChecks(page) {
   const get = s => page.locator(s);
@@ -14,6 +15,7 @@ export async function linkVisibilityChecks(page) {
   const button = get('.fx-link-visibility-button');
   const card = n => get('.fx-card[data-fx-key$="/n' + n + '"]');
   const title = n => card(n).locator('.fx-title strong');
+  const hideN2 = hidden => page.evaluate(hiddenCardFixture, {selector: '.fx-card[data-fx-key$="/n2"]', hidden});
   const visibleCount = () => page.evaluate(() => [...document.querySelectorAll('.fx-arc')]
     .filter(el => !el.classList.contains('fx-lines-hidden') && el.style.display !== 'none' &&
       getComputedStyle(el).display !== 'none').length);
@@ -85,13 +87,11 @@ export async function linkVisibilityChecks(page) {
   assert.deepEqual(await snapshot(), before.snapshot);
   await noAudioTraffic();
 
-  // Hide n2 via the board's hidden flag: its two wires hide in
-  // hideHidden and return in showAll. (Bypassed/muted cards keep their
-  // wires visible: their signal still flows.) Cycle twice to force a
-  // redraw that re-reads the flag.
-  await page.evaluate(() => {
-    document.querySelector('.fx-card[data-fx-key$="/n2"]').hidden = true;
-  });
+  // Supply stable synthetic hidden-card state at the board boundary.
+  // The real visibility buttons and renderer still perform every cycle.
+  // Bypassed/muted cards are not hidden. The fixture survives a place()
+  // resetting the DOM flag; the native hidden attribute remains real.
+  await hideN2(true);
   await cycleTo('showAll');
   await cycleTo('hideHidden');
   assert.equal(await visibleCount(), 2);
@@ -114,13 +114,16 @@ export async function linkVisibilityChecks(page) {
   assert.deepEqual(await snapshot(), hiddenCard);
   await noAudioTraffic();
 
-  await page.evaluate(() => {
-    document.querySelector('.fx-card[data-fx-key$="/n2"]').hidden = false;
-  });
+  await hideN2(false);
+  // The mode is already hideHidden, so cycle away and back to force the
+  // redraw that re-reads the cleared hidden flag.
+  await cycleTo('showAll');
   await cycleTo('hideHidden');
   assert.equal(await visibleCount(), 4);
-  // Per-scope `lines` on n1 (L) hides src>n1 and n1>n2 in every mode,
-  // including showAll, where the hidden n2 wires reappear.
+  // Re-arm n2 explicitly for the union of per-scope and global hiding.
+  // Per-scope L on n1 hides src>n1 and n1>n2 even in showAll; in
+  // hideHidden, n2>n3 is suppressed as well.
+  await hideN2(true);
   await title(1).click();
   assert.equal(await selectedCount(), 1);
   await get('.viewport').focus();
@@ -135,8 +138,9 @@ export async function linkVisibilityChecks(page) {
   assert.equal(await arcHidden('n2', 'n3'), false);
   await cycleTo('hideAll');
   assert.equal(await visibleCount(), 0);
+  await hideN2(false);
   await cycleTo('hideHidden');
-  assert.equal(await visibleCount(), 2, 'n2>n3 and n3>out remain');
+  assert.equal(await visibleCount(), 2, 'after revealing n2, n2>n3 and n3>out remain');
   // Clearing the per-scope hide restores hideHidden behaviour.
   await title(1).click();
   await get('.viewport').focus();

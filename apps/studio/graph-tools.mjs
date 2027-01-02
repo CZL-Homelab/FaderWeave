@@ -33,6 +33,35 @@ function persistLinkVisibility(mode) {
   try { localStorage.setItem(linkVisibilityKey,JSON.stringify({mode})); }
   catch { /* Private browsing or quota: keep the in-memory mode only. */ }
 }
+// Global link-render mode is a view preference like link visibility,
+// not scene data: stored locally, never sent to the audio engine.
+// Spline is the default; cycling only repaints wires in the new mode.
+const linkRenderKey='fw.studio.link-render-mode.v1';
+const LINK_RENDER_MODES=['spline','straight','linear'];
+function parseLinkRenderMode(value) {
+  return LINK_RENDER_MODES.includes(value) ? value : 'spline';
+}
+function nextLinkRenderMode(value) {
+  const current=parseLinkRenderMode(value);
+  return LINK_RENDER_MODES[(LINK_RENDER_MODES.indexOf(current) + 1) % LINK_RENDER_MODES.length];
+}
+function linkRenderSettings() {
+  try {
+    const value=JSON.parse(localStorage.getItem(linkRenderKey));
+    return parseLinkRenderMode(typeof value==='string'?value:value?.mode);
+  } catch { return parseLinkRenderMode(); }
+}
+function persistLinkRenderMode(mode) {
+  try { localStorage.setItem(linkRenderKey,JSON.stringify({mode})); }
+  catch { /* Private browsing or quota: keep the in-memory mode only. */ }
+}
+function linkRenderLabel(mode, zh = false) {
+  switch (parseLinkRenderMode(mode)) {
+    case 'straight': return zh ? '直线连线' : 'Straight links';
+    case 'linear': return zh ? '直角连线' : 'Linear links';
+    default: return zh ? '曲线连线' : 'Spline links';
+  }
+}
 function navigationSettings() {
   try {
     const value=JSON.parse(localStorage.getItem(preferenceKey));
@@ -45,6 +74,7 @@ export function graphTools(options) {
   const edits=canvasModel(options);
   const navigation=navigationSettings();
   let linkVisibilityMode=linkVisibilitySettings();
+  let linkRenderMode=linkRenderSettings();
   let lastClick, mounted, arcClick, copied, hand=false;
   model.layoutBusy=()=>mounted?.busy();
   function renderSelection(ids) {
@@ -207,6 +237,11 @@ export function graphTools(options) {
     // button only advances this value and redraws wires: no model, edits,
     // selection, focus or card-position change.
     visual.linkVisibility=()=>linkVisibilityMode;
+    // Read live by canvas-wires measure() and knot picking, the only
+    // places wire geometry is drawn or picked, so every redraw repaints
+    // the current mode. Cycling only advances this value and redraws
+    // wires: no model, edits, selection, focus or card-position change.
+    visual.linkRenderMode=()=>linkRenderMode;
     const slot=mix.probe?'':[mix.layout || 'local',mix.inputs.length,mix.buses.length].join('.');
     const layout=state.canvasLayout??=canvasLayout(slot);
     layout.retarget(slot);
@@ -444,7 +479,7 @@ export function graphTools(options) {
     // canvas-anchored-draft.mjs); a commit still goes through the
     // validated command('link') path below, gated by a fresh snapshot.
     let anchoredButton;
-    const anchoredDrafts=mountAnchoredDraftLayer(board,{zh,editable:canEdit,
+    const anchoredDrafts=mountAnchoredDraftLayer(board,{zh,editable:canEdit,linkRenderMode:()=>linkRenderMode,
       onStateChange:()=>anchoredButton?.sync(),
       anchor:(scope,id)=>{ try { return view.anchor(scope,id,true,0); } catch { return null; } },
       getSnapshot:scope=>{ const graph=racks.get(scope); return graph ?
@@ -567,6 +602,57 @@ export function graphTools(options) {
           if (wrappedRedraw && view.wires?.redraw===wrappedRedraw) view.wires.redraw=originalRedraw;
           button.remove(); chip.remove();
         };
+      }
+    }
+    // Global link-render cycle (ComfyUI f139c90 LinkRenderType). In-flow
+    // toolbar button, before the non-shrinking .actions cluster so it
+    // stays inside a narrow viewport, with the current mode in its
+    // label. Cycling only advances the view mode and redraws wires; it
+    // never commands, edits, changes selection/focus or touches audio,
+    // mutes, bypass states, routes or scenes. No shortcut.
+    let linkRenderCleanup=null;
+    {
+      const workspace=viewport.closest?.('.graph-workspace');
+      const toolsEl=workspace?.querySelector?.('.graph-tools');
+      const doc=viewport.ownerDocument || document;
+      if (toolsEl && doc?.createElement) {
+        const lifetime=new AbortController();
+        const button=doc.createElement('button');
+        button.type='button';
+        button.className='tool fx-link-render-mode-button';
+        button.dataset.linkRenderModeButton='';
+        let previousFocus=null;
+        const sync=()=>{
+          button.dataset.linkRenderMode=linkRenderMode;
+          const label=linkRenderLabel(linkRenderMode,zh);
+          button.textContent=label;
+          button.title=tr('点击切换连线绘制：曲线 / 直线 / 直角（仅外观）','Click to cycle link rendering: spline / straight / linear (view only)');
+          button.setAttribute('aria-label',label+' · '+tr('点击切换连线绘制','Click to cycle link rendering'));
+        };
+        const cycle=()=>{
+          linkRenderMode=nextLinkRenderMode(linkRenderMode);
+          persistLinkRenderMode(linkRenderMode);
+          sync();
+          view.wires.redraw();
+          // The anchored-draft overlay paints its own preview through
+          // wirePath; repaint it in the new mode now, without waiting
+          // for pointer movement. render() is view-only: it touches
+          // neither the draft store, the anchor, nor focus.
+          anchoredDrafts.render();
+          // A pointer cycle must not steal focus from the card or
+          // viewport that had it; keyboard activation keeps focus on
+          // the control used.
+          if (previousFocus && previousFocus!==button && previousFocus.isConnected && previousFocus!==doc.body)
+            previousFocus.focus({preventScroll:true});
+          previousFocus=null;
+        };
+        button.addEventListener('pointerdown',()=>{ previousFocus=doc.activeElement; },{signal:lifetime.signal});
+        button.addEventListener('click',cycle,{signal:lifetime.signal});
+        const actions=toolsEl.querySelector('.actions');
+        if (actions && actions.parentNode===toolsEl) actions.parentNode.insertBefore(button,actions);
+        else toolsEl.append(button);
+        sync();
+        linkRenderCleanup=()=>{ lifetime.abort(); button.remove(); };
       }
     }
     function library(scope,draft=false) {
@@ -818,6 +904,7 @@ export function graphTools(options) {
         anchoredDrafts.dispose();
         anchoredButton.dispose();
         linkVisibilityCleanup?.();
+        linkRenderCleanup?.();
         frames.dispose();
         cancelAnimationFrame(updateFrame);
         map.dispose();

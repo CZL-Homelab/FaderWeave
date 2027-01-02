@@ -499,3 +499,57 @@ test('DOM layer: sampled proximity anchors a wire the press missed directly', t 
   fire(board, 'pointerdown', { clientX: 200, clientY: 400, pointerId: 5 });
   assert.equal(store.count(), 0);
 });
+
+test('DOM layer: child-control blur keeps the draft; only window blur cancels it', t => {
+  const dom = createDom();
+  t.after(dom.uninstall);
+  const board = dom.doc.createElement('div');
+  Object.assign(board.style, { left: '0px', top: '0px', width: '1000px', height: '640px' });
+  board.className = 'board';
+  dom.body.append(board);
+  const card = dom.doc.createElement('div');
+  card.className = 'fx-card';
+  card.dataset.scope = 'edge-1';
+  card.dataset.fxKey = 'edge-1/n1';
+  const port = dom.doc.createElement('button');
+  port.className = 'fx-port';
+  port.dataset.port = 'out';
+  card.append(port);
+  board.append(card);
+  const blur = [];
+  dom.win.addEventListener = (type, fn, options = {}) => {
+    if (type !== 'blur') return;
+    const entry = { fn, capture: !!options.capture };
+    blur.push(entry);
+    options.signal?.addEventListener('abort', () => {
+      const index = blur.indexOf(entry);
+      if (index >= 0) blur.splice(index, 1);
+    }, { once: true });
+  };
+  const store = createAnchoredDraftStore();
+  const mounted = mountAnchoredDraftLayer(board, {
+    store, zh: false, editable: () => true,
+    anchor: (scope, id) => (scope === 'edge-1' && id === 'n1' ? { x: 120, y: 45 } : null),
+  });
+  t.after(() => mounted.dispose());
+  assert.equal(mounted.arm(), true);
+  assert.equal(blur.length, 1);
+  assert.equal(blur[0].capture, true);
+  fire(port, 'pointerdown', { clientX: 120, clientY: 45, pointerId: 3 });
+  fire(board, 'pointermove', { clientX: 300, clientY: 200, pointerId: 3 });
+  fire(board, 'pointerup', { clientX: 300, clientY: 200, pointerId: 3 });
+  assert.equal(store.count(), 1);
+  assert.equal(store.get('anchored-1').phase, 'dangling');
+  // A toolbar button taking focus dispatches blur at the old control and
+  // window capture sees it with target=element: the draft must survive.
+  blur[0].fn({ target: card });
+  assert.equal(store.count(), 1);
+  assert.equal(store.get('anchored-1').phase, 'dangling');
+  assert.equal(mounted.armed(), true);
+  assert.ok(board.querySelector('.fw-anchored-draft-preview'));
+  // Losing the window itself (target=window) cancels and disarms.
+  blur[0].fn({ target: dom.win });
+  assert.equal(store.count(), 0);
+  assert.equal(mounted.armed(), false);
+  assert.equal(board.querySelector('.fw-anchored-draft-preview'), null);
+});

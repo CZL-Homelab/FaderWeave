@@ -60,6 +60,25 @@ add_executable(fw_latency_bank_tests ../../tests/desktop/latency_bank_tests.cpp)
 target_include_directories(fw_latency_bank_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME latency-bank COMMAND fw_latency_bank_tests)
 set_tests_properties(latency-bank PROPERTIES TIMEOUT 30)
+# Header-only sparse execution core: test-only entry, linked into no
+# library or host, like latency-alignment above.
+add_executable(fw_sparse_execution_tests ../../tests/desktop/sparse_execution_tests.cpp)
+target_include_directories(fw_sparse_execution_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME sparse-execution COMMAND fw_sparse_execution_tests)
+set_tests_properties(sparse-execution PROPERTIES TIMEOUT 30)
+# Header-only sparse admission model: test-only entry, linked into no
+# library or host, like sparse-execution above.
+add_executable(fw_sparse_admission_tests ../../tests/desktop/sparse_admission_tests.cpp)
+target_include_directories(fw_sparse_admission_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME sparse-admission COMMAND fw_sparse_admission_tests)
+set_tests_properties(sparse-admission PROPERTIES TIMEOUT 30)
+# Optional cost measurement for the sparse execution core. Excluded
+# from default builds and from CTest; build the named target on the
+# machine to be measured and run the binary directly (see its header).
+add_executable(fw_sparse_execution_bench EXCLUDE_FROM_ALL ../../tests/desktop/sparse_execution_bench.cpp)
+target_include_directories(fw_sparse_execution_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(fw_sparse_execution_bench PRIVATE FW_BENCH_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
+
 add_executable(fw_ducking_tests ../../tests/desktop/ducking_tests.cpp)
 target_link_libraries(fw_ducking_tests PRIVATE fw_mix Threads::Threads)
 add_test(NAME ducking COMMAND fw_ducking_tests)
