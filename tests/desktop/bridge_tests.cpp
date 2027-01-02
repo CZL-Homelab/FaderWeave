@@ -1093,6 +1093,146 @@ static bool queuedSwapAndStaleBindingAdmission() {
     return !bridge.active();
 }
 
+// Object lifecycle of the real issuance -> take-gate path: an
+// OwnerIssuedObservation stores only ids and values, never a
+// pointer into its issuing bridge or Session. It therefore
+// stays a valid issued() handle after the issuer is destroyed,
+// but a gate bound to a different owner or a different Session
+// object must reject it, because owner ids and Session
+// instance ids are never reused.
+static bool issuedTokenOutlivesIssuerBridge() {
+    using fw::json::Value;
+    using namespace fw::multitrack_take;
+    using namespace fw::take_freshness;
+    std::wstring receiptState;
+    std::optional<fw::OwnerIssuedObservation> token;
+    std::uint64_t firstOwner = 0, firstSession = 0;
+    {
+        TestBridge bridge([&](std::wstring_view text) {
+            const auto data = Value::parse(text);
+            if (data[L"type"].string() == L"planReceipt") receiptState = data[L"state"].string();
+        }, {}, true);
+        bridge.request(L"{\"action\":\"start\",\"run\":1,\"probe\":true,\"inputs\":[\"x\"],\"outputs\":[\"y\"],"
+                       L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+        for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+        if (!bridge.running()) return false;
+        bridge.request(L"{\"action\":\"mix\",\"run\":1,\"revision\":1,\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+        for (int tick = 0; tick < 400; ++tick) {
+            pause(5);
+            bridge.poll();
+            receiptState.clear();
+            bridge.request(L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1,\"query\":1}");
+            if (receiptState == L"applied") break;
+            if (tick == 399) return false;
+        }
+        token = fw::Simulation::issueOwnerObservation(bridge);
+        if (!token.has_value()) return false;
+        firstOwner = fw::Simulation::ownerId(bridge);
+        firstSession = fw::Simulation::session(bridge).planReceiptSnapshot().sessionId;
+        bridge.stop();
+        for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+        if (bridge.active()) return false;
+    } // Issuing bridge and its Session are destroyed here.
+    if (!token->issued()) return false;
+    TestBridge bridge([&](std::wstring_view text) {
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() == L"planReceipt") receiptState = data[L"state"].string();
+    }, {}, true);
+    bridge.request(L"{\"action\":\"start\",\"run\":1,\"probe\":true,\"inputs\":[\"x\"],\"outputs\":[\"y\"],"
+                   L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+    if (!bridge.running()) return false;
+    bridge.request(L"{\"action\":\"mix\",\"run\":1,\"revision\":1,\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    for (int tick = 0; tick < 400; ++tick) {
+        pause(5);
+        bridge.poll();
+        receiptState.clear();
+        bridge.request(L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1,\"query\":1}");
+        if (receiptState == L"applied") break;
+        if (tick == 399) return false;
+    }
+    if (fw::Simulation::ownerId(bridge) == firstOwner ||
+        fw::Simulation::session(bridge).planReceiptSnapshot().sessionId == firstSession)
+        return false; // Ids must not be recycled onto the new objects.
+    // A gate bound to the dead issuer's owner id but the new
+    // Session rejects on session id; a gate bound to the new
+    // owner rejects on owner id. Neither touches its registry.
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate oldOwnerGate(take, fw::Simulation::session(bridge), firstOwner);
+    if (oldOwnerGate.captureFromIssuedOwner(PlanIdentity{1, 1, 0, 1}, std::move(*token)).has_value())
+        return false;
+    if (oldOwnerGate.hasLiveCapture()) return false;
+    MultiTrackTakeCoordinator take2(2);
+    FreshTakeGate newOwnerGate(take2, fw::Simulation::session(bridge), fw::Simulation::ownerId(bridge));
+    auto fresh = fw::Simulation::issueOwnerObservation(bridge);
+    if (!fresh.has_value()) return false;
+    // The new owner's gate accepts its own fresh token; the
+    // moved-from handle it leaves behind admits nothing.
+    auto own = newOwnerGate.captureFromIssuedOwner(PlanIdentity{1, 1, 0, 1}, std::move(*fresh));
+    if (!own.has_value() || !newOwnerGate.cancelReview(*own)) return false;
+    if (newOwnerGate.captureFromIssuedOwner(PlanIdentity{1, 1, 0, 1}, std::move(*fresh)).has_value())
+        return false;
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return !bridge.active();
+}
+
+// Termination pre-state: a token issued while running must
+// fail closed, with a clear nullopt and an untouched gate
+// registry, once the run has stopped. A fresh issuance on the
+// restarted run captures normally through the same gate.
+static bool issuedTokenFailsClosedAfterStop() {
+    using fw::json::Value;
+    using namespace fw::multitrack_take;
+    using namespace fw::take_freshness;
+    std::wstring receiptState;
+    TestBridge bridge([&](std::wstring_view text) {
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() == L"planReceipt") receiptState = data[L"state"].string();
+    }, {}, true);
+    auto waitApplied = [&](unsigned run, unsigned revision) {
+        for (int tick = 0; tick < 400; ++tick) {
+            pause(5);
+            bridge.poll();
+            receiptState.clear();
+            bridge.request(L"{\"action\":\"planReceipt\",\"run\":" + std::to_wstring(run) +
+                           L",\"revision\":" + std::to_wstring(revision) + L",\"query\":1}");
+            if (receiptState == L"applied") return true;
+        }
+        return false;
+    };
+    auto startRun = [&](unsigned run) {
+        bridge.request(L"{\"action\":\"start\",\"run\":" + std::to_wstring(run) +
+                       L",\"probe\":true,\"inputs\":[\"x\"],\"outputs\":[\"y\"],"
+                       L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+        for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+        return bridge.running();
+    };
+    if (!startRun(1)) return false;
+    bridge.request(L"{\"action\":\"mix\",\"run\":1,\"revision\":1,\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    if (!waitApplied(1, 1)) return false;
+    auto token = fw::Simulation::issueOwnerObservation(bridge);
+    if (!token.has_value()) return false;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, fw::Simulation::session(bridge), fw::Simulation::ownerId(bridge));
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    if (bridge.active()) return false;
+    if (gate.captureFromIssuedOwner(PlanIdentity{1, 1, 0, 1}, std::move(*token)).has_value())
+        return false;
+    if (gate.hasLiveCapture() || gate.hasFreshApproval()) return false;
+    if (!startRun(2)) return false;
+    bridge.request(L"{\"action\":\"mix\",\"run\":2,\"revision\":1,\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    if (!waitApplied(2, 1)) return false;
+    auto fresh = fw::Simulation::issueOwnerObservation(bridge);
+    if (!fresh.has_value()) return false;
+    auto captured = gate.captureFromIssuedOwner(PlanIdentity{2, 1, 0, 1}, std::move(*fresh));
+    if (!captured.has_value() || !gate.cancelReview(*captured)) return false;
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return !bridge.active();
+}
+
 // Owner issuance and mock consent must not consume poll
 // events: issuing a token, beginning/deciding a review and
 // capturing through the gate use only read-only snapshots,
@@ -1172,6 +1312,8 @@ int main() {
     if (!mockConsentRepeatedCyclesAndSingleUse()) return 29;
     if (!mockConsentSupersessionAndRestart()) return 30;
     if (!queuedSwapAndStaleBindingAdmission()) return 31;
+    if (!issuedTokenOutlivesIssuerBridge()) return 32;
+    if (!issuedTokenFailsClosedAfterStop()) return 33;
     if (!ownerIssuancePreservesPollEvents()) return 26;
     if (!consentHasNoRequestEntry()) return 27;
     int rejected = 0, levels = 0, events = 0;
