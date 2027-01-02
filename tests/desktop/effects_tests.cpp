@@ -1421,8 +1421,9 @@ void compressorReadings() {
     engine->process(reusedRack, quiet);
     for (const auto s : quiet) check(s.l == 0 && s.r == 0, "reused slot starts without stale history");
 
-    // Through the Mixer: apply() invalidates, renders repopulate, removal
-    // leaves the slot unavailable.
+    // Through the Mixer: an unchanged plan preserves a valid reading,
+    // changed/removed racks clear, and renders repopulate only processed
+    // slots.
     auto mixer = std::make_unique<Mixer>();
     Matrix plan;
     plan.inputs = plan.outputs = 1;
