@@ -333,20 +333,28 @@ void Mixer::captureBranches(unsigned input, std::span<const Frame> frames) noexc
 }
 
 void Mixer::apply(const Matrix& next) noexcept {
-    // A plan change may remove, bypass or relocate a compressor; drop all
-    // FX readings so none survives under a new rack. Renders repopulate
-    // only the slots they actually process.
-    meters.fxCompressor.fill({});
+    // A plan change clears only the readings whose rack is changed, reset or
+    // relocated. Unaffected routes keep their live readings for the next
+    // publication; renders repopulate replaced and newly active slots.
+    if (next.inputs != mix.inputs || next.outputs != mix.outputs)
+        meters.fxCompressor.fill({});
     std::array<bool, maxOutputs> resetBus{};
     std::array<bool, maxOutputs> localBus{};
     for (unsigned j = 0; j < next.outputs; ++j) {
         const auto before = mix.effects.rack(fx::bus, j), after = next.effects.rack(fx::bus, j);
         resetBus[j] = fx::structural(before, after);
-        if (resetBus[j]) effects.clear(before);
+        if (resetBus[j]) {
+            effects.clear(before);
+            clearFxCompressor(before);
+            clearFxCompressor(after);
+        }
         const auto local = fx::localBypassChanges(before, after);
         localBus[j] = !resetBus[j] && local != 0;
         if (localBus[j]) clearLocal(before, after, local);
-        if (relocated(before, after) || mix.modes[j] != next.modes[j]) effects.clear(after);
+        if (relocated(before, after) || mix.modes[j] != next.modes[j]) {
+            effects.clear(after);
+            clearFxCompressor(after);
+        }
     }
     auto clearBus = resetBus;
     for (unsigned i = 0; i < next.inputs; ++i) {
@@ -370,19 +378,29 @@ void Mixer::apply(const Matrix& next) noexcept {
                 path.cursor.skip(sources[i].end());
                 path.clearDelay();
                 if (open(next.sends[i][j])) fresh|=1u<<j;
-                if (fx::rewired(before, after)) effects.clear(before);
+                if (fx::rewired(before, after)) {
+                    effects.clear(before);
+                    clearFxCompressor(before);
+                }
                 effects.clear(after);
+                clearFxCompressor(after);
                 // Do not keep flushing a shared return just because some
                 // unrelated send on this bus was already closed.
                 if (wasOpen) clearBus[j] = true;
             } else if (localOnly) {
                 clearLocal(before, after, local);
-            } else if (relocated(before, after)) effects.clear(after);
+            } else if (relocated(before, after)) {
+                effects.clear(after);
+                clearFxCompressor(after);
+            }
         }
         if (fresh || activeBranches[i]) separate(i,next,fresh);
     }
     for (unsigned j = 0; j < next.outputs; ++j)
-        if (clearBus[j]) effects.clear(next.effects.rack(fx::bus, j));
+        if (clearBus[j]) {
+            effects.clear(next.effects.rack(fx::bus, j));
+            clearFxCompressor(next.effects.rack(fx::bus, j));
+        }
     mix = next;
 }
 

@@ -1438,10 +1438,12 @@ void compressorReadings() {
     auto meters = mixer->readMeters();
     check(meters.fxCompressor[slot].live && std::abs(meters.fxCompressor[slot].gain - 0.5f) < 1e-6f,
           "mixer meters carry the FX compressor gain");
-    mixer->apply(plan);
-    check(!mixer->readMeters().fxCompressor[slot].live, "plan change invalidates FX readings");
     tick();
-    check(mixer->readMeters().fxCompressor[slot].live, "render repopulates after plan change");
+    mixer->apply(plan);
+    auto unchanged = mixer->readMeters();
+    check(unchanged.fxCompressor[slot].live &&
+          std::abs(unchanged.fxCompressor[slot].gain - 0.5f) < 1e-6f,
+          "unchanged plan preserves a live FX reading");
     plan.effects = {};
     mixer->apply(plan);
     mixer->readMeters();
@@ -1605,6 +1607,71 @@ void compressorReadings() {
     cleanup = cleanupMixer->readMeters();
     check(cleanup.fxCompressor[cleanupBus].live,
           "reconnected output repopulates bus reading");
+
+    // Two independent routes: changes or resets on one route must not erase
+    // another route's valid live reading, and the disabled route's old
+    // reading must not be reused for its replacement.
+    Matrix pair;
+    pair.inputs = pair.outputs = 2;
+    pair.sends[0][0] = pair.sends[1][1] = {1, 1};
+    attach(pair, 0, 0, {comp});
+    attach(pair, 1, 1, {comp});
+    const auto slotA = pair.effects.rack(0, 0).front().slot;
+    const auto slotB = pair.effects.rack(1, 1).front().slot;
+    check(slotA != slotB, "pair routes own distinct compressor slots");
+    auto split = std::make_unique<Mixer>();
+    split->apply(pair);
+    Block signalA, signalB, renderedA, renderedB;
+    signalA.fill({0.4f, 0});
+    signalB.fill({0, 0.4f});
+    const auto splitTick = [&] {
+        split->capture(0, signalA);
+        split->capture(1, signalB);
+        split->render(0, renderedA);
+        split->render(1, renderedB);
+    };
+    for (int i = 0; i < 5; ++i) splitTick();
+    auto both = split->readMeters();
+    check(both.fxCompressor[slotA].live && both.fxCompressor[slotB].live,
+          "independent routes both report live readings");
+    for (int i = 0; i < 2; ++i) splitTick();
+    Matrix next = pair;
+    next.effects = {};
+    attach(next, 0, 0, {Op{L"delay", 0, 0, {25, 30, 100}}});
+    attach(next, 1, 1, {comp});
+    auto pendingPair = pair;
+    pendingPair.replace(next);
+    split->apply(pendingPair);
+    both = split->readMeters();
+    check(!both.fxCompressor[slotA].live && both.fxCompressor[slotB].live &&
+          std::abs(both.fxCompressor[slotB].gain - 0.5f) < 1e-6f,
+          "unrelated route edits preserve the unaffected live reading");
+
+    split->apply(pair);
+    for (int i = 0; i < 2; ++i) splitTick();
+    split->replacePort(0, false);
+    both = split->readMeters();
+    check(!both.fxCompressor[slotA].live && both.fxCompressor[slotB].live &&
+          std::abs(both.fxCompressor[slotB].gain - 0.5f) < 1e-6f,
+          "input reset clears only its own route reading");
+    for (int i = 0; i < 2; ++i) splitTick();
+    split->replacePort(0, true);
+    both = split->readMeters();
+    check(!both.fxCompressor[slotA].live && both.fxCompressor[slotB].live &&
+          std::abs(both.fxCompressor[slotB].gain - 0.5f) < 1e-6f,
+          "output reset clears only its own route reading");
+    for (int i = 0; i < 2; ++i) splitTick();
+    split->disconnectOutput(0);
+    both = split->readMeters();
+    check(!both.fxCompressor[slotA].live && both.fxCompressor[slotB].live &&
+          std::abs(both.fxCompressor[slotB].gain - 0.5f) < 1e-6f,
+          "disconnected output clears only its own route reading");
+    for (int i = 0; i < 2; ++i) splitTick();
+    split->finishInput(0);
+    both = split->readMeters();
+    check(!both.fxCompressor[slotA].live && both.fxCompressor[slotB].live &&
+          std::abs(both.fxCompressor[slotB].gain - 0.5f) < 1e-6f,
+          "finished input clears only its own route reading");
 }
 
 } // namespace
