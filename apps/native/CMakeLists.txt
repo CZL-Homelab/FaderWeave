@@ -60,6 +60,24 @@ add_executable(fw_latency_bank_tests ../../tests/desktop/latency_bank_tests.cpp)
 target_include_directories(fw_latency_bank_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME latency-bank COMMAND fw_latency_bank_tests)
 set_tests_properties(latency-bank PROPERTIES TIMEOUT 30)
+# Header-only listener delay session: test-only entry, linked into no
+# library or host, like latency-bank above.
+add_executable(fw_listener_delay_session_tests ../../tests/desktop/listener_delay_session_tests.cpp)
+target_include_directories(fw_listener_delay_session_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME listener-delay-session COMMAND fw_listener_delay_session_tests)
+set_tests_properties(listener-delay-session PROPERTIES TIMEOUT 30)
+# Header-only echo reference admission policy: test-only entry, linked into
+# no library or host, like listener-delay-session above.
+add_executable(fw_echo_reference_admission_tests ../../tests/desktop/echo_reference_admission_tests.cpp)
+target_include_directories(fw_echo_reference_admission_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME echo-reference-admission COMMAND fw_echo_reference_admission_tests)
+set_tests_properties(echo-reference-admission PROPERTIES TIMEOUT 30)
+# Header-only take authorization gate: test-only entry, linked into no
+# library or host, like echo-reference-admission above.
+add_executable(fw_take_authorization_tests ../../tests/desktop/take_authorization_tests.cpp)
+target_include_directories(fw_take_authorization_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME take-authorization COMMAND fw_take_authorization_tests)
+set_tests_properties(take-authorization PROPERTIES TIMEOUT 30)
 # Header-only sparse execution core: test-only entry, linked into no
 # library or host, like latency-alignment above.
 add_executable(fw_sparse_execution_tests ../../tests/desktop/sparse_execution_tests.cpp)
@@ -78,6 +96,12 @@ add_executable(fw_sparse_session_gate_tests ../../tests/desktop/sparse_session_g
 target_include_directories(fw_sparse_session_gate_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME sparse-session-gate COMMAND fw_sparse_session_gate_tests)
 set_tests_properties(sparse-session-gate PROPERTIES TIMEOUT 30)
+# Header-only sparse block publisher caller boundary: test-only entry,
+# linked into no library or host, like sparse-session-gate above.
+add_executable(fw_sparse_block_publisher_tests ../../tests/desktop/sparse_block_publisher_tests.cpp)
+target_include_directories(fw_sparse_block_publisher_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME sparse-block-publisher COMMAND fw_sparse_block_publisher_tests)
+set_tests_properties(sparse-block-publisher PROPERTIES TIMEOUT 30)
 # Optional cost measurement for the sparse execution core. Excluded
 # from default builds and from CTest; build the named target on the
 # machine to be measured and run the binary directly (see its header).

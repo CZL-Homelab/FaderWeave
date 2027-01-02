@@ -361,10 +361,14 @@ private:
     // overflow seal so a stale or foreign adapter cannot act on a
     // newer take or on another gate's staging.
     WriterError activeTicketError() const noexcept {
-        const auto coord = coordinator_.status();
-        if (coord.phase != CoordinatorPhase::running) return WriterError::wrong_state;
-        if (coord.ticket != ticket_ || !coord.plan.has_value() ||
-            coord.plan->generation != ticket_.generation)
+        // Non-allocating queries only: status() copies the armed
+        // plan and the bound destination (std::string), so a
+        // bad_alloc there would escape this noexcept function and
+        // terminate the writer thread on a per-block check.
+        if (coordinator_.phase() != CoordinatorPhase::running) return WriterError::wrong_state;
+        if (coordinator_.currentTicket() != ticket_) return WriterError::stale_ticket;
+        const std::optional<std::uint64_t> planGeneration = coordinator_.currentPlanGeneration();
+        if (!planGeneration.has_value() || *planGeneration != ticket_.generation)
             return WriterError::stale_ticket;
         const auto stagingStatus = staging_.status();
         if (stagingStatus.generation != ticket_.generation ||
