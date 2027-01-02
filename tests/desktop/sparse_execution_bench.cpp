@@ -18,7 +18,10 @@
 // inputs to every output, fan-in 8), 480-frame blocks at an assumed
 // 48 kHz, fixed-seed synthetic inputs. 3 warmup + 8 measured
 // iterations in a single process. Install and process are timed
-// separately. A dense reference (same environment, untimed) is
+// separately, and the timed region contains only the Executor call
+// itself: success, finiteness and checksum verification run after
+// the stopwatch on every iteration, so reported times are the kernel
+// calls, not kernel-plus-verification composites. A dense reference (same environment, untimed) is
 // compared once per tier; mute/stop control and alias/finite
 // rejection are verified (and the rejections timed) as well.
 #include "audio/sparse_execution.hpp"
@@ -169,16 +172,17 @@ std::vector<std::vector<Frame>> denseReference(const SparseState& state,
     return outputs;
 }
 
-template <typename Fn>
-std::vector<double> timeIterations(int warmup, int measured, Fn&& fn) {
+template <typename Timed, typename Verify>
+std::vector<double> timeIterations(int warmup, int measured, Timed&& timed, Verify&& verify) {
     std::vector<double> samples;
     samples.reserve(static_cast<std::size_t>(measured));
     for (int iteration = 0; iteration < warmup + measured; ++iteration) {
         const auto begin = std::chrono::steady_clock::now();
-        fn();
+        timed(); // Timed region: the Executor call only.
         const auto end = std::chrono::steady_clock::now();
         if (iteration >= warmup)
             samples.push_back(std::chrono::duration<double, std::nano>(end - begin).count());
+        verify(); // After the stopwatch, on every iteration.
     }
     return samples;
 }
@@ -221,9 +225,12 @@ void runTier(int tier) {
               << " bytes, output buffers " << outputBufferBytes << " bytes\n";
 
     // Install wall time: warmup + measured, same Executor, same state.
-    auto installFn = [&] { check(executor.install(fixture.state).has_value(), "timed install succeeds"); };
-    for (int i = 0; i < kWarmup; ++i) installFn();
-    const Stats installStats = summarise(timeIterations(0, kMeasured, installFn));
+    // The success check runs after the stopwatch (see timeIterations).
+    std::optional<Executor::Ticket> installResult;
+    const Stats installStats = summarise(
+        timeIterations(kWarmup, kMeasured,
+                       [&] { installResult = executor.install(fixture.state); },
+                       [&] { check(installResult.has_value(), "timed install succeeds"); }));
     printStats("install", installStats, "ns");
 
     // Process wall time under the current ticket. Inputs are reused
@@ -232,18 +239,21 @@ void runTier(int tier) {
     Blocks blocks = makeBlocks(fixture);
     double referenceChecksum = 0.0;
     bool haveReferenceChecksum = false;
-    auto processFn = [&] {
-        check(executor.process(ticket, blocks.inputs, blocks.outputs), "timed process succeeds");
-        check(allFinite(blocks), "timed process stays finite");
-        const double sum = checksum(blocks);
-        if (!haveReferenceChecksum) {
-            referenceChecksum = sum;
-            haveReferenceChecksum = true;
-        }
-        check(sum == referenceChecksum, "process checksum stable across iterations");
-    };
-    for (int i = 0; i < kWarmup; ++i) processFn();
-    const Stats processStats = summarise(timeIterations(0, kMeasured, processFn));
+    bool processOk = false;
+    const Stats processStats = summarise(
+        timeIterations(kWarmup, kMeasured,
+                       [&] { processOk = executor.process(ticket, blocks.inputs, blocks.outputs); },
+                       [&] {
+                           check(processOk, "timed process succeeds");
+                           check(allFinite(blocks), "timed process stays finite");
+                           const double sum = checksum(blocks);
+                           if (!haveReferenceChecksum) {
+                               referenceChecksum = sum;
+                               haveReferenceChecksum = true;
+                           }
+                           check(sum == referenceChecksum,
+                                 "process checksum stable across iterations");
+                       }));
     printStats("process", processStats, "ns");
     // Descriptive ratio only -- not a throughput or real-time claim.
     std::cout << "  process descriptive ratio: " << processStats.median /
@@ -292,10 +302,11 @@ void runTier(int tier) {
         std::vector<std::vector<Frame>> before;
         for (const ChannelBlock& block : aliased.outputs)
             before.emplace_back(block.frames.begin(), block.frames.end());
-        auto rejectFn = [&] {
-            check(!executor.process(current, aliased.inputs, aliased.outputs), "alias rejected");
-        };
-        const Stats aliasStats = summarise(timeIterations(kWarmup, kMeasured, rejectFn));
+        bool aliasRejected = false;
+        const Stats aliasStats = summarise(
+            timeIterations(kWarmup, kMeasured,
+                           [&] { aliasRejected = !executor.process(current, aliased.inputs, aliased.outputs); },
+                           [&] { check(aliasRejected, "alias rejected"); }));
         for (std::size_t j = 0; j < before.size(); ++j) {
             check(aliased.outputs[j].frames.size() == before[j].size(), "alias keeps frame count");
             check(std::memcmp(aliased.outputs[j].frames.data(), before[j].data(),
@@ -307,8 +318,11 @@ void runTier(int tier) {
     {
         Blocks bad = makeBlocks(fixture);
         (*bad.inputStorage[0])[7].l = std::numeric_limits<float>::quiet_NaN();
-        auto rejectFn = [&] { check(!executor.process(current, bad.inputs, bad.outputs), "NaN rejected"); };
-        const Stats finiteStats = summarise(timeIterations(kWarmup, kMeasured, rejectFn));
+        bool finiteRejected = false;
+        const Stats finiteStats = summarise(
+            timeIterations(kWarmup, kMeasured,
+                           [&] { finiteRejected = !executor.process(current, bad.inputs, bad.outputs); },
+                           [&] { check(finiteRejected, "NaN rejected"); }));
         printStats("non-finite rejection", finiteStats, "ns");
     }
     std::cout << "  prechecks: alias and non-finite rejections verified\n";
