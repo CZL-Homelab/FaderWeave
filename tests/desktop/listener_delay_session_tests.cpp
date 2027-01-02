@@ -140,6 +140,59 @@ static std::vector<LA::Edge> layerEdges() {
     return edges;
 }
 
+// 64 nodes / 128 unique legal edges across four 16-node layers. The first
+// `mixedJoins` layer-1 joins combine one dry branch with one processing
+// branch whose latency cycles through 48000, 47999, 37 and 1, so they own
+// exactly one non-zero compensation edge each; remaining joins and later
+// layers have equal arrivals and stay zero-compensation. Layer-1 node
+// latency normalizes every arrival to 48000 so later edges stay zero.
+struct LargeTopology {
+    std::vector<Node> nodes;
+    std::vector<LA::Edge> edges;
+};
+
+static LargeTopology largeTopologyNodesEdges(unsigned mixedJoins) {
+    static constexpr unsigned kDelays[4] = {48000, 47999, 37, 1};
+    LargeTopology topo;
+    topo.nodes.reserve(64);
+    for (unsigned i = 0; i < 4; ++i)
+        topo.nodes.push_back(nd(i, NodeClass::processing, kDelays[i]));
+    for (unsigned i = 4; i < 16; ++i)
+        topo.nodes.push_back(nd(i, NodeClass::passthrough));
+    for (unsigned j = 0; j < 16; ++j) {
+        const unsigned maxInput = j < mixedJoins ? kDelays[j % 4] : 0;
+        topo.nodes.push_back(nd(16 + j, NodeClass::processing, 48000 - maxInput));
+    }
+    for (unsigned i = 0; i < 16; ++i)
+        topo.nodes.push_back(nd(32 + i, NodeClass::passthrough));
+    for (unsigned i = 0; i < 16; ++i)
+        topo.nodes.push_back(nd(48 + i, NodeClass::passthrough));
+    topo.edges.reserve(LatencyAlignment::maxEdges);
+    for (unsigned j = 0; j < 16; ++j) {
+        topo.edges.push_back({4 + (j % 12), 16 + j});
+        if (j < mixedJoins)
+            topo.edges.push_back({j % 4, 16 + j});
+        else
+            topo.edges.push_back({4 + ((j + 5) % 12), 16 + j});
+    }
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j < 16; ++j)
+            topo.edges.push_back({16 + i, 32 + j});
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j < 16; ++j)
+            topo.edges.push_back({32 + i, 48 + j});
+    return topo;
+}
+
+static std::vector<Binding> bindAllEdges(const std::vector<LA::Edge>& edges) {
+    std::vector<Binding> out;
+    out.reserve(edges.size());
+    for (std::size_t i = 0; i < edges.size(); ++i)
+        out.push_back({edges[i].from, edges[i].to,
+                       static_cast<InputId>(i % listener_provenance::kInputCount)});
+    return out;
+}
+
 static bool equalFrames(const std::vector<Frame>& a, const std::vector<Frame>& b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
         [](Frame x, Frame y) { return x.l == y.l && x.r == y.r; });
@@ -1142,6 +1195,176 @@ int main() {
         CHECK(!session.process(0, ticket0, InputId::HostMic, 1, 4,
                                impulse(8), stale));
         CHECK(stale[0].l == 9.0f && stale[7].r == 9.0f);
+    }
+
+    // 64-node / 128-edge topology estimate/prepare cross-check with zero
+    // and near-maximum delay allocations at the strict 10-edge budget:
+    // 0 and 10 non-zero edges fit; 16 exceed the budget. The logical
+    // estimate reports the large candidate byte counts without allocating
+    // them, the real outcome matches the estimate, a failed replacement
+    // preserves both lanes' tickets/epochs/pending history, a successful
+    // replacement clears only its lane and keeps the peer's pending tail,
+    // and the installed near-max delay emits at exactly frame 48000.
+    {
+        for (const unsigned mixed : {0u, 10u, 16u}) {
+            const auto topo = largeTopologyNodesEdges(mixed);
+            CHECK(topo.nodes.size() == LatencyAlignment::maxNodes);
+            CHECK(topo.edges.size() == LatencyAlignment::maxEdges);
+            const auto plan = LA::compute(topo.nodes, topo.edges);
+            CHECK(plan.ok());
+            CHECK(plan.maxArrival() == 48000);
+            CHECK(plan.compensations().size() == mixed);
+            bool sawMax = false, sawNearMax = false, sawZero = false;
+            for (const auto& c : plan.compensations()) {
+                CHECK(c.frames != 0);
+                sawMax = sawMax || c.frames == 48000;
+                sawNearMax = sawNearMax || c.frames == 47999;
+            }
+            for (const auto& e : topo.edges) {
+                unsigned frames = 999;
+                if (plan.compensationFor(e.from, e.to, frames) ==
+                        LA::Plan::Lookup::legal &&
+                    frames == 0)
+                    sawZero = true;
+            }
+            CHECK(sawZero);
+            if (mixed >= 1) CHECK(sawMax);
+            if (mixed >= 2) CHECK(sawNearMax);
+
+            const auto candidates = bindAllEdges(topo.edges);
+            ListenerDelaySession session;
+            CHECK(session.configure(0, trusted(1), 31, delayPlan(37),
+                                    bindings(InputId::HostMic, InputId::HostMic)));
+            CHECK(session.configure(1, trusted(2), 31, delayPlan(11),
+                                    bindings(InputId::HostMic, InputId::HostMic)));
+            const auto ticket0 = session.currentTicket(0);
+            const auto ticket1 = session.currentTicket(1);
+            const auto epoch0 = session.epoch(0);
+            const auto epoch1 = session.epoch(1);
+            std::vector<Frame> pending0(20, Frame{0.0f, 0.0f});
+            pending0[0] = Frame{1.0f, 0.5f};
+            CHECK(session.process(0, ticket0, InputId::HostMic, 1, 3,
+                                  std::span<const Frame>(pending0.data(), pending0.size()),
+                                  std::span<Frame>(pending0.data(), pending0.size())));
+            std::vector<Frame> pending1(5, Frame{0.0f, 0.0f});
+            pending1[0] = Frame{0.75f, -0.25f};
+            CHECK(session.process(1, ticket1, InputId::HostMic, 1, 3,
+                                  std::span<const Frame>(pending1.data(), pending1.size()),
+                                  std::span<Frame>(pending1.data(), pending1.size())));
+            CHECK(firstNonzero(pending0) == -1 && firstNonzero(pending1) == -1);
+
+            const std::size_t edgeBytes = LatencyCompensator::storageBytes;
+            const auto estimate = session.estimateConfigure(
+                0, trusted(1), 31, plan, candidates);
+            const bool fits = mixed <= LatencyCompensatorBank::maxNonZeroEdges;
+            CHECK(estimate.ok() == fits);
+            CHECK(estimate.problem ==
+                  (fits ? ListenerDelaySession::ConfigureProblem::none
+                        : ListenerDelaySession::ConfigureProblem::bankRejected));
+            CHECK(estimate.bank.ok() == fits);
+            CHECK(estimate.bank.currentSteadyBytes == edgeBytes);
+            CHECK(estimate.bank.nextNonZeroEdges == mixed);
+            CHECK(estimate.bank.nextSteadyBytes == mixed * edgeBytes);
+            CHECK(estimate.bank.peakBytes ==
+                  (1 + mixed) * edgeBytes +
+                      LatencyCompensatorBank::metadataBudgetBytes);
+            if (!fits)
+                CHECK(estimate.bank.problem ==
+                      LatencyCompensatorBank::FitProblem::nonzeroEdgesExceeded);
+            CHECK(estimate.laneSteadyBytes == edgeBytes);
+            CHECK(estimate.otherLaneSteadyBytes == edgeBytes);
+            CHECK(estimate.totalSteadyBytes == 2 * edgeBytes);
+            CHECK(estimate.replacementPeakBytes ==
+                  (2 + mixed) * edgeBytes +
+                      LatencyCompensatorBank::metadataBudgetBytes);
+            CHECK(session.epoch(0) == epoch0 &&
+                  session.currentTicket(0) == ticket0);
+            CHECK(session.epoch(1) == epoch1 &&
+                  session.currentTicket(1) == ticket1);
+            CHECK(session.resourceBudget().totalSteadyBytes == 2 * edgeBytes);
+
+            const bool installed = session.configure(
+                0, trusted(1), 31, plan, candidates);
+            CHECK(installed == fits);
+            if (!fits) {
+                CHECK(session.epoch(0) == epoch0 &&
+                      session.currentTicket(0) == ticket0);
+                CHECK(session.epoch(1) == epoch1 &&
+                      session.currentTicket(1) == ticket1);
+                CHECK(session.resourceBudget().totalSteadyBytes == 2 * edgeBytes);
+                auto tail0 = std::vector<Frame>(32, Frame{0.0f, 0.0f});
+                std::vector<Frame> tail0Out(32, Frame{0.0f, 0.0f});
+                CHECK(session.process(0, ticket0, InputId::HostMic, 1, 3,
+                                      tail0, tail0Out));
+                CHECK(firstNonzero(tail0Out) == 17 &&
+                      tail0Out[17].l == 1.0f && tail0Out[17].r == 0.5f);
+                auto tail1 = std::vector<Frame>(64, Frame{0.0f, 0.0f});
+                std::vector<Frame> tail1Out(64, Frame{0.0f, 0.0f});
+                CHECK(session.process(1, ticket1, InputId::HostMic, 1, 3,
+                                      tail1, tail1Out));
+                CHECK(firstNonzero(tail1Out) == 6 &&
+                      tail1Out[6].l == 0.75f && tail1Out[6].r == -0.25f);
+                continue;
+            }
+
+            const auto freshTicket0 = session.currentTicket(0);
+            CHECK(freshTicket0.valid() && freshTicket0 != ticket0 &&
+                  session.epoch(0) == epoch0 + 1);
+            CHECK(session.epoch(1) == epoch1 &&
+                  session.currentTicket(1) == ticket1);
+            const auto after = session.resourceBudget();
+            CHECK(after.lanes[0].nonZeroEdges == mixed &&
+                  after.lanes[0].steadyBytes == mixed * edgeBytes);
+            CHECK(after.lanes[1].nonZeroEdges == 1 &&
+                  after.lanes[1].steadyBytes == edgeBytes);
+            CHECK(after.totalSteadyBytes == (mixed + 1) * edgeBytes);
+
+            // Retired lane-0 ticket and old edge are refused.
+            std::vector<Frame> refused(8, Frame{9.0f, 9.0f});
+            CHECK(!session.process(0, ticket0, InputId::HostMic, 1, 3,
+                                   impulse(8), refused));
+            CHECK(refused[0].l == 9.0f && refused[7].r == 9.0f);
+            // Peer lane-1 pending tail still surfaces exactly at frame 6.
+            auto tail1 = std::vector<Frame>(64, Frame{0.0f, 0.0f});
+            std::vector<Frame> tail1Out(64, Frame{0.0f, 0.0f});
+            CHECK(session.process(1, ticket1, InputId::HostMic, 1, 3,
+                                  tail1, tail1Out));
+            CHECK(firstNonzero(tail1Out) == 6 &&
+                  tail1Out[6].l == 0.75f && tail1Out[6].r == -0.25f);
+
+            if (mixed == 10) {
+                // Legal zero-compensation large-topology edge is
+                // transparent for its bound source.
+                auto zeroIn = impulse(8);
+                std::vector<Frame> zeroOut(8, Frame{9.0f, 9.0f});
+                CHECK(session.process(0, freshTicket0,
+                                      candidates[96].source,
+                                      candidates[96].from, candidates[96].to,
+                                      zeroIn, zeroOut));
+                CHECK(equalFrames(zeroOut, zeroIn));
+                // Installed near-maximum delayed edge emits at 48000 and
+                // uses no stale old-lane history.
+                LA::Edge delayed{};
+                Binding delayedBinding{};
+                for (std::size_t i = 0; i < topo.edges.size(); ++i) {
+                    unsigned frames = 0;
+                    if (plan.compensationFor(topo.edges[i].from, topo.edges[i].to,
+                                             frames) == LA::Plan::Lookup::legal &&
+                        frames == 48000) {
+                        delayed = topo.edges[i];
+                        delayedBinding = candidates[i];
+                        break;
+                    }
+                }
+                CHECK(delayed.from != delayed.to);
+                auto bigIn = impulse(48001);
+                std::vector<Frame> bigOut(48001, Frame{0.0f, 0.0f});
+                CHECK(session.process(0, freshTicket0, delayedBinding.source,
+                                      delayed.from, delayed.to, bigIn, bigOut));
+                CHECK(firstNonzero(bigOut) == 48000);
+                CHECK(bigOut[48000].l == 1.0f && bigOut[48000].r == 0.5f);
+            }
+        }
     }
 
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
