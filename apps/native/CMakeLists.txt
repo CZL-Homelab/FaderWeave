@@ -190,6 +190,13 @@ target_include_directories(fw_native_denoise_window_tests PRIVATE "${CMAKE_CURRE
 target_link_libraries(fw_native_denoise_window_tests PRIVATE fw_mix)
 add_test(NAME native-denoise-window COMMAND fw_native_denoise_window_tests)
 set_tests_properties(native-denoise-window PROPERTIES TIMEOUT 30)
+# Native denoise bypass, fresh-reset and one-sided stereo boundary probe:
+# device-free synthetic test-only entry.
+add_executable(fw_native_denoise_boundary_tests ../../tests/desktop/native_denoise_boundary_tests.cpp)
+target_include_directories(fw_native_denoise_boundary_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_native_denoise_boundary_tests PRIVATE fw_mix)
+add_test(NAME native-denoise-boundary COMMAND fw_native_denoise_boundary_tests)
+set_tests_properties(native-denoise-boundary PROPERTIES TIMEOUT 30)
 # R&D isolation: the multitrack core is not part of fw_mix or any host
 # library. Its test target compiles the core directly, so nothing in
 # production links it until a separate, reviewed integration lands.

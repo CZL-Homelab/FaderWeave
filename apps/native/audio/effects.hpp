@@ -108,6 +108,7 @@ class Engine {
         double phase = 0;
         float gain = 1;
         unsigned hold = 0, learned = 0;
+        bool active = false; // Denoise has processed audio since clear or bypass.
     };
     // All long histories are allocated with the mixer before streaming.
     // A reset invalidates every sample in O(1), including wrapped readers.
