@@ -141,6 +141,29 @@ void processors() {
         check(exact, "100% width matches the source without rounding");
         check(changed, "non-neutral width still scales the side signal");
     }
+    {
+        Matrix passA, passB;
+        attach(passA, 0, 0, {{L"invert", 0, 0, {}}, {L"mix", 1, 0, {-60, 0}}});
+        attach(passB, 0, 0, {{L"invert", 0, 0, {}}, {L"mix", 1, 0, {0, -60}}});
+        const auto rackA = passA.effects.rack(0, 0);
+        const auto rackB = passB.effects.rack(0, 0);
+        const Frame edge[]{{-0.f, 1.f}, {std::numeric_limits<float>::denorm_min(), -2.5f},
+                           {65536.f, -65536.f}, {-0.25f, 0.125f}, {0.3f, -0.f}};
+        for (const auto in : edge) {
+            Frame a = in, b = in;
+            engine->process(rackA, {&a, 1});
+            engine->process(rackB, {&b, 1});
+            check(std::bit_cast<std::uint32_t>(a.l) == std::bit_cast<std::uint32_t>(in.l) &&
+                  std::bit_cast<std::uint32_t>(a.r) == std::bit_cast<std::uint32_t>(in.r),
+                  "zero B mix passes branch A bit-for-bit");
+            const Frame expected{-in.l, -in.r};
+            check(std::bit_cast<std::uint32_t>(b.l) == std::bit_cast<std::uint32_t>(expected.l) &&
+                  std::bit_cast<std::uint32_t>(b.r) == std::bit_cast<std::uint32_t>(expected.r),
+                  "zero A mix passes branch B bit-for-bit");
+        }
+        run({{L"invert"}, {L"mix", 1, 0, {0, -6}}},
+            {-0.4f + 0.4f * std::pow(10.f, -6.f / 20), 0.2f - 0.2f * std::pow(10.f, -6.f / 20)});
+    }
     run({{L"softclip", 0, 0, {20}}}, {std::tanh(4.f), -std::tanh(2.f)});
     run({{L"silence"}, {L"mix", 1, 0, {0, -60}}}, {});
     run({{L"swap"}, {L"invert"}, {L"mix", 1, 2, {-20, 0}}}, {-0.42f, 0.24f});
@@ -185,6 +208,29 @@ void dynamics() {
     check(near(sample({0.02f, 0}), {0.002f, 0}), "gate floor");
     setup({L"compressor", 0, 0, {-20, 2, 0, 100, 0, 0}});
     check(near(sample({0.4f, -0.2f}), {0.2f, -0.1f}), "hard knee 2:1");
+    {
+        Matrix neutral;
+        attach(neutral, 0, 0, {{L"compressor", 0, 0, {-20, 1, 0, 100, 0, 0}}});
+        const auto neutralRack = neutral.effects.rack(0, 0);
+        engine->clear(neutralRack);
+        Frame quiet{-0.f, 0.4f};
+        engine->process(neutralRack, {&quiet, 1});
+        check(std::bit_cast<std::uint32_t>(quiet.l) == std::bit_cast<std::uint32_t>(-0.f) &&
+              quiet.r == 0.4f,
+              "1:1 zero-makeup compressor passes a fresh sample bit-for-bit");
+        // Keep the documented release smoothing when ratio returns to 1:1.
+        Matrix hot;
+        attach(hot, 0, 0, {{L"compressor", 0, 0, {-20, 2, 0, 100, 0, 0}}});
+        const auto hotRack = hot.effects.rack(0, 0);
+        engine->clear(hotRack);
+        Frame loud{0.4f, 0};
+        engine->process(hotRack, {&loud, 1});
+        check(near(loud, {0.2f, 0}), "ratio 2 engages before the neutral edit");
+        Frame release{0.4f, 0};
+        engine->process(neutralRack, {&release, 1});
+        check(release.l > 0.2f && release.l < 0.21f,
+              "ratio 1:1 keeps historical gain release rather than jumping");
+    }
     setup({L"compressor", 0, 0, {-20, 2, 0, 100, 0, 8}});
     check(near(sample({0.1f, 0}), {0.1f * std::pow(10.f, -0.5f / 20), 0}), "soft knee midpoint");
     setup({L"limiter", 0, 0, {-20, 100}});
