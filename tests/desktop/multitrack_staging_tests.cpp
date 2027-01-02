@@ -310,9 +310,20 @@ void beginDrainDoesNotAcknowledgeProducerQuiescence() {
     check(staging.status().phase == StagingPhase::draining, "beginDrain enters draining");
     check(!staging.status().producerQuiesced, "beginDrain never acknowledges producer quiescence");
     StagedBlockView view;
-    check(staging.tryDequeue(view), "dequeue closes draining ring");
-    check(staging.status().phase == StagingPhase::closed, "drained ring closed");
+    check(staging.tryDequeue(view), "dequeue the queued block while draining");
+    check(staging.status().phase == StagingPhase::draining, "drained but unacknowledged ring stays draining");
+    check(!staging.tryDequeue(view) && staging.status().phase == StagingPhase::draining,
+          "empty consumer cannot close before producer quiescence");
     check(!staging.status().producerQuiesced, "consumer drain left producer ack owed");
+    check(staging.tryEnqueue(TakeTicket{ticket.generation, ticket.serial + 1},
+                             framesOf({&p, &h}), 2, 2, noMute) == StagingError::wrong_state &&
+              !staging.status().producerQuiesced,
+          "a stale ticket cannot acknowledge the bound producer's drain");
+    check(staging.tryEnqueue(ticket, framesOf({&p, &h}), 2, 2, noMute) == StagingError::wrong_state,
+          "producer sees drain request and refuses the next block");
+    check(staging.status().producerQuiesced, "producer refusal acknowledges the drain");
+    check(!staging.tryDequeue(view) && staging.status().phase == StagingPhase::closed,
+          "consumer closes only after observing producer ack and empty ring");
     check(staging.beginDrain(), "beginDrain is true on closed");
 
     MultiTrackStaging aborting(2, 2, 2, 4);

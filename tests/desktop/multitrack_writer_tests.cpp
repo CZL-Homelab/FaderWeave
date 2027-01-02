@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <barrier>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -99,6 +100,51 @@ TakeTicket runningTake(MultiTrackTakeCoordinator& take, MultiTrackStaging& stagi
     return *ticketOpt;
 }
 
+// An empty ring is not a producer acknowledgement: the producer may
+// still be between its final phase check and publication. Hold the
+// real producer at a deterministic barrier after an accepted block
+// and before its explicit stop, then let the consumer drain the ring.
+void drainWaitsForGenuineProducerQuiescence() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    MultiTrackStaging staging(2, 2, 2, 2);
+    const TakeTicket ticket = runningTake(take, staging, programme, host, "writer-quiesce");
+    StagingWriterAdapter adapter(staging, take);
+    check(adapter.bind(ticket), "bind quiesce fixture");
+    const auto p = pattern(2, 2, 0x11), h = pattern(2, 2, 0x77);
+    const std::array<bool, 2> unmuted{false, false};
+    std::barrier rendezvous(2);
+    StagingError accepted = StagingError::wrong_state;
+    std::thread producer([&] {
+        accepted = staging.tryEnqueue(ticket, framesOf({&p, &h}), 2, 0, unmuted);
+        rendezvous.arrive_and_wait();
+        rendezvous.arrive_and_wait();
+        staging.producerStop();
+    });
+    rendezvous.arrive_and_wait();
+    const WriterResult premature = adapter.drainAndFinish();
+    const StagingStatus beforeAck = staging.status();
+    const auto takeBeforeAck = take.status();
+    const bool noSealBeforeAck = programme.seals.empty() && host.seals.empty();
+    rendezvous.arrive_and_wait();
+    producer.join();
+    check(accepted == StagingError::none, "producer accepted its block");
+    check(!premature.ok && premature.error == WriterError::wrong_state,
+          "writer cannot finish merely because the ring looks empty");
+    check(beforeAck.phase == StagingPhase::draining && beforeAck.pending == 0 &&
+              !beforeAck.producerQuiesced && takeBeforeAck.phase == CoordinatorPhase::running &&
+              noSealBeforeAck, "before genuine ack, drain stays open and does not seal");
+    check(adapter.drainAndFinish().ok, "retry after producer ack completes");
+    check(staging.status().phase == StagingPhase::closed && staging.status().pending == 0 &&
+              take.status().phase == CoordinatorPhase::complete && take.status().committedFrames == 2,
+          "accepted block committed exactly once before successful finish");
+    check(programme.appends.size() == 1 && host.appends.size() == 1 &&
+              programme.appends[0].bytes == p && host.appends[0].bytes == h &&
+              programme.seals.size() == 1 && host.seals.size() == 1 &&
+              programme.seals[0] == 2 && host.seals[0] == 2,
+          "both actual synthetic sources preserved and sealed once");
+}
+
 void happyPathOrderFrozenMuteThenDrainFinish() {
     RecordingSink programme, host;
     MultiTrackTakeCoordinator take(2);
@@ -129,6 +175,7 @@ void happyPathOrderFrozenMuteThenDrainFinish() {
           "frozen mute zeroes the host track for exactly the muted block");
     check(adapter.pumpOnce().ok && !adapter.pumpOnce().hadBlock, "empty ring is a successful no-block pump");
 
+    staging.producerStop();
     const WriterResult done = adapter.drainAndFinish();
     check(done.ok, "drainAndFinish pushes the last block then finishes");
     check(programme.appends.size() == 3 && programme.appends[2].bytes == p2 &&
@@ -154,6 +201,7 @@ void drainAndFinishDrainsQueuedWithoutPriorPump() {
     const auto p1 = pattern(2, 2, 0x33), h1 = pattern(2, 2, 0x99);
     check(staging.tryEnqueue(ticket, framesOf({&p0, &h0}), 2, 0, unmuted) == StagingError::none, "enqueue 0");
     check(staging.tryEnqueue(ticket, framesOf({&p1, &h1}), 2, 2, unmuted) == StagingError::none, "enqueue 1");
+    staging.producerStop();
     check(adapter.drainAndFinish().ok, "drainAndFinish drains the queue itself");
     check(programme.appends.size() == 2 && host.appends.size() == 2 &&
               programme.appends[0].bytes == p0 && host.appends[1].bytes == h1,
@@ -231,6 +279,7 @@ void producerQueueIsDecoupledFromBlockedWriter() {
     checkEq(staging.status().pending, 2, "bounded ring holds both blocks while the writer is blocked");
     check(programme.appends.empty() && host.appends.empty(), "no sink writes before the writer pumps");
     check(adapter.pumpOnce().hadBlock && adapter.pumpOnce().hadBlock, "blocked writer catches up in order");
+    staging.producerStop();
     check(adapter.drainAndFinish().ok, "finish after catch-up");
 }
 
@@ -728,6 +777,7 @@ void failedFinishSealReportsSealDetail() {
     const auto p0 = pattern(2, 2, 0x11), h0 = pattern(2, 2, 0x77);
     check(staging.tryEnqueue(ticket, framesOf({&p0, &h0}), 2, 0, unmuted) == StagingError::none,
           "enqueue one block");
+    staging.producerStop();
     const WriterResult failed = adapter.drainAndFinish();
     check(!failed.ok && failed.error == WriterError::seal, "failed seal reports seal, not sink");
     check(adapter.phase() == WriterPhase::failed && adapter.error() == WriterError::seal,
@@ -746,6 +796,7 @@ void failedFinishSealReportsSealDetail() {
 
 int main() {
     try {
+        drainWaitsForGenuineProducerQuiescence();
         happyPathOrderFrozenMuteThenDrainFinish();
         drainAndFinishDrainsQueuedWithoutPriorPump();
         bindRejectsWrongTicketAndGeometry();

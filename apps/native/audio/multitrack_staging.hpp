@@ -46,8 +46,10 @@
 //
 // Stop and abort are different outcomes. stopDrain() (producer-side
 // quiesce ack) and beginDrain() (consumer-side, never an ack) keep
-// every queued block deliverable: the consumer drains them all, then
-// the phase closes and the coordinator may finish(). A completed
+// every accepted block deliverable: the consumer may drain them
+// before the producer stops, but closes only after both a genuine
+// producer quiesce ack and an empty ring observed after that ack.
+// An in-flight block may still publish after beginDrain(). A completed
 // abort discards pending blocks and marks the take aborted; the
 // coordinator must seal only what it already committed -- an
 // aborted take is never complete. Mute is carried as a per-block
@@ -194,31 +196,38 @@ public:
     // frame cap), so late or duplicated blocks are rejected.
     // Returns StagingError::full (and records the overflow)
     // instead of overwriting when the ring is full. If an abort
-    // was requested, this call quiesces the producer and refuses
-    // without writing -- including after the copy, before the
-    // head publish -- so the consumer's completeAbort() can
-    // discard safely.
+    // or drain was requested, a refusal by the bound producer
+    // acknowledges quiescence. If the request races after the
+    // final phase check, the accepted block may still publish;
+    // the consumer must wait for the producer's later ack.
     StagingError tryEnqueue(TakeTicket ticket, std::span<const MultiTrackFrame> frames,
                             std::uint32_t count, std::uint32_t firstFrame,
                             std::span<const bool> muted) {
-        if (phase_.load(std::memory_order_acquire) != StagingPhase::open) {
-            // Refusing an enqueue under an accepted abort is the
-            // producer's ack that it will not publish again.
-            if (phase_.load(std::memory_order_acquire) == StagingPhase::aborting)
+        const auto phase = phase_.load(std::memory_order_acquire);
+        if (phase != StagingPhase::open) {
+            // Only a refusal by the bound producer in a pending
+            // drain or abort can acknowledge its quiescence.
+            if ((phase == StagingPhase::draining || phase == StagingPhase::aborting) &&
+                ticket.generation == boundGeneration_.load(std::memory_order_acquire) &&
+                ticket.serial == boundSerial_.load(std::memory_order_acquire))
                 producerQuiesced_.store(true, std::memory_order_release);
             return StagingError::wrong_state;
         }
-        // An ack (producerStop()/stopDrain()) or an aborting
-        // phase permanently ends acceptance for this take: the
-        // producer has promised it will not publish again.
-        if (producerQuiesced_.load(std::memory_order_acquire) ||
-            phase_.load(std::memory_order_acquire) == StagingPhase::aborting) {
-            producerQuiesced_.store(true, std::memory_order_release);
+        // A producer acknowledgement permanently ends acceptance.
+        if (producerQuiesced_.load(std::memory_order_acquire))
             return StagingError::wrong_state;
-        }
         if (ticket.generation != boundGeneration_.load(std::memory_order_acquire) ||
             ticket.serial != boundSerial_.load(std::memory_order_acquire))
             return StagingError::stale_ticket;
+        // Drain/abort may have raced the initial phase read. Now
+        // that the ticket is known to be bound, acknowledge it
+        // before validating/copying/recording overflow.
+        const auto currentPhase = phase_.load(std::memory_order_acquire);
+        if (currentPhase != StagingPhase::open) {
+            if (currentPhase == StagingPhase::draining || currentPhase == StagingPhase::aborting)
+                producerQuiesced_.store(true, std::memory_order_release);
+            return StagingError::wrong_state;
+        }
         const std::uint32_t next = nextFrame_.load(std::memory_order_acquire);
         if (frames.size() != trackCount_ || count == 0 || count > maxFramesPerBlock_ ||
             firstFrame != next || count > kMultiTrackCapacityFrames - next ||
@@ -243,9 +252,10 @@ public:
         slot.count = count;
         slot.trackCount = trackCount_;
         slot.generation = boundGeneration_.load(std::memory_order_acquire);
-        // Re-check before publishing: if the consumer moved the
-        // phase to aborting while we copied, do not publish;
-        // quiesce instead.
+        // Re-check before publishing. If drain/abort arrived while
+        // copying, refuse and acknowledge without publishing. If it
+        // arrives after this last check, the consumer must wait for
+        // a later genuine producer ack before terminal cleanup.
         if (phase_.load(std::memory_order_acquire) != StagingPhase::open) {
             producerQuiesced_.store(true, std::memory_order_release);
             return StagingError::wrong_state;
@@ -263,19 +273,14 @@ public:
     // tryDequeue() even when the producer immediately overwrites
     // the ring slot (capacity 1 included). Returns false when
     // empty, while an abort is requested, or after abort(); while
-    // draining, an empty ring closes the phase.
+    // draining, an empty ring only closes after a producer ack.
     bool tryDequeue(StagedBlockView& out) {
         const auto phase = phase_.load(std::memory_order_acquire);
         if (phase == StagingPhase::aborting || phase == StagingPhase::aborted) return false;
         const std::uint32_t tail = tail_.load(std::memory_order_acquire);
         const std::uint32_t head = head_.load(std::memory_order_acquire);
         if (tail == head) {
-            if (phase == StagingPhase::draining) {
-                StagingPhase expected = StagingPhase::draining;
-                phase_.compare_exchange_strong(expected, StagingPhase::closed,
-                                               std::memory_order_release,
-                                               std::memory_order_relaxed);
-            }
+            closeIfDrainedAndQuiescent();
             return false;
         }
         const Slot& slot = slots_[tail % capacity_];
@@ -292,13 +297,7 @@ public:
             out.tracks[t] = std::span<const std::uint8_t>(scratch_.storage[t].data(), bytes);
         tail_.store(tail + 1, std::memory_order_release);
         dequeued_.fetch_add(1, std::memory_order_relaxed);
-        if (phase_.load(std::memory_order_acquire) == StagingPhase::draining &&
-            tail_.load(std::memory_order_acquire) == head_.load(std::memory_order_acquire)) {
-            StagingPhase expected = StagingPhase::draining;
-            phase_.compare_exchange_strong(expected, StagingPhase::closed,
-                                           std::memory_order_release,
-                                           std::memory_order_relaxed);
-        }
+        closeIfDrainedAndQuiescent();
         return true;
     }
 
@@ -336,28 +335,21 @@ public:
         StagingPhase expected = StagingPhase::open;
         if (!phase_.compare_exchange_strong(expected, StagingPhase::draining,
                                             std::memory_order_acq_rel,
-                                            std::memory_order_acquire))
+                                            std::memory_order_acquire)) {
             // Lost the race: aborting/aborted/closed already own
             // the terminal decision; never overwrite them.
+            if (expected == StagingPhase::draining) closeIfDrainedAndQuiescent();
             return expected == StagingPhase::draining || expected == StagingPhase::aborting;
-        // An abort may have been accepted just after the CAS;
-        // only a still-draining phase may close, and only if
-        // empty. If the consumer won, leave aborting alone.
-        if (phase_.load(std::memory_order_acquire) == StagingPhase::aborting) return true;
-        if (head_.load(std::memory_order_acquire) ==
-            tail_.load(std::memory_order_acquire)) {
-            StagingPhase draining = StagingPhase::draining;
-            phase_.compare_exchange_strong(draining, StagingPhase::closed,
-                                           std::memory_order_release,
-                                           std::memory_order_relaxed);
         }
+        closeIfDrainedAndQuiescent();
         return true;
     }
 
     // Producer-side explicit quiesce: the producer promises it
     // will not enqueue again for this take. This is the ack the
-    // consumer's completeAbort() waits for; stopDrain() and a
-    // refused tryEnqueue() under a pending abort request also ack.
+    // consumer's completeAbort() and terminal drain wait for;
+    // stopDrain() and a bound producer's refused tryEnqueue()
+    // under a pending drain/abort request also acknowledge it.
     void producerStop() noexcept {
         producerQuiesced_.store(true, std::memory_order_release);
     }
@@ -459,6 +451,23 @@ public:
     }
 
 private:
+    // Acquire the producer's release ack *before* reading the
+    // cursors. A prior empty observation is not sufficient:
+    // an enqueue that passed its final check may publish before
+    // this ack. After it, no new head or overflow can be published.
+    // A competing abort wins its phase CAS; never overwrite it.
+    void closeIfDrainedAndQuiescent() noexcept {
+        if (!producerQuiesced_.load(std::memory_order_acquire) ||
+            phase_.load(std::memory_order_acquire) != StagingPhase::draining)
+            return;
+        if (head_.load(std::memory_order_acquire) != tail_.load(std::memory_order_acquire))
+            return;
+        StagingPhase expected = StagingPhase::draining;
+        phase_.compare_exchange_strong(expected, StagingPhase::closed,
+                                       std::memory_order_acq_rel,
+                                       std::memory_order_acquire);
+    }
+
     struct Slot {
         std::array<std::vector<std::uint8_t>, kMaxMultiTracks> storage{};
         std::array<bool, kMaxMultiTracks> muted{};
