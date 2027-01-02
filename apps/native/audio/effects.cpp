@@ -451,6 +451,9 @@ void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
                 break;
             }
             case Kind::width: {
+                // 100% is the documented neutral setting. Keep the original
+                // samples bit-for-bit instead of paying mid/side rounding.
+                if (n.basic.x == 1) break;
                 const float mid = (s.l + s.r) * 0.5f, side = (s.l - s.r) * 0.5f * n.basic.x;
                 s = {mid + side, mid - side};
                 break;
