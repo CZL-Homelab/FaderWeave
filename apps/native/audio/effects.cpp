@@ -447,6 +447,11 @@ void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
                 auto& body = state.filters[1];
                 low = blend(low, s, 0.0258402f);
                 body = blend(body, s, 0.3422162f);
+                // The neutral center (both gains zero) passes the original
+                // sample bit-for-bit, including signed zero and denormals,
+                // while keeping both split filters continuous for a later
+                // nonzero color edit.
+                if (n.basic.x == 0 && n.basic.y == 0) break;
                 s = sum(s, sum(scale(low, n.basic.x), scale(diff(s, body), n.basic.y)));
                 break;
             }
