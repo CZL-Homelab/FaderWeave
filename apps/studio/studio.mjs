@@ -109,14 +109,23 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
   // counters. Built from the same live revision/queued/state the
   // stem snapshot reads, but it posts only on an explicit query and
   // never flushes: it asks native whether a posted plan was applied.
+  // Safety coverage mirrors the native genuine-plan rule: while a swap
+  // is in flight, a port is unavailable or a hold gate is bound, no
+  // cached receipt may be reported. `latest`/`pending` re-judge these
+  // on every read; the explicit invalidate() calls below also cover
+  // coverage that ends before the next read.
   const planReceipt = createPlanReceiptQuery({ post, current: () => ({
     inUse: model.inUse, phase: state.phase, run: state.run, revision,
-    binding: state.binding ?? 0, queued: !!queued }) });
+    binding: state.binding ?? 0, queued: !!queued,
+    switching: !!model.switching, unavailable: !!(model.unavailable?.size), hold: !!(model.holdKeys || state.hold) }) });
   const recorder = recorderTransport({model,state,post,changed:deck.record,
     stemSnapshot: () => ({ revision, queued: !!queued }), planReceipt});
   const picker = devicePicker({model,state,panel,show,close,post,recorder,query,commit:commitDevices,
     stop:()=>action('stop-engine'),render,revision:()=>{ if (queued) sendMix(); return revision; },
     changed(id) {
+      // A successful swap changed the binding; any receipt for the old
+      // binding is withdrawn even if the next read would re-judge it.
+      planReceipt.invalidate();
       // A late drag, stale diagnostic or recall preview cannot restore an
       // old endpoint. Keep the current layout, controls, hold and alignment.
       bindingChanged(id);
@@ -339,6 +348,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     if (lastPlan === key) return;
     lastPlan = key;
     programme.audition.invalidate();
+    planReceipt.invalidate();
     post({action:'mix', run:state.run, revision:++revision, plan:patch});
   }
   function update() {
@@ -524,6 +534,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       case 'dismiss-studio': state.error = ''; state.swapError=''; render(); break;
       case 'stop-engine':
         if (inUse) {
+          planReceipt.invalidate();
           state.phase = 'closing';
           globals.reset();
           post({action:'stop'});
@@ -606,12 +617,29 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
       return;
     }
     switch (data.type) {
-      case 'hold': case 'application': case 'captureMute': case 'playback': signals.receive(data); break;
+      case 'hold':
+        // A hold gate applies a non-renderer safe plan natively; the
+        // receipt for the ungated plan no longer describes the mix.
+        planReceipt.invalidate();
+        signals.receive(data); break;
+      case 'application': case 'captureMute': case 'playback': signals.receive(data); break;
       case 'catalog': catalog(data.devices,data.run===state.run && Number.isSafeInteger(data.scan) && data.scan>0 ? data.scan : 0); break;
-      case 'swapReview': case 'swapResult': case 'portStatus': picker.receive(data); break;
+      case 'swapReview': picker.receive(data); break;
+      case 'swapResult': case 'portStatus':
+        // Swap completion (success or fault) and a changed unavailable
+        // mask invalidate the native receipt; withdraw the cache here
+        // so a same-identity return cannot revive it. A review alone
+        // changes no plan and is left alone.
+        planReceipt.invalidate();
+        picker.receive(data); break;
       case 'scanFailed': catalog(null); break;
       case 'engine': advance(data); break;
-      case 'hotkeys': case 'hotkey': globals.receive(data); break;
+      case 'hotkeys': globals.receive(data); break;
+      case 'hotkey':
+        // A dispatched hotkey applies a non-renderer safe plan natively
+        // (and may repost via sendMix); withdraw the cache either way.
+        planReceipt.invalidate();
+        globals.receive(data); break;
       case 'shortcutTimeout': state.timeout = true; break;
       case 'media': media.receive(data); break;
       case 'record': recorder.receive(data); break;

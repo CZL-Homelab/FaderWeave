@@ -124,6 +124,109 @@ test('invalidate clears outstanding and cached receipts', () => {
   assert.equal(query.pending(), null);
 });
 
+
+test('latest and pending re-judge the live owner on every read and never revive', () => {
+  const { query, setState } = makeQuery();
+  query.query();
+  assert.equal(query.receive(reply(1)).confirmed, true);
+  // A queued plan withdraws the receipt and the withdrawal is permanent:
+  // returning to the same identity must not resurrect it.
+  setState(running({ queued: true }));
+  assert.equal(query.latest(), null);
+  assert.equal(query.latest(), null, 'repeated reads stay withdrawn');
+  setState(running());
+  assert.equal(query.latest(), null, 'same identity does not revive a withdrawn receipt');
+  // A fresh query against the same identity restores only via a response.
+  assert.deepEqual(query.query(), { query: 2, run: 4, revision: 2, binding: 0 });
+  assert.equal(query.latest(), null, 'waiting for a new response shows no old applied');
+  assert.equal(query.receive(reply(2)).confirmed, true);
+  // Revision, binding, phase and inUse changes withdraw the same way.
+  for (const bad of [{ revision: 3 }, { binding: 9 }, { phase: 'closing' }, { inUse: false }]) {
+    setState(running(bad));
+    assert.equal(query.latest(), null, JSON.stringify(bad));
+    setState(running());
+    assert.equal(query.latest(), null, 'no revival after ' + JSON.stringify(bad));
+  }
+  // pending is re-judged too: a queued interval clears the outstanding
+  // request irreversibly, even though no response arrived.
+  assert.deepEqual(query.query(), { query: 3, run: 4, revision: 2, binding: 0 });
+  setState(running({ queued: true }));
+  assert.equal(query.pending(), null);
+  setState(running());
+  assert.equal(query.pending(), null, 'outstanding request does not revive');
+  assert.equal(query.receive(reply(3)), null, 'response for a withdrawn query confirms nothing');
+  assert.deepEqual(query.query(), { query: 4, run: 4, revision: 2, binding: 0 });
+  assert.equal(query.receive(reply(4)).confirmed, true);
+});
+
+test('switching, unavailable and hold safety coverage gate and withdraw receipts', () => {
+  for (const covered of [
+    { switching: 'in1' }, { switching: true }, { unavailable: new Set(['in1']) },
+    { unavailable: true }, { hold: true }, { hold: 'in1' }
+  ]) {
+    const fixture = makeQuery();
+    fixture.query.query();
+    assert.equal(fixture.query.receive(reply(1)).confirmed, true);
+    fixture.setState(running(covered));
+    assert.equal(fixture.query.latest(), null, 'coverage withdraws: ' + JSON.stringify(Object.keys(covered)));
+    assert.equal(fixture.query.query(), null, 'coverage gates new queries');
+    fixture.setState(running());
+    assert.equal(fixture.query.latest(), null, 'lifting coverage does not revive');
+    assert.deepEqual(fixture.query.query(), { query: 2, run: 4, revision: 2, binding: 0 });
+    assert.equal(fixture.query.receive(reply(2)).confirmed, true);
+  }
+  const throwing = createPlanReceiptQuery({
+    post() {}, current() { throw Error('owner gone'); }
+  });
+  assert.equal(throwing.latest(), null);
+  assert.equal(throwing.pending(), null);
+});
+
+test('a new query clears the prior confirmation before posting and a throwing post fails closed', () => {
+  const { query, setState } = makeQuery();
+  query.query();
+  assert.equal(query.receive(reply(1)).confirmed, true);
+  assert.deepEqual(query.query(), { query: 2, run: 4, revision: 2, binding: 0 });
+  assert.equal(query.latest(), null, 'no old applied while the new query waits');
+  assert.equal(query.receive(reply(1)), null, 'stale response for the previous query is ignored');
+  assert.deepEqual(query.pending(), { query: 2, run: 4, revision: 2, binding: 0 },
+    'stale response leaves the new query outstanding');
+  assert.equal(query.receive(reply(2)).confirmed, true);
+
+  let fail = false;
+  const sent = [];
+  const flaky = createPlanReceiptQuery({
+    post(message) { if (fail) throw Error('host gone'); sent.push(message); },
+    current: () => running()
+  });
+  flaky.query();
+  assert.equal(flaky.receive(reply(1)).confirmed, true);
+  fail = true;
+  assert.equal(flaky.query(), null);
+  assert.equal(flaky.latest(), null, 'throwing post withdraws the prior confirmation');
+  assert.equal(flaky.pending(), null);
+  fail = false;
+  assert.deepEqual(flaky.query(), { query: 3, run: 4, revision: 2, binding: 0 },
+    'sequence stays unique after a thrown post');
+  assert.equal(flaky.receive(reply(3)).confirmed, true);
+});
+
+test('a response matching the outstanding query but not the live owner withdraws both slots', () => {
+  const { query, setState } = makeQuery();
+  query.query();
+  assert.equal(query.receive(reply(1)).confirmed, true);
+  query.query(); // query 2, same identity
+  setState(running({ revision: 3 }));
+  assert.equal(query.receive(reply(2)), null, 'identity moved on between query and response');
+  assert.equal(query.pending(), null);
+  assert.equal(query.latest(), null);
+  setState(running());
+  assert.equal(query.latest(), null, 'returning to the issued identity does not revive');
+  assert.equal(query.pending(), null);
+  assert.deepEqual(query.query(), { query: 3, run: 4, revision: 2, binding: 0 });
+  assert.equal(query.receive(reply(3)).confirmed, true);
+});
+
 // Recorder delegation: the stem review stays snapshot-only and never
 // touches the plan-receipt cache; the three receipt methods delegate
 // or fail closed when mountStudio supplied no cache.
