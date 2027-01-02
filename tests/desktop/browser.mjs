@@ -37,6 +37,7 @@ import { muteIdentityChecks } from './mute_identity_checks.mjs';
 import { libraryChecks } from './library_checks.mjs';
 import { findChecks } from './find_checks.mjs';
 import { anchoredDraftChecks } from './anchored_draft_checks.mjs';
+import { resetViewChecks } from './reset_view_checks.mjs';
 import { moveSelectionChecks } from './move_selection_checks.mjs';
 import { linkVisibilityChecks } from './link_visibility_checks.mjs';
 import { linkVisibilityCountChecks } from './link_visibility_count_checks.mjs';
@@ -1672,6 +1673,7 @@ async function run() {
   if (process.argv.includes('--library-only')) return libraryChecks(await create());
   if (process.argv.includes('--find-only')) return findChecks(await create());
   if (process.argv.includes('--anchored-draft-only')) return anchoredDraftChecks(await create());
+  if (process.argv.includes('--reset-view-only')) return resetViewChecks(await create());
   if (process.argv.includes('--move-selection-only')) return moveSelectionChecks(await create());
   if (process.argv.includes('--link-visibility-only')) {
     await linkVisibilityChecks(await create());
