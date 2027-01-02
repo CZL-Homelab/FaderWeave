@@ -140,6 +140,57 @@ int main() {
         CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(64, 0))) == 37);
         CHECK(b.generation() == 1);
     }
+    // Peak budget: steady ring budget plus a full replacement staging
+    // build; this is a ring+metadata budget, not RSS.
+    {
+        CHECK(LatencyCompensatorBank::steadyBudgetBytes == 4u * 1024u * 1024u);
+        CHECK(LatencyCompensatorBank::metadataBudgetBytes > 0);
+        CHECK(LatencyCompensatorBank::maxPeakBytes ==
+              2 * LatencyCompensatorBank::steadyBudgetBytes +
+              LatencyCompensatorBank::metadataBudgetBytes);
+        CHECK(LatencyCompensatorBank::maxPeakBytes >=
+              2 * 10 * LatencyCompensator::storageBytes);
+    }
+    // Allocation failure during prepare() returns false (no exception
+    // escapes) and preserves the previous configuration and history.
+    {
+        LatencyCompensatorBank b;
+        CHECK(b.prepare(fanPlan(1, 37))); // join 3
+        CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(20, 0))) == -1);
+        LatencyCompensatorBank::armAllocationFailureForTests();
+        CHECK(!b.prepare(fanPlan(1, 10)));
+        CHECK(b.generation() == 1);
+        CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(50, 999))) == 17); // History intact.
+        CHECK(b.prepare(fanPlan(1, 10))); // Fault was single-shot.
+        CHECK(b.generation() == 2);
+        // Fault also fires before any compensator is built (zero edges).
+        LatencyCompensatorBank c;
+        LatencyCompensatorBank::armAllocationFailureForTests();
+        CHECK(!c.prepare(LA::compute({nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)},
+                                     {{1, 2}})));
+        CHECK(c.generation() == 0 && !c.prepare(LA::compute({}, {})));
+    }
+    // Generation-checked process: stale or future generations are
+    // rejected for the same edge; reset() keeps generation and plan.
+    {
+        LatencyCompensatorBank b;
+        CHECK(b.prepare(fanPlan(1, 37)));
+        const auto gen = b.generation();
+        CHECK(gen == 1);
+        std::vector<Frame> out(4, Frame{9.0f, 9.0f});
+        CHECK(!b.process(gen - 1, 1, 3, impulseBlock(4, 0), out));
+        CHECK(out[0].l == 9.0f && out[3].r == 9.0f); // Not published.
+        CHECK(!b.process(gen + 1, 1, 3, impulseBlock(4, 0), out));
+        CHECK(b.process(gen, 1, 3, impulseBlock(64, 0), out) == false); // Size mismatch, still false.
+        auto in64 = impulseBlock(64, 0);
+        std::vector<Frame> out64(64);
+        CHECK(b.process(gen, 1, 3, in64, out64));
+        CHECK(b.prepare(fanPlan(1, 10)));
+        CHECK(!b.process(gen, 1, 3, in64, out64)); // Stale generation.
+        CHECK(b.process(2, 1, 3, in64, out64));
+        b.reset();
+        CHECK(b.generation() == 2);
+    }
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "latency_bank_tests: ok\n";
     return 0;
