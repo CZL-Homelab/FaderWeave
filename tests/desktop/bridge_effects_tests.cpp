@@ -94,6 +94,62 @@ bool fxCompressorPlanSwitch() {
     }
     return true;
 }
+
+// Removing one route's compressor must not erase the untouched route's
+// live reading once the plan is applied, and the removed rack must not
+// keep reporting the old reduction. The transient Session suppression
+// while a plan is pending is intentional; this pins the post-apply peer
+// preservation through the real Session and bridge, not just Mixer.
+bool fxCompressorPeerPreserved() {
+    using fw::json::Value;
+    int phase = 0;
+    unsigned bothLive = 0, peerLive = 0, removedEmpty = 0, invalid = 0;
+    fw::StudioBridge bridge([&](std::wstring_view text) {
+        if (text.find(L"levels") == text.npos) return;
+        const auto data = Value::parse(text);
+        const auto* fx = data.find(L"fxCompressor");
+        if (!fx || fx->array().size() != 3) { ++invalid; return; }
+        const auto& first = fx->array().at(0).array().at(0).array();
+        const auto& second = fx->array().at(1).array().at(1).array();
+        struct Reading { bool ok; bool live; double db; };
+        const auto liveDb = [&](const Value::Array& rack) {
+            if (rack.size() != 1) return Reading{false, false, 0.0};
+            const auto& entry = rack.at(0).array();
+            if (entry.size() != 3 || !std::isfinite(entry.at(0).number()) ||
+                entry.at(0).number() > 0.0 || entry.at(0).number() < -60.0 ||
+                (!entry.at(1).boolean() && entry.at(0).number() != 0.0))
+                return Reading{false, false, 0.0};
+            return Reading{true, entry.at(1).boolean(), entry.at(0).number()};
+        };
+        if (!phase) {
+            const auto a = liveDb(first), b = liveDb(second);
+            if (a.ok && b.ok && a.live && b.live && a.db < -10.0 && b.db < -10.0) ++bothLive;
+            return;
+        }
+        if (first.empty()) ++removedEmpty;
+        const auto peer = liveDb(second);
+        // A not-live peer during the pending window is the intended
+        // suppression; only a malformed entry or a live reading that
+        // lost its reduction counts as misattribution.
+        if (!peer.ok) ++invalid;
+        else if (peer.live && peer.db < -10.0) ++peerLive;
+        else if (peer.live) ++invalid;
+    }, {}, true);
+    bridge.request(LR"({"action":"start","run":1,"probe":true,"inputs":["x","y"],"outputs":["a","b"],
+        "plan":{"sends":[[1,1],[0,0],[0,0],[1,1]],"processing":[[false,false,false],[false,false,false]],
+        "racks":[[0,0,[["compressor",0,0,-50,20,0,1,0,0]]],[1,1,[["compressor",0,0,-50,20,0,1,0,0]]]]}})");
+    if (!bridge.active()) return false;
+    for (int tick = 0; tick < 400 && bothLive < 3; ++tick) { pause(5); bridge.poll(); }
+    if (bothLive < 3) return false;
+    phase = 1;
+    bridge.request(LR"({"action":"mix","run":1,"revision":1,"plan":{"sends":[[1,1],[0,0],[0,0],[1,1]],
+        "processing":[[false,false,false],[false,false,false]],
+        "racks":[[1,1,[["compressor",0,0,-50,20,0,1,0,0]]]]}})");
+    for (int tick = 0; tick < 400 && (peerLive < 3 || removedEmpty < 3); ++tick) { pause(5); bridge.poll(); }
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return peerLive >= 3 && removedEmpty >= 3 && !invalid && !bridge.active();
+}
 int main() {
     int failures = 0;
     fw::StudioBridge bridge([&](std::wstring_view message) {
@@ -138,5 +194,6 @@ int main() {
     if (bridge.active() || failures != rejected + 1) return 4;
     if (!fxCompressorLevels()) return 5;
     if (!fxCompressorPlanSwitch()) return 6;
+    if (!fxCompressorPeerPreserved()) return 7;
     std::cout << "Synthetic bridge effects validation and fail-closed edits passed.\n";
 }
