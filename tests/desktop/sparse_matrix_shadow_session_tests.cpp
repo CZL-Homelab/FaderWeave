@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
@@ -19,20 +20,30 @@
 
 // Synthetic one-shot allocation failure injection, following the
 // multitrack tests' pattern: no production hook is added. The test
-// replaces global operator new and throws std::bad_alloc once for a
-// chosen allocation size while armed. The guard disarms on scope
-// exit, before any check or teardown allocation.
+// replaces global operator new and throws std::bad_alloc once for an
+// allocation size in the armed inclusive range. A range or lower
+// bound lets a large allocation match even when an STL implementation
+// adds alignment or growth overhead, while still excluding every
+// smaller allocation; each test asserts that the fault actually fired
+// on the intended allocation. The guard disarms on scope exit, before
+// any check or teardown allocation.
 namespace {
 struct AllocationFailure {
-    std::size_t bytes = 0;
+    std::size_t minBytes = 0;
+    std::size_t maxBytes = 0;
     int remaining = 0;
+    bool hit = false;
+    std::size_t hitBytes = 0;
 };
 AllocationFailure g_allocationFailure;
 } // namespace
 
 void* operator new(std::size_t size) {
-    if (g_allocationFailure.remaining > 0 && size == g_allocationFailure.bytes) {
+    if (g_allocationFailure.remaining > 0 &&
+        size >= g_allocationFailure.minBytes && size <= g_allocationFailure.maxBytes) {
         --g_allocationFailure.remaining;
+        g_allocationFailure.hit = true;
+        g_allocationFailure.hitBytes = size;
         throw std::bad_alloc();
     }
     if (void* const block = std::malloc(size == 0 ? 1 : size)) return block;
@@ -47,10 +58,13 @@ void operator delete[](void* block, std::size_t) noexcept { std::free(block); }
 namespace {
 class ThrowOnAllocation {
 public:
-    explicit ThrowOnAllocation(std::size_t bytes) {
-        g_allocationFailure = AllocationFailure{bytes, 1};
+    explicit ThrowOnAllocation(std::size_t bytes) : ThrowOnAllocation(bytes, bytes) {}
+    ThrowOnAllocation(std::size_t minBytes, std::size_t maxBytes) {
+        g_allocationFailure = AllocationFailure{minBytes, maxBytes, 1, false, 0};
     }
     ~ThrowOnAllocation() { g_allocationFailure = AllocationFailure{}; }
+    bool fired() const noexcept { return g_allocationFailure.hit; }
+    std::size_t firedBytes() const noexcept { return g_allocationFailure.hitBytes; }
     ThrowOnAllocation(const ThrowOnAllocation&) = delete;
     ThrowOnAllocation& operator=(const ThrowOnAllocation&) = delete;
 };
@@ -354,13 +368,19 @@ void conversionAllocationFailureFailsClosed() {
     // old snapshot and publisher binding.
     SessionBindResult r;
     bool threw = false;
+    bool faultHit = false;
+    std::size_t faultBytes = 0;
     try {
         ThrowOnAllocation fault(4 * sizeof(SendRequest));
         r = session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4);
+        faultHit = fault.fired();
+        faultBytes = fault.firedBytes();
     } catch (...) {
         threw = true;
     }
     check(!threw, "alloc: conversion bad_alloc is contained, not propagated");
+    check(faultHit && faultBytes == 4 * sizeof(SendRequest),
+          "alloc: conversion fault actually hit the reserve allocation");
     check(!r.ok && r.error == SessionError::allocation &&
           r.shadowError == ShadowError::none && r.gateError == GateError::none &&
           session.highestControlVersion() == 2,
@@ -383,22 +403,33 @@ void publisherAllocationFailureFailsClosed() {
     check(session.render(good.blocks, sink).published(), "alloc: v1 publishes before publisher fault");
 
     // A 8192-frame rebind grows the publisher scratch to
-    // 2 outputs * 8192 frames * sizeof(Frame) bytes -- far above any
-    // allocation convertShadow or the gate makes for an 8x8 plan, so
-    // this size faults only BlockPublisher::bind()'s adoptShape,
-    // after the gate has already accepted the new plan. The old
-    // session let bad_alloc escape there with the previous binding
-    // still reported bound; the fixed one must fail closed instead.
+    // 2 outputs * 8192 frames * sizeof(Frame) bytes (128 KiB). That is
+    // far above every earlier allocation convertShadow and the gate
+    // make for the 2x2 denseFixture plan (measured locally: max 480
+    // bytes), so matching any allocation at or above the requested
+    // scratch bytes faults only BlockPublisher::bind()'s adoptShape,
+    // after the gate has already accepted the new plan, even if the
+    // STL allocator requests alignment or growth overhead beyond the
+    // exact byte count. The old session let bad_alloc escape there
+    // with the previous binding still reported bound; the fixed one
+    // must fail closed instead. Assert the fault fired so a missed
+    // injection cannot pass as an unarmed successful bind.
     constexpr std::size_t scratchBytes = 2u * 8192u * sizeof(Frame);
     SessionBindResult r;
     bool threw = false;
+    bool faultHit = false;
+    std::size_t faultBytes = 0;
     try {
-        ThrowOnAllocation fault(scratchBytes);
+        ThrowOnAllocation fault(scratchBytes, std::numeric_limits<std::size_t>::max());
         r = session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 8192);
+        faultHit = fault.fired();
+        faultBytes = fault.firedBytes();
     } catch (...) {
         threw = true;
     }
     check(!threw, "alloc: publisher bad_alloc is contained, not propagated");
+    check(faultHit && faultBytes >= scratchBytes,
+          "alloc: publisher fault actually hit the large publisher scratch allocation");
     check(!r.ok && r.error == SessionError::allocation &&
           r.shadowError == ShadowError::none && r.gateError == GateError::none &&
           session.highestControlVersion() == 2,
