@@ -17,23 +17,46 @@
 //     observed source remains available to that lane.
 // There is no setOpenMask() or raw caller-mask configuration entry point.
 //
+// Authority: explicit per-lane monotonic control versions assigned by the
+// single control owner, NOT Matrix recency or the underlying epoch.
+//
+//   * Every configure() carries an explicit controlVersion. The old
+//     version-less form is intentionally removed so a caller cannot bypass
+//     version ordering by omitting it. Each lane keeps its own high-water
+//     mark (starting at 0; the first accepted command must use a version > 0)
+//     and never wraps.
+//   * A command is a new lane epoch only when its version is strictly greater
+//     than that lane's high-water mark. Equal (duplicate) or lower
+//     (stale/delayed) versions fail closed: they can never install a Matrix,
+//     never reopen a closed source and never move the mark or affect the
+//     other lane. Because they still invalidate the target lane first, any
+//     prior authorization for that lane also stops processing.
+//   * A new version records the high-water mark BEFORE validation, so a
+//     failed configure() still consumes its version. The old Matrix cannot be
+//     replayed under that consumed version, an older version, or a duplicate
+//     command; recovery requires a strictly newer version with a fresh
+//     trusted observed Matrix. The other lane's version, configuration, epoch
+//     and history are untouched.
+//
 // Failure semantics differ deliberately from the raw session: a rejected
 // configure() must not leave an old authorization publishable. For a valid
-// lane slot, any failed configure() explicitly invalidates that lane and
-// resets its history (advancing its epoch) while leaving the other lane's
-// configuration, epoch and history untouched. Invalidation uses only the
-// underlying session's per-lane beginEpoch(), so no frozen API changes are
-// required. process() is refused for an invalidated lane even if the caller
-// presents its latest epoch.
+// lane slot, any failed or stale/duplicate configure() explicitly invalidates
+// that lane, resets its history (advancing its epoch) while leaving the other
+// lane's configuration, epoch and history untouched. Invalidation uses only
+// the underlying session's per-lane beginEpoch(), so no frozen API changes
+// are required. process() is refused for an invalidated lane even if the
+// caller presents its latest epoch.
 //
 // Exactly one control owner calls configure()/beginEpoch()/process(); no locks
 // or atomics are added. Copying or moving the adapter is disabled so two
-// wrappers cannot alias one lane state.
+// wrappers cannot alias one lane state. The high-water marks are in-memory only
+// for the lifetime of this adapter instance; a new instance starts fresh.
 #include "listener_delay_session.hpp"
 #include "listener_policy_parity.hpp"
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 
 namespace fw {
@@ -42,6 +65,7 @@ class ObservedListenerDelaySession {
 public:
     static constexpr std::size_t kLaneCount = ListenerDelaySession::kLaneCount;
     using Epoch = ListenerDelaySession::Epoch;
+    using ControlVersion = std::uint64_t;
     using EdgeSourceBinding = ListenerDelaySession::EdgeSourceBinding;
 
     ObservedListenerDelaySession() = default;
@@ -51,15 +75,29 @@ public:
     ObservedListenerDelaySession& operator=(ObservedListenerDelaySession&&) = delete;
 
     // Install or replace one lane using only sources observed as active in
-    // `matrix` for this trusted listener configuration. Any rejection for a
-    // valid lane slot invalidates that lane, resets only its bank history and
-    // advances only its epoch; the other lane is untouched. An out-of-range
+    // `matrix` for this trusted listener configuration, under an explicit
+    // strictly increasing per-lane controlVersion. A stale/duplicate version
+    // is rejected after invalidating the lane (no reopen, no high-water
+    // move). A new version records the mark before validation, so a rejected
+    // configure() consumes it. Any rejection for a valid lane slot
+    // invalidates that lane, resets only its bank history and advances only
+    // its epoch; the other lane and its version are untouched. An out-of-range
     // slot is rejected without touching either lane.
-    bool configure(unsigned slot, const fw::Matrix& matrix,
+    bool configure(unsigned slot, ControlVersion controlVersion,
+                   const fw::Matrix& matrix,
                    const listener_provenance::ListenerConfig& config,
                    const LatencyAlignment::Plan& plan,
                    std::span<const EdgeSourceBinding> edgeSources) {
         if (slot >= kLaneCount) return false;
+        if (controlVersion <= highestControlVersion_[slot]) {
+            // Duplicate or delayed command: revoke any current authorization
+            // for this lane and fail closed without moving the mark.
+            invalidate(slot);
+            return false;
+        }
+        // New lane epoch: record the high-water mark BEFORE validation, so a
+        // rejected command still consumes this version.
+        highestControlVersion_[slot] = controlVersion;
         const auto observed =
             listener_policy_parity::observedAllowedMask(matrix, config);
         if (observed.has_value() && *observed != 0 &&
@@ -93,6 +131,11 @@ public:
     Epoch epoch(unsigned slot) const noexcept {
         return slot < kLaneCount ? session_.epoch(slot) : 0;
     }
+    // Highest controlVersion accepted or rejected as new for this lane
+    // (0 before any explicit command). Never moves for stale/duplicate calls.
+    ControlVersion highestControlVersion(unsigned slot) const noexcept {
+        return slot < kLaneCount ? highestControlVersion_[slot] : 0;
+    }
     unsigned openMask(unsigned slot) const noexcept {
         return configured(slot) ? session_.openMask(slot) : 0;
     }
@@ -112,6 +155,7 @@ private:
 
     ListenerDelaySession session_;
     std::array<bool, kLaneCount> active_{};
+    std::array<ControlVersion, kLaneCount> highestControlVersion_{};
 };
 
 } // namespace fw

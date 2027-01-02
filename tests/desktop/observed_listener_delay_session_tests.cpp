@@ -65,6 +65,14 @@ static std::vector<Binding> bindBoth(InputId source) {
     return {{1, 3, source}, {2, 3, source}};
 }
 
+template <typename T>
+concept HasConfigureWithoutVersion = requires(
+    T& t, const Matrix& m, const ListenerConfig& c,
+    const LA::Plan& p, std::span<const Binding> b) {
+    t.configure(0u, m, c, p, b);
+};
+static_assert(!HasConfigureWithoutVersion<ObservedListenerDelaySession>);
+
 static long firstNonzero(const std::vector<Frame>& v) {
     for (std::size_t i = 0; i < v.size(); ++i)
         if (std::fabs(v[i].l) > 0.5f) return static_cast<long>(i);
@@ -95,17 +103,27 @@ int main() {
         CHECK(ObservedListenerDelaySession::kLaneCount == 2);
         CHECK(!session.configured(0) && !session.configured(1) &&
               !session.configured(2));
+        CHECK(session.highestControlVersion(0) == 0 &&
+              session.highestControlVersion(1) == 0);
         expectRefused(session, 0, 0, InputId::HostMic);
 
         Matrix matrix = probeMatrix();
         open(matrix, InputId::HostMic, 1);
         open(matrix, InputId::HostMic, 2);
-        CHECK(session.configure(0, matrix, trusted(1), delayPlan(37),
+        // Version 0 is the initial sentinel, never a new command.
+        CHECK(!session.configure(0, 0, matrix, trusted(1), delayPlan(37),
+                                 bindBoth(InputId::HostMic)));
+        CHECK(!session.configured(0) && session.epoch(0) == 0 &&
+              session.highestControlVersion(0) == 0);
+
+        CHECK(session.configure(0, 1, matrix, trusted(1), delayPlan(37),
                                 bindBoth(InputId::HostMic)));
-        CHECK(session.configure(1, matrix, trusted(2), delayPlan(11),
+        CHECK(session.configure(1, 1, matrix, trusted(2), delayPlan(11),
                                 bindBoth(InputId::HostMic)));
         CHECK(session.configured(0) && session.configured(1));
         CHECK(session.epoch(0) == 1 && session.epoch(1) == 1);
+        CHECK(session.highestControlVersion(0) == 1 &&
+              session.highestControlVersion(1) == 1);
         CHECK(session.allowedMask(0) == (1u << static_cast<unsigned>(InputId::HostMic)));
         CHECK(session.allowedMask(1) == (1u << static_cast<unsigned>(InputId::HostMic)));
         CHECK(session.openMask(0) == session.allowedMask(0));
@@ -128,16 +146,17 @@ int main() {
     }
 
     // Replacing a lane's active source requires a new valid observed Matrix
-    // configuration. The old epoch is rejected, the new epoch uses only the
-    // new source and starts reset; the other lane keeps epoch and history.
+    // configuration under a strictly newer lane controlVersion. The old epoch
+    // is rejected, the new epoch uses only the new source and starts reset;
+    // the other lane keeps its version, epoch and history.
     {
         ObservedListenerDelaySession session;
         Matrix matrix = probeMatrix();
         open(matrix, InputId::HostMic, 1);
         open(matrix, InputId::HostMic, 2);
-        CHECK(session.configure(0, matrix, trusted(1), delayPlan(37),
+        CHECK(session.configure(0, 1, matrix, trusted(1), delayPlan(37),
                                 bindBoth(InputId::HostMic)));
-        CHECK(session.configure(1, matrix, trusted(2), delayPlan(11),
+        CHECK(session.configure(1, 5, matrix, trusted(2), delayPlan(11),
                                 bindBoth(InputId::HostMic)));
         const auto oldEpoch0 = session.epoch(0);
         const auto oldEpoch1 = session.epoch(1);
@@ -155,16 +174,18 @@ int main() {
         Matrix replaced = probeMatrix();
         open(replaced, InputId::PhoneMic, 1);
         open(replaced, InputId::HostMic, 2);
-        CHECK(session.configure(0, replaced, trusted(1), delayPlan(37),
+        CHECK(session.configure(0, 2, replaced, trusted(1), delayPlan(37),
                                 bindBoth(InputId::PhoneMic)));
         CHECK(session.configured(0));
         CHECK(session.epoch(0) == oldEpoch0 + 1);
+        CHECK(session.highestControlVersion(0) == 2);
         const unsigned phoneBit = 1u << static_cast<unsigned>(InputId::PhoneMic);
         CHECK(session.allowedMask(0) == phoneBit);
         CHECK(session.openMask(0) == phoneBit);
 
-        // Other lane's epoch and observed authorization are untouched.
+        // Other lane's version, epoch and observed authorization are untouched.
         CHECK(session.configured(1));
+        CHECK(session.highestControlVersion(1) == 5);
         CHECK(session.epoch(1) == oldEpoch1);
         CHECK(session.allowedMask(1) ==
               (1u << static_cast<unsigned>(InputId::HostMic)));
@@ -187,16 +208,18 @@ int main() {
     }
 
     // Closing the active source makes the configuration invalid: the lane is
-    // explicitly invalidated and reset, old/current epochs cannot publish,
-    // and the other lane remains configured with its history intact.
+    // explicitly invalidated and reset. Replaying the old already-open Matrix
+    // under the old or consumed version must fail closed and never reopen the
+    // source; only a genuinely newer version with a fresh value recovers, and
+    // the other lane remains configured with its history intact.
     {
         ObservedListenerDelaySession session;
         Matrix matrix = probeMatrix();
         open(matrix, InputId::HostMic, 1);
         open(matrix, InputId::HostMic, 2);
-        CHECK(session.configure(0, matrix, trusted(1), delayPlan(37),
+        CHECK(session.configure(0, 5, matrix, trusted(1), delayPlan(37),
                                 bindBoth(InputId::HostMic)));
-        CHECK(session.configure(1, matrix, trusted(2), delayPlan(11),
+        CHECK(session.configure(1, 10, matrix, trusted(2), delayPlan(11),
                                 bindBoth(InputId::HostMic)));
         const auto oldEpoch0 = session.epoch(0);
         const auto oldEpoch1 = session.epoch(1);
@@ -211,15 +234,55 @@ int main() {
         // Host -> L1 closed; Lane 1's Host -> L2 send stays open.
         Matrix closed = probeMatrix();
         open(closed, InputId::HostMic, 2);
-        CHECK(!session.configure(0, closed, trusted(1), delayPlan(37),
+        CHECK(!session.configure(0, 6, closed, trusted(1), delayPlan(37),
                                  bindBoth(InputId::HostMic)));
         CHECK(!session.configured(0));
         CHECK(session.epoch(0) == oldEpoch0 + 1); // Explicit reset/epoch advance.
+        CHECK(session.highestControlVersion(0) == 6);
         CHECK(session.openMask(0) == 0 && session.allowedMask(0) == 0);
         expectRefused(session, 0, oldEpoch0, InputId::HostMic);
         expectRefused(session, 0, session.epoch(0), InputId::HostMic);
 
+        // Replay the old already-open Matrix with the stale old version.
+        CHECK(!session.configure(0, 5, matrix, trusted(1), delayPlan(37),
+                                 bindBoth(InputId::HostMic)));
+        CHECK(!session.configured(0));
+        CHECK(session.openMask(0) == 0 && session.allowedMask(0) == 0);
+        CHECK(session.highestControlVersion(0) == 6);
+        expectRefused(session, 0, oldEpoch0, InputId::HostMic);
+        expectRefused(session, 0, session.epoch(0), InputId::HostMic);
+
+        // Duplicate of the failed closing version is equally stale and cannot
+        // reopen even the old already-open Matrix.
+        CHECK(!session.configure(0, 6, matrix, trusted(1), delayPlan(37),
+                                 bindBoth(InputId::HostMic)));
+        CHECK(!session.configured(0));
+        CHECK(session.openMask(0) == 0 && session.allowedMask(0) == 0);
+        CHECK(session.highestControlVersion(0) == 6);
+        expectRefused(session, 0, session.epoch(0), InputId::HostMic);
+
+        // Genuine new version with a new observed value recovers Lane 0 only.
+        Matrix recovered = probeMatrix();
+        open(recovered, InputId::PhoneMic, 1);
+        open(recovered, InputId::HostMic, 2);
+        const auto closedEpoch0 = session.epoch(0);
+        CHECK(session.configure(0, 7, recovered, trusted(1), delayPlan(37),
+                                bindBoth(InputId::PhoneMic)));
+        CHECK(session.configured(0));
+        CHECK(session.epoch(0) == closedEpoch0 + 1);
+        CHECK(session.highestControlVersion(0) == 7);
+        const unsigned phoneBit = 1u << static_cast<unsigned>(InputId::PhoneMic);
+        CHECK(session.allowedMask(0) == phoneBit);
+        CHECK(session.openMask(0) == phoneBit);
+        expectRefused(session, 0, oldEpoch0, InputId::HostMic);
+        expectRefused(session, 0, oldEpoch0, InputId::PhoneMic);
+        expectRefused(session, 0, session.epoch(0), InputId::HostMic);
+        const auto lane0Fresh = run(session, 0, session.epoch(0), InputId::PhoneMic,
+                                    impulse(64));
+        CHECK(firstNonzero(lane0Fresh) == 37);
+
         CHECK(session.configured(1));
+        CHECK(session.highestControlVersion(1) == 10);
         CHECK(session.epoch(1) == oldEpoch1);
         CHECK(session.allowedMask(1) ==
               (1u << static_cast<unsigned>(InputId::HostMic)));
@@ -230,21 +293,28 @@ int main() {
 
     // Every invalid configuration on a previously valid lane revokes its old
     // authorization and clears its history, while Lane 1 stays untouched.
+    // Failed new versions are consumed: they cannot be retried as recovery.
     {
         ObservedListenerDelaySession session;
         Matrix matrix = probeMatrix();
         open(matrix, InputId::HostMic, 1);
         open(matrix, InputId::HostMic, 2);
-        CHECK(session.configure(1, matrix, trusted(2), delayPlan(11),
+        CHECK(session.configure(1, 100, matrix, trusted(2), delayPlan(11),
                                 bindBoth(InputId::HostMic)));
         const auto lane1Epoch = session.epoch(1);
         std::vector<Frame> lane1Pending(5, Frame{0.0f, 0.0f});
         CHECK(session.process(1, lane1Epoch, InputId::HostMic, 1, 3,
                               impulse(5), lane1Pending));
 
+        ObservedListenerDelaySession::ControlVersion lane0Version = 0;
+        const auto nextLane0Version = [&]() {
+            return ++lane0Version;
+        };
         const auto reactivateLane0 = [&]() {
-            CHECK(session.configure(0, matrix, trusted(1), delayPlan(37),
+            const auto version = nextLane0Version();
+            CHECK(session.configure(0, version, matrix, trusted(1), delayPlan(37),
                                     bindBoth(InputId::HostMic)));
+            CHECK(session.highestControlVersion(0) == version);
             const auto epoch0 = session.epoch(0);
             std::vector<Frame> pending(20, Frame{0.0f, 0.0f});
             CHECK(session.process(0, epoch0, InputId::HostMic, 1, 3,
@@ -255,14 +325,17 @@ int main() {
         // Untrusted listener config.
         {
             const auto oldEpoch0 = reactivateLane0();
-            CHECK(!session.configure(0, matrix, ListenerConfig{1, false, true},
+            const auto version = nextLane0Version();
+            CHECK(!session.configure(0, version, matrix, ListenerConfig{1, false, true},
                                      delayPlan(37), bindBoth(InputId::HostMic)));
             CHECK(!session.configured(0));
             CHECK(session.epoch(0) == oldEpoch0 + 1);
+            CHECK(session.highestControlVersion(0) == version);
             CHECK(session.allowedMask(0) == 0);
             expectRefused(session, 0, oldEpoch0, InputId::HostMic);
             expectRefused(session, 0, session.epoch(0), InputId::HostMic);
             CHECK(session.epoch(1) == lane1Epoch);
+            CHECK(session.highestControlVersion(1) == 100);
         }
 
         // Wrong real Matrix shape.
@@ -271,10 +344,12 @@ int main() {
             Matrix badShape = probeMatrix();
             badShape.inputs = 4;
             open(badShape, InputId::HostMic, 1);
-            CHECK(!session.configure(0, badShape, trusted(1), delayPlan(37),
+            const auto version = nextLane0Version();
+            CHECK(!session.configure(0, version, badShape, trusted(1), delayPlan(37),
                                      bindBoth(InputId::HostMic)));
             CHECK(!session.configured(0));
             CHECK(session.epoch(0) == oldEpoch0 + 1);
+            CHECK(session.highestControlVersion(0) == version);
             expectRefused(session, 0, oldEpoch0, InputId::HostMic);
             expectRefused(session, 0, session.epoch(0), InputId::HostMic);
             CHECK(session.epoch(1) == lane1Epoch);
@@ -286,10 +361,12 @@ int main() {
             Matrix phoneOnly = probeMatrix();
             open(phoneOnly, InputId::PhoneMic, 1);
             open(phoneOnly, InputId::HostMic, 2);
-            CHECK(!session.configure(0, phoneOnly, trusted(1), delayPlan(37),
+            const auto version = nextLane0Version();
+            CHECK(!session.configure(0, version, phoneOnly, trusted(1), delayPlan(37),
                                      bindBoth(InputId::HostMic)));
             CHECK(!session.configured(0));
             CHECK(session.epoch(0) == oldEpoch0 + 1);
+            CHECK(session.highestControlVersion(0) == version);
             expectRefused(session, 0, oldEpoch0, InputId::HostMic);
             expectRefused(session, 0, session.epoch(0), InputId::HostMic);
             CHECK(session.epoch(1) == lane1Epoch);
@@ -301,7 +378,8 @@ int main() {
             open(l3Clean, InputId::HostMic, 1);
             open(l3Clean, InputId::HostMic, 3);
             open(l3Clean, InputId::HostMic, 2);
-            CHECK(session.configure(0, l3Clean, trusted(3), delayPlan(37),
+            const auto cleanVersion = nextLane0Version();
+            CHECK(session.configure(0, cleanVersion, l3Clean, trusted(3), delayPlan(37),
                                     bindBoth(InputId::HostMic)));
             const auto oldEpoch0 = session.epoch(0);
             std::vector<Frame> pending(20, Frame{0.0f, 0.0f});
@@ -311,30 +389,43 @@ int main() {
             open(selfRoute, InputId::HostMic, 3);
             open(selfRoute, InputId::PhoneMic, 3); // Phone -> phone L3 feedback.
             open(selfRoute, InputId::HostMic, 2);
-            CHECK(!session.configure(0, selfRoute, trusted(3), delayPlan(37),
+            const auto selfVersion = nextLane0Version();
+            CHECK(!session.configure(0, selfVersion, selfRoute, trusted(3), delayPlan(37),
                                      bindBoth(InputId::HostMic)));
             CHECK(!session.configured(0));
             CHECK(session.epoch(0) == oldEpoch0 + 1);
+            CHECK(session.highestControlVersion(0) == selfVersion);
             expectRefused(session, 0, oldEpoch0, InputId::HostMic);
             expectRefused(session, 0, session.epoch(0), InputId::HostMic);
             CHECK(session.epoch(1) == lane1Epoch);
         }
 
-        // Invalid plan after an otherwise valid observed Matrix.
+        // Invalid plan after an otherwise valid observed Matrix; the failed
+        // version stays consumed even when the Matrix/plan become valid again.
         {
             const auto oldEpoch0 = reactivateLane0();
-            CHECK(!session.configure(0, matrix, trusted(1), LA::compute({}, {}),
+            const auto version = nextLane0Version();
+            CHECK(!session.configure(0, version, matrix, trusted(1), LA::compute({}, {}),
                                      bindBoth(InputId::HostMic)));
             CHECK(!session.configured(0));
             CHECK(session.epoch(0) == oldEpoch0 + 1);
+            CHECK(session.highestControlVersion(0) == version);
             expectRefused(session, 0, oldEpoch0, InputId::HostMic);
             expectRefused(session, 0, session.epoch(0), InputId::HostMic);
+            CHECK(!session.configure(0, version, matrix, trusted(1), delayPlan(37),
+                                     bindBoth(InputId::HostMic)));
+            CHECK(!session.configured(0));
+            CHECK(session.highestControlVersion(0) == version);
             CHECK(session.epoch(1) == lane1Epoch);
         }
 
-        // Out-of-range slot touches neither lane.
-        CHECK(!session.configure(2, matrix, trusted(1), delayPlan(37),
+        // Out-of-range slot touches neither lane or version mark.
+        const auto lane0VersionBefore = session.highestControlVersion(0);
+        CHECK(!session.configure(2, 999999, matrix, trusted(1), delayPlan(37),
                                  bindBoth(InputId::HostMic)));
+        CHECK(session.highestControlVersion(2) == 0);
+        CHECK(session.highestControlVersion(0) == lane0VersionBefore);
+        CHECK(session.highestControlVersion(1) == 100);
         CHECK(session.epoch(1) == lane1Epoch);
         const auto lane1Tail = run(session, 1, lane1Epoch, InputId::HostMic,
                                    impulse(64));
