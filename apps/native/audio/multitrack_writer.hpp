@@ -204,10 +204,11 @@ public:
 
     // beginDrain() first (consumer-side, never acknowledges producer
     // quiescence), then drain every remaining block, then finish()
-    // only when the ring reports closed and every push succeeded.
-    // If the producer already stopped and the ring is closed, finish()
-    // may still run. Any push failure, abort or non-closed ring leaves
-    // finish() uncalled.
+    // only when the genuine producer ack is visible, the ring is
+    // closed and empty, and every push succeeded. While the producer
+    // has not acknowledged a drain, this returns wrong_state without
+    // sealing so the writer can retry once the producer has stopped.
+    // Any push failure or abort leaves finish() uncalled.
     WriterResult drainAndFinish() {
         if (phase_ != WriterPhase::bound) return writerFail(WriterError::wrong_state);
         const WriterError active = activeTicketError();
@@ -229,9 +230,11 @@ public:
             WriterResult pushed = pushView(view);
             if (!pushed.ok) return pushed;
         }
-        if (staging_.status().phase != StagingPhase::closed)
+        const auto drained = staging_.status();
+        if (drained.overflowed) return handleOverflow();
+        if (drained.phase != StagingPhase::closed || !drained.producerQuiesced ||
+            drained.pending != 0)
             return writerFail(WriterError::wrong_state);
-        if (staging_.status().overflowed) return handleOverflow();
         const WriterError beforeFinish = activeTicketError();
         if (beforeFinish != WriterError::none) return failResult(beforeFinish, false);
         const TakeResult finished = coordinator_.finish();
