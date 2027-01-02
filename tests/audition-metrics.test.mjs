@@ -124,6 +124,212 @@ test('reports onset, tail and noise window energy retention and change', () => {
   assert.equal(Object.isFrozen(result.windows.onset), true);
 });
 
+test('matches alignSpeechProxy metrics on trimmed arrays and typed inputs', () => {
+  const coreReference = [0.2, -0.3, 0.4, -0.1, 0.5, 0.25, 0.15, -0.45, 0.35];
+  const coreCandidate = coreReference.map((value, i) =>
+    value * (i < 3 ? 0.5 : i < 6 ? 0.1 : 1.25));
+  const windows = {
+    onset: { start: 0, end: 2 },
+    noise: { start: 2, end: 6 },
+    tail: { start: 6, end: 9 }
+  };
+  const cases = [
+    {
+      reference: [...zeros(5), ...coreReference],
+      candidate: new Float32Array([...zeros(40), ...coreCandidate, ...zeros(4)]),
+      referenceLatency: 5,
+      candidateLatency: 40,
+      trimmedReference: 0,
+      trimmedCandidate: 4
+    },
+    {
+      reference: new Float64Array([...zeros(4), ...coreReference, ...zeros(3)]),
+      candidate: [...zeros(6), ...coreCandidate],
+      referenceLatency: 4,
+      candidateLatency: 6,
+      trimmedReference: 3,
+      trimmedCandidate: 0
+    }
+  ];
+  for (const entry of cases) {
+    const referenceBefore = Array.from(entry.reference);
+    const candidateBefore = Array.from(entry.candidate);
+    const options = {
+      sampleRate: SAMPLE_RATE,
+      referenceLatency: entry.referenceLatency,
+      candidateLatency: entry.candidateLatency
+    };
+    const aligned = alignSpeechProxy(entry.reference, entry.candidate, options);
+    assert.equal(aligned.ok, true);
+    const result = compareSpeechProxy({
+      ...options,
+      reference: entry.reference,
+      candidate: entry.candidate,
+      windows
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.sampleRate, aligned.sampleRate);
+    assert.equal(result.frames, aligned.frames);
+    assert.equal(result.referenceLatency, aligned.referenceLatency);
+    assert.equal(result.candidateLatency, aligned.candidateLatency);
+    assert.equal(result.trimmedReference, entry.trimmedReference);
+    assert.equal(result.trimmedCandidate, entry.trimmedCandidate);
+    assert.equal(result.trimmedReference, aligned.trimmedReference);
+    assert.equal(result.trimmedCandidate, aligned.trimmedCandidate);
+    assert.equal('reference' in result, false);
+    assert.equal('candidate' in result, false);
+    for (const name of ['onset', 'noise', 'tail']) {
+      const { start, end } = windows[name];
+      const frames = end - start;
+      const referenceEnergy = energy(aligned.reference.slice(start, end));
+      const candidateEnergy = energy(aligned.candidate.slice(start, end));
+      const silent = candidateEnergy === 0;
+      const expected = {
+        frames,
+        silent,
+        referenceEnergy,
+        candidateEnergy,
+        referenceRmsDb: 10 * Math.log10(referenceEnergy / frames),
+        candidateRmsDb: silent ? null : 10 * Math.log10(candidateEnergy / frames),
+        retention: silent ? 0 : candidateEnergy / referenceEnergy,
+        changeDb: silent ? null : 10 * Math.log10(candidateEnergy / referenceEnergy)
+      };
+      assert.deepEqual(result.windows[name], { start, end, ...expected });
+    }
+    assert.deepEqual(Array.from(entry.reference), referenceBefore);
+    assert.deepEqual(Array.from(entry.candidate), candidateBefore);
+  }
+});
+
+test('rejects invalid compare samples outside measured windows and trimmed spans', () => {
+  const core = [0.2, 0.3, 0.4, 0.5, 0.6, 0.7];
+  const windows = {
+    onset: { start: 0, end: 2 },
+    noise: { start: 2, end: 4 },
+    tail: { start: 4, end: 6 }
+  };
+  const partialWindows = {
+    onset: { start: 0, end: 1 },
+    noise: { start: 1, end: 2 },
+    tail: { start: 2, end: 3 }
+  };
+
+  const unmeasured = [...core];
+  unmeasured[5] = Number.NaN;
+  expectRejected(compareSpeechProxy({
+    reference: unmeasured,
+    candidate: core,
+    sampleRate: SAMPLE_RATE,
+    windows: partialWindows
+  }), 'nonFiniteSample');
+
+  const outOfRange = [...core];
+  outOfRange[5] = 1.1;
+  expectRejected(compareSpeechProxy({
+    reference: outOfRange,
+    candidate: core,
+    sampleRate: SAMPLE_RATE,
+    windows: partialWindows
+  }), 'sampleOutOfRange');
+
+  expectRejected(compareSpeechProxy({
+    reference: [Number.NaN, ...core],
+    candidate: core,
+    sampleRate: SAMPLE_RATE,
+    referenceLatency: 1,
+    windows
+  }), 'nonFiniteSample');
+  expectRejected(compareSpeechProxy({
+    reference: [...core, Infinity],
+    candidate: core,
+    sampleRate: SAMPLE_RATE,
+    windows
+  }), 'nonFiniteSample');
+  expectRejected(compareSpeechProxy({
+    reference: core,
+    candidate: [...core, Number.NaN],
+    sampleRate: SAMPLE_RATE,
+    windows
+  }), 'nonFiniteSample');
+
+  // Windows are bounded by the aligned common span, not the longer raw input.
+  expectRejected(compareSpeechProxy({
+    reference: [...core, 0.1, 0.2],
+    candidate: core,
+    sampleRate: SAMPLE_RATE,
+    windows: { ...windows, tail: { start: 4, end: 7 } }
+  }), 'windowOutOfRange');
+  expectRejected(compareSpeechProxy({
+    reference: core,
+    candidate: core,
+    sampleRate: SAMPLE_RATE,
+    referenceLatency: core.length,
+    windows
+  }), 'insufficientFrames');
+});
+
+test('accepts maximum latency and exact duration boundaries in compareSpeechProxy', () => {
+  const maxLatency = 192000;
+  const maxRateReference = new Float64Array(maxLatency + 1);
+  const maxRateCandidate = new Float64Array(maxLatency + 1);
+  maxRateReference[maxLatency] = -1;
+  maxRateCandidate[maxLatency] = -1;
+  const singleFrameWindows = {
+    onset: { start: 0, end: 1 },
+    noise: { start: 0, end: 1 },
+    tail: { start: 0, end: 1 }
+  };
+  const maxLatencyResult = compareSpeechProxy({
+    reference: maxRateReference,
+    candidate: maxRateCandidate,
+    sampleRate: 192000,
+    referenceLatency: maxLatency,
+    candidateLatency: maxLatency,
+    windows: singleFrameWindows
+  });
+  assert.equal(maxLatencyResult.ok, true);
+  assert.equal(maxLatencyResult.frames, 1);
+  assert.equal(maxLatencyResult.windows.onset.referenceEnergy, 1);
+  assert.equal(maxLatencyResult.windows.onset.retention, 1);
+  assert.equal(maxLatencyResult.windows.onset.changeDb, 0);
+  expectRejected(compareSpeechProxy({
+    reference: maxRateReference,
+    candidate: maxRateCandidate,
+    sampleRate: 192000,
+    referenceLatency: maxLatency + 1,
+    windows: singleFrameWindows
+  }), 'invalidLatency');
+
+  const maxFrames = SPEECH_PROXY_LIMITS.maxDurationSeconds * 8000;
+  const maxReference = new Float64Array(maxFrames);
+  const maxCandidate = new Float64Array(maxFrames);
+  const tailValues = [0.2, 0.3, 0.4];
+  for (let i = 0; i < tailValues.length; ++i) {
+    maxReference[maxFrames - tailValues.length + i] = tailValues[i];
+    maxCandidate[maxFrames - tailValues.length + i] = tailValues[i];
+  }
+  const maxDurationResult = compareSpeechProxy({
+    reference: maxReference,
+    candidate: maxCandidate,
+    sampleRate: 8000,
+    windows: {
+      onset: { start: maxFrames - 3, end: maxFrames - 2 },
+      noise: { start: maxFrames - 2, end: maxFrames - 1 },
+      tail: { start: maxFrames - 1, end: maxFrames }
+    }
+  });
+  assert.equal(maxDurationResult.ok, true);
+  assert.equal(maxDurationResult.frames, maxFrames);
+  assert.equal(maxDurationResult.windows.tail.frames, 1);
+  assert.equal(maxDurationResult.windows.tail.retention, 1);
+  expectRejected(compareSpeechProxy({
+    reference: new Float64Array(maxFrames + 1),
+    candidate: maxCandidate,
+    sampleRate: 8000,
+    windows: singleFrameWindows
+  }), 'waveformTooLong');
+});
+
 test('accepts amplitude boundaries and exact equality', () => {
   const reference = [-1, 0.5, 1];
   const candidate = [-1, 0.5, 1];
