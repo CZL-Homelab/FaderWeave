@@ -166,7 +166,7 @@ public:
             return false;
         if (!sourceAllowed(*lane, source)) return false; // Excluded or unknown source.
         if (!edgeBoundToSource(*lane, from, to, source)) return false; // Mismatched/unbound edge.
-        return lane->bank.process(lane->bank.generation(), from, to, input, output);
+        return lane->bank.process(lane->bank.currentTicket(), from, to, input, output);
     }
 
     bool configured(unsigned slot) const noexcept {
