@@ -409,7 +409,11 @@ Frame Engine::modulate(const Node& n, State& state, History& h, Frame s) noexcep
 void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
     std::array<Frame, maxLength + 1> values;
     for (auto& sample : frames) {
-        values[0] = sample;
+        // The mixer sanitizes captured frames, but the portable engine can be
+        // called directly. Bound before the first node so one malformed or
+        // extreme sample cannot poison its persistent state or leak through
+        // an empty rack.
+        values[0] = {bounded(sample.l), bounded(sample.r)};
         unsigned count = 0;
         for (const auto& n : rack) {
             Frame s = values[n.a];
