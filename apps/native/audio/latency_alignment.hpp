@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <new>
 #include <optional>
 #include <span>
 #include <utility>
@@ -284,14 +285,20 @@ public:
         return plan;
     }
 
-    // Holds the last accepted plan. A rejected candidate never replaces it.
+    // Holds the last accepted plan. A rejected or unallocatable candidate
+    // never replaces it; allocation failure is reported as false instead
+    // of escaping with the previous plan only accidentally preserved.
     class Holder {
     public:
         bool update(const std::vector<Node>& nodes, const std::vector<Edge>& edges) {
-            auto next = compute(nodes, edges);
-            if (!next.ok()) return false;
-            current_ = std::move(next);
-            return true;
+            try {
+                auto next = compute(nodes, edges);
+                if (!next.ok()) return false;
+                current_ = std::move(next);
+                return true;
+            } catch (const std::bad_alloc&) {
+                return false;
+            }
         }
         const Plan* current() const noexcept { return current_ ? &*current_ : nullptr; }
     private:
