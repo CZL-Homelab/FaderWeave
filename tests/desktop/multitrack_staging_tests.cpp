@@ -3,13 +3,15 @@
 // devices, permissions, files, audio or threads: compile
 // directly with
 //   g++ -std=c++20 -Iapps/native tests/desktop/multitrack_staging_tests.cpp -o multitrack_staging_tests
-// Single-threaded and deterministic: the consumer is a fake that
+// Deterministic state-machine tests plus one bounded two-thread
+// SPSC test (no sleep, finite block count). The consumer is a fake that
 // simply does not dequeue when the bounded/full cases need it.
 // Real two-thread concurrency is NOT exercised here.
 #include "audio/multitrack_staging.hpp"
 
 #include <cstdint>
 #include <iostream>
+#include <thread>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -152,7 +154,7 @@ void stopDrainDeliversQueuedThenCloses() {
     check(!staging.tryDequeue(view), "closed ring stays empty");
 }
 
-void abortDiscardsPendingAndStaleAbortIsNoop() {
+void abortDiscardsPendingOnlyAfterProducerQuiesce() {
     MultiTrackStaging staging(4, 2, 2, 4);
     const TakeTicket ticket{1, 9};
     check(staging.start(1, ticket), "start");
@@ -160,20 +162,59 @@ void abortDiscardsPendingAndStaleAbortIsNoop() {
     const auto p2 = pattern(2, 2, 0x33), h2 = pattern(2, 2, 0x99);
     check(staging.tryEnqueue(ticket, framesOf({&p1, &h1}), 2, 0, noMute) == StagingError::none, "enqueue 1");
     check(staging.tryEnqueue(ticket, framesOf({&p2, &h2}), 2, 2, noMute) == StagingError::none, "enqueue 2");
-    check(!staging.abort(TakeTicket{1, 10}, StagingAbortReason::overflow), "stale ticket cannot abort");
+    check(!staging.requestAbort(TakeTicket{1, 10}, StagingAbortReason::overflow), "stale ticket cannot request abort");
     check(staging.status().phase == StagingPhase::open && staging.status().pending == 2,
-          "stale abort changed nothing");
+          "stale abort request changed nothing");
+    check(staging.requestAbort(ticket, StagingAbortReason::overflow), "current ticket requests abort");
+    // Not yet quiesced: completion must refuse and deliver nothing.
+    check(!staging.completeAbort(ticket), "completeAbort refused before producer quiesce");
     StagedBlockView view;
-    check(staging.tryDequeue(view), "consumer still gets the first block");
-    check(staging.abort(ticket, StagingAbortReason::overflow), "current ticket aborts");
+    check(!staging.tryDequeue(view), "no delivery while abort is requested");
+    checkEq(staging.status().pending, 2, "pending blocks kept until the ack");
+    staging.producerStop();
+    check(staging.completeAbort(ticket), "completeAbort succeeds after quiesce");
     const StagingStatus status = staging.status();
     check(status.phase == StagingPhase::aborted, "aborted phase");
     check(status.abortReason.has_value() && *status.abortReason == StagingAbortReason::overflow,
           "abort reason recorded");
-    checkEq(status.dropped, 1, "one pending block discarded, not delivered");
-    check(!staging.tryDequeue(view), "aborted ring delivers nothing more");
-    check(staging.tryEnqueue(ticket, framesOf({&p1, &h1}), 2, 2, noMute) == StagingError::wrong_state,
+    checkEq(status.dropped, 2, "all pending blocks discarded, not delivered");
+    check(!staging.tryDequeue(view), "aborted ring delivers nothing");
+    check(staging.tryEnqueue(ticket, framesOf({&p1, &h1}), 2, 0, noMute) == StagingError::wrong_state,
           "no enqueue after abort");
+}
+
+void convenienceAbortRequiresQuiescedProducer() {
+    MultiTrackStaging staging(2, 2, 2, 4);
+    const TakeTicket ticket{1, 1};
+    check(staging.start(1, ticket), "start");
+    check(!staging.abort(ticket, StagingAbortReason::interrupted),
+          "convenience abort refuses a live producer");
+    check(staging.status().phase == StagingPhase::open, "refused abort leaves the take open");
+    staging.producerStop();
+    check(staging.abort(ticket, StagingAbortReason::interrupted),
+          "convenience abort succeeds after producerStop");
+    check(staging.status().phase == StagingPhase::aborted, "aborted via convenience form");
+}
+
+void capacityOneViewSurvivesProducerOverwrite() {
+    // The view must be stable after the producer overwrites the
+    // ring slot: dequeue copies to consumer scratch before
+    // releasing tail_. Capacity 1 makes the overwrite immediate.
+    MultiTrackStaging staging(1, 2, 2, 4);
+    const TakeTicket ticket{1, 1};
+    check(staging.start(1, ticket), "start");
+    const auto p1 = pattern(2, 2, 0x11), h1 = pattern(2, 2, 0x77);
+    const auto p2 = pattern(2, 2, 0x33), h2 = pattern(2, 2, 0x99);
+    check(staging.tryEnqueue(ticket, framesOf({&p1, &h1}), 2, 0, noMute) == StagingError::none, "enqueue 1");
+    StagedBlockView view;
+    check(staging.tryDequeue(view), "dequeue 1");
+    check(staging.tryEnqueue(ticket, framesOf({&p2, &h2}), 2, 2, noMute) == StagingError::none,
+          "producer overwrites the single ring slot");
+    check(toVec(view.tracks[0]) == p1 && toVec(view.tracks[1]) == h1,
+          "view still holds the first block after the overwrite");
+    checkEq(view.firstFrame, 0, "view metadata unchanged by the overwrite");
+    check(staging.tryDequeue(view), "dequeue 2");
+    check(toVec(view.tracks[0]) == p2 && toVec(view.tracks[1]) == h2, "second block intact");
 }
 
 void restartBindsNextGenerationOnly() {
@@ -187,6 +228,48 @@ void restartBindsNextGenerationOnly() {
           "previous generation ticket refused in new take");
     check(staging.tryEnqueue(TakeTicket{2, 4}, framesOf({&p, &h}), 2, 0, noMute) == StagingError::none,
           "frame counter resets to 0 for the new take");
+}
+
+void twoThreadSpscDeliversInOrder(std::size_t capacity) {
+    constexpr int kBlocks = 200;
+    constexpr std::uint32_t kCount = 2;
+    MultiTrackStaging staging(capacity, 2, 2, 4);
+    const TakeTicket ticket{1, 1};
+    check(staging.start(1, ticket), "start threaded staging");
+    std::atomic<bool> ok{true};
+    std::thread producer([&] {
+        for (int i = 0; i < kBlocks; ++i) {
+            const auto p = pattern(kCount, 2, static_cast<std::uint8_t>(0x10 + i));
+            const auto h = pattern(kCount, 2, static_cast<std::uint8_t>(0x80 + i));
+            // Retry only on full; the consumer always drains, so
+            // this terminates without any sleep or timeout.
+            while (staging.tryEnqueue(ticket, framesOf({&p, &h}), kCount,
+                                      static_cast<std::uint32_t>(i * kCount), noMute) ==
+                   StagingError::full)
+                std::this_thread::yield();
+            if (staging.status().phase != StagingPhase::open && staging.status().phase != StagingPhase::draining)
+                ok = false;
+        }
+        staging.stopDrain();
+    });
+    std::thread consumer([&] {
+        StagedBlockView view;
+        for (int i = 0; i < kBlocks; ++i) {
+            while (!staging.tryDequeue(view)) std::this_thread::yield();
+            const auto wantP = pattern(kCount, 2, static_cast<std::uint8_t>(0x10 + i));
+            const auto wantH = pattern(kCount, 2, static_cast<std::uint8_t>(0x80 + i));
+            if (view.generation != 1 || view.firstFrame != static_cast<std::uint32_t>(i * kCount) ||
+                view.count != kCount || toVec(view.tracks[0]) != wantP ||
+                toVec(view.tracks[1]) != wantH)
+                ok = false;
+        }
+    });
+    producer.join();
+    consumer.join();
+    check(ok.load(), "two-thread SPSC delivered every block in order, patterns intact");
+    checkEq(staging.status().enqueued, kBlocks, "threaded enqueued count");
+    checkEq(staging.status().dequeued, kBlocks, "threaded dequeued count");
+    check(staging.status().phase == StagingPhase::closed, "threaded drain closed the ring");
 }
 
 void invalidConstructionThrows() {
@@ -215,7 +298,11 @@ int main() {
         staleTicketAndLateFrameRejected();
         preStartAndBadShapesRejected();
         stopDrainDeliversQueuedThenCloses();
-        abortDiscardsPendingAndStaleAbortIsNoop();
+        abortDiscardsPendingOnlyAfterProducerQuiesce();
+        convenienceAbortRequiresQuiescedProducer();
+        capacityOneViewSurvivesProducerOverwrite();
+        twoThreadSpscDeliversInOrder(1);
+        twoThreadSpscDeliversInOrder(2);
         restartBindsNextGenerationOnly();
         invalidConstructionThrows();
         std::cout << "multitrack_staging: bounded SPSC ring + generation/ticket ok\n";

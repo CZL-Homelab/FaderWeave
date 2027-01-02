@@ -9,26 +9,45 @@
 // coordinator, which alone touches sinks. This header opens no
 // files, devices or threads and never calls a sink.
 //
-// SPSC contract, stated plainly: exactly one producer thread may
-// call tryEnqueue()/stopDrain()/start(), exactly one consumer
-// thread may call tryDequeue()/abort(). head_ is written only by
-// the producer, tail_ only by the consumer, both atomics; there is
-// no lock and no allocation after construction. That is lock-free
-// in the atomic sense, NOT a hard-realtime guarantee: enqueue is
-// a bounded memcpy, but nothing here bounds scheduling latency.
-// Single-threaded use exercises the same code paths.
+// SPSC ownership protocol (single producer, single consumer):
+//   * head_ is written only by the producer, tail_ only by the
+//     consumer. A slot is written by the producer only while
+//     head - tail < capacity, and is handed back only after the
+//     consumer has copied it out of the ring (see tryDequeue).
+//     The monotonic uint32 cursors wrap at 2^32; pending is
+//     computed by unsigned subtraction, which stays correct
+//     across the wrap because pending is always < capacity.
+//   * phase_, the bound generation/serial and every counter are
+//     std::atomic; there is no lock and no allocation after
+//     construction. This is NOT a lock-free or hard-realtime
+//     guarantee (is_always_lock_free is platform-dependent and
+//     unclaimed here): enqueue is a bounded memcpy, but nothing
+//     bounds scheduling latency.
+//   * start() resets generation, ticket and cursors only from a
+//     terminal phase with an empty ring -- the quiescent point
+//     where neither side holds a slot or a pending request.
+//   * Abort is a request/ack handshake, never a blind phase flip.
+//     The consumer calls requestAbort(); the producer quiesces
+//     (producerStop(), or its next tryEnqueue, which then
+//     refuses without writing); only then may the consumer call
+//     completeAbort() to discard the pending blocks. Until the
+//     ack, tryDequeue delivers nothing further, so a block the
+//     producer is still publishing can never be discarded out
+//     from under it or delivered after the abort completes.
+//     abort() is the convenience form: it succeeds only when
+//     the producer has already quiesced.
 //
 // Full is explicit, never silent: a block that does not fit is
 // rejected, the overflow counter and sticky overflowed flag are
-// set, and no older block is overwritten or dropped. The consumer
-// or owner must surface the overflow (typically by calling
+// set, and no older block is overwritten or dropped. The owner
+// must surface the overflow (typically by calling
 // MultiTrackTakeCoordinator::abort with the current ticket);
 // staging itself reports it, it does not decide the take's fate.
 //
 // Stop and abort are different outcomes. stopDrain() keeps every
 // queued block deliverable: the consumer drains them all, then
-// the phase closes and the coordinator may finish(). abort()
-// discards the pending blocks, marks the take aborted, and the
+// the phase closes and the coordinator may finish(). A completed
+// abort discards pending blocks and marks the take aborted; the
 // coordinator must seal only what it already committed -- an
 // aborted take is never complete. Mute is carried as a per-block
 // snapshot; zero-filling muted tracks remains MultiTrack's job.
@@ -38,8 +57,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <stdexcept>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 #include "multitrack.hpp"
@@ -61,10 +80,11 @@ struct StagedBlockView {
     std::uint32_t firstFrame = 0;
     std::uint32_t count = 0;
     std::size_t trackCount = 0;
-    // Spans point into the dequeued ring slot. Valid until the next
-    // tryDequeue(), stopDrain() or abort() on this staging object:
-    // the consumer must copy or hand the block to the coordinator
-    // synchronously before dequeuing again.
+    // Spans point into the consumer scratch slot, not the ring.
+    // Stable until the next tryDequeue() or start(); abort() does
+    // not touch the scratch, so a view survives an abort request.
+    // The consumer must copy or hand the block to the coordinator
+    // before dequeuing again.
     std::array<std::span<const std::uint8_t>, kMaxMultiTracks> tracks{};
     std::array<bool, kMaxMultiTracks> muted{};
 };
@@ -75,19 +95,22 @@ struct StagingStatus {
     std::uint32_t nextFrame = 0; // Producer's expected next firstFrame.
     std::uint64_t enqueued = 0;
     std::uint64_t dequeued = 0;
-    std::uint64_t dropped = 0; // Discarded by abort(), never delivered.
+    std::uint64_t dropped = 0; // Discarded by completeAbort(), never delivered.
     std::uint64_t overflowCount = 0;
     bool overflowed = false; // Sticky until the next start().
     std::size_t pending = 0;
+    bool abortRequested = false;
+    bool producerQuiesced = false;
     std::optional<StagingAbortReason> abortReason;
 };
 
 class MultiTrackStaging {
 public:
-    // All storage is allocated here; tryEnqueue()/tryDequeue()
-    // allocate nothing. Bounds: 1..kMaxStagingBlocks blocks,
-    // 1..kMaxMultiTracks tracks, bytesPerFrame 1..kMaxBytesPerFrame,
-    // maxFramesPerBlock 1..kMaxBlockFrames.
+    // All storage (ring slots plus one consumer scratch slot) is
+    // allocated here; tryEnqueue()/tryDequeue() allocate nothing.
+    // Bounds: 1..kMaxStagingBlocks blocks, 1..kMaxMultiTracks
+    // tracks, bytesPerFrame 1..kMaxBytesPerFrame, maxFramesPerBlock
+    // 1..kMaxBlockFrames.
     MultiTrackStaging(std::size_t capacityBlocks, std::size_t trackCount,
                       std::uint32_t bytesPerFrame, std::uint32_t maxFramesPerBlock) {
         if (capacityBlocks == 0 || capacityBlocks > kMaxStagingBlocks ||
@@ -100,12 +123,14 @@ public:
         bytesPerFrame_ = bytesPerFrame;
         maxFramesPerBlock_ = maxFramesPerBlock;
         const std::size_t maxBytes = static_cast<std::size_t>(maxFramesPerBlock) * bytesPerFrame;
-        slots_.reserve(capacity_);
-        for (std::size_t i = 0; i < capacity_; ++i) {
+        auto allocate = [&] {
             Slot slot;
             for (std::size_t t = 0; t < trackCount_; ++t) slot.storage[t].assign(maxBytes, 0);
-            slots_.push_back(std::move(slot));
-        }
+            return slot;
+        };
+        slots_.reserve(capacity_);
+        for (std::size_t i = 0; i < capacity_; ++i) slots_.push_back(allocate());
+        scratch_ = allocate();
     }
     MultiTrackStaging(const MultiTrackStaging&) = delete;
     MultiTrackStaging& operator=(const MultiTrackStaging&) = delete;
@@ -117,39 +142,60 @@ public:
     std::uint32_t bytesPerFrame() const noexcept { return bytesPerFrame_; }
     std::uint32_t maxFramesPerBlock() const noexcept { return maxFramesPerBlock_; }
 
-    // Bind this staging to one take: only from idle/closed/aborted,
-    // generation non-zero, and the ticket must carry that same
-    // generation. Resets indices, counters and the overflow flag.
+    // Bind this staging to one take, from a terminal phase with an
+    // empty ring (quiescent: neither side holds a slot or a
+    // pending abort request). Resets cursors, counters and the
+    // overflow flag. Producer-side.
     bool start(std::uint64_t generation, TakeTicket ticket) {
-        if ((phase_ != StagingPhase::idle && phase_ != StagingPhase::closed &&
-             phase_ != StagingPhase::aborted) || generation == 0 || !ticket.valid() ||
-            ticket.generation != generation)
+        if ((phase_.load(std::memory_order_acquire) != StagingPhase::idle &&
+             phase_.load(std::memory_order_acquire) != StagingPhase::closed &&
+             phase_.load(std::memory_order_acquire) != StagingPhase::aborted) ||
+            generation == 0 || !ticket.valid() || ticket.generation != generation ||
+            head_.load(std::memory_order_acquire) != tail_.load(std::memory_order_acquire))
             return false;
         head_.store(0, std::memory_order_relaxed);
         tail_.store(0, std::memory_order_relaxed);
-        generation_ = generation;
-        ticket_ = ticket;
-        nextFrame_ = 0;
-        enqueued_ = dequeued_ = dropped_ = overflowCount_ = 0;
-        overflowed_ = false;
+        boundGeneration_.store(generation, std::memory_order_relaxed);
+        boundSerial_.store(ticket.serial, std::memory_order_relaxed);
+        nextFrame_.store(0, std::memory_order_relaxed);
+        enqueued_.store(0, std::memory_order_relaxed);
+        dequeued_.store(0, std::memory_order_relaxed);
+        dropped_.store(0, std::memory_order_relaxed);
+        overflowCount_.store(0, std::memory_order_relaxed);
+        overflowed_.store(false, std::memory_order_relaxed);
+        abortRequested_.store(false, std::memory_order_relaxed);
+        producerQuiesced_.store(false, std::memory_order_relaxed);
         abortReason_.reset();
-        phase_ = StagingPhase::open;
+        phase_.store(StagingPhase::open, std::memory_order_release);
         return true;
     }
 
     // Producer only, and only while open. Copies one whole block
     // into a pre-allocated slot: no sink I/O, no waiting on the
     // writer. The ticket must be the bound one and firstFrame must
-    // be exactly the next expected frame, so late or duplicated
-    // blocks are rejected. Returns StagingError::full (and records
-    // the overflow) instead of overwriting when the ring is full.
+    // be exactly the next expected frame (and within the shared
+    // frame cap), so late or duplicated blocks are rejected.
+    // Returns StagingError::full (and records the overflow)
+    // instead of overwriting when the ring is full. If an abort
+    // was requested, this call quiesces the producer and refuses
+    // without writing -- including after the copy, before the
+    // head publish -- so the consumer's completeAbort() can
+    // discard safely.
     StagingError tryEnqueue(TakeTicket ticket, std::span<const MultiTrackFrame> frames,
                             std::uint32_t count, std::uint32_t firstFrame,
                             std::span<const bool> muted) {
-        if (phase_ != StagingPhase::open) return StagingError::wrong_state;
-        if (ticket != ticket_) return StagingError::stale_ticket;
+        if (phase_.load(std::memory_order_acquire) != StagingPhase::open)
+            return StagingError::wrong_state;
+        if (abortRequested_.load(std::memory_order_acquire)) {
+            producerQuiesced_.store(true, std::memory_order_release);
+            return StagingError::wrong_state;
+        }
+        if (ticket.generation != boundGeneration_.load(std::memory_order_acquire) ||
+            ticket.serial != boundSerial_.load(std::memory_order_acquire))
+            return StagingError::stale_ticket;
+        const std::uint32_t next = nextFrame_.load(std::memory_order_acquire);
         if (frames.size() != trackCount_ || count == 0 || count > maxFramesPerBlock_ ||
-            firstFrame != nextFrame_ ||
+            firstFrame != next || count > kMultiTrackCapacityFrames - next ||
             (muted.size() != 0 && muted.size() < trackCount_))
             return StagingError::bad_block;
         const std::size_t expected = static_cast<std::size_t>(count) * bytesPerFrame_;
@@ -158,8 +204,8 @@ public:
         const std::uint32_t head = head_.load(std::memory_order_acquire);
         const std::uint32_t tail = tail_.load(std::memory_order_acquire);
         if (head - tail >= capacity_) {
-            ++overflowCount_;
-            overflowed_ = true;
+            overflowCount_.fetch_add(1, std::memory_order_relaxed);
+            overflowed_.store(true, std::memory_order_relaxed);
             return StagingError::full;
         }
         Slot& slot = slots_[head % capacity_];
@@ -170,83 +216,145 @@ public:
         slot.firstFrame = firstFrame;
         slot.count = count;
         slot.trackCount = trackCount_;
-        slot.generation = generation_;
+        slot.generation = boundGeneration_.load(std::memory_order_acquire);
+        // Re-check before publishing: if the consumer requested an
+        // abort while we copied, do not publish; quiesce instead.
+        if (abortRequested_.load(std::memory_order_acquire)) {
+            producerQuiesced_.store(true, std::memory_order_release);
+            return StagingError::wrong_state;
+        }
         head_.store(head + 1, std::memory_order_release);
-        nextFrame_ += count;
-        ++enqueued_;
+        nextFrame_.store(next + count, std::memory_order_relaxed);
+        enqueued_.fetch_add(1, std::memory_order_relaxed);
         return StagingError::none;
     }
 
-    // Consumer only. Fills `out` with the oldest block's metadata
-    // and spans into its ring slot (see StagedBlockView). Returns
-    // false when empty; while draining, an empty ring closes the
-    // phase. After abort() or before start() it returns false.
+    // Consumer only. Copies the oldest block into the pre-allocated
+    // consumer scratch slot and fills `out` from the scratch, and
+    // only then releases tail_, handing the ring slot back to the
+    // producer. The view is therefore stable until the next
+    // tryDequeue() even when the producer immediately overwrites
+    // the ring slot (capacity 1 included). Returns false when
+    // empty, while an abort is requested, or after abort(); while
+    // draining, an empty ring closes the phase.
     bool tryDequeue(StagedBlockView& out) {
+        if (abortRequested_.load(std::memory_order_acquire)) return false;
         const std::uint32_t tail = tail_.load(std::memory_order_acquire);
         const std::uint32_t head = head_.load(std::memory_order_acquire);
         if (tail == head) {
-            if (phase_ == StagingPhase::draining) phase_ = StagingPhase::closed;
+            if (phase_.load(std::memory_order_acquire) == StagingPhase::draining)
+                phase_.store(StagingPhase::closed, std::memory_order_release);
             return false;
         }
         const Slot& slot = slots_[tail % capacity_];
+        const std::size_t bytes = static_cast<std::size_t>(slot.count) * bytesPerFrame_;
+        for (std::size_t t = 0; t < trackCount_; ++t)
+            std::copy(slot.storage[t].begin(), slot.storage[t].begin() + static_cast<std::ptrdiff_t>(bytes),
+                      scratch_.storage[t].begin());
         out.generation = slot.generation;
         out.firstFrame = slot.firstFrame;
         out.count = slot.count;
         out.trackCount = slot.trackCount;
         out.muted = slot.muted;
-        const std::size_t bytes = static_cast<std::size_t>(slot.count) * bytesPerFrame_;
         for (std::size_t t = 0; t < trackCount_; ++t)
-            out.tracks[t] = std::span<const std::uint8_t>(slot.storage[t].data(), bytes);
+            out.tracks[t] = std::span<const std::uint8_t>(scratch_.storage[t].data(), bytes);
         tail_.store(tail + 1, std::memory_order_release);
-        ++dequeued_;
-        if (phase_ == StagingPhase::draining && tail_.load(std::memory_order_acquire) ==
-                                                    head_.load(std::memory_order_acquire))
-            phase_ = StagingPhase::closed;
+        dequeued_.fetch_add(1, std::memory_order_relaxed);
+        if (phase_.load(std::memory_order_acquire) == StagingPhase::draining &&
+            tail_.load(std::memory_order_acquire) == head_.load(std::memory_order_acquire))
+            phase_.store(StagingPhase::closed, std::memory_order_release);
         return true;
     }
 
-    // Open -> draining (or closed at once if already empty).
-    // Queued blocks stay deliverable; the ring closes
-    // automatically once the consumer has taken the last one.
-    // Idempotent while draining.
+    // Producer-side. Open -> draining (or closed at once if the
+    // ring is already empty). Queued blocks stay deliverable; the
+    // ring closes automatically once the consumer has taken the
+    // last one. If an abort was requested, this quiesces the
+    // producer instead of opening a drain, so the consumer can
+    // discard. Idempotent while draining.
     bool stopDrain() {
-        if (phase_ == StagingPhase::open) {
-            phase_ = head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire)
-                         ? StagingPhase::closed
-                         : StagingPhase::draining;
+        if (phase_.load(std::memory_order_acquire) != StagingPhase::open)
+            return phase_.load(std::memory_order_acquire) == StagingPhase::draining;
+        if (abortRequested_.load(std::memory_order_acquire)) {
+            producerQuiesced_.store(true, std::memory_order_release);
             return true;
         }
-        return phase_ == StagingPhase::draining;
+        // Store draining first, then re-check emptiness: the
+        // consumer may have dequeued the last block just before
+        // this store, and only the later of the two threads can
+        // safely decide the close.
+        phase_.store(StagingPhase::draining, std::memory_order_release);
+        if (head_.load(std::memory_order_acquire) ==
+            tail_.load(std::memory_order_acquire))
+            phase_.store(StagingPhase::closed, std::memory_order_release);
+        return true;
     }
 
-    // Open/draining -> aborted, current ticket only. Pending
-    // blocks are discarded (counted in dropped) and never delivered;
-    // the coordinator must seal only what it already committed.
-    // A stale ticket changes nothing. The sticky overflow flag,
-    // if set, is retained for reporting.
-    bool abort(TakeTicket ticket, StagingAbortReason reason) {
-        if ((phase_ != StagingPhase::open && phase_ != StagingPhase::draining) ||
-            ticket != ticket_)
+    // Producer-side explicit quiesce: the producer promises it
+    // will not enqueue again for this take. This is the ack the
+    // consumer's completeAbort() waits for; stopDrain() and a
+    // refused tryEnqueue() under a pending abort request also ack.
+    void producerStop() noexcept {
+        producerQuiesced_.store(true, std::memory_order_release);
+    }
+
+    // Consumer-side abort, phase 1: record the request and reason
+    // (current ticket only). Delivers nothing further and discards
+    // nothing yet. Returns false with no state change for a stale
+    // ticket or a non-open/draining phase.
+    bool requestAbort(TakeTicket ticket, StagingAbortReason reason) {
+        const auto phase = phase_.load(std::memory_order_acquire);
+        if ((phase != StagingPhase::open && phase != StagingPhase::draining) ||
+            ticket.generation != boundGeneration_.load(std::memory_order_acquire) ||
+            ticket.serial != boundSerial_.load(std::memory_order_acquire))
+            return false;
+        abortReason_ = reason;
+        abortRequested_.store(true, std::memory_order_release);
+        return true;
+    }
+
+    // Consumer-side abort, phase 2: discard every pending block
+    // (counted in dropped) and mark the take aborted. Only valid
+    // once the producer has quiesced; until then it returns false
+    // and the request stays pending, so a block still being
+    // published is never discarded out from under the producer.
+    bool completeAbort(TakeTicket ticket) {
+        const auto phase = phase_.load(std::memory_order_acquire);
+        if ((phase != StagingPhase::open && phase != StagingPhase::draining) ||
+            !abortRequested_.load(std::memory_order_acquire) ||
+            !producerQuiesced_.load(std::memory_order_acquire) ||
+            ticket.generation != boundGeneration_.load(std::memory_order_acquire) ||
+            ticket.serial != boundSerial_.load(std::memory_order_acquire))
             return false;
         const std::uint32_t head = head_.load(std::memory_order_acquire);
         const std::uint32_t tail = tail_.load(std::memory_order_acquire);
-        dropped_ += head - tail;
+        dropped_.fetch_add(head - tail, std::memory_order_relaxed);
         tail_.store(head, std::memory_order_release);
-        abortReason_ = reason;
-        phase_ = StagingPhase::aborted;
+        phase_.store(StagingPhase::aborted, std::memory_order_release);
         return true;
+    }
+
+    // Convenience abort: request + complete. Succeeds only when
+    // the producer has already quiesced (producerStop() first, or
+    // a refused tryEnqueue under the request). Callers that race
+    // a live producer should use requestAbort()/completeAbort()
+    // explicitly instead of assuming this succeeds.
+    bool abort(TakeTicket ticket, StagingAbortReason reason) {
+        return requestAbort(ticket, reason) && completeAbort(ticket);
     }
 
     StagingStatus status() const {
         StagingStatus out;
-        out.phase = phase_;
-        out.generation = generation_;
-        out.nextFrame = nextFrame_;
-        out.enqueued = enqueued_;
-        out.dequeued = dequeued_;
-        out.dropped = dropped_;
-        out.overflowCount = overflowCount_;
-        out.overflowed = overflowed_;
+        out.phase = phase_.load(std::memory_order_acquire);
+        out.generation = boundGeneration_.load(std::memory_order_acquire);
+        out.nextFrame = nextFrame_.load(std::memory_order_acquire);
+        out.enqueued = enqueued_.load(std::memory_order_acquire);
+        out.dequeued = dequeued_.load(std::memory_order_acquire);
+        out.dropped = dropped_.load(std::memory_order_acquire);
+        out.overflowCount = overflowCount_.load(std::memory_order_acquire);
+        out.overflowed = overflowed_.load(std::memory_order_acquire);
+        out.abortRequested = abortRequested_.load(std::memory_order_acquire);
+        out.producerQuiesced = producerQuiesced_.load(std::memory_order_acquire);
         out.abortReason = abortReason_;
         const std::uint32_t head = head_.load(std::memory_order_acquire);
         const std::uint32_t tail = tail_.load(std::memory_order_acquire);
@@ -265,21 +373,27 @@ private:
     };
 
     std::vector<Slot> slots_;
+    Slot scratch_; // Consumer-owned copy buffer; one slot.
     std::size_t capacity_ = 0;
     std::size_t trackCount_ = 0;
     std::uint32_t bytesPerFrame_ = 0;
     std::uint32_t maxFramesPerBlock_ = 0;
     std::atomic<std::uint32_t> head_{0}; // Producer-owned write cursor.
     std::atomic<std::uint32_t> tail_{0}; // Consumer-owned read cursor.
-    StagingPhase phase_ = StagingPhase::idle;
-    std::uint64_t generation_ = 0;
-    TakeTicket ticket_{};
-    std::uint32_t nextFrame_ = 0;
-    std::uint64_t enqueued_ = 0;
-    std::uint64_t dequeued_ = 0;
-    std::uint64_t dropped_ = 0;
-    std::uint64_t overflowCount_ = 0;
-    bool overflowed_ = false;
+    std::atomic<StagingPhase> phase_{StagingPhase::idle};
+    std::atomic<std::uint64_t> boundGeneration_{0};
+    std::atomic<std::uint64_t> boundSerial_{0};
+    std::atomic<std::uint32_t> nextFrame_{0};
+    std::atomic<std::uint64_t> enqueued_{0};
+    std::atomic<std::uint64_t> dequeued_{0};
+    std::atomic<std::uint64_t> dropped_{0};
+    std::atomic<std::uint64_t> overflowCount_{0};
+    std::atomic<bool> overflowed_{false};
+    std::atomic<bool> abortRequested_{false};
+    std::atomic<bool> producerQuiesced_{false};
+    // Written by requestAbort() only after the ticket check, and
+    // read by status() only; the abortRequested_ release store
+    // above orders it against completeAbort()/status() readers.
     std::optional<StagingAbortReason> abortReason_;
 };
 
