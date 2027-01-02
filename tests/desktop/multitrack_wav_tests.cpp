@@ -2551,6 +2551,121 @@ void preparedTakeManifestRequiresSameOwnerGenerationAndLayout() {
           "manifest-owner: rejected cross-generation manifest leaves old and new artifacts unchanged");
 }
 
+void fileFinalizationFaultsAreTerminalAndPreserveExistingArtifacts() {
+    using namespace assembler_test;
+    const auto payload = sinePayload(0, 2, 440.0, 48000);
+    TempDir dir;
+    const std::vector<std::uint8_t> oldArtifact{'O', 'L', 'D', '-', 'K', 'E', 'E', 'P'};
+    {
+        std::ofstream existing(dir.path / "existing.wav", std::ios::binary);
+        check(existing.good(), "file-fault: create pre-existing artifact");
+        existing.write(reinterpret_cast<const char*>(oldArtifact.data()),
+                       static_cast<std::streamsize>(oldArtifact.size()));
+    }
+    // A rejected overshoot is not a finalization attempt: it leaves the
+    // stream/header intact and a corrected seal still succeeds, while a
+    // second successful finalization and an append-after-seal are refused.
+    {
+        DisposableWavSink sink(dir.path, "recover.wav", 1, 48000);
+        check(sink.ok(), "file-fault: recoverable sink created");
+        sink.setOriginFrame(33);
+        check(sink.append(payload, 0), "file-fault: append two frames");
+        check(!sink.seal(3), "file-fault: overshoot seal rejected");
+        check(sink.writtenFrames() == 2, "file-fault: overshoot leaves written count");
+        check(sink.seal(2), "file-fault: corrected seal succeeds after rejected overshoot");
+        const auto sealedFile = readFile(sink.path());
+        verifyWavHeaderWithOrigin(sealedFile, 1, 48000, 2, 33);
+        check(!sink.seal(2), "file-fault: repeated finalization refused");
+        check(!sink.append(payload, 2), "file-fault: append after seal refused");
+        check(readFile(sink.path()) == sealedFile,
+              "file-fault: repeated finalization leaves sealed bytes unchanged");
+    }
+    // Flush, close, seal and partial-patch failures each leave the
+    // original data length, an unpatched placeholder header and no fwck
+    // chunk; retrying the same sink cannot later claim completion.
+    for (int mode = 0; mode < 4; ++mode) {
+        const char* name = mode == 0 ? "flush.wav"
+                          : mode == 1 ? "close.wav"
+                          : mode == 2 ? "seal.wav"
+                                      : "patch.wav";
+        DisposableWavSink sink(dir.path, name, 1, 48000);
+        check(sink.ok(), "file-fault: faulted sink created");
+        sink.setOriginFrame(77);
+        check(sink.append(payload, 0), "file-fault: faulted sink append");
+        if (mode == 0) sink.setFailFlush(true);
+        if (mode == 1) sink.setFailClose(true);
+        if (mode == 2) sink.setFailSeal(true);
+        if (mode == 3) sink.setFailPatch(true);
+        check(!sink.seal(2), "file-fault: injected finalization failure reported");
+        const auto failedFile = readFile(sink.path());
+        check(failedFile.size() == 44 + payload.size(),
+              "file-fault: failed seal keeps only written data without fwck");
+        check(readU32LE(failedFile, 4) == 36 && readU32LE(failedFile, 40) == 0,
+              "file-fault: failed seal leaves header unpatched");
+        // Clearing the injection must not revive a closed/failed sink.
+        if (mode == 0) sink.setFailFlush(false);
+        if (mode == 1) sink.setFailClose(false);
+        if (mode == 2) sink.setFailSeal(false);
+        if (mode == 3) sink.setFailPatch(false);
+        check(!sink.seal(2), "file-fault: repeated finalization after failure refused");
+        check(readFile(sink.path()) == failedFile,
+              "file-fault: refused repeat leaves partial artifact unchanged");
+    }
+    check(readFile(dir.path / "existing.wav") == oldArtifact,
+          "file-fault: pre-existing artifact is never overwritten or removed");
+}
+
+void preparedTakeFailedCreatePreservesExistingCompletedArtifacts() {
+    using namespace assembler_test;
+    const std::array<auth::TakeTrack, 2> roster{
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Host)};
+    TempDir dir;
+    PreparedWavTakeRequest request;
+    request.directory = dir.path;
+    request.destination = "prepared-existing-artifacts";
+    request.roster = roster;
+    request.channels = 1;
+    request.sampleRate = 48000;
+    request.bytesPerFrame = 4;
+    request.framesPerBlock = 4;
+    request.originFrame = 480;
+    request.capacityBlocks = 4;
+    request.generation = 1;
+    request.domain = ma::ClockDomain{151, true};
+    auto created = PreparedWavTake::create(request);
+    check(created.ok && created.take, "prepared-fault: first take prepares");
+    std::array<std::uint8_t, 16> pBytes{}, hBytes{};
+    for (std::size_t i = 0; i < pBytes.size(); ++i) {
+        pBytes[i] = static_cast<std::uint8_t>(0x51u + i);
+        hBytes[i] = static_cast<std::uint8_t>(0x91u + i * 5u);
+    }
+    const std::array<fw::block_owner::OutputBlock, 2> outputs{{
+        fw::block_owner::OutputBlock{auth::TrackKind::Programme,
+                                     std::span<const std::uint8_t>(pBytes)},
+        fw::block_owner::OutputBlock{auth::TrackKind::Host,
+                                     std::span<const std::uint8_t>(hBytes)}}};
+    check(created.take->owner().submit(created.take->ticket(), created.take->domain(),
+                                       outputs, 0, 4).committed &&
+              created.take->writer().pumpOnce().hadBlock &&
+              created.take->owner().stop().ok &&
+              created.take->writer().drainAndFinish().ok,
+          "prepared-fault: first take seals complete artifacts");
+    const auto oldProgramme = readFile(dir.path / "programme.wav");
+    const auto oldHost = readFile(dir.path / "host.wav");
+
+    PreparedWavTakeRequest second = request;
+    second.destination = "prepared-existing-artifacts-2";
+    const auto collision = PreparedWavTake::create(second);
+    check(!collision.ok && !collision.take &&
+              collision.error == PreparedTakeError::sink_create_failed &&
+              collision.trackIndex == 0 && collision.filesCleaned &&
+              readFile(dir.path / "programme.wav") == oldProgramme &&
+              readFile(dir.path / "host.wav") == oldHost,
+          "prepared-fault: failed create never overwrites or removes old artifacts");
+    checkOnlyExpectedWavFiles(dir.path);
+}
+
 } // namespace
 
 int main() {
@@ -2575,6 +2690,8 @@ int main() {
     combinedNthTrackFlushAndSealFailuresKeepExplicitDisposition();
     preparedWavTakePreprovisionsAndRollsBackFailedCreation();
     preparedTakeManifestRequiresSameOwnerGenerationAndLayout();
+    fileFinalizationFaultsAreTerminalAndPreserveExistingArtifacts();
+    preparedTakeFailedCreatePreservesExistingCompletedArtifacts();
     captureRelativeOffsetMapsToNearMaxWavOriginReadback();
     variedBlockSizesNearMaxOriginSealAndRejectOldToken();
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";
