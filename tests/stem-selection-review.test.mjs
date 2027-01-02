@@ -59,7 +59,7 @@ test('review accepts explicit two- and three-stem selections without leaking tar
       { role: 'Host', busId: 'bus.A2' }
     ]
   });
-  assert.doesNotMatch(JSON.stringify(first), /o:[a-f]{64}|target|path|WAV/i);
+  assert.doesNotMatch(JSON.stringify(first), /[ol]:[a-f0-9]{64}|target|path|WAV/i);
 
   const three = fixture();
   three.selection = [
@@ -109,6 +109,68 @@ test('duplicate roles, duplicate buses, unknown roles and out-of-range selection
   assert.equal(reviewStemSelection(overlapping), null);
 });
 
+test('output targets follow Studio validTarget and reject duplicate outputs and loopback feedback', () => {
+  for (const value of [
+    '', 'l:' + 'a'.repeat(64), 'i:' + 'a'.repeat(64), 'a:500:2000', 'm:player',
+    'o:' + 'A'.repeat(64), 'o:' + 'a'.repeat(63), 'o:' + 'a'.repeat(65), 'o:abc',
+    'probe', 'null0', ' o:' + 'a'.repeat(64), 'o:' + 'a'.repeat(64) + ' ',
+    123, null, {}, ['o:' + 'a'.repeat(64)]
+  ]) {
+    const input = fixture();
+    input.mix.buses[0].target = value;
+    input.selection = [{ role: 'Programme', busId: 'bus.A1' }];
+    assert.equal(unchanged(input, reviewStemSelection), null, String(value));
+  }
+
+  const duplicate = fixture();
+  duplicate.mix.buses[1].target = duplicate.mix.buses[0].target;
+  assert.equal(unchanged(duplicate, reviewStemSelection), null);
+
+  const existingDuplicate = fixture();
+  existingDuplicate.mix.buses[2].target = existingDuplicate.mix.buses[0].target;
+  existingDuplicate.selection = [{ role: 'Programme', busId: 'bus.A1' }];
+  assert.equal(unchanged(existingDuplicate, reviewStemSelection), null);
+
+  const loopback = fixture();
+  loopback.mix.inputs[0].target = 'l:' + 'a'.repeat(64);
+  assert.equal(unchanged(loopback, reviewStemSelection), null);
+
+  const unrelatedLoopback = fixture();
+  unrelatedLoopback.mix.inputs[0].target = 'l:' + 'f'.repeat(64);
+  assert.deepEqual(unchanged(unrelatedLoopback, reviewStemSelection), {
+    run: 4,
+    tracks: [
+      { role: 'Programme', busId: 'bus.A1' },
+      { role: 'Host', busId: 'bus.A2' }
+    ]
+  });
+});
+
+test('a valid muted selection with closed sends is still accepted without changing routing', () => {
+  const input = fixture();
+  for (const item of input.mix.inputs) {
+    item.mute = true;
+    item.gain = -60;
+  }
+  for (const bus of input.mix.buses) {
+    bus.mute = true;
+    bus.gain = -60;
+  }
+  for (const edge of input.mix.edges) {
+    edge.enabled = false;
+    edge.gain = -60;
+  }
+  const result = unchanged(input, reviewStemSelection);
+  assert.deepEqual(result, {
+    run: 4,
+    tracks: [
+      { role: 'Programme', busId: 'bus.A1' },
+      { role: 'Host', busId: 'bus.A2' }
+    ]
+  });
+  assert.doesNotMatch(JSON.stringify(result), /[ol]:[a-f0-9]{64}|target|path|WAV/i);
+});
+
 test('unallocated buses, missing topologies and missing recorder taps are rejected', () => {
   const unallocated = fixture();
   unallocated.mix.buses[1].target = '';
@@ -149,12 +211,29 @@ test('runtime must be local, matching the current run, running, non-remote, not 
     input => { input.runtime.live = undefined; },
     input => { input.runtime.switching = 'in1'; },
     input => { input.runtime.switching = true; },
+    input => { input.runtime.switching = undefined; },
+    input => { input.runtime.switching = 0; },
+    input => { input.runtime.switching = {}; },
+    input => { delete input.runtime.switching; },
     input => { input.runtime.take = { id: 'bus.A1', phase: 'recording' }; },
     input => { input.runtime.take = true; },
+    input => { input.runtime.take = undefined; },
+    input => { input.runtime.take = 'bus.A1'; },
+    input => { input.runtime.take = 0; },
+    input => { delete input.runtime.take; },
     input => { input.runtime.unavailable = new Set(['bus.A2']); },
     input => { input.runtime.unavailable = ['bus.A1']; },
     input => { input.runtime.unavailable = ['bus.A2', 'bus.A3']; },
     input => { input.runtime.unavailable = {}; },
+    input => { input.runtime.unavailable = new Map(); },
+    input => { input.runtime.unavailable = null; },
+    input => { input.runtime.unavailable = false; },
+    input => { input.runtime.unavailable = ''; },
+    input => { input.runtime.unavailable = undefined; },
+    input => { input.runtime.unavailable = [null]; },
+    input => { input.runtime.unavailable = ['']; },
+    input => { delete input.runtime.unavailable; },
+    input => { input.mix.inputs = null; },
     input => { delete input.runtime; },
     input => { delete input.mix; },
     input => { delete input.mix.racks; },
@@ -166,9 +245,15 @@ test('runtime must be local, matching the current run, running, non-remote, not 
     assert.equal(unchanged(input, reviewStemSelection), null, String(mutate));
   }
 
-  const idle = fixture();
-  idle.runtime.phase = 'running';
-  idle.runtime.switching = false;
-  idle.runtime.take = undefined;
-  assert.ok(reviewStemSelection(idle));
+  for (const switching of ['', false, null]) {
+    for (const take of ['', false, null]) {
+      for (const unavailable of [new Set(), []]) {
+        const idle = fixture();
+        idle.runtime.switching = switching;
+        idle.runtime.take = take;
+        idle.runtime.unavailable = unavailable;
+        assert.ok(reviewStemSelection(idle), `${String(switching)}/${String(take)}`);
+      }
+    }
+  }
 });

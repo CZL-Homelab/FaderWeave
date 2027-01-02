@@ -12,14 +12,17 @@ export const MAX_STEM_SELECTION = STEM_SELECTION_ROLES.length;
 
 const roles = new Set(STEM_SELECTION_ROLES);
 const plain = value => !!value && typeof value === 'object' && !Array.isArray(value);
-const emptySwitch = value => value === undefined || value === null || value === false || value === '';
-const noTake = value => value === undefined || value === null || value === false;
+// An explicitly supplied idle runtime field may use any of Studio's actual
+// representations, but an omitted or malformed field is not confirmed idle.
+const idle = value => value === '' || value === false || value === null;
+// Mirrors validTarget() in studio.mjs for an output bus. Recording requires a
+// bound output; empty, input, application and loopback keys are not outputs.
+const outputTarget = value => typeof value === 'string' && /^o:[a-f0-9]{64}$/.test(value);
 
-function unavailable(unavailable, id) {
-  if (unavailable === undefined) return false;
-  if (unavailable instanceof Set) return unavailable.has(id);
-  if (Array.isArray(unavailable)) return unavailable.includes(id);
-  throw Error('Unsupported unavailable state');
+function unavailable(list, id) {
+  if (!(list instanceof Set) && !Array.isArray(list)) throw Error('Unsupported unavailable state');
+  for (const entry of list) if (typeof entry !== 'string' || !entry) throw Error('Invalid unavailable entry');
+  return list instanceof Set ? list.has(id) : list.includes(id);
 }
 
 // Input: { mix, runtime, run, selection }.
@@ -31,14 +34,16 @@ export function reviewStemSelection(input) {
   try {
     if (!plain(input)) return null;
     const { mix, runtime, run, selection } = input;
-    if (!plain(mix) || !Array.isArray(mix.buses) || !plain(mix.racks)) return null;
+    if (!plain(mix) || !Array.isArray(mix.inputs) || !Array.isArray(mix.buses) || !plain(mix.racks)) return null;
     if (!plain(runtime) || runtime.local !== true || runtime.run !== run ||
         !Number.isSafeInteger(run) || run <= 0 || runtime.phase !== 'running' ||
         runtime.remote !== false || runtime.live !== false ||
-        !emptySwitch(runtime.switching) || !noTake(runtime.take)) return null;
+        !Object.hasOwn(runtime, 'switching') || !idle(runtime.switching) ||
+        !Object.hasOwn(runtime, 'take') || !idle(runtime.take) ||
+        !Object.hasOwn(runtime, 'unavailable')) return null;
     if (!Array.isArray(selection) || selection.length < 1 || selection.length > MAX_STEM_SELECTION) return null;
 
-    const selectedRoles = new Set(), selectedBuses = new Set();
+    const selectedRoles = new Set(), selectedBuses = new Set(), selectedTargets = new Set();
     const tracks = [];
     for (const item of selection) {
       if (!plain(item)) return null;
@@ -55,7 +60,11 @@ export function reviewStemSelection(input) {
         bus = candidate;
         count++;
       }
-      if (count !== 1 || typeof bus.target !== 'string' || !bus.target) return null;
+      if (count !== 1 || !outputTarget(bus.target)) return null;
+      if (selectedTargets.has(bus.target) ||
+          mix.buses.some(candidate => candidate !== bus && candidate?.target === bus.target)) return null;
+      const loopbackKey = bus.target.slice(2);
+      if (mix.inputs.some(candidate => candidate?.target === 'l:' + loopbackKey)) return null;
       if (unavailable(runtime.unavailable, busId)) return null;
       if (!Object.hasOwn(mix.racks, busId)) return null;
       const rack = mix.racks[busId];
@@ -66,6 +75,7 @@ export function reviewStemSelection(input) {
 
       selectedRoles.add(role);
       selectedBuses.add(busId);
+      selectedTargets.add(bus.target);
       tracks.push({ role, busId });
     }
     return { run, tracks };
