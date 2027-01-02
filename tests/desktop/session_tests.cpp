@@ -198,6 +198,42 @@ int main() try {
                status.runEpoch != 0 && status.runEpoch != firstEpoch;
     });
     check(session.poll().runEpoch != firstEpoch, "restart reused the run epoch");
+    // Read-only snapshot: same phase/epoch/serials as poll, repeatable,
+    // and it must not join or clear anything for the next poll.
+    {
+        const auto snap = session.planReceiptSnapshot();
+        check(snap.phase == fw::Phase::running && snap.runEpoch != 0 &&
+                  snap.runEpoch != firstEpoch && snap.planAccepted == 1 && snap.planApplied == 1,
+              "snapshot disagreed with the live run");
+        const auto again = session.planReceiptSnapshot();
+        check(again.phase == snap.phase && again.runEpoch == snap.runEpoch &&
+                  again.planAccepted == snap.planAccepted && again.planApplied == snap.planApplied,
+              "repeated snapshot was not stable");
+    }
+    session.stop();
+    // The terminal state is visible through snapshots alone (no poll
+    // join yet); the following normal poll still delivers it.
+    {
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        fw::PlanReceiptSnapshot snap;
+        do {
+            snap = session.planReceiptSnapshot();
+            if (snap.phase == fw::Phase::stopped) break;
+            std::this_thread::sleep_for(5ms);
+        } while (std::chrono::steady_clock::now() < deadline);
+        check(snap.phase == fw::Phase::stopped && snap.runEpoch == 0 &&
+                  snap.planAccepted == 0 && snap.planApplied == 0,
+              "snapshot did not report the terminal state cleanly");
+        const auto terminal = session.poll();
+        check(terminal.phase == fw::Phase::stopped && terminal.runEpoch == 0,
+              "poll after snapshots lost the terminal state");
+    }
+    // Restart still works after snapshot-only terminal observation.
+    session.start({}, matrix, true);
+    until(session, [](auto status) {
+        return status.phase == fw::Phase::running && status.planAccepted == 1 &&
+               status.planApplied == 1 && status.runEpoch != 0;
+    });
     session.stop();
     until(session, [](auto status) { return status.phase == fw::Phase::stopped; });
     std::cout << "Native probe start, mute, stop, re-open and cancel passed without devices.\n";

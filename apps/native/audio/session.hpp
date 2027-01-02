@@ -40,6 +40,22 @@ struct SessionMeters : Meters {
     WorkerLoad load{};
 };
 
+// Read-only plan-receipt view for freshness consumers. Unlike poll()
+// this never clears swapTicket/swapFault/updated/meters, never
+// retires sync storage and never joins a terminal worker, so a
+// diagnostic freshness check cannot swallow events the owner's
+// next poll() must deliver. Host/control thread only, like poll();
+// the pump never calls it, so it adds no blocking to the pump.
+// All four fields are read under one mutex hold and are therefore
+// mutually consistent: a terminal report always pairs with epoch
+// and serials 0, exactly as poll() reports them.
+struct PlanReceiptSnapshot {
+    Phase phase = Phase::idle;
+    std::uint64_t runEpoch = 0;
+    std::uint64_t planAccepted = 0;
+    std::uint64_t planApplied = 0;
+};
+
 struct Status {
     Phase phase = Phase::idle;
     Fault fault = Fault::none;
@@ -168,6 +184,7 @@ public:
     std::optional<Matrix> rehearsalPlan();
     void stop();
     Status poll();
+    PlanReceiptSnapshot planReceiptSnapshot() noexcept;
     AppControl* application(unsigned i) noexcept { return backend && i < maxInputs ? backend->application(i) : nullptr; }
     MediaControl* player() noexcept { return backend ? backend->player() : nullptr; }
     bool startRecording(unsigned slot, std::unique_ptr<RecordSink> sink);

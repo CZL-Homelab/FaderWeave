@@ -932,6 +932,94 @@ void supersededUnauthorizedCaptureCannotBecomeForeground() {
     untilStopped(session);
 }
 
+
+// planReceiptSnapshot is read-only: repeated snapshots agree, show
+// a lagging applied receipt without advancing it, and the gate's
+// capture/arm/bind/begin all work from snapshots alone. The
+// owner's normal poll still sees the live run afterwards, and a
+// snapshot-only observation of a terminal state does not disturb
+// the terminal poll or a restart.
+void planReceiptSnapshotIsReadOnlyForGateAndPoll() {
+    Session session;
+    const auto idle = session.planReceiptSnapshot();
+    check(idle.phase == Phase::idle && idle.runEpoch == 0 && idle.planAccepted == 0 &&
+              idle.planApplied == 0,
+          "snapshot before any run must be idle and unknown");
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    const auto first = session.planReceiptSnapshot();
+    const auto second = session.planReceiptSnapshot();
+    check(first.phase == Phase::running && first.runEpoch != 0 &&
+              first.planAccepted == 1 && first.planApplied == 1,
+          "snapshot must report the live run");
+    check(first.phase == second.phase && first.runEpoch == second.runEpoch &&
+              first.planAccepted == second.planAccepted && first.planApplied == second.planApplied,
+          "repeated snapshots must be identical");
+    // Lagging applied receipt, observed through snapshots only.
+    check(session.apply(mutedMatrix()) == 2, "second plan issued serial 2");
+    const auto lagging = session.planReceiptSnapshot();
+    check(lagging.planAccepted == 2 && lagging.planApplied == 1,
+          "snapshot must show accepted ahead of applied, not advance it");
+    untilApplied(session, 2, "second plan not applied after snapshots");
+    MemorySink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(captured.has_value(), "gate capture from snapshots must succeed");
+    check(gate.armFresh(*captured, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-snap", 1}).ok,
+          "gate arm from snapshots must succeed");
+    check(gate.bindFresh(programmeHost(programme, host), "fresh-snap", 1, identity()).ok,
+          "gate bind from snapshots must succeed");
+    const auto begun = gate.beginFresh(1, identity());
+    check(begun.ok && begun.ticket.has_value(), "gate begin from snapshots must succeed");
+    check(gate.finish().ok, "finish snapshot-driven take");
+    // The normal poll still delivers the live run after gate work.
+    const Status after = session.poll();
+    check(after.phase == Phase::running && after.runEpoch != 0 && after.planApplied == 2,
+          "normal poll after snapshot checks lost the live run");
+    session.stop();
+    untilStopped(session);
+}
+
+// A stop observed only through snapshots (and the gate's own
+// snapshot checks) poisons the capture without any Session::poll()
+// between stop and armFresh: the gate must not need a draining
+// poll to see the terminal state, and the capture must not revive
+// on the restarted run's re-issued serial 1.
+void gateSeesTerminalThroughSnapshotWithoutPoll() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(captured.has_value(), "capture before snapshot-only stop");
+    session.stop();
+    // No session.poll() here: snapshot-only terminal observation.
+    const auto afterStop = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-snap-stop", 1});
+    check(!afterStop.ok && afterStop.freshness == FreshnessError::not_running,
+          "gate must reject a stopped run via snapshot, not poll");
+    check(take.status().phase == CoordinatorPhase::idle &&
+              take.authorization().nextGeneration() == 1,
+          "snapshot terminal rejection consumed nothing");
+    // The snapshot deliberately did not join the terminal worker:
+    // only the owner's poll() does that, and only then may a
+    // restart begin. That is exactly the event a draining gate
+    // poll would have stolen from the real owner.
+    untilStopped(session); // Owner polls (and joins) only now, after the gate already rejected.
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "restarted plan not applied");
+    check(gate.armFresh(*captured, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-snap-stop", 1})
+                  .freshness == FreshnessError::poisoned,
+          "restarted serial 1 must not revive the snapshot-poisoned capture");
+    session.stop();
+    untilStopped(session);
+}
+
 } // namespace
 
 int main() try {
@@ -959,6 +1047,8 @@ int main() try {
     repeatedExplicitCancelRecoversRegistry();
     gateFinishRevokesUnusedCapture();
     supersededUnauthorizedCaptureCannotBecomeForeground();
+    planReceiptSnapshotIsReadOnlyForGateAndPoll();
+    gateSeesTerminalThroughSnapshotWithoutPoll();
     std::cout << "take_plan_freshness: foreground approval freshness over real Session receipts ok\n";
     return 0;
 } catch (const std::exception& error) {

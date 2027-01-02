@@ -11,10 +11,16 @@
 // What it closes: TakeAuthorization::arm trusts a caller-supplied
 // `foregroundConfirmed` bool and never re-checks that the plan the
 // user reviewed is still the plan the worker applied. This bridge
-// captures a review only when a fresh Session poll shows a running
-// run whose accepted and applied plan receipts are exactly equal
-// (and non-zero) under a non-zero native run epoch, and re-polls
-// before every arm, bind and begin. A superseded serial, a lagging
+// captures a review only when a fresh read-only Session plan
+// receipt snapshot shows a running run whose accepted and applied
+// plan receipts are exactly equal (and non-zero) under a non-zero
+// native run epoch, and re-reads that snapshot before every arm,
+// bind and begin. The snapshot reads only phase, run epoch and the
+// two serials under the Session mutex: it does not clear
+// swapTicket, updated or meters, retires no sync storage and does
+// not join a terminal worker, so a freshness check can never
+// swallow an event the owner's next Session::poll() must deliver
+// (the real StudioBridge poll consumes those exactly once). A superseded serial, a lagging
 // applied receipt, a terminal or idle phase, an unknown (0) epoch
 // or receipt, a changed epoch, a changed run/revision/binding, a
 // changed query, a foreign issuer or a request that no longer
@@ -53,7 +59,7 @@
 // still requires the explicit source and confirmation
 // values, and only armFresh forwards to the gate. The
 // source / confirmation presented at capture are caller
-// assertions checked against a fresh poll; they are not proof
+// assertions checked against a fresh snapshot; they are not proof
 // that a real foreground window owner approved the take. No
 // real host authorization is wired to this R&D gate, and that
 // owner proof remains pending. There is exactly one foreground
@@ -70,7 +76,7 @@
 // bounded registry: it carries no epoch, serial, issuer,
 // identity or approval fields of its own, so a caller cannot
 // copy, clone, fabricate or edit one into validity. The gate
-// re-checks its registry entry and a fresh poll on every arm,
+// re-checks its registry entry and a fresh snapshot on every arm,
 // bind and begin, never a caller-supplied flag.
 #include <array>
 #include <atomic>
@@ -152,7 +158,7 @@ inline bool isValidIdentity(const PlanIdentity& identity) noexcept {
 }
 
 // Opaque, move-only handle to one review captured against one
-// fresh poll. The handle itself carries only the issuing gate's
+// fresh snapshot. The handle itself carries only the issuing gate's
 // identity and a never-reused capture token; every approval
 // fact (identity, epoch, serial, issuer, source, confirmation)
 // lives in the issuing FreshTakeGate's bounded registry and is
@@ -218,7 +224,7 @@ struct FreshBeginResult {
 
 class FreshTakeGate {
 public:
-    // The gate polls exactly this Session, by fixed reference, on
+    // The gate reads plan receipt snapshots from exactly this Session, by fixed reference, on
     // every freshness check. Only the synthetic probe path is
     // exercised by tests; no device or host backend is involved.
     FreshTakeGate(MultiTrackTakeCoordinator& coordinator, fw::Session& session)
@@ -275,10 +281,12 @@ public:
         return revoked;
     }
 
-    // Capture a review, polling once. Returns nullopt unless the
+    // Capture a review from one read-only plan receipt snapshot
+    // (never Session::poll, so no status event is consumed).
+    // Returns nullopt unless the
     // identity is valid, a registry slot is free (or a dead entry
     // can be reclaimed), a never-reused capture token is
-    // available and the fresh poll is running with a non-zero
+    // available and the fresh snapshot is running with a non-zero
     // epoch and accepted == applied != 0. Only a successful
     // capture supersedes earlier unused captures: every failed
     // attempt returns before touching the registry, so it can
@@ -289,10 +297,10 @@ public:
     std::optional<FreshCapture> capture(PlanIdentity identity, TakeSource source,
                                         bool foregroundConfirmed) {
         if (gateId_ == 0 || !isValidIdentity(identity)) return std::nullopt;
-        const fw::Status status = session_.poll();
-        if (status.phase != fw::Phase::running || status.runEpoch == 0 ||
-            status.planAccepted == 0 || status.planApplied == 0 ||
-            status.planAccepted != status.planApplied)
+        const fw::PlanReceiptSnapshot receipt = session_.planReceiptSnapshot();
+        if (receipt.phase != fw::Phase::running || receipt.runEpoch == 0 ||
+            receipt.planAccepted == 0 || receipt.planApplied == 0 ||
+            receipt.planAccepted != receipt.planApplied)
             return std::nullopt;
         IssuedCapture* slot = findFreeSlot();
         if (slot == nullptr) return std::nullopt; // All slots live: fail closed.
@@ -310,8 +318,8 @@ public:
         slot->gateId = gateId_;
         slot->token = token;
         slot->identity = identity;
-        slot->epoch = status.runEpoch;
-        slot->serial = status.planAccepted;
+        slot->epoch = receipt.runEpoch;
+        slot->serial = receipt.planAccepted;
         slot->issuer = coordinator_.authorization().issuer();
         slot->source = source;
         slot->foregroundConfirmed = foregroundConfirmed;
@@ -322,7 +330,7 @@ public:
     // Arm through the original gate only when this gate's registry
     // still holds a live entry for the handle, the re-presented
     // identity and query match that entry, the request still
-    // matches the entry's approval, and a fresh poll shows running
+    // matches the entry's approval, and a fresh snapshot shows running
     // with the entry's epoch and accepted == applied == entry
     // serial. Any failure leaves the coordinator untouched; a
     // freshness failure poisons the registry entry (the handle
@@ -553,29 +561,30 @@ private:
         return true;
     }
 
-    // One fresh poll against the captured epoch and serial:
-    // pure apart
-    // from the poll itself, no mutation. Callers poison or
-    // expire their approval on failure.
+    // One fresh read-only plan receipt snapshot against the
+    // captured epoch and serial: pure apart from the snapshot
+    // itself (which mutates nothing in the Session), no
+    // mutation. Callers poison or expire their approval on
+    // failure.
     bool pollFresh(std::uint64_t epoch, std::uint64_t serial, FreshnessError& error) const {
-        const fw::Status status = session_.poll();
-        if (status.phase != fw::Phase::running) {
+        const fw::PlanReceiptSnapshot receipt = session_.planReceiptSnapshot();
+        if (receipt.phase != fw::Phase::running) {
             error = FreshnessError::not_running;
             return false;
         }
-        if (status.runEpoch == 0) {
+        if (receipt.runEpoch == 0) {
             error = FreshnessError::epoch_unknown;
             return false;
         }
-        if (status.runEpoch != epoch) {
+        if (receipt.runEpoch != epoch) {
             error = FreshnessError::epoch_mismatch;
             return false;
         }
-        if (status.planAccepted == 0 || status.planApplied == 0) {
+        if (receipt.planAccepted == 0 || receipt.planApplied == 0) {
             error = FreshnessError::unknown_receipt;
             return false;
         }
-        if (status.planAccepted != serial || status.planApplied != serial) {
+        if (receipt.planAccepted != serial || receipt.planApplied != serial) {
             error = FreshnessError::serial_mismatch;
             return false;
         }

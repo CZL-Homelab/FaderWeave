@@ -232,6 +232,11 @@ void Session::measureLoad(bool enabled) noexcept {
     const auto epoch = loadEpoch.load(std::memory_order_relaxed);
     if (bool(epoch & 1u) != enabled) loadEpoch.store(epoch + 1u, std::memory_order_relaxed);
 }
+PlanReceiptSnapshot Session::planReceiptSnapshot() noexcept {
+    std::lock_guard lock(mutex);
+    return {report.phase, currentRunEpoch, pendingPlanSerial, appliedPlanSerial};
+}
+
 Status Session::poll() {
     Status result;
     decltype(syncStorage) retired;
