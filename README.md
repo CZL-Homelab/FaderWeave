@@ -145,6 +145,7 @@ node start.mjs --open
 - **[MCP tools](docs/mcp.md)** · Inspect anonymous settings, sends and levels. Live access is off by default.
 - **[Verification](docs/verification.md)** · The Windows test peer exercises upstream DSP and Remote with synthetic inputs. Physical devices, driver changes and real calls still need [hardware checks](docs/verification.md#hardware-checklist).
 - **[Contribute](CONTRIBUTING.md)** · Read the [code map](AGENTS.md), [roadmap](docs/architecture.md#next-milestones) and [changelog](CHANGELOG.md). English and Chinese are welcome.
+- **[Issue registration and labels](docs/feedback-register.md)** · Find existing reports, choose a form and see how maintainers classify feedback.
 - **[Get help](SUPPORT.md)** · [Report a bug](https://github.com/CZL-Homelab/FaderWeave/issues/new/choose) or [report a vulnerability privately](SECURITY.md).
 
 ## Credits and licenses

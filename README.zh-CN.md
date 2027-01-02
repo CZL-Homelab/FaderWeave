@@ -145,6 +145,7 @@ node start.mjs --open
 - **[MCP 工具](docs/mcp.md)**　查询匿名化的通道设置、路由与电平。实时接入默认关闭。
 - **[验证方法](docs/verification.md)**　Windows 测试程序已用合成输入验证上游音频处理与 Remote 通信。实际声卡、驱动变更和真实通话仍需[实机验收](docs/verification.md#hardware-checklist)。
 - **[参与开发](CONTRIBUTING.md)**　查阅[模块及测试指南](AGENTS.md)、[后续计划](docs/architecture.md#next-milestones)和[更新记录](CHANGELOG.md)。欢迎用中文参与。
+- **[Issue 登记与标签规范](docs/feedback-register.md)**　查找已有反馈、选择表单，了解编号、分类及排期规则。
 - **[获取帮助](SUPPORT.md)**　可[提交普通问题](https://github.com/CZL-Homelab/FaderWeave/issues/new/choose)，也可[私密报告安全漏洞](SECURITY.md)。
 
 ## 致谢与许可
