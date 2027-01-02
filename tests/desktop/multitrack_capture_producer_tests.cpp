@@ -1022,10 +1022,17 @@ void threadedProducerRingFullRefusalSealsOnlyDeliveredPrefix() {
     std::thread writerThread([&] { pumped = writer.pumpOnce(); });
 
     const bool entered = sinkEntered.arriveAndWait();
-    const CaptureBlockResult second =
-        producer->pushBlock(ticket, kDomain, batch1, kFrames, kFrames, unmuted);
-    const CaptureBlockResult full =
-        producer->pushBlock(ticket, kDomain, batch2, 2 * kFrames, kFrames, unmuted);
+    // Deterministic barrier while the writer is actually stalled inside
+    // the sink push: both the successful fill and the explicit full
+    // rejection must complete bounded, allocation-free work on the
+    // producer thread. No timing threshold is asserted and no hard
+    // hard-realtime guarantee is claimed.
+    const CaptureBlockResult second = withoutAllocations([&] {
+        return producer->pushBlock(ticket, kDomain, batch1, kFrames, kFrames, unmuted);
+    });
+    const CaptureBlockResult full = withoutAllocations([&] {
+        return producer->pushBlock(ticket, kDomain, batch2, 2 * kFrames, kFrames, unmuted);
+    });
     const CaptureProducerPhase producerPhaseAfter = producer->phase();
     const std::uint32_t producerExpectedAfter = producer->expectedFirstFrame();
     const StagingStatus duringFull = staging->status();
