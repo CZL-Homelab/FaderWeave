@@ -30,6 +30,7 @@
 #include "audio/mixer.hpp"
 #include "audio/multitrack_assembler.hpp"
 #include "audio/multitrack_writer.hpp"
+#include "multitrack_capture_seam.hpp"
 
 #include <algorithm>
 #include <array>
@@ -98,14 +99,15 @@ bool allZero(const std::vector<std::uint8_t>& bytes) {
     return std::all_of(bytes.begin(), bytes.end(), [](std::uint8_t b) { return b == 0; });
 }
 
-// Bit-exact serialization of one rendered stereo block: the sink must
-// receive exactly what render() produced, byte for byte.
+// Bit-exact serialization of one rendered stereo block through the
+// shared capture seam: the sink must receive exactly what render()
+// produced, byte for byte, in canonical little-endian float32.
 std::vector<std::uint8_t> serialize(const std::array<Frame, period>& block) {
     std::vector<std::uint8_t> bytes(static_cast<std::size_t>(period) * 8);
-    for (std::size_t i = 0; i < period; ++i) {
-        std::memcpy(&bytes[i * 8], &block[i].l, sizeof(float));
-        std::memcpy(&bytes[i * 8 + 4], &block[i].r, sizeof(float));
-    }
+    const auto packed = fw::test::packStereoFloat32LE(block, bytes);
+    check(packed.ok && packed.error == fw::test::FramePackError::none &&
+              packed.packedBytes == bytes.size(),
+          "capture seam packs the rendered stereo block");
     return bytes;
 }
 float peakOf(const std::array<Frame, period>& block) {
