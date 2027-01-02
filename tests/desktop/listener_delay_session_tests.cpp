@@ -1559,6 +1559,44 @@ int main() {
         }
     }
 
+    // Unsupported clock is a distinct code and leaves the raw lane's valid
+    // control, ticket, epoch and pending delay history untouched.
+    {
+        ListenerDelaySession session;
+        CHECK(session.configure(0, trusted(1), 31, delayPlan(37),
+                                bindings(InputId::HostMic, InputId::HostMic)));
+        const auto ticket = session.currentTicket(0);
+        const auto epoch = session.epoch(0);
+        std::vector<Frame> pending(20, Frame{0.0f, 0.0f});
+        pending[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(0, ticket, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(pending.data(), pending.size()),
+                              std::span<Frame>(pending.data(), pending.size())));
+        CHECK(firstNonzero(pending) == -1);
+        const auto mismatch = LA::compute(
+            {ndClock(1, NodeClass::passthrough, 0, 48000, 1),
+             ndClock(2, NodeClass::passthrough, 0, 44100, 1)},
+            {{1, 2}});
+        CHECK(!mismatch.ok() && mismatch.problem() == LA::Problem::clockMismatch);
+        const auto estimate = session.estimateConfigure(
+            0, trusted(1), 31, mismatch,
+            bindings(InputId::HostMic, InputId::HostMic));
+        CHECK(!estimate.ok() &&
+              estimate.problem ==
+                  ListenerDelaySession::ConfigureProblem::unsupportedClock &&
+              estimate.bank.problem ==
+                  LatencyCompensatorBank::FitProblem::invalidPlan);
+        CHECK(!session.configure(0, trusted(1), 31, mismatch,
+                                 bindings(InputId::HostMic, InputId::HostMic)));
+        CHECK(session.configured(0) &&
+              session.currentTicket(0) == ticket && session.epoch(0) == epoch);
+        auto tail = std::vector<Frame>(32, Frame{0.0f, 0.0f});
+        std::vector<Frame> tailOut(32, Frame{0.0f, 0.0f});
+        CHECK(session.process(0, ticket, InputId::HostMic, 1, 3, tail, tailOut));
+        CHECK(firstNonzero(tailOut) == 17);
+        CHECK(tailOut[17].l == 1.0f && tailOut[17].r == 0.5f);
+    }
+
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "listener_delay_session_tests: ok\n";
     return 0;

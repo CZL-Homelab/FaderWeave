@@ -552,6 +552,225 @@ void plannedMergeSplitLimiterIsolation() {
     check(!mixer->readMeters().resyncs, "merge split no native resync");
 }
 
+// Approved-plan R&D failures classify unsupported graph, unsupported clock,
+// unsupported observed provenance/device and compensation budget distinctly,
+// consume the attempted version and fail the target lane closed. The native
+// Mixer Matrix, its two aligned lane outputs and the guest-return queue are
+// never modified by those R&D rejections; their pending pulses still land on
+// the exact native frames, so fallback is the existing native path itself,
+// not a synthetic R&D authorization.
+void approvedPlanFailureKeepsNativeFallback() {
+    using LA = LatencyAlignment;
+    using InputId = listener_provenance::InputId;
+    using Config = listener_provenance::ListenerConfig;
+    using Binding = ListenerDelaySession::EdgeSourceBinding;
+    using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+    const auto nd = [](unsigned id, LA::NodeClass kind, unsigned proc = 0) {
+        return LA::Node{id, kind, LA::Clock{48000, 1}, proc, 0, false};
+    };
+    const auto joinPlan = [&](unsigned join, unsigned proc) {
+        return LA::compute(
+            {nd(1, LA::NodeClass::passthrough),
+             nd(2, LA::NodeClass::processing, proc),
+             nd(join, LA::NodeClass::passthrough)},
+            {{1, join}, {2, join}});
+    };
+    const auto joinBindings = [&](unsigned join) {
+        return std::vector<Binding>{
+            {1, join, InputId::HostMic}, {2, join, InputId::HostMic}};
+    };
+    const auto fanPlan = [&](unsigned joins, unsigned proc) {
+        std::vector<LA::Node> nodes{nd(1, LA::NodeClass::passthrough)};
+        std::vector<LA::Edge> edges;
+        for (unsigned j = 0; j < joins; ++j) {
+            const unsigned src = 2 + j, join = 2 + joins + j;
+            nodes.push_back(nd(src, LA::NodeClass::processing, proc));
+            nodes.push_back(nd(join, LA::NodeClass::passthrough));
+            edges.push_back({1, join});
+            edges.push_back({src, join});
+        }
+        return LA::compute(nodes, edges);
+    };
+    const auto bindJoins = [&](unsigned joins) {
+        std::vector<Binding> out;
+        for (unsigned j = 0; j < joins; ++j)
+            out.push_back({1, 2 + joins + j, InputId::HostMic});
+        return out;
+    };
+
+    constexpr unsigned lane0Frames = 37;
+    constexpr unsigned lane1Frames = 13;
+    Matrix matrix;
+    matrix.inputs = 5;
+    matrix.outputs = 4;
+    matrix.sends[0][0] = {1, 1};
+    matrix.sends[0][1] = {1, 1};
+    matrix.sends[3][2] = {1, 1};
+    ObservedListenerDelaySession session;
+    Scope l1(1, session, 0), l2(2, session, 1);
+    check(l1.beginClock() && l2.beginClock(), "fallback clocks");
+    const auto plan0 = joinPlan(3, lane0Frames);
+    const auto plan1 = joinPlan(5, lane1Frames);
+    check(plan0.ok() && plan1.ok(), "fallback valid plans");
+    check(l1.configureApproved(1, matrix, plan0, joinBindings(3)),
+          "fallback lane 0 plan");
+    check(l2.configureApproved(1, matrix, plan1, joinBindings(5)),
+          "fallback lane 1 plan");
+    const auto receipt0 = l1.planReceipt();
+    const auto receipt1 = l2.planReceipt();
+    const auto ticket1 = l2.laneTicket();
+    const auto epoch1 = session.epoch(1);
+    check(receipt0.valid() && receipt1.valid(), "fallback receipts");
+
+    auto bank0 = std::make_unique<SyncBank>();
+    auto bank1 = std::make_unique<SyncBank>();
+    check(l1.projectNativeAlignment(matrix, receipt0, 0, 1, 3, bank0.get()),
+          "fallback native lane 0 projection");
+    check(l2.projectNativeAlignment(matrix, receipt1, 1, 1, 5, bank1.get()),
+          "fallback native lane 1 projection");
+    matrix.alignment[2] = {0, nullptr, false};
+    for (auto& alignment : matrix.alignment) alignment.reset = false;
+    const auto nativeSnapshot = matrix;
+    auto mixer = std::make_unique<Mixer>();
+    mixer->apply(matrix);
+
+    constexpr unsigned lookahead = 2 * period;
+    constexpr unsigned pulseSource = 1450;
+    constexpr unsigned guestSource = 1500;
+    constexpr unsigned output0Pulse = pulseSource + lookahead + lane0Frames; // 2447.
+    constexpr unsigned output1Pulse = pulseSource + lookahead + lane1Frames; // 2423.
+    constexpr unsigned guestPulse = guestSource + lookahead;                 // 2460.
+    constexpr unsigned failureBase = 2420;
+    check(output1Pulse > failureBase && output0Pulse > failureBase &&
+          guestPulse > failureBase, "fallback failure window before emission");
+
+    std::vector<unsigned> schedule{480, 480};
+    while (schedule.size() < 2 + 73 + 20) schedule.push_back(20);
+    unsigned total = 960 + (static_cast<unsigned>(schedule.size()) - 2) * 20;
+    check(total > guestPulse + 200, "fallback schedule coverage");
+
+    const auto nativeUnchanged = [&]() {
+        for (unsigned i = 0; i < maxInputs; ++i)
+            for (unsigned j = 0; j < maxOutputs; ++j)
+                if (nativeSnapshot.sends[i][j].l != matrix.sends[i][j].l ||
+                    nativeSnapshot.sends[i][j].r != matrix.sends[i][j].r)
+                    return false;
+        return matrix.alignment[0].frames == lane0Frames &&
+               matrix.alignment[0].storage == bank0.get() &&
+               matrix.alignment[1].frames == lane1Frames &&
+               matrix.alignment[1].storage == bank1.get() &&
+               matrix.alignment[2].frames == 0 &&
+               matrix.alignment[2].storage == nullptr;
+    };
+
+    unsigned base = 0;
+    bool injected = false;
+    for (const unsigned size : schedule) {
+        std::vector<Frame> in0(size), in3(size);
+        if (pulseSource >= base && pulseSource < base + size)
+            in0[pulseSource - base] = {0.25f, -0.125f};
+        if (guestSource >= base && guestSource < base + size)
+            in3[guestSource - base] = {0.5f, 0.25f};
+        mixer->capture(0, in0);
+        mixer->capture(3, in3);
+        std::array<std::vector<Frame>, 3> outputs{
+            std::vector<Frame>(size), std::vector<Frame>(size), std::vector<Frame>(size)};
+        for (unsigned output = 0; output < 3; ++output)
+            mixer->render(output, outputs[output]);
+        for (unsigned k = 0; k < size; ++k) {
+            const unsigned pos = base + k;
+            const Frame want0 = pos == output0Pulse ? Frame{0.25f, -0.125f} : Frame{};
+            const Frame want1 = pos == output1Pulse ? Frame{0.25f, -0.125f} : Frame{};
+            const Frame want2 = pos == guestPulse ? Frame{0.5f, 0.25f} : Frame{};
+            check(outputs[0][k].l == want0.l && outputs[0][k].r == want0.r,
+                  "fallback native lane 0 pulse");
+            check(outputs[1][k].l == want1.l && outputs[1][k].r == want1.r,
+                  "fallback native lane 1 pulse");
+            check(outputs[2][k].l == want2.l && outputs[2][k].r == want2.r,
+                  "fallback native guest pulse");
+        }
+        base += size;
+        if (base == failureBase && !injected) {
+            // Attempts from unsupported graph, clock, observed provenance and
+            // compensation budget all reject without mutating native config.
+            const auto cycle = LA::compute(
+                {nd(1, LA::NodeClass::passthrough), nd(2, LA::NodeClass::passthrough)},
+                {{1, 2}, {2, 1}});
+            const auto mismatch = LA::compute(
+                {LA::Node{1, LA::NodeClass::passthrough, LA::Clock{48000, 1}, 0, 0, false},
+                 LA::Node{2, LA::NodeClass::passthrough, LA::Clock{44100, 1}, 0, 0, false}},
+                {{1, 2}});
+            const auto overBudget = fanPlan(11, 10);
+            check(cycle.problem() == LA::Problem::cycle &&
+                  mismatch.problem() == LA::Problem::clockMismatch &&
+                  overBudget.ok() && overBudget.compensations().size() == 11,
+                  "fallback failure fixtures");
+            struct Attempt {
+                unsigned version;
+                const LA::Plan* plan;
+                std::vector<Binding> bindings;
+                ListenerDelaySession::ConfigureProblem inner;
+            };
+            const std::array<Attempt, 3> attempts{{
+                {2, &cycle, joinBindings(3),
+                 ListenerDelaySession::ConfigureProblem::invalidPlan},
+                {4, &mismatch, joinBindings(3),
+                 ListenerDelaySession::ConfigureProblem::unsupportedClock},
+                {6, &overBudget, bindJoins(11),
+                 ListenerDelaySession::ConfigureProblem::bankRejected},
+            }};
+            for (const auto& attempt : attempts) {
+                if (!session.configured(0)) {
+                    check(l1.configureApproved(attempt.version - 1, matrix, plan0,
+                                               joinBindings(3)),
+                          "fallback target reactivated under newer version");
+                }
+                const auto estimate = session.estimateConfigure(
+                    0, attempt.version, matrix, Config{1, true, true},
+                    *attempt.plan, attempt.bindings);
+                check(!estimate.ok() &&
+                      estimate.problem ==
+                          ObservedListenerDelaySession::EstimateProblem::laneRejected &&
+                      estimate.lane.problem == attempt.inner,
+                      "fallback estimate failure code");
+                check(session.configured(0),
+                      "fallback target active before rejection");
+                check(!l1.configureApproved(attempt.version, matrix, *attempt.plan,
+                                            attempt.bindings),
+                      "fallback approved rejection");
+                unsigned staleFrames = 0;
+                check(!session.configured(0) && !l1.planReceipt().valid() &&
+                      session.highestControlVersion(0) == attempt.version &&
+                      !l1.compensation(receipt0, 1, 3, staleFrames),
+                      "fallback target fail-closed and version consumed");
+                // Untrusted observed config is the fail-closed provenance
+                // refusal; no device shape or fake authorization is created.
+                const auto untrusted = session.estimateConfigure(
+                    0, attempt.version + 10, matrix, Config{1, false, true},
+                    plan0, joinBindings(3));
+                check(!untrusted.ok() &&
+                      untrusted.problem ==
+                          ObservedListenerDelaySession::EstimateProblem::observedMaskRefused,
+                      "fallback provenance refusal code");
+                check(!l1.projectNativeAlignment(matrix, receipt0, 0, 1, 3,
+                                                bank0.get()),
+                      "fallback stale native projection refused");
+                check(nativeUnchanged(), "fallback native control untouched");
+                check(session.configured(1) && session.currentTicket(1) == ticket1 &&
+                      session.epoch(1) == epoch1 && l2.planReceipt() == receipt1,
+                      "fallback peer lane preserved");
+            }
+            check(!l1.projectNativeAlignment(matrix, receipt0, 0, 1, 3,
+                                            bank0.get()),
+                  "fallback old receipt still refused");
+            injected = true;
+        }
+    }
+    check(injected && base == total, "fallback coverage");
+    check(!mixer->readMeters().resyncs, "fallback native resync");
+    check(nativeUnchanged(), "fallback final native control");
+}
+
 void plannedOutputAlignment() {
     using LA = LatencyAlignment;
     const auto graph = [](unsigned first, unsigned second) {
@@ -1832,6 +2051,7 @@ int main(int argc, char** argv) {
     approvedNativeProjectionValidation();
     plannedOutputAlignment();
     plannedMergeSplitLimiterIsolation();
+    approvedPlanFailureKeepsNativeFallback();
     outputAlignment();
     replacementHistory();
     channelModes();
