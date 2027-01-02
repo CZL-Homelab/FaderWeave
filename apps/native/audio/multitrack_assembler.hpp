@@ -47,6 +47,13 @@
 //     the other tracks of the pending interval. A missing track
 //     is never zero-filled into a submission: the block is
 //     enqueued only when all tracks are present, exactly once.
+//     If staging is no longer open for the bound take (draining,
+//     closed, aborting or aborted), accept() instead fails closed:
+//     it drops any pending partial, marks the assembler failed and,
+//     while the take is draining or aborting, records the producer
+//     quiesce. That refusal is a producer promise to enqueue no
+//     more, so the writer's drain/abort handshake can complete
+//     without waiting for an acknowledgement that cannot arrive.
 //   * Single producer thread: accept()/stop()/abort() are called
 //     sequentially by the one producer that feeds staging. The
 //     writer (consumer) thread is untouched here and dequeues
@@ -295,10 +302,15 @@ public:
     // into its pre-allocated buffer. When every planned track is
     // present for the interval, exactly one staging.tryEnqueue()
     // is made, in roster order, with the per-chunk mute snapshot.
-    // ok=true with committed=false means "chunk stored, interval
-    // still incomplete"; ok=false means the chunk was rejected
-    // (or the complete interval was rejected by staging, which
-    // also fails the assembler closed). Allocates nothing.
+    // If staging is no longer open for this bound take, the chunk
+    // is refused and the assembler fails closed (drops the pending
+    // partial); a draining/aborting staging also gets the producer
+    // quiesce, since this refusal means no further chunk will be
+    // submitted for the take. ok=true with committed=false means
+    // "chunk stored, interval still incomplete"; ok=false means the
+    // chunk was rejected (or the complete interval was rejected by
+    // staging, which also fails the assembler closed). Allocates
+    // nothing.
     AssemblerResult accept(TakeTicket ticket, ClockDomain domain, TrackKind kind,
                            std::span<const std::uint8_t> bytes, std::uint32_t firstFrame,
                            std::uint32_t count, bool muted = false) noexcept {
@@ -315,8 +327,20 @@ public:
             phase_ = AssemblerPhase::failed;
             return fail(AssemblerError::stale_ticket);
         }
-        if (stagingStatus.phase != multitrack_staging::StagingPhase::open)
-            return fail(AssemblerError::wrong_state); // Non-mutating; stop() can still quiesce.
+        if (stagingStatus.phase != multitrack_staging::StagingPhase::open) {
+            // Staging left open for this bound take (writer drain,
+            // abort request, or a terminal close). This producer
+            // refusal means no further chunk will be submitted, so
+            // fail closed and acknowledge a pending drain/abort
+            // instead of leaving the writer waiting for a quiesce
+            // that can never arrive. No bytes are copied.
+            clearPending();
+            phase_ = AssemblerPhase::failed;
+            if (stagingStatus.phase == multitrack_staging::StagingPhase::draining ||
+                stagingStatus.phase == multitrack_staging::StagingPhase::aborting)
+                staging_.producerStop();
+            return fail(AssemblerError::wrong_state);
+        }
         if (!domain.trusted) return fail(AssemblerError::untrusted_clock_domain);
         if (domain.id != clockDomain_.id) return fail(AssemblerError::wrong_clock_domain);
         std::size_t index = kMaxMultiTracks;

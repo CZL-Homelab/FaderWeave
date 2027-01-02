@@ -377,6 +377,121 @@ void stagingFullRecordsProducerQuiesceSoWriterCanAbort() {
           "failed assembler refuses revival through stop");
 }
 
+void writerAbortAndDrainAcceptRefusalAcksProducer() {
+    // A writer-side abort or drain can close staging while the
+    // assembler still believes it is open. The producer's next
+    // accept() is refused; it must also record the producer quiesce
+    // so the writer's handshake completes instead of waiting forever
+    // for an acknowledgement that never reaches staging.
+    {
+        RecordingSink programme, host;
+        MultiTrackTakeCoordinator take(2);
+        MultiTrackStaging staging(4, 2, 2, 8);
+        const TakeTicket ticket =
+            runProgrammeHost(take, staging, programme, host, "assembler-writer-abort-accept");
+        auto assembler = boundAssembler(staging, take, 2, 4, ticket, programmeHost());
+        StagingWriterAdapter writer(staging, take);
+        check(writer.bind(ticket), "abort fixture writer binds");
+
+        const auto p0 = pattern(4, 2, 0x11), h0 = pattern(4, 2, 0x77);
+        const auto p1 = pattern(4, 2, 0x33), h1 = pattern(4, 2, 0x99);
+        const auto p2 = pattern(4, 2, 0x55), h2 = pattern(4, 2, 0xAB);
+        check(assembler->accept(ticket, kDomain, TrackKind::Programme, p0, 0, 4).ok,
+              "abort fixture interval 0 Programme");
+        check(assembler->accept(ticket, kDomain, TrackKind::Host, h0, 0, 4).committed,
+              "abort fixture interval 0 commits");
+        check(writer.pumpOnce().hadBlock, "abort fixture writer pumps the prefix");
+        check(assembler->accept(ticket, kDomain, TrackKind::Programme, p1, 4, 4).ok,
+              "abort fixture interval 1 Programme");
+        check(assembler->accept(ticket, kDomain, TrackKind::Host, h1, 4, 4).committed,
+              "abort fixture interval 1 staged");
+
+        check(writer.requestAbort(StagingAbortReason::interrupted),
+              "writer requests abort while the assembler is open");
+        check(staging.status().phase == StagingPhase::aborting && !staging.status().producerQuiesced,
+              "abort request alone does not acknowledge the producer");
+        checkErr(assembler->accept(ticket, kDomain, TrackKind::Programme, p2, 8, 4),
+                 AssemblerError::wrong_state,
+                 "accept after writer abort request is refused");
+        check(assembler->status().phase == AssemblerPhase::failed &&
+                  assembler->status().presentTracks == 0,
+              "refused accept fails the assembler closed and drops its pending partial");
+        check(staging.status().producerQuiesced && staging.status().phase == StagingPhase::aborting &&
+                  staging.status().pending == 1 && staging.status().nextFrame == 8,
+              "refused accept acks the abort without staging the rejected interval");
+        check(writer.completeAbort().ok, "writer completes the abort through the accept ack");
+        check(writer.phase() == WriterPhase::aborted &&
+                  writer.error() == WriterError::interrupted,
+              "writer records the frozen interrupted reason");
+        check(staging.status().phase == StagingPhase::aborted && staging.status().dropped == 1,
+              "only the previously staged block is dropped");
+        check(take.status().phase == CoordinatorPhase::failed &&
+                  take.status().error == CoordinatorError::interrupted &&
+                  take.status().committedFrames == 4,
+              "coordinator seals the delivered 4-frame prefix as interrupted");
+        check(programme.appends.size() == 1 && programme.appends[0].bytes == p0 &&
+                  host.appends.size() == 1 && host.appends[0].bytes == h0,
+              "rejected interval 2 never enters either sink");
+        check(programme.seals.size() == 1 && programme.seals[0] == 4 &&
+                  host.seals.size() == 1 && host.seals[0] == 4,
+              "abort seals each sink once to the committed prefix");
+        check(assembler->accept(ticket, kDomain, TrackKind::Host, h2, 8, 4).error ==
+                  AssemblerError::wrong_state,
+              "failed assembler stays closed after the refusal");
+    }
+
+    {
+        RecordingSink programme, host;
+        MultiTrackTakeCoordinator take(2);
+        MultiTrackStaging staging(4, 2, 2, 8);
+        const TakeTicket ticket =
+            runProgrammeHost(take, staging, programme, host, "assembler-writer-drain-accept");
+        auto assembler = boundAssembler(staging, take, 2, 4, ticket, programmeHost());
+        StagingWriterAdapter writer(staging, take);
+        check(writer.bind(ticket), "drain fixture writer binds");
+
+        const auto p0 = pattern(4, 2, 0x11), h0 = pattern(4, 2, 0x77);
+        const auto p1 = pattern(4, 2, 0x33), h1 = pattern(4, 2, 0x99);
+        const auto p2 = pattern(4, 2, 0x55), h2 = pattern(4, 2, 0xAB);
+        check(assembler->accept(ticket, kDomain, TrackKind::Programme, p0, 0, 4).ok &&
+                  assembler->accept(ticket, kDomain, TrackKind::Host, h0, 0, 4).committed,
+              "drain fixture interval 0 commits");
+        check(assembler->accept(ticket, kDomain, TrackKind::Programme, p1, 4, 4).ok &&
+                  assembler->accept(ticket, kDomain, TrackKind::Host, h1, 4, 4).committed,
+              "drain fixture interval 1 commits");
+        check(assembler->accept(ticket, kDomain, TrackKind::Programme, p2, 8, 4).ok,
+              "drain fixture interval 2 partial is pending");
+        const WriterResult premature = writer.drainAndFinish();
+        check(!premature.ok && premature.error == WriterError::wrong_state,
+              "drain waits for the real producer ack after draining committed blocks");
+        check(staging.status().phase == StagingPhase::draining && !staging.status().producerQuiesced &&
+                  programme.appends.size() == 2 && host.appends.size() == 2 &&
+                  programme.seals.empty() && host.seals.empty(),
+              "committed blocks are delivered but not sealed before the ack");
+        checkErr(assembler->accept(ticket, kDomain, TrackKind::Host, h2, 8, 4),
+                 AssemblerError::wrong_state,
+                 "accept under writer-side drain is refused and acks");
+        check(assembler->status().phase == AssemblerPhase::failed &&
+                  staging.status().producerQuiesced &&
+                  staging.status().phase == StagingPhase::draining &&
+                  staging.status().pending == 0 && staging.status().nextFrame == 8,
+              "refusal acks the drain; the partial interval was never staged");
+        check(writer.drainAndFinish().ok,
+              "writer retries the drain after the accept ack and finishes");
+        check(writer.phase() == WriterPhase::finished &&
+                  take.status().phase == CoordinatorPhase::complete &&
+                  take.status().committedFrames == 8,
+              "coordinator completes to the two committed blocks only");
+        check(programme.appends.size() == 2 && programme.appends[0].bytes == p0 &&
+                  programme.appends[1].bytes == p1 && host.appends.size() == 2 &&
+                  host.appends[0].bytes == h0 && host.appends[1].bytes == h1,
+              "only intervals 0 and 1 reach the sinks");
+        check(programme.seals.size() == 1 && programme.seals[0] == 8 &&
+                  host.seals.size() == 1 && host.seals[0] == 8,
+              "finished drain seals each sink once to 8 frames");
+    }
+}
+
 void stopDiscardsPartialAndAcksProducerDrainOnly() {
     RecordingSink programme, host;
     MultiTrackTakeCoordinator take(2);
@@ -709,6 +824,7 @@ int main() {
         differentPeriodWhilePendingIsRejected();
         stagingFullDropsPendingAndFailsClosed();
         stagingFullRecordsProducerQuiesceSoWriterCanAbort();
+        writerAbortAndDrainAcceptRefusalAcksProducer();
         stopDiscardsPartialAndAcksProducerDrainOnly();
         abortReturnsFailureAndWriterCompletesTheHandshake();
         bindRejectsBadRostersDomainsAndTickets();
