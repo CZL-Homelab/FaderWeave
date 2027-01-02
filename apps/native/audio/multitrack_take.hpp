@@ -168,6 +168,7 @@ public:
     std::optional<std::uint64_t> currentPlanGeneration() const noexcept {
         return authorization_.currentPlanGeneration();
     }
+    std::uint64_t issuer() const noexcept { return authorization_.issuer(); }
 
     CoordinatorStatus status() const {
         CoordinatorStatus out;

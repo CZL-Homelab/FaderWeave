@@ -83,6 +83,7 @@ public:
     const multitrack_writer::StagingWriterAdapter& writer() const noexcept { return *writer_; }
 
     take_authorization::TakeTicket ticket() const noexcept { return ticket_; }
+    take_authorization::TakeOwnerIdentity identity() const noexcept { return ownerIdentity_; }
     std::uint64_t generation() const noexcept { return generation_; }
     std::uint32_t originFrame() const noexcept { return originFrame_; }
     multitrack_assembler::ClockDomain domain() const noexcept { return domain_; }
@@ -117,6 +118,7 @@ private:
     std::size_t rosterCount_ = 0;
     std::size_t sinkCount_ = 0;
     take_authorization::TakeTicket ticket_{};
+    take_authorization::TakeOwnerIdentity ownerIdentity_{};
     std::uint64_t generation_ = 0;
     std::uint32_t originFrame_ = 0;
     multitrack_assembler::ClockDomain domain_{};
@@ -127,6 +129,7 @@ struct PreparedTakeResult {
     PreparedTakeError error = PreparedTakeError::none;
     std::size_t trackIndex = 0;
     bool filesCleaned = false;
+    take_authorization::TakeOwnerIdentity owner{};
     std::unique_ptr<PreparedWavTake> take;
 };
 
@@ -142,7 +145,7 @@ inline const char* basenameFor(take_authorization::TrackKind kind) noexcept {
 }
 
 inline PreparedTakeResult failure(PreparedTakeError error, std::size_t trackIndex = 0) {
-    return PreparedTakeResult{false, error, trackIndex, false, nullptr};
+    return PreparedTakeResult{false, error, trackIndex, false, {}, nullptr};
 }
 
 } // namespace prepared_take_detail
@@ -246,9 +249,12 @@ inline PreparedTakeResult PreparedWavTake::create(const PreparedWavTakeRequest& 
     prepared->generation_ = request.generation;
     prepared->originFrame_ = request.originFrame;
     prepared->domain_ = request.domain;
+    prepared->ownerIdentity_ = take_authorization::TakeOwnerIdentity{
+        prepared->take_->issuer(), request.generation};
     PreparedTakeResult result;
     result.ok = true;
     result.error = PreparedTakeError::none;
+    result.owner = prepared->ownerIdentity_;
     result.take = std::move(prepared);
     return result;
 }
