@@ -107,6 +107,11 @@ struct CoordinatorStatus {
     std::string boundDestination;
     std::optional<TakePlan> plan; // Armed / bound / running only.
     std::optional<MultiTrackStatus> multi; // Present once sinks are bound.
+    // Ordered roster actually registered by bindSinks(), retained through
+    // every terminal phase until stop() resets to idle. Caller metadata
+    // for readback correlation; it is not a file provenance proof.
+    std::array<TakeTrack, take_authorization::kMaxTakeTracks> boundTracks{};
+    std::size_t boundTrackCount = 0;
     TakeTicket ticket; // Current ticket; valid only while running.
 };
 
@@ -182,6 +187,9 @@ public:
             out.committedFrames = out.multi->committed;
             out.boundDestination = boundDestination_;
         }
+        out.boundTrackCount = boundCount_;
+        for (std::size_t i = 0; i < boundCount_; ++i)
+            out.boundTracks[i] = boundKinds_[i];
         out.ticket = phase_ == CoordinatorPhase::running ? authorization_.currentTicket() : TakeTicket{};
         return out;
     }

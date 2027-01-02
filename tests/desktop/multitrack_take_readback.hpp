@@ -22,6 +22,7 @@
 // the opaque artifact identities nor the parsed readback metadata
 // prove real file provenance, same-clock capture or take
 // authorization; metadata never substitutes for the real gate.
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string_view>
@@ -57,6 +58,8 @@ enum class TakeReadbackError {
     artifact_prefix_mismatch,
     failure_not_recovered,
     not_terminal,
+    generation_mismatch,
+    roster_mismatch,
 };
 
 inline constexpr std::string_view takeReadbackErrorName(
@@ -68,6 +71,8 @@ inline constexpr std::string_view takeReadbackErrorName(
         case TakeReadbackError::artifact_prefix_mismatch: return "artifact_prefix_mismatch";
         case TakeReadbackError::failure_not_recovered: return "failure_not_recovered";
         case TakeReadbackError::not_terminal: return "not_terminal";
+        case TakeReadbackError::generation_mismatch: return "generation_mismatch";
+        case TakeReadbackError::roster_mismatch: return "roster_mismatch";
     }
     return "unknown";
 }
@@ -105,6 +110,18 @@ inline TakeReadbackResult validateTakeReadback(
         result.outcome = TakeReadbackOutcome::rejected;
         result.error = TakeReadbackError::coordinator_inconsistent;
         return result;
+    }
+    if (status.boundTrackCount != expectedRoster.size()) {
+        result.outcome = TakeReadbackOutcome::rejected;
+        result.error = TakeReadbackError::roster_mismatch;
+        return result;
+    }
+    for (std::size_t i = 0; i < expectedRoster.size(); ++i) {
+        if (status.boundTracks[i].kind != expectedRoster[i]) {
+            result.outcome = TakeReadbackOutcome::rejected;
+            result.error = TakeReadbackError::roster_mismatch;
+            return result;
+        }
     }
     const MultiTrackStatus& multi = *status.multi;
     result.recovered = multi.recovered;
@@ -172,6 +189,130 @@ inline TakeReadbackResult validateTakeReadback(
     result.outcome = TakeReadbackOutcome::incomplete;
     result.error = TakeReadbackError::not_terminal;
     return result;
+}
+
+
+// Ordered readback manifest derived from a real coordinator snapshot
+// and readback-validated WAV artifacts. It records the traceable
+// generation, ordered roster, shared origin interval, common committed
+// prefix and an explicit complete/incomplete reason. The manifest is
+// only a description of observed local metadata; it never creates or
+// invents tracks and is not proof of file provenance, a hardware clock
+// or take authorization.
+enum class TakeManifestReason {
+    none = 0,
+    not_terminal,
+    recovered_common_prefix,
+    failure_not_recovered,
+    artifacts_invalid,
+    coordinator_inconsistent,
+    artifact_prefix_mismatch,
+    generation_mismatch,
+    roster_mismatch,
+};
+
+inline constexpr std::string_view takeManifestReasonName(
+    TakeManifestReason reason) noexcept {
+    switch (reason) {
+        case TakeManifestReason::none: return "none";
+        case TakeManifestReason::not_terminal: return "not_terminal";
+        case TakeManifestReason::recovered_common_prefix: return "recovered_common_prefix";
+        case TakeManifestReason::failure_not_recovered: return "failure_not_recovered";
+        case TakeManifestReason::artifacts_invalid: return "artifacts_invalid";
+        case TakeManifestReason::coordinator_inconsistent: return "coordinator_inconsistent";
+        case TakeManifestReason::artifact_prefix_mismatch: return "artifact_prefix_mismatch";
+        case TakeManifestReason::generation_mismatch: return "generation_mismatch";
+        case TakeManifestReason::roster_mismatch: return "roster_mismatch";
+    }
+    return "unknown";
+}
+
+struct TakeReadbackManifest {
+    bool valid = false;   // Artifacts and coordinator observations were consistent.
+    bool complete = false;
+    TakeReadbackOutcome outcome = TakeReadbackOutcome::rejected;
+    TakeManifestReason reason = TakeManifestReason::not_terminal;
+    TakeReadbackError error = TakeReadbackError::none;
+    std::uint64_t generation = 0;
+    std::uint64_t issuer = 0;
+    std::array<take_authorization::TrackKind, take_authorization::kMaxTakeTracks> roster{};
+    std::size_t trackCount = 0;
+    std::uint32_t originFrame = 0;
+    std::uint32_t sampleRate = 0;
+    std::uint32_t bytesPerFrame = 0;
+    std::uint32_t committedFrames = 0;
+    std::uint64_t acceptedFrames = 0;
+    std::uint64_t metadataRangeStart = 0;
+    std::uint64_t metadataRangeEnd = 0;
+};
+
+inline TakeManifestReason manifestReasonFromError(TakeReadbackError error) noexcept {
+    switch (error) {
+        case TakeReadbackError::none: return TakeManifestReason::none;
+        case TakeReadbackError::artifacts_invalid: return TakeManifestReason::artifacts_invalid;
+        case TakeReadbackError::coordinator_inconsistent:
+            return TakeManifestReason::coordinator_inconsistent;
+        case TakeReadbackError::artifact_prefix_mismatch:
+            return TakeManifestReason::artifact_prefix_mismatch;
+        case TakeReadbackError::failure_not_recovered:
+            return TakeManifestReason::failure_not_recovered;
+        case TakeReadbackError::not_terminal: return TakeManifestReason::not_terminal;
+        case TakeReadbackError::generation_mismatch:
+            return TakeManifestReason::generation_mismatch;
+        case TakeReadbackError::roster_mismatch: return TakeManifestReason::roster_mismatch;
+    }
+    return TakeManifestReason::coordinator_inconsistent;
+}
+
+inline TakeReadbackManifest buildTakeReadbackManifest(
+    const multitrack_take::CoordinatorStatus& status,
+    std::uint64_t expectedGeneration,
+    std::span<const take_authorization::TrackKind> expectedRoster,
+    std::span<const WavDeliveryArtifact> artifacts) noexcept {
+    TakeReadbackManifest manifest;
+    manifest.generation = status.generation;
+    manifest.issuer = status.issuer;
+    manifest.trackCount = expectedRoster.size() <= manifest.roster.size()
+                              ? expectedRoster.size()
+                              : manifest.roster.size();
+    for (std::size_t i = 0; i < manifest.trackCount; ++i)
+        manifest.roster[i] = expectedRoster[i];
+    if (expectedGeneration == 0 || status.generation != expectedGeneration) {
+        manifest.valid = false;
+        manifest.complete = false;
+        manifest.outcome = TakeReadbackOutcome::rejected;
+        manifest.error = TakeReadbackError::generation_mismatch;
+        manifest.reason = TakeManifestReason::generation_mismatch;
+        return manifest;
+    }
+    const TakeReadbackResult result =
+        validateTakeReadback(status, expectedRoster, artifacts);
+    manifest.outcome = result.outcome;
+    manifest.error = result.error;
+    manifest.complete = result.complete;
+    manifest.acceptedFrames = result.acceptedFrames;
+    manifest.committedFrames = result.committedFrames;
+    if (result.artifactsValid) {
+        manifest.originFrame = result.delivery.info.originFrame;
+        manifest.sampleRate = result.delivery.info.sampleRate;
+        manifest.bytesPerFrame = result.delivery.info.bytesPerFrame;
+        manifest.metadataRangeStart = result.delivery.info.metadataRangeStart;
+        manifest.metadataRangeEnd = result.delivery.info.metadataRangeEnd;
+    }
+    if (result.outcome == TakeReadbackOutcome::rejected) {
+        manifest.valid = false;
+        manifest.reason = manifestReasonFromError(result.error);
+    } else if (result.outcome == TakeReadbackOutcome::complete) {
+        manifest.valid = true;
+        manifest.reason = TakeManifestReason::none;
+    } else if (result.outcome == TakeReadbackOutcome::recovered_common_prefix) {
+        manifest.valid = true;
+        manifest.reason = TakeManifestReason::recovered_common_prefix;
+    } else {
+        manifest.valid = true;
+        manifest.reason = TakeManifestReason::not_terminal;
+    }
+    return manifest;
 }
 
 } // namespace fw::test
