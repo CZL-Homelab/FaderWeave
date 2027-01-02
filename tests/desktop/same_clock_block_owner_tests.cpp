@@ -10,6 +10,7 @@
 //     -o same_clock_block_owner_tests
 #include "audio/mixer.hpp"
 #include "audio/multitrack_assembler.hpp"
+#include "audio/multitrack_prepared_control.hpp"
 #include "audio/multitrack_writer.hpp"
 #include "audio/same_clock_block_owner.hpp"
 #include "multitrack_capture_seam.hpp"
@@ -1339,6 +1340,181 @@ void boundedSyntheticCopyByteCountForOneTwoThreeTracks() {
     }
 }
 
+void preparedHandoffGateRollbackAndProducerWriterRetry() {
+    // Allocation-free control handoff gate: all objects must be already
+    // prepared for the same generation, ticket and trusted domain.
+    {
+        OwnerFixture f(4, "owner-handoff-gate");
+        check(fw::multitrack_control::callbackHandoffReady(
+                  *f.take, *f.staging, *f.owner, *f.writer, 1, f.ticket, f.domain),
+              "handoff: fully prepared take is ready for callback handoff");
+        check(!fw::multitrack_control::callbackHandoffReady(
+                  *f.take, *f.staging, *f.owner, *f.writer, 2, f.ticket, f.domain),
+              "handoff: wrong generation is refused");
+        TakeTicket wrongTicket = f.ticket;
+        ++wrongTicket.serial;
+        check(!fw::multitrack_control::callbackHandoffReady(
+                  *f.take, *f.staging, *f.owner, *f.writer, 1, wrongTicket, f.domain),
+              "handoff: wrong ticket is refused");
+        ClockDomain untrusted{71, false};
+        check(!fw::multitrack_control::callbackHandoffReady(
+                  *f.take, *f.staging, *f.owner, *f.writer, 1, f.ticket, untrusted),
+              "handoff: untrusted clock domain is refused");
+        check(f.owner->stop().ok &&
+                  !fw::multitrack_control::callbackHandoffReady(
+                      *f.take, *f.staging, *f.owner, *f.writer, 1, f.ticket, f.domain) &&
+                  f.writer->drainAndFinish().ok &&
+                  f.take->status().phase == CoordinatorPhase::complete,
+              "handoff: a stopped producer is no longer handoff-ready");
+    }
+
+    // Failed activation rolls the staged control objects back instead of
+    // leaving a running coordinator or an open staging ring.
+    {
+        auto programme = std::make_unique<MemorySink>();
+        auto host = std::make_unique<MemorySink>();
+        MultiTrackTakeCoordinator take(8);
+        MultiTrackStaging staging(4, 2, 8, 4);
+        SameClockStemAssembler assembler(staging, take, 8, 4);
+        SameClockBlockOwner owner(assembler);
+        StagingWriterAdapter writer(staging, take);
+        const auto roster = programmeHost();
+        const auto validated = fw::multitrack_control::validatePreparedControl(
+            8, 4, 4, roster);
+        check(validated.ok, "prepared-control: valid geometry/roster accepted");
+        check(fw::multitrack_control::armPreparedTake(
+                  take, roster, "prepared-control-rollback", 1)
+                  .ok,
+              "prepared-control: reviewed take arms");
+        const std::array<SinkBinding, 2> bindings{{
+            SinkBinding{TrackKind::Programme, programme.get()},
+            SinkBinding{TrackKind::Host, host.get()}}};
+        const fw::multitrack_control::PreparedActivation activation{
+            roster, bindings, "prepared-control-rollback", 1,
+            ClockDomain{72, false}};
+        const auto failed = fw::multitrack_control::activatePreparedTake(
+            take, staging, owner, writer, activation);
+        check(!failed.ok &&
+                  failed.error == fw::multitrack_control::PreparedTakeError::owner_bind_failed &&
+                  failed.rolledBack &&
+                  take.phase() == CoordinatorPhase::idle &&
+                  staging.status().phase == StagingPhase::aborted &&
+                  owner.status().phase == OwnerPhase::idle &&
+                  writer.phase() == WriterPhase::idle &&
+                  programme->appends.empty() && host->appends.empty(),
+              "prepared-control: failed activation rolls back coordinator and staging");
+    }
+
+    // Real producer + writer failure cleanup, coordinator/staging recycle
+    // and fresh generation retry without touching the failed take's
+    // retained artifacts. Deterministic and synchronous; no real clock,
+    // hard-realtime or thread interleaving claim.
+    {
+        struct FailingMemorySink final : MemorySink {
+            bool failNext = false;
+            bool append(std::span<const std::uint8_t> bytes,
+                        std::uint32_t firstFrame) noexcept override {
+                if (failNext) return false;
+                return MemorySink::append(bytes, firstFrame);
+            }
+        };
+        auto programme = std::make_unique<FailingMemorySink>();
+        auto host = std::make_unique<FailingMemorySink>();
+        MultiTrackTakeCoordinator take(8);
+        MultiTrackStaging staging(4, 2, 8, 4);
+        const auto roster = programmeHost();
+        const std::array<TrackKind, 2> kinds{TrackKind::Programme, TrackKind::Host};
+        const ClockDomain domain{73, true};
+        check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster,
+                                  "retry-producer-writer-1", 1})
+                  .ok,
+              "retry-pw: generation 1 arms");
+        const std::array<SinkBinding, 2> bindings1{{
+            SinkBinding{TrackKind::Programme, programme.get()},
+            SinkBinding{TrackKind::Host, host.get()}}};
+        check(take.bindSinks(bindings1, "retry-producer-writer-1", 1).ok,
+              "retry-pw: generation 1 sinks bind");
+        const auto [begin1, ticket1Opt] = take.begin(1);
+        check(begin1.ok && ticket1Opt.has_value() && staging.start(1, *ticket1Opt),
+              "retry-pw: generation 1 begins and staging starts");
+        const TakeTicket ticket1 = *ticket1Opt;
+        SameClockStemAssembler assembler1(staging, take, 8, 4);
+        fw::test::SameClockSyntheticBlockProducer producer1(assembler1);
+        StagingWriterAdapter writer1(staging, take);
+        check(producer1.bind(1, ticket1, domain, roster) && writer1.bind(ticket1),
+              "retry-pw: generation 1 producer and writer bind");
+        std::array<std::array<Frame, 4>, 2> blocks{};
+        for (std::size_t t = 0; t < 2; ++t)
+            for (std::size_t i = 0; i < 4; ++i)
+                blocks[t][i] = Frame{0.1f + static_cast<float>(t) * 0.2f +
+                                         static_cast<float>(i) * 0.01f,
+                                     -0.05f - static_cast<float>(i) * 0.01f};
+        const std::array<fw::test::CaptureTrackBlock, 2> batch{{
+            fw::test::CaptureTrackBlock{TrackKind::Programme, blocks[0]},
+            fw::test::CaptureTrackBlock{TrackKind::Host, blocks[1]}}};
+        const std::array<bool, 2> unmuted{{false, false}};
+        check(producer1.pushBlock(ticket1, domain, batch, 0, 4, unmuted).committed &&
+                  writer1.pumpOnce().ok,
+              "retry-pw: first block commits and writes");
+        host->failNext = true;
+        check(producer1.pushBlock(ticket1, domain, batch, 4, 4, unmuted).committed,
+              "retry-pw: second block stages before sink failure");
+        const WriterResult failed = writer1.pumpOnce();
+        check(!failed.ok && failed.error == WriterError::sink &&
+                  take.status().phase == CoordinatorPhase::failed &&
+                  take.status().committedFrames == 4 &&
+                  take.status().multi.has_value() && take.status().multi->recovered,
+              "retry-pw: sink failure seals the common prefix and fails the take");
+        check(writer1.requestAbort(StagingAbortReason::interrupted) &&
+                  producer1.stop().ok && writer1.completeAbort().ok &&
+                  writer1.phase() == WriterPhase::failed &&
+                  staging.status().phase == StagingPhase::aborted &&
+                  take.stop().ok && take.phase() == CoordinatorPhase::idle,
+              "retry-pw: producer/writer handshake recycles staging and coordinator");
+        const auto oldProgrammeAppends = programme->appends.size();
+        const auto oldProgrammeSeals = programme->seals;
+        const auto oldHostAppends = host->appends.size();
+        const auto oldHostSeals = host->seals;
+
+        auto nextProgramme = std::make_unique<MemorySink>();
+        auto nextHost = std::make_unique<MemorySink>();
+        check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster,
+                                  "retry-producer-writer-2", 2})
+                  .ok,
+              "retry-pw: generation 2 arms on recycled coordinator");
+        const std::array<SinkBinding, 2> bindings2{{
+            SinkBinding{TrackKind::Programme, nextProgramme.get()},
+            SinkBinding{TrackKind::Host, nextHost.get()}}};
+        check(take.bindSinks(bindings2, "retry-producer-writer-2", 2).ok,
+              "retry-pw: generation 2 sinks bind");
+        const auto [begin2, ticket2Opt] = take.begin(2);
+        check(begin2.ok && ticket2Opt.has_value() && staging.start(2, *ticket2Opt),
+              "retry-pw: generation 2 restarts staging");
+        const TakeTicket ticket2 = *ticket2Opt;
+        SameClockStemAssembler assembler2(staging, take, 8, 4);
+        fw::test::SameClockSyntheticBlockProducer producer2(assembler2);
+        StagingWriterAdapter writer2(staging, take);
+        check(producer2.bind(2, ticket2, domain, roster) && writer2.bind(ticket2),
+              "retry-pw: generation 2 producer and writer bind cleanly");
+        check(producer2.pushBlock(ticket2, domain, batch, 0, 4, unmuted).committed &&
+                  writer2.pumpOnce().ok && producer2.stop().ok &&
+                  writer2.drainAndFinish().ok &&
+                  writer2.phase() == WriterPhase::finished &&
+                  take.status().phase == CoordinatorPhase::complete &&
+                  take.status().generation == 2 &&
+                  take.status().committedFrames == 4 &&
+                  programme->appends.size() == oldProgrammeAppends &&
+                  programme->seals == oldProgrammeSeals &&
+                  host->appends.size() == oldHostAppends &&
+                  host->seals == oldHostSeals &&
+                  nextProgramme->appends.size() == 1 && nextHost->appends.size() == 1 &&
+                  nextProgramme->seals.size() == 1 && nextProgramme->seals[0] == 4 &&
+                  nextHost->seals.size() == 1 && nextHost->seals[0] == 4,
+              "retry-pw: retry completes while old failed-take artifacts stay unchanged");
+        (void)kinds;
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1351,6 +1527,7 @@ int main() {
         preparationAllocationFailurePreservesOldTakeAndNeedsNewToken();
         stalledWriterKeepsOwnerSubmitAllocationFreeAndExplicitlyFull();
         boundedSyntheticCopyByteCountForOneTwoThreeTracks();
+        preparedHandoffGateRollbackAndProducerWriterRetry();
         std::cout << "same_clock_block_owner: one-callback coherent block facade ok\n";
         return 0;
     } catch (const std::exception& error) {
