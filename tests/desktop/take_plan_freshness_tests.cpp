@@ -11,6 +11,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -116,8 +118,8 @@ void happyPathFreshApprovalRunsAndSeals() {
 
     auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
     check(captured.has_value(), "fresh applied plan must capture");
-    check(captured->serial == 1 && captured->epoch != 0 && captured->usable(),
-          "capture binds serial 1 under a live epoch");
+    check(captured->issued() && session.poll().runEpoch != 0 && session.poll().planApplied == 1,
+          "capture is issued under a live epoch at serial 1");
     const auto armed = gate.armFresh(*captured, identity(),
                                      ArmRequest{TakeSource::LocalForeground, true, roster(),
                                                 "fresh-1", 1});
@@ -176,7 +178,10 @@ void nonForegroundAndUnconfirmedNeverReachGate() {
     check(!mismatched.ok && mismatched.freshness == FreshnessError::approval_mismatch &&
               mismatched.authorization == TakeError::none,
           "request/source mismatch poisons without reaching the gate");
-    check(!captured->usable(), "mismatched capture is poisoned");
+    check(gate.armFresh(*captured, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-bad", 1})
+                  .freshness == FreshnessError::poisoned,
+          "mismatched capture is poisoned in the gate registry");
     // The coordinator is still usable by a fresh foreground approval.
     auto fresh = gate.capture(identity(), TakeSource::LocalForeground, true);
     check(gate.armFresh(*fresh, identity(),
@@ -202,7 +207,7 @@ void gateRejectionDoesNotBurnCapture() {
     check(!wrong.ok && wrong.authorization == TakeError::wrong_generation &&
               wrong.freshness == FreshnessError::none,
           "wrong generation is a gate rejection");
-    check(captured->usable(), "gate rejection must not poison the capture");
+    check(captured->issued(), "gate rejection leaves the handle issued for retry");
     check(gate.armFresh(*captured, identity(),
                         ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-gen", 1}).ok,
           "corrected generation arms with the same capture");
@@ -230,7 +235,6 @@ void supersededSerialPoisonsCapture() {
         *captured, identity(),
         ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-stale", 1});
     check(!stale.ok && stale.freshness == FreshnessError::serial_mismatch, "superseded serial rejected");
-    check(!captured->usable(), "superseded capture is poisoned");
     const auto replay = gate.armFresh(
         *captured, identity(),
         ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-stale", 1});
@@ -240,7 +244,8 @@ void supersededSerialPoisonsCapture() {
           "stale approval consumed nothing");
     check(programme.appends.empty() && programme.seals.empty(), "stale approval touched no sink");
     auto fresh = gate.capture(identity(), TakeSource::LocalForeground, true);
-    check(fresh.has_value() && fresh->serial == 2, "new capture binds serial 2");
+    check(fresh.has_value() && fresh->issued() && session.poll().planApplied == 2,
+          "new capture is issued at serial 2");
     check(gate.armFresh(*fresh, identity(),
                         ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-2", 1}).ok,
           "fresh capture arms after supersede");
@@ -375,7 +380,8 @@ void unobservedRestartReissuesSerial1WithNewEpoch() {
     // gate ever seeing it, and restart into the same serial 1.
     auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
     check(captured.has_value(), "capture before unobserved stop");
-    const std::uint64_t oldEpoch = captured->epoch;
+    const std::uint64_t oldEpoch = session.poll().runEpoch;
+    check(captured->issued() && oldEpoch != 0, "capture issued under the old epoch");
     const std::uint64_t generationBefore = take.authorization().nextGeneration();
     session.stop();
     untilStopped(session);
@@ -389,7 +395,11 @@ void unobservedRestartReissuesSerial1WithNewEpoch() {
         ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-restart", generationBefore});
     check(!stale.ok && stale.freshness == FreshnessError::epoch_mismatch,
           "unobserved restart rejects the old capture on epoch, not serial");
-    check(!captured->usable(), "unobserved restart poisons the old capture");
+    check(gate.armFresh(*captured, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-restart",
+                                   generationBefore})
+                  .freshness == FreshnessError::poisoned,
+          "unobserved restart poisons the old capture in the gate registry");
     check(take.status().phase == CoordinatorPhase::idle &&
               take.authorization().nextGeneration() == generationBefore,
           "epoch rejection consumed no generation");
@@ -399,8 +409,9 @@ void unobservedRestartReissuesSerial1WithNewEpoch() {
     // A fresh capture against the new epoch arms with the same
     // caller identity: the epoch, not the identity, told them apart.
     auto fresh = gate.capture(identity(), TakeSource::LocalForeground, true);
-    check(fresh.has_value() && fresh->epoch == newEpoch && fresh->serial == 1,
-          "fresh capture binds the new epoch at serial 1");
+    check(fresh.has_value() && fresh->issued() && session.poll().runEpoch == newEpoch &&
+              session.poll().planApplied == 1,
+          "fresh capture is issued under the new epoch at serial 1");
     check(gate.armFresh(*fresh, identity(),
                         ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-restart-2",
                                    take.authorization().nextGeneration()})
@@ -475,6 +486,174 @@ void wrongIssuerCannotUseAnotherGatesCapture() {
     check(!foreign.ok && foreign.freshness == FreshnessError::wrong_issuer,
           "foreign issuer rejected");
     check(second.status().phase == CoordinatorPhase::idle, "foreign arm touched no coordinator");
+    check(gateFirst.armFresh(*captured, identity(),
+                             ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-own", 1}).ok,
+          "owner gate can still arm its own capture after a foreign attempt");
+    check(gateFirst.stop().ok, "stop after foreign-issuer check");
+    session.stop();
+    untilStopped(session);
+}
+
+// The handle is opaque and move-only at the API level: no copy,
+// no default construction, no public approval fields to edit.
+// A moved-from handle fails closed without poisoning the entry,
+// so the moved-to handle still arms exactly once.
+void movedFromHandleFailsClosedAndMovedHandleArmsOnce() {
+    static_assert(!std::is_copy_constructible_v<FreshCapture>);
+    static_assert(!std::is_copy_assignable_v<FreshCapture>);
+    static_assert(!std::is_default_constructible_v<FreshCapture>);
+    static_assert(std::is_move_constructible_v<FreshCapture>);
+    static_assert(std::is_move_assignable_v<FreshCapture>);
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(captured.has_value() && captured->issued(), "capture issued");
+    FreshCapture moved = std::move(*captured);
+    check(!captured->issued() && moved.issued(), "move zeroes the source handle");
+    const auto fromMovedFrom = gate.armFresh(*captured, identity(),
+                                             ArmRequest{TakeSource::LocalForeground, true, roster(),
+                                                        "fresh-moved-from", 1});
+    check(!fromMovedFrom.ok && fromMovedFrom.freshness == FreshnessError::unknown_capture,
+          "moved-from handle fails closed");
+    check(take.status().phase == CoordinatorPhase::idle, "moved-from attempt armed nothing");
+    FreshCapture second = std::move(moved);
+    check(!moved.issued() && second.issued(), "second move zeroes its source");
+    FreshCapture assigned = std::move(second);
+    check(!second.issued() && assigned.issued(), "move construction zeroes its source");
+    FreshCapture reassigned = std::move(assigned);
+    assigned = std::move(reassigned);
+    check(!reassigned.issued() && assigned.issued(), "move assignment zeroes its source");
+    check(gate.armFresh(assigned, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-moved", 1}).ok,
+          "moved-to handle arms");
+    check(gate.stop().ok, "stop moved-handle take");
+    session.stop();
+    untilStopped(session);
+}
+
+// No field on a capture can be edited into validity: a capture
+// recorded for Phone / unconfirmed can only be armed by a request
+// matching that recorded approval, which the original gate then
+// rejects. Presenting a foreground request is an approval
+// mismatch that poisons the registry entry.
+void recordedApprovalCannotBeEditedIntoForeground() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto captured = gate.capture(identity(), TakeSource::Phone, false);
+    check(captured.has_value(), "capture records the presented source");
+    const auto edited = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-edited", 1});
+    check(!edited.ok && edited.freshness == FreshnessError::approval_mismatch &&
+              edited.authorization == TakeError::none,
+          "foreground request against a Phone capture is an approval mismatch");
+    check(gate.armFresh(*captured, identity(),
+                        ArmRequest{TakeSource::Phone, false, roster(), "fresh-edited", 1})
+                  .freshness == FreshnessError::poisoned,
+          "approval mismatch poisons the registry entry");
+    check(take.status().phase == CoordinatorPhase::idle &&
+              take.authorization().nextGeneration() == 1,
+          "edited approval consumed nothing");
+    session.stop();
+    untilStopped(session);
+}
+
+// A consumed capture cannot re-arm even when the coordinator is
+// stopped again and the same Session still polls the same epoch
+// and serial with a fresh generation available. This is the
+// copy-replay scenario with the copy removed: the gate registry,
+// not the handle, decides single use.
+void consumedCaptureCannotRearmAfterStop() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(gate.armFresh(*captured, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-once-1", 1}).ok,
+          "first arm succeeds");
+    check(gate.stop().ok, "stop armed take");
+    const auto replay = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-once-2", 2});
+    check(!replay.ok && replay.freshness == FreshnessError::consumed,
+          "consumed capture cannot re-arm after stop with a new generation");
+    check(take.status().phase == CoordinatorPhase::idle &&
+              take.authorization().nextGeneration() == 2,
+          "replay consumed no generation");
+    session.stop();
+    untilStopped(session);
+}
+
+// A changed query at arm poisons the capture and consumes
+// nothing; the next capture can arm normally.
+void queryChangeAtArmPoisonsCapture() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    const auto wrongQuery = gate.armFresh(
+        *captured, identity(1, 1, 7, 2),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-query", 1});
+    check(!wrongQuery.ok && wrongQuery.freshness == FreshnessError::query_mismatch,
+          "changed query at arm rejected");
+    check(gate.armFresh(*captured, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-query", 1})
+                  .freshness == FreshnessError::poisoned,
+          "query mismatch poisons the capture");
+    auto fresh = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(gate.armFresh(*fresh, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-query-2", 1}).ok,
+          "fresh capture arms after query poison");
+    check(gate.stop().ok, "stop after query scenario");
+    session.stop();
+    untilStopped(session);
+}
+
+// The registry is bounded: with every slot holding a live
+// capture, capture() fails closed instead of growing. Poisoning
+// one entry lets a later capture reclaim its slot (tokens are
+// never reused), and the reclaimed handle still fails closed.
+void captureRegistryExhaustionFailsClosed() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    std::vector<FreshCapture> live;
+    live.reserve(kMaxIssuedCaptures);
+    for (std::size_t i = 0; i < kMaxIssuedCaptures; ++i) {
+        auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+        check(captured.has_value(), "capture within registry capacity");
+        live.push_back(std::move(*captured));
+        check(live.back().issued(), "registry capture issued");
+    }
+    check(!gate.capture(identity(), TakeSource::LocalForeground, true).has_value(),
+          "capture beyond registry capacity fails closed");
+    check(take.status().phase == CoordinatorPhase::idle, "exhaustion armed nothing");
+    const auto poison = gate.armFresh(
+        live.front(), identity(1, 1, 7, 2),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-exhausted", 1});
+    check(!poison.ok && poison.freshness == FreshnessError::query_mismatch, "one entry poisoned");
+    auto reclaimed = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(reclaimed.has_value() && reclaimed->issued(), "dead slot is reclaimable");
+    check(gate.armFresh(live.front(), identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-exhausted", 1})
+                  .freshness == FreshnessError::unknown_capture,
+          "reclaimed handle fails closed");
+    check(gate.armFresh(*reclaimed, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-reclaimed", 1}).ok,
+          "reclaimed-slot capture arms");
+    check(gate.stop().ok, "stop reclaimed capture take");
     session.stop();
     untilStopped(session);
 }
@@ -491,6 +670,11 @@ int main() try {
     identityAndQueryChangesBlockBindAndBegin();
     unobservedRestartReissuesSerial1WithNewEpoch();
     wrongIssuerCannotUseAnotherGatesCapture();
+    movedFromHandleFailsClosedAndMovedHandleArmsOnce();
+    recordedApprovalCannotBeEditedIntoForeground();
+    consumedCaptureCannotRearmAfterStop();
+    queryChangeAtArmPoisonsCapture();
+    captureRegistryExhaustionFailsClosed();
     std::cout << "take_plan_freshness: foreground approval freshness over real Session receipts ok\n";
     return 0;
 } catch (const std::exception& error) {

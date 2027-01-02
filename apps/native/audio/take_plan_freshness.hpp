@@ -51,8 +51,22 @@
 // Session and coordinator must outlive the bridge. A
 // diagnostic receipt alone never authorizes a take: capture
 // still requires the explicit source and confirmation
-// values, and only armFresh forwards to the gate.
+// values, and only armFresh forwards to the gate. The
+// source / confirmation presented at capture are caller
+// assertions checked against a fresh poll; they are not proof
+// that a real foreground window owner approved the take. No
+// real host authorization is wired to this R&D gate, and that
+// owner proof remains pending. A capture is an opaque,
+// move-only handle to an entry in the issuing gate's own
+// bounded registry: it carries no epoch, serial, issuer,
+// identity or approval fields of its own, so a caller cannot
+// copy, clone, fabricate or edit one into validity. The gate
+// re-checks its registry entry and a fresh poll on every arm,
+// bind and begin, never a caller-supplied flag.
+#include <array>
+#include <atomic>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -77,12 +91,21 @@ using take_authorization::TakeTicket;
 // Caller-owned bounded query sequence, mirroring the JS
 // plan-receipt cache (PLAN_RECEIPT_QUERY_MAX). 0 is "unknown".
 inline constexpr std::uint64_t kMaxQuery = 2147483647;
+// Bound on outstanding issued captures per gate. No map, no
+// heap, no unbounded history: a fixed array, scanned linearly.
+// A capture is refused (fail closed) when every slot holds a
+// still-live capture; dead (consumed / poisoned) slots may be
+// reclaimed by a later capture, but capture tokens are never
+// reused, so a reclaimed handle still fails closed.
+inline constexpr std::size_t kMaxIssuedCaptures = 32;
 
 enum class FreshnessError {
     none,
     no_capture,        // No active approval (bind/begin before a fresh arm).
     consumed,          // This capture already armed a take.
     poisoned,          // This capture was invalidated by a freshness failure.
+    unknown_capture,   // Handle is moved-from, never issued by this gate,
+                       // or its registry slot was reclaimed after death.
     wrong_issuer,      // Capture was issued by a different coordinator's gate.
     approval_mismatch, // Arm request no longer matches the captured approval.
     identity_mismatch, // Re-presented run/revision/binding differ from capture.
@@ -113,20 +136,46 @@ inline bool isValidIdentity(const PlanIdentity& identity) noexcept {
            identity.query <= kMaxQuery;
 }
 
-// A review captured against one fresh poll. Mutable on purpose:
-// armFresh poisons or consumes it in place, so a stale copy held
-// by the caller cannot be replayed silently.
-struct FreshCapture {
-    PlanIdentity identity{};
-    std::uint64_t epoch = 0;   // Captured native Session run epoch.
-    std::uint64_t serial = 0;  // Captured accepted == applied serial.
-    std::uint64_t issuer = 0;  // Gate issuer that must arm from this capture.
-    TakeSource source = TakeSource::LocalForeground;
-    bool foregroundConfirmed = false;
-    bool poisoned = false;
-    bool consumed = false;
+// Opaque, move-only handle to one review captured against one
+// fresh poll. The handle itself carries only the issuing gate's
+// identity and a never-reused capture token; every approval
+// fact (identity, epoch, serial, issuer, source, confirmation)
+// lives in the issuing FreshTakeGate's bounded registry and is
+// re-checked there on armFresh. There are no public fields and
+// no public constructor, so a caller cannot fabricate, clone or
+// edit a capture: copying is deleted, moving zeroes the source
+// handle (which then fails closed as unknown_capture), and
+// armFresh judges the registry entry, never a caller flag.
+// issued() reports only that this handle still holds a token;
+// usability is a gate-side question (live / consumed / poisoned).
+class FreshCapture {
+public:
+    FreshCapture(const FreshCapture&) = delete;
+    FreshCapture& operator=(const FreshCapture&) = delete;
+    FreshCapture(FreshCapture&& other) noexcept
+        : gateId_(other.gateId_), token_(other.token_) {
+        other.gateId_ = 0;
+        other.token_ = 0;
+    }
+    FreshCapture& operator=(FreshCapture&& other) noexcept {
+        if (this != &other) {
+            gateId_ = other.gateId_;
+            token_ = other.token_;
+            other.gateId_ = 0;
+            other.token_ = 0;
+        }
+        return *this;
+    }
+    ~FreshCapture() = default;
 
-    bool usable() const noexcept { return epoch != 0 && serial != 0 && !poisoned && !consumed; }
+    bool issued() const noexcept { return gateId_ != 0 && token_ != 0; }
+
+private:
+    friend class FreshTakeGate;
+    FreshCapture(std::uint64_t gateId, std::uint64_t token) noexcept
+        : gateId_(gateId), token_(token) {}
+    std::uint64_t gateId_ = 0;
+    std::uint64_t token_ = 0;
 };
 
 struct FreshArmResult {
@@ -154,7 +203,7 @@ public:
     // every freshness check. Only the synthetic probe path is
     // exercised by tests; no device or host backend is involved.
     FreshTakeGate(MultiTrackTakeCoordinator& coordinator, fw::Session& session)
-        : coordinator_(coordinator), session_(session) {}
+        : coordinator_(coordinator), session_(session), gateId_(nextGateId()) {}
 
     fw::Session& session() noexcept { return session_; }
     const fw::Session& session() const noexcept { return session_; }
@@ -169,59 +218,88 @@ public:
     bool hasFreshApproval() const noexcept { return active_.has_value(); }
 
     // Capture a review, polling once. Returns nullopt unless the
-    // identity is valid and the fresh poll is running with a
-    // non-zero epoch and accepted == applied != 0. Capturing
-    // changes nothing in the
-    // coordinator and never touches a sink.
+    // identity is valid, a never-reused capture token is
+    // available, a registry slot is free (or a dead entry can be
+    // reclaimed) and the fresh poll is running with a non-zero
+    // epoch and accepted == applied != 0. The approval facts are
+    // recorded only in this gate's registry; the returned handle
+    // is an opaque token for that entry. Capturing changes
+    // nothing in the coordinator and never touches a sink.
     std::optional<FreshCapture> capture(PlanIdentity identity, TakeSource source,
-                                        bool foregroundConfirmed) const {
-        if (!isValidIdentity(identity)) return std::nullopt;
+                                        bool foregroundConfirmed) {
+        if (gateId_ == 0 || !isValidIdentity(identity)) return std::nullopt;
         const fw::Status status = session_.poll();
         if (status.phase != fw::Phase::running || status.runEpoch == 0 ||
             status.planAccepted == 0 || status.planApplied == 0 ||
             status.planAccepted != status.planApplied)
             return std::nullopt;
-        return FreshCapture{identity, status.runEpoch, status.planAccepted,
-                            coordinator_.authorization().issuer(), source,
-                            foregroundConfirmed, false, false};
+        const std::uint64_t token = nextCaptureToken();
+        if (token == 0) return std::nullopt; // Capture token space exhausted.
+        IssuedCapture* slot = findFreeSlot();
+        if (slot == nullptr) return std::nullopt; // All slots live: fail closed.
+        *slot = IssuedCapture{};
+        slot->occupied = true;
+        slot->gateId = gateId_;
+        slot->token = token;
+        slot->identity = identity;
+        slot->epoch = status.runEpoch;
+        slot->serial = status.planAccepted;
+        slot->issuer = coordinator_.authorization().issuer();
+        slot->source = source;
+        slot->foregroundConfirmed = foregroundConfirmed;
+        slot->state = IssuedCapture::State::live;
+        return FreshCapture{gateId_, token};
     }
 
-    // Arm through the original gate only when the capture is still
-    // usable, the re-presented identity and query match it, the
-    // request still matches the captured approval, and a fresh
-    // poll shows running with the captured epoch and accepted ==
-    // applied == captured serial. Any failure leaves the
-    // coordinator untouched; a freshness failure poisons the
-    // capture, a gate rejection does not.
-    FreshArmResult armFresh(FreshCapture& capture, PlanIdentity current,
+    // Arm through the original gate only when this gate's registry
+    // still holds a live entry for the handle, the re-presented
+    // identity and query match that entry, the request still
+    // matches the entry's approval, and a fresh poll shows running
+    // with the entry's epoch and accepted == applied == entry
+    // serial. Any failure leaves the coordinator untouched; a
+    // freshness failure poisons the registry entry (the handle
+    // cannot be edited back to life), a gate rejection neither
+    // poisons nor consumes it, so a wrong-generation arm may be
+    // retried with the same handle. A successful arm consumes
+    // the entry: presenting the same handle again fails closed.
+    FreshArmResult armFresh(const FreshCapture& capture, PlanIdentity current,
                             const ArmRequest& request) {
-        if (!capture.usable())
+        if (capture.gateId_ != gateId_) {
             return {false, TakeError::none,
-                    capture.consumed ? FreshnessError::consumed : FreshnessError::poisoned};
-        if (capture.issuer != coordinator_.authorization().issuer()) {
-            capture.poisoned = true;
+                    capture.gateId_ == 0 ? FreshnessError::unknown_capture
+                                         : FreshnessError::wrong_issuer};
+        }
+        IssuedCapture* entry = findIssued(capture);
+        if (entry == nullptr)
+            return {false, TakeError::none, FreshnessError::unknown_capture};
+        if (entry->state == IssuedCapture::State::consumed)
+            return {false, TakeError::none, FreshnessError::consumed};
+        if (entry->state == IssuedCapture::State::poisoned)
+            return {false, TakeError::none, FreshnessError::poisoned};
+        if (entry->issuer != coordinator_.authorization().issuer()) {
+            entry->state = IssuedCapture::State::poisoned;
             return {false, TakeError::none, FreshnessError::wrong_issuer};
         }
-        if (request.source != capture.source ||
-            request.foregroundConfirmed != capture.foregroundConfirmed) {
-            capture.poisoned = true;
+        if (request.source != entry->source ||
+            request.foregroundConfirmed != entry->foregroundConfirmed) {
+            entry->state = IssuedCapture::State::poisoned;
             return {false, TakeError::none, FreshnessError::approval_mismatch};
         }
         FreshnessError presentation = FreshnessError::none;
-        if (!presentationOk(current, capture.identity, presentation)) {
-            capture.poisoned = true;
+        if (!presentationOk(current, entry->identity, presentation)) {
+            entry->state = IssuedCapture::State::poisoned;
             return {false, TakeError::none, presentation};
         }
         FreshnessError pollError = FreshnessError::none;
-        if (!pollFresh(capture.epoch, capture.serial, pollError)) {
-            capture.poisoned = true;
+        if (!pollFresh(entry->epoch, entry->serial, pollError)) {
+            entry->state = IssuedCapture::State::poisoned;
             return {false, TakeError::none, pollError};
         }
         const TakeResult result = coordinator_.arm(request);
         if (!result.ok) return {false, result.error, FreshnessError::none};
-        capture.consumed = true;
-        active_ = ActiveApproval{capture.identity, capture.epoch, capture.serial, capture.issuer,
-                                 capture.source, capture.foregroundConfirmed};
+        entry->state = IssuedCapture::State::consumed;
+        active_ = ActiveApproval{entry->identity, entry->epoch, entry->serial, entry->issuer,
+                                 entry->source, entry->foregroundConfirmed};
         return {true, TakeError::none, FreshnessError::none};
     }
 
@@ -290,6 +368,66 @@ public:
     }
 
 private:
+    // Gate-owned record of one issued capture. This, not the
+    // handle, is the authority on usability: live entries may
+    // arm once, consumed entries never arm again, and poisoned
+    // entries never revive. Slots are reclaimed only after the
+    // entry is dead, and only when no free slot remains.
+    struct IssuedCapture {
+        enum class State { live, consumed, poisoned };
+        bool occupied = false;
+        std::uint64_t gateId = 0;
+        std::uint64_t token = 0;
+        PlanIdentity identity{};
+        std::uint64_t epoch = 0;
+        std::uint64_t serial = 0;
+        std::uint64_t issuer = 0;
+        TakeSource source = TakeSource::LocalForeground;
+        bool foregroundConfirmed = false;
+        State state = State::live;
+    };
+
+    // Process-wide, never reused (same scheme as
+    // TakeAuthorization's issuer ids): 0 on exhaustion, which
+    // makes every capture on that gate fail closed.
+    static std::uint64_t nextGateId() noexcept {
+        static std::atomic<std::uint64_t> counter{1};
+        std::uint64_t current = counter.load(std::memory_order_relaxed);
+        while (current != std::numeric_limits<std::uint64_t>::max()) {
+            if (counter.compare_exchange_weak(current, current + 1, std::memory_order_relaxed))
+                return current;
+        }
+        return 0;
+    }
+
+    std::uint64_t nextCaptureToken() noexcept {
+        if (captureTokenExhausted_ ||
+            nextCaptureToken_ == std::numeric_limits<std::uint64_t>::max()) {
+            captureTokenExhausted_ = true;
+            return 0;
+        }
+        return nextCaptureToken_++;
+    }
+
+    IssuedCapture* findIssued(const FreshCapture& capture) noexcept {
+        if (!capture.issued()) return nullptr;
+        for (IssuedCapture& entry : issued_) {
+            if (entry.occupied && entry.gateId == gateId_ && entry.token == capture.token_)
+                return &entry;
+        }
+        return nullptr;
+    }
+
+    IssuedCapture* findFreeSlot() noexcept {
+        for (IssuedCapture& entry : issued_) {
+            if (!entry.occupied) return &entry;
+        }
+        for (IssuedCapture& entry : issued_) {
+            if (entry.state != IssuedCapture::State::live) return &entry;
+        }
+        return nullptr;
+    }
+
     struct ActiveApproval {
         PlanIdentity identity{};
         std::uint64_t epoch = 0;
@@ -355,6 +493,10 @@ private:
     MultiTrackTakeCoordinator& coordinator_;
     fw::Session& session_;
     std::optional<ActiveApproval> active_;
+    std::uint64_t gateId_ = 0;
+    std::array<IssuedCapture, kMaxIssuedCaptures> issued_{};
+    std::uint64_t nextCaptureToken_ = 1;
+    bool captureTokenExhausted_ = false;
 };
 
 } // namespace fw::take_freshness
