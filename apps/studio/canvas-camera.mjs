@@ -87,6 +87,17 @@ export function canvasCamera({board,viewport,state,navigation,changed}) {
     project(x+dx,y+dy);
     changed(ds.scale);
   }
+  // ComfyUI_frontend f139c90 `Comfy.Canvas.ResetView`: 100% zoom at the
+  // origin. View state only — set the scale and project (0,0) through the
+  // same `project()` as every other camera move. Never touches
+  // `state.extent`, node positions, selection or any audio state.
+  function reset() {
+    stop();
+    if (!width || !height || !state.camera) return;
+    ds.scale=1;
+    project(0,0);
+    changed(ds.scale);
+  }
   // A command owns at most one pending frame. A new gesture takes control
   // immediately, including drags handled by other tools in the capture phase.
   function fit(target) {
@@ -132,7 +143,7 @@ export function canvasCamera({board,viewport,state,navigation,changed}) {
     if (navigation.mode==='standard' && !e.ctrlKey && !e.metaKey && e.target.closest('textarea,select,[contenteditable]')) return;
     apply(()=>wheel.processMouseWheel(e,navigation.mode==='standard'?'pan':'zoom'));
   }
-  return {present,grow,fit,panBy,zoom,navigateMap,scroll,minScale:ds.min_scale,maxScale:ds.max_scale,
+  return {present,grow,fit,panBy,zoom,reset,navigateMap,scroll,minScale:ds.min_scale,maxScale:ds.max_scale,
     dispose(){stop();wheel.dispose();}};
 }
 

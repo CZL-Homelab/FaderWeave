@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { tag } from '../console/ui.mjs';
+import { icon, tag } from '../console/ui.mjs';
 import { platform } from './host.mjs';
 import { affectedOutputs, canvasId, catalog, editGraph, presets, processorId } from '../../packages/routes/workflow.mjs';
 import { patchMenu, ALIASES } from './patch-menu.mjs';
@@ -270,6 +270,24 @@ export function graphTools(options) {
       frames.reproject();
       updateMap();
     }});
+    // ComfyUI_frontend f139c90 `Comfy.Canvas.ResetView`, view state only:
+    // 100% zoom at the origin. In-flow beside the zoom/Fit cluster, before
+    // the non-shrinking `.actions` so it stays inside a narrow viewport.
+    // No `data-action`: the global click dispatch must never see it. The
+    // handler only calls the camera, so selection and focus stay where
+    // the activator left them (a clicked button keeps its own focus).
+    const resetViewLabel=tr('复位视图','Reset view');
+    const resetViewButton=document.createElement('button');
+    resetViewButton.type='button';
+    resetViewButton.className='tool fx-reset-view-button';
+    resetViewButton.dataset.resetView='';
+    resetViewButton.title=resetViewLabel;
+    resetViewButton.setAttribute('aria-label',resetViewLabel);
+    resetViewButton.innerHTML=icon('reset',16)+resetViewLabel;
+    resetViewButton.addEventListener('click',()=>camera.reset());
+    const resetViewActions=viewport.parentElement.querySelector('.graph-tools .actions');
+    if (resetViewActions?.parentNode) resetViewActions.parentNode.insertBefore(resetViewButton,resetViewActions);
+    else viewport.parentElement.querySelector('.graph-tools')?.append(resetViewButton);
     // The persistent node library only ever adds detached drafts through
     // the same command('add') path as the background search menu. A drop
     // on a rack or card stays detached too: the draft scope mechanism
@@ -651,6 +669,7 @@ export function graphTools(options) {
       },
       dispose() {
         if (mounted?.viewport===viewport) mounted=null;
+        resetViewButton.remove();
         menu.close();
         nav.dispose();
         camera.dispose();
