@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -288,6 +289,21 @@ void validatesCompleteBatchBeforeAssemblerAndPreservesMute() {
           "producer: infinity reports exact track/frame/channel");
     assertUntouched("producer: non-finite source leaves all state unchanged");
 
+    // A bad last (Guest) track after two valid tracks must fail the whole
+    // batch before any chunk is stored in the assembler.
+    auto badGuest = gFrames;
+    badGuest[1].r = std::numeric_limits<float>::quiet_NaN();
+    const std::array<CaptureTrackBlock, 3> badLastBatch{{
+        goodBatch[0], goodBatch[1],
+        CaptureTrackBlock{TrackKind::Guest, badGuest}}};
+    const auto badLastResult = push(badLastBatch, 0, kFrames);
+    expectReject(badLastResult, CaptureBlockError::non_finite,
+                 "producer: non-finite last track rejects the whole batch");
+    check(badLastResult.trackIndex == 2 && badLastResult.frameIndex == 1 &&
+              badLastResult.channelIndex == 1,
+          "producer: bad last track reports its exact track/frame/channel");
+    assertUntouched("producer: bad last track leaves assembler/staging/sinks untouched");
+
     // A valid batch with Host muted commits once through the real assembler;
     // it performs no allocation and writes no sink directly.
     const std::array<bool, 3> mutes{{false, true, false}};
@@ -479,18 +495,69 @@ void oldProducerCannotPolluteNewTake() {
           "new take completes and seals only its own sinks");
 }
 
+void producerTransformPreservesFiniteExtremeBitsWithoutAllocation() {
+    auto programme = std::make_unique<MemorySink>();
+    auto host = std::make_unique<MemorySink>();
+    auto guest = std::make_unique<MemorySink>();
+    auto take = std::make_unique<MultiTrackTakeCoordinator>(kBytesPerFrame);
+    auto staging = std::make_unique<MultiTrackStaging>(4, 3, kBytesPerFrame, kFrames);
+    const TakeTicket ticket = startThreeTake(*take, *staging, *programme, *host, *guest,
+                                             "capture-producer-extremes", 1);
+    auto assembler = std::make_unique<SameClockStemAssembler>(*staging, *take,
+                                                              kBytesPerFrame, kFrames);
+    auto producer = std::make_unique<SameClockSyntheticBlockProducer>(*assembler);
+    const auto roster = programmeHostGuest();
+    check(producer->bind(1, ticket, kDomain, roster), "producer-extremes: binds plan");
+
+    constexpr std::array<std::uint32_t, 8> kBits{
+        0x00000000u, 0x80000000u, 0x00000001u, 0x80000001u,
+        0x007FFFFFu, 0x00800000u, 0x7F7FFFFFu, 0xFF7FFFFFu};
+    auto fromBits = [](std::uint32_t bits) { return std::bit_cast<float>(bits); };
+    std::array<Frame, kFrames> pFrames{}, hFrames{}, gFrames{};
+    for (std::size_t i = 0; i < kFrames; ++i) {
+        pFrames[i] = Frame{fromBits(kBits[i * 2]), fromBits(kBits[i * 2 + 1])};
+        hFrames[i] = Frame{fromBits(kBits[(i * 2 + 1) % kBits.size()]),
+                           fromBits(kBits[(i * 2 + 2) % kBits.size()])};
+        gFrames[i] = Frame{fromBits(kBits[(i * 2 + 3) % kBits.size()]),
+                           fromBits(kBits[(i * 2 + 4) % kBits.size()])};
+    }
+    const std::array<CaptureTrackBlock, 3> batch{{
+        CaptureTrackBlock{TrackKind::Programme, pFrames},
+        CaptureTrackBlock{TrackKind::Host, hFrames},
+        CaptureTrackBlock{TrackKind::Guest, gFrames}}};
+    const auto pushed = withoutAllocations(
+        [&] { return producer->pushBlock(ticket, kDomain, batch, 0, kFrames); });
+    check(pushed.ok && pushed.committed,
+          "producer-extremes: complete batch with finite extremes commits");
+
+    StagingWriterAdapter writer(*staging, *take);
+    check(writer.bind(ticket) && writer.pumpOnce().ok,
+          "producer-extremes: writer delivers the extreme-bit block");
+    check(programme->appends.size() == 1 && programme->appends[0].bytes == packedExpected(pFrames) &&
+              host->appends.size() == 1 && host->appends[0].bytes == packedExpected(hFrames) &&
+              guest->appends.size() == 1 && guest->appends[0].bytes == packedExpected(gFrames),
+          "producer-extremes: every finite extreme/subnormal/signed-zero stays bit-exact");
+    const auto& out = programme->appends[0].bytes;
+    check(out.size() == kFrames * kCaptureBytesPerFrame &&
+              out[0] == 0x00 && out[1] == 0x00 && out[2] == 0x00 && out[3] == 0x00 &&
+              out[4] == 0x00 && out[5] == 0x00 && out[6] == 0x00 && out[7] == 0x80,
+          "producer-extremes: +0 and -0 bytes preserve the sign bit little-endian");
+}
+
 } // namespace
 
 int main() {
     try {
         validatesCompleteBatchBeforeAssemblerAndPreservesMute();
+        producerTransformPreservesFiniteExtremeBitsWithoutAllocation();
         oldProducerCannotPolluteNewTake();
     } catch (const std::exception& e) {
         std::cerr << "Failed: " << e.what() << '\n';
         return 1;
     }
-    std::cout << "Multitrack capture producer passed (whole-batch role/shape/finite/frame validation, "
-                 "wrong ticket/clock/duplicate/half rejection, zero-allocation push, existing mute, "
-                 "no direct sink, stale producer isolated from new take).\n";
+    std::cout << "Multitrack capture producer passed (whole-batch role/shape/finite/frame validation "
+                 "including bad last track, wrong ticket/clock/duplicate/half rejection, "
+                 "zero-allocation bit-exact push, existing mute, no direct sink, stale producer "
+                 "isolated from new take).\n";
     return 0;
 }
