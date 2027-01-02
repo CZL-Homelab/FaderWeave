@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Native denoise bypass, reset and stereo-isolation boundary probe.
+// Native denoise bypass, reset, route-isolation and malformed-input probe.
 // Compile directly with g++:
 //   g++ -std=c++20 -Iapps/native tests/desktop/native_denoise_boundary_tests.cpp
 //       apps/native/audio/effects.cpp apps/native/audio/mixer.cpp
@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -161,6 +162,132 @@ void oneSidedStereo() {
         check(activeSignal, "one-sided denoise keeps the active stereo side live");
     }
 }
+Matrix routes(double range0, double range1, bool open0 = true, bool open1 = true,
+              double threshold0 = -40, double threshold1 = -40) {
+    Matrix m;
+    m.inputs = m.outputs = 2;
+    if (open0) m.sends[0][0] = {1, 1};
+    if (open1) m.sends[1][1] = {1, 1};
+    fx::Draft left, right;
+    const std::array<double, 2> p0{threshold0, range0}, p1{threshold1, range1};
+    check(left.append(L"denoise", 0, 0, p0), "valid left denoise instruction");
+    check(right.append(L"denoise", 0, 0, p1), "valid right denoise instruction");
+    check(m.effects.attach(0, 0, left), "attach left denoise route");
+    check(m.effects.attach(1, 1, right), "attach right denoise route");
+    return m;
+}
+
+// Mirror Session::run: coalesce through Matrix::replace before handing a plan
+// to the audio thread, then clear transient restart flags in the control copy.
+void applyRoutes(Mixer& mixer, Matrix& control, const Matrix& next) {
+    Matrix pending = control;
+    pending.replace(next);
+    Matrix applied = pending;
+    control = pending;
+    control.restart = {};
+    mixer.apply(applied);
+}
+
+void feedRoutes(Mixer& mixer, Frame a, Frame b, unsigned blocks, Block& outA, Block& outB) {
+    Block inA, inB;
+    inA.fill(a);
+    inB.fill(b);
+    for (unsigned i = 0; i < blocks; ++i) {
+        mixer.capture(0, inA);
+        mixer.capture(1, inB);
+        mixer.render(0, outA);
+        mixer.render(1, outB);
+    }
+}
+
+void routeIsolationAndMute() {
+    const auto stable = routes(20, 20);
+    check(!fx::rewired(stable.effects.rack(0, 0),
+                       routes(14, 20, true, true, -38).effects.rack(0, 0)),
+          "nonzero denoise parameter edits stay off the bypass boundary");
+
+    auto mixer = std::make_unique<Mixer>();
+    Matrix control = stable;
+    mixer->apply(control);
+    Block outA, outB;
+    // Two distinct synthetic sources: left-only and right-only room tone.
+    feedRoutes(*mixer, {0.001f, 0}, {0, 0.001f}, 55, outA, outB);
+    feedRoutes(*mixer, {0.003f, 0}, {0, 0.003f}, 20, outA, outB);
+    check(outA.back().l > 0.0025f, "route A learned its quiet floor");
+    check(outB.back().r > 0.0025f, "route B learned its quiet floor");
+
+    // Continuous nonzero parameter edits on one source must not clear either
+    // route or enter the zero-range bypass path.
+    for (const auto& next : {routes(18, 20, true, true, -38),
+                             routes(14, 20, true, true, -36),
+                             routes(10, 20, true, true, -35)}) {
+        applyRoutes(*mixer, control, next);
+        feedRoutes(*mixer, {0.003f, 0}, {0, 0.003f}, 8, outA, outB);
+    }
+    feedRoutes(*mixer, {0.003f, 0}, {0, 0.003f}, 12, outA, outB);
+    check(outA.back().l > 0.0025f, "nonzero continuous edits kept route A history");
+    check(outB.back().r > 0.0025f, "editing route A did not reset route B");
+
+    // Bypassing A is bit-exact and must leave B's learned history alone.
+    applyRoutes(*mixer, control, routes(0, 20, true, true, -35));
+    feedRoutes(*mixer, {0.003f, 0}, {0, 0.003f}, 20, outA, outB);
+    check(outA.back().l == 0.003f && outA.back().r == 0,
+          "route A bypass is bit-exact while route B is live");
+    check(outB.back().r > 0.0025f, "bypassing route A left route B learned");
+
+    // Reopening A starts from fresh history; B is untouched.
+    applyRoutes(*mixer, control, routes(20, 20));
+    feedRoutes(*mixer, {0.003f, 0}, {0, 0.003f}, 20, outA, outB);
+    check(std::isfinite(outA.back().l) && outA.back().l > 0.0001f && outA.back().l < 0.0018f,
+          "reopened route A relearns instead of reusing bypass-era history");
+    check(outB.back().r > 0.0025f, "reopening route A did not reset route B");
+
+    // Muting A closes only that route. Editing its parked rack while muted
+    // must not reset the isolated live route B.
+    applyRoutes(*mixer, control, routes(20, 20, false, true));
+    feedRoutes(*mixer, {0.003f, 0}, {0, 0.003f}, 20, outA, outB);
+    for (const auto s : outA) check(s.l == 0 && s.r == 0, "muted route A stays silent");
+    check(outB.back().r > 0.0025f, "muting route A left route B learned");
+
+    applyRoutes(*mixer, control, routes(12, 20, false, true, -35));
+    applyRoutes(*mixer, control, routes(9, 20, false, true, -34));
+    feedRoutes(*mixer, {0.003f, 0}, {0, 0.003f}, 12, outA, outB);
+    for (const auto s : outA) check(s.l == 0 && s.r == 0, "muted route edits stay silent");
+    check(outB.back().r > 0.0025f, "editing muted route A did not reset route B");
+
+    applyRoutes(*mixer, control, routes(20, 20));
+    feedRoutes(*mixer, {0.003f, 0}, {0, 0.003f}, 20, outA, outB);
+    check(std::isfinite(outA.back().l) && outA.back().l > 0.0001f && outA.back().l < 0.0018f,
+          "reopened muted route A starts fresh");
+    check(outB.back().r > 0.0025f, "reopening muted route A did not reset route B");
+}
+
+void nonFiniteInputRecovery() {
+    const auto active = plan(20);
+    const auto rack = active.effects.rack(0, 0);
+    auto engine = std::make_unique<fx::Engine>();
+    Block block;
+    block.fill({0, 0});
+    block[1] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()};
+    block[2] = {-std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()};
+    block[3] = {std::numeric_limits<float>::max(), -std::numeric_limits<float>::max()};
+    engine->process(rack, block);
+    for (const auto s : block)
+        check(std::isfinite(s.l) && std::isfinite(s.r) &&
+              std::abs(s.l) <= 65536.f && std::abs(s.r) <= 65536.f,
+              "denoise output stays finite on malformed input");
+    for (int i = 0; i < 10; ++i) {
+        block.fill({0.05f, 0});
+        engine->process(rack, block);
+    }
+    check(std::isfinite(block.back().l) && block.back().l > 0.04f,
+          "denoise recovers after malformed input instead of staying silent");
+
+    Frame direct{std::numeric_limits<float>::quiet_NaN(), -std::numeric_limits<float>::infinity()};
+    engine->process({}, {&direct, 1});
+    check(direct.l == 0 && direct.r == 0, "empty rack sanitizes malformed input");
+}
+
 } // namespace
 
 int main() {
@@ -169,6 +296,8 @@ int main() {
     bypassFromStart();
     engineBypassReset();
     oneSidedStereo();
+    routeIsolationAndMute();
+    nonFiniteInputRecovery();
     std::cout << "native denoise boundary: ok\n";
     return 0;
 }
