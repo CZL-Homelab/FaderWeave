@@ -5,14 +5,39 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <iostream>
+#include <new>
 #include <type_traits>
 #include <vector>
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+#if defined(__GNUC__) && !defined(__clang__)
+// GCC 16 flags our test-wide malloc-backed operator new/delete pair when
+// inlined into library vectors even though both sides are replaced together.
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
 
 using namespace fw;
 using LA = LatencyAlignment;
 using Node = LA::Node;
 using NodeClass = LA::NodeClass;
+
+static bool g_forbidAlloc = false;
+static int g_forbiddenAllocations = 0;
+void* operator new(std::size_t bytes) {
+    if (g_forbidAlloc) ++g_forbiddenAllocations;
+    void* p = std::malloc(bytes == 0 ? 1 : bytes);
+    if (!p) throw std::bad_alloc{};
+    return p;
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void* operator new[](std::size_t bytes) { return ::operator new(bytes); }
+void operator delete[](void* p) noexcept { ::operator delete(p); }
+void operator delete[](void* p, std::size_t) noexcept { ::operator delete(p); }
 
 static_assert(!std::is_copy_constructible_v<LatencyCompensatorBank>,
               "bank cannot be copied");
@@ -158,6 +183,77 @@ int main() {
         std::vector<Frame> out(64);
         CHECK(b.process(ticket, 1, 3, impulseBlock(64, 0), out));
         CHECK(firstNonzeroL(out) == 37);
+    }
+    // Legal zero-compensation edge: in-place and empty spans return without
+    // copying, writing or allocating; distinct spans still copy. Wrong
+    // ticket, unknown edge, size mismatch and partial overlap publish nothing.
+    {
+        LatencyCompensatorBank b;
+        CHECK(b.prepare(fanPlan(1, 37))); // 1->3 delay 37, 2->3 legal zero.
+        const auto ticket = b.currentTicket();
+
+        std::vector<Frame> inplace = impulseBlock(32, 7);
+        const auto snapshot = inplace;
+        std::vector<Frame> copyIn = impulseBlock(24, 5);
+        std::vector<Frame> copyOut(copyIn.size(), Frame{9.0f, 9.0f});
+        g_forbiddenAllocations = 0;
+        g_forbidAlloc = true;
+        const bool inPlaceOk = b.process(
+            ticket, 2, 3, std::span<const Frame>(inplace.data(), inplace.size()),
+            std::span<Frame>(inplace.data(), inplace.size()));
+        const bool emptyOk =
+            b.process(ticket, 2, 3, std::span<const Frame>{}, std::span<Frame>{});
+        const bool copyOk = b.process(ticket, 2, 3, copyIn, copyOut);
+        g_forbidAlloc = false;
+        CHECK(inPlaceOk && emptyOk && copyOk);
+        CHECK(g_forbiddenAllocations == 0);
+        CHECK(framesEqual(inplace, snapshot));
+        CHECK(framesEqual(copyOut, copyIn));
+
+        std::vector<Frame> refused = snapshot;
+        const auto inSpan = std::span<const Frame>(refused.data(), refused.size());
+        const auto outSpan = std::span<Frame>(refused.data(), refused.size());
+        CHECK(!b.process(LatencyCompensatorBank::Ticket{ticket.owner, ticket.generation + 1},
+                         2, 3, inSpan, outSpan));
+        CHECK(!b.process(LatencyCompensatorBank::Ticket{ticket.owner + 1, ticket.generation},
+                         2, 3, inSpan, outSpan));
+        CHECK(!b.process(ticket, 2, 9, inSpan, outSpan));
+        CHECK(framesEqual(refused, snapshot));
+
+        std::vector<Frame> shared(16, Frame{9.0f, 9.0f});
+        shared[0] = Frame{1.0f, 0.0f};
+        CHECK(!b.process(ticket, 2, 3, std::span<const Frame>(shared.data(), 8),
+                         std::span<Frame>(shared.data() + 4, 8)));
+        CHECK(shared[0].l == 1.0f && shared[4].l == 9.0f && shared[11].r == 9.0f);
+
+        auto smallInput = impulseBlock(8, 0);
+        std::vector<Frame> wrongOut(4, Frame{9.0f, 9.0f});
+        CHECK(!b.process(ticket, 2, 3, smallInput, wrongOut));
+        CHECK(wrongOut[0].l == 9.0f && wrongOut[3].r == 9.0f);
+
+#if defined(__linux__)
+        // A read-only page accepted as both spans proves no store occurs.
+        const long pageSize = sysconf(_SC_PAGESIZE);
+        CHECK(pageSize > 0);
+        if (pageSize > 0) {
+            void* page = mmap(nullptr, static_cast<std::size_t>(pageSize),
+                              PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            CHECK(page != MAP_FAILED);
+            if (page != MAP_FAILED) {
+                auto* frames = static_cast<Frame*>(page);
+                frames[0] = Frame{0.25f, -0.5f};
+                frames[1] = Frame{-0.0f, 1.25f};
+                CHECK(mprotect(page, static_cast<std::size_t>(pageSize), PROT_READ) == 0);
+                CHECK(b.process(ticket, 2, 3, std::span<const Frame>(frames, 2),
+                                std::span<Frame>(const_cast<Frame*>(frames), 2)));
+                CHECK(mprotect(page, static_cast<std::size_t>(pageSize),
+                               PROT_READ | PROT_WRITE) == 0);
+                CHECK(frames[0].l == 0.25f && frames[0].r == -0.5f);
+                CHECK(frames[1].l == 0.0f && frames[1].r == 1.25f);
+                CHECK(munmap(page, static_cast<std::size_t>(pageSize)) == 0);
+            }
+        }
+#endif
     }
     // Peak budget: steady ring budget plus a full replacement staging
     // build; this is a ring+metadata budget, not RSS.

@@ -59,7 +59,9 @@ namespace fw {
 // process() is realtime-safe: no lock, allocation or I/O, O(maxNonZeroEdges)
 // lookup. It returns false (and publishes nothing) for foreign/stale
 // tickets, unknown edges, size mismatches and partially overlapping spans;
-// callers must not publish on false. Fully in-place spans are safe.
+// callers must not publish on false. Fully in-place spans are safe; a legal
+// zero-compensation edge returns immediately for in-place or empty spans
+// without copying or writing.
 class LatencyCompensatorBank {
 public:
     struct Entry {
@@ -173,6 +175,10 @@ private:
             return false;
         if (frames == 0) { // Legal zero-compensation edge: transparent.
             if (!spansOk(input, output)) return false;
+            // Identical in-place spans already hold the result and empty
+            // spans have nothing to copy: both are true zero-copy paths with
+            // no stores. Only distinct non-overlapping spans need a copy.
+            if (input.empty() || input.data() == output.data()) return true;
             for (std::size_t i = 0; i < input.size(); ++i) output[i] = input[i];
             return true;
         }
