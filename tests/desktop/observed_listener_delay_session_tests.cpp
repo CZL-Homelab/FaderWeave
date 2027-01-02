@@ -1146,6 +1146,91 @@ int main() {
         CHECK(firstNonzero(peerTailOut) == 6);
     }
 
+    // End-to-end synthetic failure-close boundary in the observed dual-lane
+    // session: a delayed-edge call whose input/output spans partially overlap
+    // is refused mid-stream without publishing, draining or advancing either
+    // lane's pending history. The following segmented blocks still emit the
+    // original lane-0 and peer lane-1 pulses at their exact frame positions,
+    // and the same-lane zero-delay alias path is unaffected (no extra write
+    // or history drain).
+    {
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        open(matrix, InputId::HostMic, 2);
+        ObservedListenerDelaySession session;
+        CHECK(session.configure(0, 1, matrix, trusted(1), delayPlan(37),
+                                bindBoth(InputId::HostMic)));
+        CHECK(session.configure(1, 1, matrix, trusted(2), delayPlan(11),
+                                bindBoth(InputId::HostMic)));
+        const auto lane0Ticket = session.currentTicket(0);
+        const auto lane1Ticket = session.currentTicket(1);
+        const auto lane0Epoch = session.epoch(0);
+        const auto lane1Epoch = session.epoch(1);
+
+        // Two segmented blocks establish pending history on both lanes: a
+        // lane-0 impulse at global frame 2 (37-frame delay) and a lane-1
+        // impulse at global frame 0 (11-frame delay).
+        auto first0a = std::vector<Frame>(2, Frame{0.0f, 0.0f});
+        auto first0aOut = std::vector<Frame>(2, Frame{0.0f, 0.0f});
+        CHECK(session.process(0, lane0Ticket, InputId::HostMic, 1, 3,
+                              first0a, first0aOut));
+        std::vector<Frame> first0b(18, Frame{0.0f, 0.0f});
+        first0b[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(0, lane0Ticket, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(first0b.data(), first0b.size()),
+                              std::span<Frame>(first0b.data(), first0b.size())));
+        CHECK(firstNonzero(first0b) == -1);
+        std::vector<Frame> first1(5, Frame{0.0f, 0.0f});
+        first1[0] = Frame{-0.75f, 0.25f};
+        CHECK(session.process(1, lane1Ticket, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(first1.data(), first1.size()),
+                              std::span<Frame>(first1.data(), first1.size())));
+        CHECK(firstNonzero(first1) == -1);
+
+        // Refused delayed-edge partial overlap on lane 0: 8-frame input at
+        // offset 0 and 8-frame output at offset 4 overlap. Output storage is
+        // bit-for-bit untouched and no lane state changes.
+        std::vector<Frame> shared(16, Frame{9.0f, 9.0f});
+        shared[0] = Frame{0.25f, -0.5f};
+        shared[7] = Frame{0.75f, 0.25f};
+        const auto sharedBefore = shared;
+        CHECK(!session.process(0, lane0Ticket, InputId::HostMic, 1, 3,
+                               std::span<const Frame>(shared.data(), 8),
+                               std::span<Frame>(shared.data() + 4, 8)));
+        CHECK(sameFrames(shared, sharedBefore));
+        CHECK(session.epoch(0) == lane0Epoch &&
+              session.epoch(1) == lane1Epoch);
+        CHECK(session.currentTicket(0) == lane0Ticket &&
+              session.currentTicket(1) == lane1Ticket);
+
+        // A wrong-owner refusal on the same delayed edge also publishes
+        // nothing and leaves both histories intact.
+        ObservedListenerDelaySession other;
+        CHECK(other.configure(0, 1, matrix, trusted(1), delayPlan(19),
+                              bindBoth(InputId::HostMic)));
+        const auto otherTicket = other.currentTicket(0);
+        auto refused = std::vector<Frame>(8, Frame{9.0f, 9.0f});
+        CHECK(!session.process(0, otherTicket, InputId::HostMic, 1, 3,
+                               impulse(8), refused));
+        CHECK(refused.front().l == 9.0f && refused.back().r == 9.0f);
+
+        // Continue lane 0 in segmented blocks: the pending impulse at global
+        // frame 2 emerges at global 39, i.e. 19 frames into a block that
+        // starts at global 20. The refused partial overlap did not consume
+        // or advance the delay line, and lane 1's pending tail still surfaces
+        // at local frame 6.
+        const auto tail0 = run(session, 0, lane0Ticket, InputId::HostMic,
+                               std::vector<Frame>(40, Frame{0.0f, 0.0f}));
+        CHECK(firstNonzero(tail0) == 19);
+        CHECK(tail0[19].l == 1.0f && tail0[19].r == 0.5f);
+        const auto tail1 = run(session, 1, lane1Ticket, InputId::HostMic,
+                               std::vector<Frame>(64, Frame{0.0f, 0.0f}));
+        CHECK(firstNonzero(tail1) == 6);
+        CHECK(tail1[6].l == -0.75f && tail1[6].r == 0.25f);
+        CHECK(session.epoch(0) == lane0Epoch &&
+              session.epoch(1) == lane1Epoch);
+    }
+
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "observed_listener_delay_session_tests: ok\n";
     return 0;
