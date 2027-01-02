@@ -299,6 +299,32 @@ void ackPermanentlyEndsAcceptance() {
           "acceptance resumes only after start resets the ack");
 }
 
+void beginDrainDoesNotAcknowledgeProducerQuiescence() {
+    MultiTrackStaging staging(2, 2, 2, 4);
+    const TakeTicket ticket{1, 1};
+    check(staging.start(1, ticket), "start");
+    const auto p = pattern(2, 2, 0x11), h = pattern(2, 2, 0x77);
+    check(staging.tryEnqueue(ticket, framesOf({&p, &h}), 2, 0, noMute) == StagingError::none,
+          "enqueue before consumer drain");
+    check(staging.beginDrain(), "beginDrain from open");
+    check(staging.status().phase == StagingPhase::draining, "beginDrain enters draining");
+    check(!staging.status().producerQuiesced, "beginDrain never acknowledges producer quiescence");
+    StagedBlockView view;
+    check(staging.tryDequeue(view), "dequeue closes draining ring");
+    check(staging.status().phase == StagingPhase::closed, "drained ring closed");
+    check(!staging.status().producerQuiesced, "consumer drain left producer ack owed");
+    check(staging.beginDrain(), "beginDrain is true on closed");
+
+    MultiTrackStaging aborting(2, 2, 2, 4);
+    const TakeTicket t2{1, 2};
+    check(aborting.start(1, t2), "start aborting");
+    check(aborting.requestAbort(t2, StagingAbortReason::overflow), "request abort");
+    check(!aborting.beginDrain(), "beginDrain refuses while aborting");
+    check(!aborting.status().producerQuiesced, "refused beginDrain leaves producer ack owed");
+    aborting.producerStop();
+    check(aborting.completeAbort(t2), "real producer ack completes abort");
+}
+
 void abortReasonIsFrozenAtFirstSuccessAndTakeScoped() {
     MultiTrackStaging staging(2, 2, 2, 4);
     const TakeTicket ticket{1, 1};
@@ -532,6 +558,7 @@ int main() {
         twoThreadSpscDeliversInOrder(1);
         twoThreadSpscDeliversInOrder(2);
         ackPermanentlyEndsAcceptance();
+        beginDrainDoesNotAcknowledgeProducerQuiescence();
         abortReasonIsFrozenAtFirstSuccessAndTakeScoped();
         terminalSameTicketRequestAbortPreservesSealedReason();
         twoThreadAbortInterleavingDiscardsSafely();

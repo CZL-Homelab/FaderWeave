@@ -46,6 +46,7 @@ public:
     std::vector<std::uint32_t> seals;
     std::size_t failOnCall = 0; // 0 means never fail.
     std::size_t calls = 0;
+    bool failSeal = false;
 
     bool append(std::span<const std::uint8_t> bytes, std::uint32_t firstFrame) noexcept override {
         ++calls;
@@ -54,7 +55,7 @@ public:
     }
     bool seal(std::uint32_t committed) noexcept override {
         seals.push_back(committed);
-        return true;
+        return !failSeal;
     }
 };
 
@@ -366,6 +367,9 @@ void sinkFailureSealsCommonPrefixAndBlocksFinish() {
           "core sealed both sinks once to the 2-frame common prefix");
     check(!adapter.drainAndFinish().ok, "finish is blocked after a sink failure");
     check(programme.seals.size() == 1, "blocked finish adds no seal");
+    check(!adapter.bind(ticket), "failed adapter refuses rebind");
+    check(adapter.phase() == WriterPhase::failed && adapter.error() == WriterError::sink,
+          "failed rebind preserves the first failure and phase");
 
     // Same failure through drainAndFinish: stopDrain must not
     // turn a failed drain into a finish.
@@ -452,8 +456,8 @@ void failedSinkFailureClosesStagingViaAckPreservingError() {
 }
 
 void failedDrainSinkFailureClosesStaging() {
-    // stopDrain() already acked the producer, so the staging close
-    // from a drain failure completes immediately after the request.
+    // The writer's consumer-side drain must not acknowledge producer
+    // quiescence, so cleanup still waits for the real producer ack.
     RecordingSink programme, host;
     programme.failOnCall = 2;
     MultiTrackTakeCoordinator take(2);
@@ -475,7 +479,10 @@ void failedDrainSinkFailureClosesStaging() {
     check(staging.status().phase == StagingPhase::draining, "ring left draining, not closed");
     checkEq(staging.status().pending, 1, "one block still pending after the failed drain");
     check(adapter.requestAbort(StagingAbortReason::interrupted), "request abort from drain failure");
-    check(adapter.completeAbort().ok, "stopDrain ack lets the close complete at once");
+    check(!staging.status().producerQuiesced, "consumer drain did not ack the producer");
+    check(!adapter.completeAbort().ok, "drain cleanup waits for the producer ack");
+    staging.producerStop();
+    check(adapter.completeAbort().ok, "producer ack completes the drain cleanup");
     check(adapter.phase() == WriterPhase::failed && adapter.error() == WriterError::sink,
           "drain cleanup preserves the sink failure");
     check(staging.status().phase == StagingPhase::aborted, "staging aborted after drain failure");
@@ -502,8 +509,8 @@ void failedAdapterWithTerminalCoordinatorClosesStagingOnly() {
     check(take.status().phase == CoordinatorPhase::idle && programme.seals.size() == 1,
           "stop sealed the sinks exactly once");
     const WriterResult failed = adapter.pumpOnce();
-    check(!failed.ok && failed.error == WriterError::wrong_state && failed.hadBlock,
-          "push against a stopped coordinator fails the adapter");
+    check(!failed.ok && failed.error == WriterError::wrong_state && !failed.hadBlock,
+          "push against a stopped coordinator fails before dequeue");
     check(adapter.phase() == WriterPhase::failed && staging.status().phase == StagingPhase::open,
           "adapter failed, staging still open");
     check(adapter.requestAbort(StagingAbortReason::interrupted), "request abort from failed");
@@ -579,6 +586,162 @@ void threadedFailedWriterProducerKeepsTrying() {
           "threaded sinks sealed exactly once to 2 frames");
 }
 
+void staleAdapterCannotFinishOrUnmuteNewerTake() {
+    // Stale drainAndFinish must not finish a newer take.
+    {
+        RecordingSink p1, h1, p2, h2;
+        MultiTrackTakeCoordinator take(2);
+        MultiTrackStaging staging(2, 2, 2, 2);
+        const TakeTicket ticket1 = runningTake(take, staging, p1, h1, "writer-16");
+        StagingWriterAdapter oldAdapter(staging, take);
+        check(oldAdapter.bind(ticket1), "bind old adapter for finish test");
+        check(staging.stopDrain(), "old ring closes empty");
+        check(staging.status().phase == StagingPhase::closed, "old ring closed");
+        check(take.stop().ok, "stop old take");
+        const auto roster = programmeHost();
+        check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "writer-17", 2}).ok,
+              "arm newer take");
+        check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &p2},
+                                       SinkBinding{TrackKind::Host, &h2}}), "writer-17", 2).ok,
+              "bind newer sinks");
+        const auto [begun, ticket2] = take.begin(2);
+        check(begun.ok && ticket2.has_value(), "begin newer take");
+        const WriterResult stale = oldAdapter.drainAndFinish();
+        check(!stale.ok && take.status().phase == CoordinatorPhase::running,
+              "stale adapter cannot finish the newer take");
+        check(p2.seals.empty() && h2.seals.empty(), "stale finish seals no newer sink");
+        check(oldAdapter.phase() == WriterPhase::failed && oldAdapter.error() == WriterError::stale_ticket,
+              "stale finish fails the old adapter");
+        check(take.finish().ok, "newer take still finishes normally");
+    }
+
+    // Stale pumpOnce must not dequeue or unmute the newer take before
+    // its push is rejected.
+    {
+        RecordingSink p1, h1, p2, h2;
+        MultiTrackTakeCoordinator take(2);
+        MultiTrackStaging staging(2, 2, 2, 2);
+        const TakeTicket ticket1 = runningTake(take, staging, p1, h1, "writer-18");
+        StagingWriterAdapter oldAdapter(staging, take);
+        check(oldAdapter.bind(ticket1), "bind old adapter for unmute test");
+        const std::array<bool, 2> unmuted{false, false};
+        const auto p0 = pattern(2, 2, 0x11), h0 = pattern(2, 2, 0x77);
+        check(staging.tryEnqueue(ticket1, framesOf({&p0, &h0}), 2, 0, unmuted) == StagingError::none,
+              "old block queued");
+        check(take.stop().ok, "stop first take");
+        const auto roster = programmeHost();
+        check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "writer-19", 2}).ok,
+              "arm second take");
+        check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &p2},
+                                       SinkBinding{TrackKind::Host, &h2}}), "writer-19", 2).ok,
+              "bind second sinks");
+        const auto [begun, ticket2] = take.begin(2);
+        check(begun.ok && ticket2.has_value(), "begin second take");
+        check(take.setMuted(TrackKind::Host, true), "mute host on second take");
+        const WriterResult stale = oldAdapter.pumpOnce();
+        check(!stale.ok && stale.error == WriterError::stale_ticket && !stale.hadBlock,
+              "stale pump rejected before dequeue or setMuted");
+        checkEq(staging.status().pending, 1, "old queued block was not consumed");
+        check(p2.appends.empty() && h2.appends.empty(), "stale pump wrote no newer sink");
+        const auto p = pattern(2, 2, 0x22), h = pattern(2, 2, 0x88);
+        check(take.push(*ticket2, framesOf({&p, &h}), 2, 0).ok, "newer take keeps pushing");
+        check(p2.appends.size() == 1 && p2.appends[0].bytes == p,
+              "newer programme payload intact");
+        check(h2.appends.size() == 1 && h2.appends[0].bytes.size() == h.size() &&
+                  allZero(h2.appends[0].bytes),
+              "newer host stayed muted; stale adapter did not unmute it");
+        check(take.finish().ok, "second take finishes");
+    }
+}
+
+void drainCannotAcknowledgeAbortForProducer() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    MultiTrackStaging staging(2, 2, 2, 2);
+    const TakeTicket ticket = runningTake(take, staging, programme, host, "writer-20");
+    StagingWriterAdapter adapter(staging, take);
+    check(adapter.bind(ticket), "bind");
+    const std::array<bool, 2> unmuted{false, false};
+    const auto p0 = pattern(2, 2, 0x11), h0 = pattern(2, 2, 0x77);
+    check(staging.tryEnqueue(ticket, framesOf({&p0, &h0}), 2, 0, unmuted) == StagingError::none,
+          "enqueue before abort request");
+    check(adapter.requestAbort(StagingAbortReason::interrupted), "request abort");
+    const WriterResult drained = adapter.drainAndFinish();
+    check(!drained.ok, "drainAndFinish refuses while abort is pending");
+    check(staging.status().phase == StagingPhase::aborting && !staging.status().producerQuiesced,
+          "writer drain did not ack producer quiescence");
+    check(!adapter.completeAbort().ok, "completeAbort still waits for producer");
+    staging.producerStop();
+    check(adapter.completeAbort().ok, "real producer ack completes abort");
+    check(take.status().phase == CoordinatorPhase::failed &&
+              take.status().error == CoordinatorError::interrupted,
+          "coordinator failed as interrupted");
+    check(programme.seals.size() == 1 && programme.seals[0] == 0 && host.seals.size() == 1 &&
+              host.seals[0] == 0,
+          "abort sealed each sink exactly once to 0");
+}
+
+void overflowAfterClosedRingSealsRunningCoordinatorOnce() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    MultiTrackStaging staging(1, 2, 2, 2);
+    const TakeTicket ticket = runningTake(take, staging, programme, host, "writer-21");
+    StagingWriterAdapter adapter(staging, take);
+    check(adapter.bind(ticket), "bind");
+    const std::array<bool, 2> unmuted{false, false};
+    const auto p0 = pattern(2, 2, 0x11), h0 = pattern(2, 2, 0x77);
+    const auto p1 = pattern(2, 2, 0x33), h1 = pattern(2, 2, 0x99);
+    check(staging.tryEnqueue(ticket, framesOf({&p0, &h0}), 2, 0, unmuted) == StagingError::none,
+          "fill capacity-one ring");
+    check(staging.tryEnqueue(ticket, framesOf({&p1, &h1}), 2, 2, unmuted) == StagingError::full,
+          "overflow recorded");
+    check(staging.stopDrain(), "producer stops acceptance");
+    StagedBlockView view;
+    check(staging.tryDequeue(view), "dequeue drains and closes ring");
+    check(staging.status().phase == StagingPhase::closed && staging.status().overflowed,
+          "closed ring holds overflow evidence");
+    const WriterResult failed = adapter.pumpOnce();
+    check(!failed.ok && failed.error == WriterError::overflow && !failed.hadBlock,
+          "overflow on a closed ring is reported");
+    check(adapter.phase() == WriterPhase::aborted && adapter.error() == WriterError::overflow,
+          "adapter is terminal after overflow cleanup");
+    check(take.status().phase == CoordinatorPhase::failed &&
+              take.status().error == CoordinatorError::overflow,
+          "coordinator sealed exactly once as overflow, not left running");
+    check(programme.seals.size() == 1 && programme.seals[0] == 0 && host.seals.size() == 1 &&
+              host.seals[0] == 0,
+          "terminal overflow seals the common prefix once");
+    check(!adapter.pumpOnce().ok && !adapter.drainAndFinish().ok && !adapter.completeAbort().ok,
+          "no further work after terminal overflow cleanup");
+    check(programme.seals.size() == 1 && host.seals.size() == 1, "no second seal");
+}
+
+void failedFinishSealReportsSealDetail() {
+    RecordingSink programme, host;
+    host.failSeal = true;
+    MultiTrackTakeCoordinator take(2);
+    MultiTrackStaging staging(4, 2, 2, 2);
+    const TakeTicket ticket = runningTake(take, staging, programme, host, "writer-22");
+    StagingWriterAdapter adapter(staging, take);
+    check(adapter.bind(ticket), "bind");
+    const std::array<bool, 2> unmuted{false, false};
+    const auto p0 = pattern(2, 2, 0x11), h0 = pattern(2, 2, 0x77);
+    check(staging.tryEnqueue(ticket, framesOf({&p0, &h0}), 2, 0, unmuted) == StagingError::none,
+          "enqueue one block");
+    const WriterResult failed = adapter.drainAndFinish();
+    check(!failed.ok && failed.error == WriterError::seal, "failed seal reports seal, not sink");
+    check(adapter.phase() == WriterPhase::failed && adapter.error() == WriterError::seal,
+          "adapter records seal failure");
+    const CoordinatorStatus status = take.status();
+    check(status.phase == CoordinatorPhase::failed && status.error == CoordinatorError::seal,
+          "coordinator records seal detail");
+    check(status.multi.has_value() && status.multi->committed == 2 && !status.multi->recovered,
+          "committed prefix retained with recovered false");
+    check(programme.seals.size() == 1 && programme.seals[0] == 2 && host.seals.size() == 1 &&
+              host.seals[0] == 2,
+          "both sinks sealed once to the committed prefix");
+}
+
 } // namespace
 
 int main() {
@@ -595,6 +758,10 @@ int main() {
         failedDrainSinkFailureClosesStaging();
         failedAdapterWithTerminalCoordinatorClosesStagingOnly();
         threadedFailedWriterProducerKeepsTrying();
+        staleAdapterCannotFinishOrUnmuteNewerTake();
+        drainCannotAcknowledgeAbortForProducer();
+        overflowAfterClosedRingSealsRunningCoordinatorOnce();
+        failedFinishSealReportsSealDetail();
         std::cout << "multitrack_writer: staging -> coordinator adapter ok\n";
         return 0;
     } catch (const std::exception& error) {

@@ -303,7 +303,8 @@ public:
             phase_ = CoordinatorPhase::complete;
             return result;
         }
-        error_ = CoordinatorError::sink;
+        const MultiTrackStatus core = multi_->status();
+        error_ = core.recovered ? CoordinatorError::sink : CoordinatorError::seal;
         authorization_.fail(TakeError::fault);
         ticket_ = TakeTicket{};
         phase_ = CoordinatorPhase::failed;
