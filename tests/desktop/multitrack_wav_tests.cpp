@@ -2050,6 +2050,30 @@ void preparedWavTakePreprovisionsAndRollsBackFailedCreation() {
                   dir.path / "programme.wav" &&
               created.take->sink(auth::TrackKind::Host)->path() == dir.path / "host.wav",
           "prepared-wav: accepted preparation publishes only the fully bound take and sinks");
+    check(multitrack_control::callbackHandoffReady(
+              created.take->take(), created.take->staging(), created.take->owner(),
+              created.take->writer(), created.take->generation(), created.take->ticket(),
+              created.take->domain()) &&
+              !multitrack_control::callbackHandoffReady(
+                  created.take->take(), created.take->staging(), created.take->owner(),
+                  created.take->writer(), created.take->generation() + 1,
+                  created.take->ticket(), created.take->domain()) &&
+              !multitrack_control::callbackHandoffReady(
+                  created.take->take(), created.take->staging(), created.take->owner(),
+                  created.take->writer(), created.take->generation(),
+                  created.take->ticket(), ma::ClockDomain{202, false}),
+          "prepared-wav: handoff is refused before every allocation/identity state matches");
+#ifndef _WIN32
+    {
+        std::error_code ec;
+        const auto programmePerms =
+            std::filesystem::status(dir.path / "programme.wav", ec).permissions();
+        check(!ec && (programmePerms & std::filesystem::perms::mask) ==
+                        (std::filesystem::perms::owner_read |
+                         std::filesystem::perms::owner_write),
+              "prepared-wav: handoff-time artifact permissions remain owner-only");
+    }
+#endif
 
     std::array<std::uint8_t, 4 * 4> programmeBytes{};
     std::array<std::uint8_t, 4 * 4> hostBytes{};
