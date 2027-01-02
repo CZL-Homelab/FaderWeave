@@ -529,6 +529,15 @@ void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
                 s = scale(s, 1 - advance(state.phase, n.mod.step) * n.mod.depth);
                 break;
             case Kind::phaser: {
+                if (n.mod.wet == 0) {
+                    if (state.phaserActive) {
+                        state.phase = 0;
+                        state.filters = {};
+                        state.phaserActive = false;
+                    }
+                    break;
+                }
+                state.phaserActive = true;
                 const float a = 0.97f - 0.48f * n.mod.depth * advance(state.phase, n.mod.step);
                 Frame wet = s;
                 for (auto& z : state.filters) {
