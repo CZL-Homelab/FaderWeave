@@ -11,6 +11,7 @@
 #include <iostream>
 #include <limits>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -441,6 +442,61 @@ int main() {
         CHECK(h.current() != nullptr && findComp(*h.current(), 1, 3) == 12);
         CHECK(!h.update({nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)}, {{1, 2}, {2, 1}}));
         CHECK(h.current() != nullptr && findComp(*h.current(), 1, 3) == 12 && h.current()->compensations().size() == 1);
+    }
+    // Plan moves leave the source fail-closed while copies remain complete
+    // legal snapshots; the moved-to destination keeps the original contents.
+    {
+        static_assert(std::is_copy_constructible_v<LA::Plan>);
+        static_assert(std::is_copy_assignable_v<LA::Plan>);
+        static_assert(std::is_nothrow_move_constructible_v<LA::Plan>);
+        static_assert(std::is_nothrow_move_assignable_v<LA::Plan>);
+        const auto join = [](unsigned delay) {
+            return LA::compute({nd(1, NodeClass::passthrough),
+                                nd(2, NodeClass::processing, delay),
+                                nd(3, NodeClass::passthrough)},
+                               {{1, 3}, {2, 3}});
+        };
+        auto source = join(12);
+        CHECK(source.ok() && source.maxArrival() == 12);
+        const LA::Plan snapshot(source);
+        CHECK(snapshot.ok() && snapshot.maxArrival() == 12 &&
+              snapshot.hasLegalEdge(1, 3) && snapshot.hasLegalEdge(2, 3) &&
+              findComp(snapshot, 1, 3) == 12);
+
+        LA::Plan moved(std::move(source));
+        CHECK(!source.ok() && source.problem() == LA::Problem::empty);
+        CHECK(source.compensations().empty() && source.maxArrival() == 0);
+        CHECK(!source.hasLegalEdge(1, 3));
+        unsigned sourceFrames = 7;
+        CHECK(source.compensationFor(1, 3, sourceFrames) ==
+              LA::Plan::Lookup::invalidPlan);
+        CHECK(sourceFrames == 7);
+        CHECK(moved.ok() && moved.maxArrival() == 12 &&
+              findComp(moved, 1, 3) == 12 && moved.hasLegalEdge(2, 3));
+        CHECK(snapshot.ok() && findComp(snapshot, 1, 3) == 12 &&
+              snapshot.maxArrival() == 12);
+
+        LA::Plan copied = join(5);
+        CHECK(copied.ok());
+        copied = snapshot; // Copy assignment keeps a separate legal snapshot.
+        CHECK(copied.ok() && findComp(copied, 1, 3) == 12 &&
+              copied.hasLegalEdge(2, 3));
+
+        auto moveTarget = join(3);
+        auto moveSource = join(27);
+        moveTarget = std::move(moveSource);
+        CHECK(moveTarget.ok() && moveTarget.maxArrival() == 27 &&
+              findComp(moveTarget, 1, 3) == 27 &&
+              moveTarget.hasLegalEdge(2, 3));
+        CHECK(!moveSource.ok() && moveSource.problem() == LA::Problem::empty);
+        CHECK(moveSource.compensations().empty() &&
+              moveSource.maxArrival() == 0 &&
+              !moveSource.hasLegalEdge(1, 3));
+        // A moved-from rejected plan still fails closed.
+        auto rejected = LA::compute({}, {});
+        auto rejectedMoved(std::move(rejected));
+        CHECK(!rejected.ok() && !rejectedMoved.ok() &&
+              rejectedMoved.problem() == LA::Problem::empty);
     }
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "latency_alignment_tests: ok\n";
