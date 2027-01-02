@@ -107,8 +107,9 @@
 //     counters, not pairwise scans), plus levels()' scratch vector.
 //   process: <= edges*frames*2 multiply-adds plus one finite/max scan
 //     per input sample and one O(E) float envelope accumulation, plus
-//     O((I+O)^2) span-overlap checks on the (<= 256) blocks; no heap,
-//     no locks, no I/O.
+//     an in-place sort of the <= 256 non-empty block ranges
+//     (O((I+O) log(I+O)) comparisons on the fixed stack array) and an
+//     O(I+O) adjacency sweep; no heap, no locks, no I/O.
 #include "audio/effects.hpp"         // fw::Frame
 #include "audio/sparse_admission.hpp" // fw::SparseState, levels(), GateReason
 #include <algorithm>
@@ -230,16 +231,13 @@ private:
         std::uint32_t slot = 0;
     };
 
-    // Half-open interval overlap using std::less<const Frame*> as the
-    // total order on pointers. No integer address arithmetic.
-    static bool spansOverlap(const Frame* a, std::size_t aCount, const Frame* b,
-                             std::size_t bCount) noexcept {
-        if (aCount == 0 || bCount == 0 || a == nullptr || b == nullptr) return false;
-        const std::less<const Frame*> less;
-        const Frame* aEnd = a + aCount;
-        const Frame* bEnd = b + bCount;
-        return less(a, bEnd) && less(b, aEnd);
-    }
+    // One non-empty block range for the fixed-array aliasing sweep.
+    // Pointers are ordered only through std::less<const Frame*>,
+    // never integer address arithmetic.
+    struct SpanRange {
+        const Frame* begin = nullptr;
+        const Frame* end = nullptr;
+    };
 
     // Diagnostic FNV-1a digest of the compiled plan. Collisions are
     // possible; this is not an authorisation token on its own.
@@ -460,22 +458,37 @@ private:
         }
         // Aliasing: no two spans at all may overlap. Overlap would
         // make the result depend on visit order, so reject instead.
-        std::array<const Frame*, kMaxInputs + kMaxOutputs> pointers{};
-        std::array<std::size_t, kMaxInputs + kMaxOutputs> counts{};
-        std::size_t pointerCount = 0;
+        // Fixed stack ranges sorted by start pointer with std::less
+        // (the same total order as before); a sweep carrying the
+        // furthest end catches every overlap, including containment,
+        // while half-open touching ranges stay disjoint. Same
+        // rejection point as the former O(N^2) pair loop, now
+        // O(N log N) comparisons with no heap allocation.
+        std::array<SpanRange, kMaxInputs + kMaxOutputs> ranges{};
+        std::size_t rangeCount = 0;
         for (const ConstChannelBlock& block : inputs) {
-            pointers[pointerCount] = block.frames.data();
-            counts[pointerCount] = block.frames.size();
-            ++pointerCount;
+            if (block.frames.empty() || block.frames.data() == nullptr) continue;
+            ranges[rangeCount++] = SpanRange{
+                block.frames.data(), block.frames.data() + block.frames.size()};
         }
         for (const ChannelBlock& block : outputs) {
-            pointers[pointerCount] = block.frames.data();
-            counts[pointerCount] = block.frames.size();
-            ++pointerCount;
+            if (block.frames.empty() || block.frames.data() == nullptr) continue;
+            ranges[rangeCount++] = SpanRange{
+                block.frames.data(), block.frames.data() + block.frames.size()};
         }
-        for (std::size_t i = 0; i < pointerCount; ++i)
-            for (std::size_t j = i + 1; j < pointerCount; ++j)
-                if (spansOverlap(pointers[i], counts[i], pointers[j], counts[j])) return false;
+        if (rangeCount > 1) {
+            const std::less<const Frame*> less;
+            std::sort(ranges.begin(),
+                      ranges.begin() + static_cast<std::ptrdiff_t>(rangeCount),
+                      [&less](const SpanRange& a, const SpanRange& b) noexcept {
+                          return less(a.begin, b.begin);
+                      });
+            const Frame* maxEnd = ranges[0].end;
+            for (std::size_t i = 1; i < rangeCount; ++i) {
+                if (less(ranges[i].begin, maxEnd)) return false;
+                if (less(maxEnd, ranges[i].end)) maxEnd = ranges[i].end;
+            }
+        }
 
         for (std::size_t i = 0; i < plan.outputCount; ++i)
             for (Frame& frame : outputBySlot[i]) frame = Frame{};
