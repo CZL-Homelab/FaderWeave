@@ -4,6 +4,7 @@
 #include "audio/listener_policy_parity.hpp"
 
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -274,6 +275,120 @@ void conservativeMaskRequiresTrustShapeAndIsolation() {
     check(otherResult.has_value(), "wrong listener column does not block L3 comparison");
 }
 
+void observedSnapshotRequiresActualSendsAndIsolation() {
+    using fw::listener_provenance::ListenerConfig;
+    const auto configFor = [](unsigned listener, bool probe, bool rehearsal) {
+        return ListenerConfig{listener, probe, rehearsal};
+    };
+
+    // Explicit single-sided pans count as open observed sends. Closed and
+    // unopened target sends and other listener columns stay excluded.
+    Matrix panned = probeMatrix();
+    panned.sends[0][0] = Frame{0.75f, 0.f};   // host left only -> L1
+    panned.sends[1][0] = Frame{0.f, 0.5f};    // phone right only -> L1
+    panned.sends[2][0] = Frame{0.f, 0.f};     // hard closed route -> L1
+    panned.sends[4][3] = Frame{0.25f, 0.25f}; // independent route -> L4
+    const auto l1Observed = observedOpenMask(panned, 1);
+    check(l1Observed.has_value() && *l1Observed == (bit(0) | bit(1)),
+          "single-sided pans observed; closed send omitted; other columns ignored");
+    const auto l1Allowed = observedAllowedMask(panned, configFor(1, true, true));
+    check(l1Allowed.has_value() && *l1Allowed == (bit(0) | bit(1)),
+          "L1 snapshot excludes closed and unopened sends");
+    const auto l3Allowed = observedAllowedMask(panned, configFor(3, true, true));
+    check(l3Allowed.has_value() && *l3Allowed == 0,
+          "other listener column and unopened sends stay unavailable");
+    const auto l4Observed = observedOpenMask(panned, 4);
+    check(l4Observed.has_value() && *l4Observed == player,
+          "independent L4 route observed in its own column only");
+    const auto l4Allowed = observedAllowedMask(panned, configFor(4, true, true));
+    check(l4Allowed.has_value() && *l4Allowed == 0,
+          "L4 player removed by R&D exclusion");
+
+    // An empty snapshot cannot inherit caller-open permissions, while the
+    // existing conservative entry remains unchanged for its original API.
+    const auto emptyObserved = observedAllowedMask(probeMatrix(), configFor(1, true, true));
+    check(emptyObserved.has_value() && *emptyObserved == 0,
+          "empty snapshot yields empty observed mask");
+    const auto callerWide =
+        conservativeAllowedMask(probeMatrix(), configFor(1, true, true), allInputs);
+    check(callerWide.has_value() && *callerWide == allInputs,
+          "existing API still trusts caller openMask on clean probe");
+
+    // L3 tablet is Interview-allowed but R&D-excluded; only observed host
+    // survives. A hard-zero phone route is closed and does not fail isolation.
+    Matrix mixed = probeMatrix();
+    mixed.sends[0][2] = Frame{0.f, 0.4f}; // host right only -> L3
+    mixed.sends[1][2] = Frame{-0.f, 0.f}; // hard closed phone self route -> L3
+    mixed.sends[2][2] = Frame{0.3f, 0.f}; // tablet left only -> L3
+    const auto mixedObserved = observedOpenMask(mixed, 3);
+    check(mixedObserved.has_value() && *mixedObserved == (bit(0) | bit(2)),
+          "L3 observes panned host and tablet, not closed self route");
+    const auto mixedAllowed = observedAllowedMask(mixed, configFor(3, true, true));
+    check(mixedAllowed.has_value() && *mixedAllowed == bit(0),
+          "L3 snapshot keeps only host after both exclusion masks");
+
+    // Accidentally enabled self-feedback fails real Interview isolation.
+    Matrix phoneSelf = probeMatrix();
+    phoneSelf.sends[0][2] = Frame{0.5f, 0.5f};
+    phoneSelf.sends[1][2] = Frame{1.f, 0.f}; // phone -> phone return (L3)
+    const auto phoneSelfObserved = observedOpenMask(phoneSelf, 3);
+    check(phoneSelfObserved.has_value() &&
+              *phoneSelfObserved == (bit(0) | bit(1)),
+          "L3 self-feedback is observed in raw snapshot");
+    check(!observedAllowedMask(phoneSelf, configFor(3, true, true)),
+          "L3 self-feedback fails closed on real isolation");
+    Matrix tabletSelf = probeMatrix();
+    tabletSelf.sends[2][3] = Frame{0.f, 1.f}; // tablet -> tablet return (L4)
+    check(!observedAllowedMask(tabletSelf, configFor(4, true, true)),
+          "L4 self-feedback fails closed on real isolation");
+
+    // Non-finite or negative coefficients in the target column fail closed.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const Frame badFrames[] = {
+        {nan, 0.f}, {0.f, nan}, {inf, 1.f}, {1.f, -inf},
+        {-0.1f, 0.f}, {0.f, -0.1f}, {1.f, -0.5f},
+    };
+    for (unsigned listener = 1; listener <= 4; ++listener) {
+        for (unsigned input = 0; input < 5; ++input) {
+            for (const auto& bad : badFrames) {
+                Matrix badMatrix = probeMatrix();
+                badMatrix.sends[input][listener - 1] = bad;
+                check(!observedOpenMask(badMatrix, listener),
+                      "bad target coefficient fails observed mask");
+                check(!observedAllowedMask(badMatrix, configFor(listener, true, true)),
+                      "bad target coefficient fails snapshot allowed mask");
+            }
+        }
+    }
+
+    // Wrong shape, unknown listener and untrusted config fail closed.
+    struct Shape { unsigned inputs, outputs; };
+    const Shape badShapes[] = {{4, 4}, {5, 3}, {5, 5}, {6, 4}, {0, 0}, {8, 8}};
+    for (const auto& shape : badShapes) {
+        Matrix matrix;
+        matrix.inputs = shape.inputs;
+        matrix.outputs = shape.outputs;
+        check(!observedOpenMask(matrix, 3), "observed mask rejects wrong shape");
+        check(!observedAllowedMask(matrix, configFor(3, true, true)),
+              "snapshot allowed mask rejects wrong shape");
+    }
+    for (unsigned listener : {0u, 5u, 99u, ~0u}) {
+        check(!observedOpenMask(probeMatrix(), listener),
+              "observed mask rejects unknown listener");
+        check(!observedAllowedMask(probeMatrix(), configFor(listener, true, true)),
+              "snapshot allowed mask rejects unknown listener");
+    }
+    for (unsigned listener = 1; listener <= 4; ++listener) {
+        check(!observedAllowedMask(probeMatrix(), configFor(listener, false, true)),
+              "snapshot probe=false rejected");
+        check(!observedAllowedMask(probeMatrix(), configFor(listener, true, false)),
+              "snapshot rehearsal=false rejected");
+        check(!observedAllowedMask(probeMatrix(), configFor(listener, false, false)),
+              "snapshot untrusted config rejected");
+    }
+}
+
 void rejectsUnknownListenerAndShape() {
     check(assess(probeMatrix(), 1).has_value(), "valid 5x4 baseline accepted");
     check(!assess(probeMatrix(), 0).has_value(), "listener 0 rejected");
@@ -296,6 +411,7 @@ int main() {
         masksAndDifference();
         actualIsolationUsesInterviewMask();
         conservativeMaskRequiresTrustShapeAndIsolation();
+        observedSnapshotRequiresActualSendsAndIsolation();
         rejectsUnknownListenerAndShape();
         std::cout << "listener policy parity: masks, difference, isolation, rejection ok\n";
     } catch (const std::exception& error) {
