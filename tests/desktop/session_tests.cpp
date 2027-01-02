@@ -37,6 +37,12 @@ public:
     void cancel() noexcept override {}
 };
 std::unique_ptr<fw::Backend> createFaulting() { return std::make_unique<FaultingBackend>(); }
+// First start gets no backend at all; the retry reaches a faulting one.
+int flakyCalls = 0;
+std::unique_ptr<fw::Backend> createFlaky() {
+    if (++flakyCalls == 1) return nullptr;
+    return std::make_unique<FaultingBackend>();
+}
 
 int main() try {
     // Receipt serial boundary, exercised directly (not 2^64 calls):
@@ -165,6 +171,75 @@ int main() try {
         auto afterLate = faulted.poll();
         check(afterLate.phase == fw::Phase::failed && afterLate.planAccepted == 0 && afterLate.planApplied == 0,
               "late apply polluted the fault receipt");
+    }
+    // Unsupported plans and channel counts are rejected before the
+    // pending plan or receipt move: a delay past maxSyncFrames throws
+    // from prepareStorage, before the session mutex, so the live plan
+    // keeps sounding and the last applied serial stays confirmed.
+    session.start({}, matrix, true);
+    until(session, [](auto status) {
+        return status.phase == fw::Phase::running && status.updated &&
+               status.planAccepted == 1 && status.planApplied == 1 &&
+               status.meters.outputs[0].l > 0;
+    });
+    {
+        auto badDelay = matrix;
+        badDelay.alignment[0].frames = fw::maxSyncFrames + 1;
+        bool rejected = false;
+        try { session.apply(badDelay); } catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected, "unsupported delay accepted");
+        auto status = session.poll();
+        check(status.planAccepted == 1 && status.planApplied == 1,
+              "unsupported delay moved the receipt");
+        check(session.effectivePlan().alignment[0].frames == 0 &&
+              session.effectivePlan().sends[0][0].l == 1, "unsupported delay replaced the plan");
+        until(session, [](auto s) {
+            return s.updated && s.planApplied == 1 && s.meters.outputs[0].l > 0;
+        });
+        auto badCount = matrix;
+        badCount.inputs = fw::maxInputs + 1;
+        rejected = false;
+        try { session.apply(badCount); } catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected, "channel count above max accepted");
+        check(session.poll().planAccepted == 1, "channel-count rejection moved the receipt");
+        auto muted = matrix;
+        muted.sends[0][0] = {};
+        check(session.apply(muted) == 2, "valid apply after rejections did not issue serial 2");
+        until(session, [](auto s) { return s.planApplied == 2; });
+    }
+    session.stop();
+    until(session, [](auto status) { return status.phase == fw::Phase::stopped; });
+    // The same unsupported delay at start leaves no run and no receipt,
+    // and a valid start recovers with the receipt at 1.
+    {
+        auto badDelay = matrix;
+        badDelay.alignment[0].frames = fw::maxSyncFrames + 1;
+        bool rejected = false;
+        try { session.start({}, badDelay, true); } catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected, "unsupported delay accepted at start");
+        auto status = session.poll();
+        check(status.planAccepted == 0 && status.planApplied == 0,
+              "failed start leaked a receipt");
+    }
+    session.start({}, matrix, true);
+    until(session, [](auto status) {
+        return status.phase == fw::Phase::running && status.planAccepted == 1 && status.planApplied == 1;
+    });
+    session.stop();
+    until(session, [](auto status) { return status.phase == fw::Phase::stopped; });
+    // A factory that returns no backend fails start before any run state
+    // is published; the retry then reaches the fault terminal, and the
+    // receipts stay unknown throughout.
+    {
+        fw::Session flaky(createFlaky);
+        bool rejected = false;
+        try { flaky.start({}, matrix, false); } catch (const std::runtime_error&) { rejected = true; }
+        check(rejected, "null backend accepted at start");
+        auto status = flaky.poll();
+        check(status.planAccepted == 0 && status.planApplied == 0, "null-backend start leaked a receipt");
+        flaky.start({}, matrix, false);
+        until(flaky, [](auto status) { return status.phase == fw::Phase::failed; });
+        check(flaky.poll().planAccepted == 0, "fault terminal after factory retry leaked a receipt");
     }
     // Restart: the receipt restarts at 1 and goes unknown (0 applied)
     // to actual only after the new run applies its first plan.
