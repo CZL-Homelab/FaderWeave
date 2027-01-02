@@ -572,8 +572,18 @@ void ownerStopAbortFullAndReadbackStateMapping() {
                   f.staging->status().pending == 1 &&
                   f.programme->appends.size() == 1 && f.host->appends.size() == 1,
               "state-full: overflow fails closed, records quiesce and leaves prefix only");
-        check(!f.owner->stop().ok && f.owner->status().phase == OwnerPhase::failed,
-              "state-full: failed owner refuses revival through stop");
+        check(!f.owner->stop().ok && f.owner->status().phase == OwnerPhase::failed &&
+                  f.owner->status().lastError == OwnerError::staging_full,
+              "state-full: failed owner refuses revival through stop and keeps the failure");
+        check(!f.owner->abort().ok &&
+                  !f.owner->submit(f.ticket, f.domain, b2, 2 * OwnerFixture::kFrames,
+                                   OwnerFixture::kFrames)
+                       .ok &&
+                  f.owner->status().phase == OwnerPhase::failed &&
+                  f.owner->status().lastError == OwnerError::staging_full &&
+                  f.staging->status().pending == 1 &&
+                  f.staging->status().enqueued == 2,
+              "state-full: later refusals preserve the frozen overflow error and prefix");
         check(f.writer->requestAbort(StagingAbortReason::overflow) &&
                   f.writer->completeAbort().ok &&
                   f.writer->phase() == WriterPhase::aborted &&
@@ -620,8 +630,12 @@ void ownerStopAbortFullAndReadbackStateMapping() {
               "state-abort: abort quiesces producer only and never fakes writer seal");
         check(!f.owner->submit(f.ticket, f.domain, b2, 2 * OwnerFixture::kFrames,
                                OwnerFixture::kFrames).ok &&
-                  f.owner->status().phase == OwnerPhase::aborted,
-              "state-abort: aborted owner accepts no further block");
+                  !f.owner->stop().ok && !f.owner->abort().ok &&
+                  f.owner->status().phase == OwnerPhase::aborted &&
+                  f.owner->status().lastError == OwnerError::abort_pending &&
+                  f.staging->status().pending == 1 &&
+                  f.take->status().phase == CoordinatorPhase::running,
+              "state-abort: aborted owner accepts no further block and freezes abort_pending");
         check(f.writer->requestAbort(StagingAbortReason::interrupted) &&
                   f.writer->completeAbort().ok &&
                   f.writer->phase() == WriterPhase::aborted &&
@@ -692,6 +706,8 @@ void ownerStopAbortFullAndReadbackStateMapping() {
                   f.owner->status().phase == OwnerPhase::failed,
               "state-old: stale old owner submission is refused and fails closed");
         check(!f.owner->stop().ok && !f.owner->abort().ok &&
+                  f.owner->status().phase == OwnerPhase::failed &&
+                  f.owner->status().lastError == OwnerError::stale_ticket &&
                   f.staging->status().phase == StagingPhase::open &&
                   !f.staging->status().producerQuiesced &&
                   f.staging->status().pending == 0 && f.staging->status().enqueued == 0 &&

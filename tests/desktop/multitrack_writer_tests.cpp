@@ -387,10 +387,34 @@ void overflowRequiresAckAndSealsCommonPrefix() {
     const WriterResult overflowed = adapter.pumpOnce();
     check(!overflowed.ok && overflowed.error == WriterError::overflow && !overflowed.hadBlock,
           "pump surfaces overflow instead of pushing past the gap");
-    check(staging.status().phase == StagingPhase::aborting && staging.status().pending == 2,
+    check(adapter.phase() == WriterPhase::bound &&
+              adapter.error() == WriterError::overflow &&
+              adapter.ticket() == ticket,
+          "overflow records the reason immediately while awaiting the abort ack");
+    check(staging.status().phase == StagingPhase::aborting && staging.status().pending == 2 &&
+              staging.status().overflowCount == 1 &&
+              staging.status().enqueued == 3 && staging.status().nextFrame == 6,
           "abort requested, pending blocks retained until the ack");
     check(take.status().phase == CoordinatorPhase::running && programme.seals.empty(),
           "coordinator untouched before the ack");
+    const WriterResult retriedPump = adapter.pumpOnce();
+    const WriterResult retriedFinish = adapter.drainAndFinish();
+    check(!retriedPump.ok && retriedPump.error == WriterError::overflow &&
+              !retriedPump.hadBlock && !retriedFinish.ok &&
+              retriedFinish.error == WriterError::overflow &&
+              adapter.phase() == WriterPhase::bound &&
+              adapter.error() == WriterError::overflow &&
+              staging.status().phase == StagingPhase::aborting &&
+              staging.status().pending == 2 && staging.status().enqueued == 3 &&
+              staging.status().overflowCount == 1 &&
+              take.status().phase == CoordinatorPhase::running &&
+              programme.seals.empty() && host.seals.empty(),
+          "pending overflow is not retryable and neither retries nor finishes the take");
+    check(adapter.requestAbort(StagingAbortReason::interrupted) &&
+              staging.status().abortRequested &&
+              staging.status().abortReason.has_value() &&
+              *staging.status().abortReason == StagingAbortReason::overflow,
+          "repeat abort request preserves the first overflow reason");
     check(!adapter.completeAbort().ok, "completeAbort refuses before producer quiesce");
     check(take.status().phase == CoordinatorPhase::running, "coordinator still running after refused completion");
     staging.producerStop();
