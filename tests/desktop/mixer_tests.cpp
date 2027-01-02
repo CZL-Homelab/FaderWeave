@@ -354,6 +354,56 @@ void gateShapeContinuity() {
     check(near(normal.process(quiet).r, quiet.r * hold.shape.damping), "unchanged hold still releases");
 }
 
+void gateRestartRecovery() {
+    // Re-enabling the gate without audio in between must not reuse the old
+    // detector envelope and pop open on quiet input.
+    Channel restarted;
+    Processing controls{false, true, false};
+    controls.shape = Gate::fromSettings(-20, 0, 0, 100, -20);
+    controls.shape.usePeak = false;
+    restarted.configure(controls);
+    const Frame loud{0.5f, 0}, quiet{0.001f, 0};
+    for (unsigned i = 0; i < 200; ++i) restarted.process(loud);
+    Processing off = controls;
+    off.gate = false;
+    restarted.configure(off);
+    restarted.configure(controls);
+    Frame value = restarted.process(quiet);
+    check(near(value.l, quiet.l * controls.shape.damping),
+          "gate restart discards pre-bypass detector history");
+
+    // A closed peak-mode gate switching to the smoothed detector must not
+    // reopen from old loud history that was not driving the gate.
+    Channel shaped;
+    controls.gate = true;
+    controls.shape = Gate::fromSettings(-20, 0, 0, 0, -20);
+    controls.shape.usePeak = true;
+    shaped.configure(controls);
+    for (unsigned i = 0; i < 200; ++i) shaped.process(loud);
+    value = shaped.process(quiet);
+    check(near(value.l, quiet.l * controls.shape.damping), "peak gate closes on quiet input");
+    controls.shape.usePeak = false;
+    shaped.configure(controls);
+    value = shaped.process(quiet);
+    check(near(value.l, quiet.l * controls.shape.damping),
+          "switching to detector does not reopen from stale history");
+
+    // A threshold edit during hold keeps the running envelope and countdown
+    // instead of resetting to damping.
+    Channel threshold;
+    controls.shape = Gate::fromSettings(-20, 0, 100, 0, -20);
+    controls.shape.usePeak = true;
+    threshold.configure(controls);
+    threshold.process(loud);
+    value = threshold.process(quiet);
+    check(near(value.l, quiet.l), "threshold fixture holds quiet input");
+    Processing raised = controls;
+    raised.shape.threshold = Gate::fromSettings(-10, 0, 100, 0, -20).threshold;
+    threshold.configure(raised);
+    value = threshold.process(quiet);
+    check(near(value.l, quiet.l), "threshold edit keeps the running hold");
+}
+
 void protection() {
     auto mixer = std::make_unique<Mixer>();
     Matrix matrix;
@@ -871,6 +921,7 @@ int main(int argc, char** argv) {
     channelModes();
     gateSettings();
     gateShapeContinuity();
+    gateRestartRecovery();
     isolatedRouteBitExact();
     compressorReductionReading();
     protection();

@@ -86,11 +86,18 @@ Gate Gate::fromSettings(double thresholdDb, double attackMs, double holdMs,
 
 void Channel::configure(Processing next) noexcept {
     const bool remap = switches.mono != next.mono || switches.invert != next.invert;
+    const bool gateChanged = switches.gate != next.gate;
+    const bool gateEnabled = !switches.gate && next.gate;
+    const bool detectorShape = switches.shape.usePeak != next.shape.usePeak;
     if (remap || switches.highPass != next.highPass) previous = high = {};
     if (remap) detector = 0;
+    // A new gate run or a switch to the smoothed detector must not reopen
+    // from the hidden detector history of a previous run. Leave the shared
+    // detector running when the compressor stays active across the edit.
+    else if (!next.compressor && (gateEnabled || detectorShape)) detector = 0;
     // A live gate shape edit keeps its running envelope and hold. A gate
     // bypass or remap starts again from the new closed level.
-    if (remap || switches.gate != next.gate) {
+    if (remap || gateChanged) {
         envelope = next.shape.damping;
         hold = 0;
     }
