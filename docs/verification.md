@@ -92,6 +92,15 @@ Run `npm run test:studio -- --studio-tail-only` for the default suite's post-pan
 
 The optional extended test advances 4,492,800,000 synthetic frames at 48 kHz, with two clocks at ±200 ppm. It crosses the 32-bit boundary and requires zero drift resyncs. This simulates 26 hours of clock arithmetic. Actual sustained playback and device reliability require a separate test.
 
+The host-consent decision mapping is exercised by the portable
+`host-consent` CTest target (`fw::mapHostConsent`); the
+Windows foreground-consent candidate is source-only and
+unlinked, and no platform prompt is verified here. See
+[native-consent-seam.md](native-consent-seam.md) for the
+platform blockers and the real-host test plan, which needs
+the Windows, Qt or Xcode toolchain and is not part of the
+portable run below.
+
 On Linux or macOS, the [portable core](../apps/native/) can be tested independently. This covers mixing, effects, the session with a scripted backend, the silent test, the recorder with memory sinks and renderer message validation.
 
 ```sh

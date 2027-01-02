@@ -124,8 +124,104 @@ still missing.
 
 | Next step | Where it must live | Proof required | Status |
 |---|---|---|---|
-| Real foreground consent UI | One `reviewConsent()` override per host: Windows alongside `fw::reviewRecording()` in `apps/windows/audio/record_file.cpp` / `apps/windows/bridge.hpp`; Qt alongside `LinuxBridge::reviewRecording()` in `apps/linux/desktop/studio.cpp`; AppKit alongside `MacBridge::reviewRecording()` in `apps/macos/desktop/studio.mm`. Owner UI thread only; isolated/test mode keeps the default deny (cf. `canSwap()`'s `!test`). | Platform modal test or device-free desktop check (`docs/verification.md#desktop-checks`, `#linux-checks`, `#macos-checks`) showing approved, rejected, cancelled and window-lost outcomes from the real prompt; no renderer, tray, remote or macro entry point reaches it | Unbuilt: no host overrides `reviewConsent()` |
-| Native callback result | `OwnerConsentOutcome` only: no confirmation bool, no path, no identity fields. Window loss must be reported as `windowLost`, not as a successful or cancelled-but-valid decision. | `hostConsentCallbackContract` (scripted host) plus the platform check above; grep that no host reads the request as permission | Seam built, default deny; real prompts unbuilt |
+| Real foreground consent UI | One `reviewConsent()` override per host: Windows alongside `fw::reviewRecording()` in `apps/windows/audio/record_file.cpp` / `apps/windows/bridge.hpp`; Qt alongside `LinuxBridge::reviewRecording()` in `apps/linux/desktop/studio.cpp`; AppKit alongside `MacBridge::reviewRecording()` in `apps/macos/desktop/studio.mm`. Owner UI thread only; isolated/test mode keeps the default deny (cf. `canSwap()`'s `!test`). | Platform modal test or device-free desktop check (`docs/verification.md#desktop-checks`, `#linux-checks`, `#macos-checks`) showing approved, rejected, cancelled and window-lost outcomes from the real prompt; no renderer, tray, remote or macro entry point reaches it | Partial: Windows source-only guard/mapping candidate (`apps/windows/audio/host_consent_candidate.hpp`, unlinked, prompt still denies); no host overrides `reviewConsent()` yet |
+| Native callback result | `OwnerConsentOutcome` only: no confirmation bool, no path, no identity fields. Window loss must be reported as `windowLost`, not as a successful or cancelled-but-valid decision. | `hostConsentCallbackContract` (scripted host) plus the platform check above; grep that no host reads the request as permission | Pure mapping built and unit-tested (`fw::mapHostConsent`, `host-consent` CTest); real prompts unbuilt |
 | Preflight before capture | `requestOwnerConsent()` (begin, prompt, deciding re-issuance) then `captureFromIssuedOwner()`, then `armFresh` / `bindFresh` / `beginFresh` re-presenting identity at every step. The existing double issuance and gate snapshot checks are the preflight; do not add a single-issuance shortcut. | Extend `hostConsentCallbackContract` to the new host override; keep `queuedSwapAndStaleBindingAdmission` passing | Test-only; no production caller |
 | Recording start permission | A reviewed `Rec` entry that runs the preflight above before `Session::startRecording()` and only after `armFresh` succeeds. The current `record` request → `selecting` → `pollRecording()` → `reviewRecording()` path creates a sink without any freshness token. | End-to-end synthetic probe: approved prompt → capture → arm → start on an in-memory sink; rejected/window-lost prompt leaves no sink open and no take started | Unbuilt; production `Recorder` intentionally untouched by this batch |
 | Trusted clock | Freshness is epoch/serial based, not wall-clock: `Session::planReceiptSnapshot()` under the Session mutex reports the lifetime-scoped, never-reset `runEpoch` (monotonic per `Session` object) and the accepted/applied serials. No consent TTL exists. | `issuedTokenFailsClosedAfterStop` (epoch change after stop/restart) and the serial-change case of `hostConsentCallbackContract`; any future UI timeout must re-issue rather than substitute for these checks | Proved for epoch/serial; no time-based expiry is claimed or needed |
+
+
+## Host candidate audit and C prepared-take contract (2027-01-03)
+
+Source review only. Nothing in this section was run against a
+real window, dialog, device or user profile: this environment
+has no Qt, MSVC/MinGW or Xcode toolchain, so no platform host
+was compiled. The portable `host-consent` test was run; see
+the commit record for what was actually executed.
+
+### Which host entry is most trustworthy, and why only Windows
+
+| Host | Existing review entry | Foreground proof | Consent candidate |
+|---|---|---|---|
+| Windows | `fw::reviewRecording()` in `apps/windows/audio/record_file.cpp` (re-checks `IsWindowVisible && !IsIconic && GetForegroundWindow()==owner` before `IFileSaveDialog::Show(owner)`) | `Bridge::canSwap()` is the only strict override: `!test && visible && !iconic && foreground` | Source-only `apps/windows/audio/host_consent_candidate.hpp`: exit foreground re-read + pure mapping. Prompt itself still denies (blocker below). Not included by `Bridge`, not in `fw_windows`. |
+| Linux Qt | `LinuxBridge::reviewRecording()` in `apps/linux/desktop/studio.cpp` (`canReview()` requires visible, non-minimized, active, no dialog) | No `canSwap()` override, so `canSwap()` is always `false` and owner issuance can never pass | Blocked: no `canSwap()` override to review, `QMessageBox::exec()` nested-loop activation loss unproven, and Qt is not installed here to compile even a probe. No implementation added. |
+| macOS AppKit | `MacBridge::reviewRecording()` in `apps/macos/desktop/studio.mm` (`canReview()` requires visible, non-miniaturized, `keyWindow`, no sheet) | No `canSwap()` override (always `false`); `FWEvents` reports miniaturize/occlusion/close but not key-window loss | Blocked: no `canSwap()` override, no key-window-loss hook, `NSSavePanel`/`NSAlert` transient loss unproven, no Xcode here. No implementation added. |
+
+`reviewRecording()` chooses a destination file. It is not
+multi-track authorization and its sink must never be treated
+as consent evidence. A consent prompt, when one exists, must
+be a separate host-owned modal whose only output is an
+`OwnerConsentOutcome`; the bridge then re-issues.
+
+Remaining Windows blocker: a modal shown after the entry
+check cannot observe a transient focus loss *during* the
+modal, so entry + exit foreground checks alone do not prove
+continuous foreground. Wiring a real prompt needs a reviewed
+activation-observing prompt (or an equivalent proof), not a
+`MessageBoxW`. Until then the candidate's prompt entry
+deliberately returns `cancelled`.
+
+### C prepared-take contract: how a portable adapter connects, without replacing single-track Rec
+
+The C-shaped prepared take is `FreshTakeGate`
+(`apps/native/audio/take_plan_freshness.hpp`, header-only,
+test-only): `captureFromIssuedOwner(identity, token)` binds
+one owner-issued token to one gate-owned `Session` snapshot;
+`armFresh(capture, current, ArmRequest)` forwards only after
+a fresh snapshot still matches epoch and accepted/applied
+serials; `bindFresh(bindings, ...)` and `beginFresh(generation,
+current)` re-present the current identity at every step and
+expire the approval on any change. A gate rejection does not
+burn a capture. The current single-track path is untouched
+and must stay so: renderer `record` -> `pollRecording()`
+(`selecting`) -> `reviewRecording()` file dialog ->
+`Session::startRecording()` on a single post-limiter bus.
+That path has no freshness token and is not multi-track
+authorization.
+
+A future portable host adapter therefore connects *beside*
+that path, never by replacing it:
+
+1. A reviewed host `reviewConsent()` override runs on the
+   owner UI thread and returns only an outcome (above).
+2. The bridge's private `requestOwnerConsent()` begins,
+   prompts under the pending guard, and decides through a
+   second live issuance. No renderer, diagnostic, remote,
+   macro, tray or pad request reaches this step.
+3. The caller captures through `captureFromIssuedOwner()`,
+   then `armFresh` -> `bindFresh` (one reviewed
+   `SinkBinding` per track) -> `beginFresh`, re-presenting
+   identity each time, before any multi-track sink is bound
+   or started. Single-track `startRecording()` stays on the
+   existing `reviewRecording()` path until a separate,
+   reviewed decision changes it.
+
+Production default is off: `StudioBridge::reviewConsent()`
+defaults to `cancelled`, no host overrides it, no request
+entry exists, and isolated/test builds keep the default deny.
+Real-device and real-user-consent proof are independent
+gates after the synthetic preflight above; no synthetic
+probe in this batch claims either.
+
+### Real-host test plan (not run)
+
+1. Windows, isolated desktop, device-free build: exercise
+   the candidate guard/mapping by unit test on MSVC first
+   (compile `host_consent_candidate.hpp` into a throwaway
+   target, not `fw_windows`), then -- only after the
+   activation-observing prompt is reviewed -- a manual modal
+   check recording approved, rejected, cancelled and
+   window-lost outcomes from the real prompt, with no
+   renderer entry able to reach it.
+2. Linux/macOS: add and review a strict `canSwap()` override
+   first (foreground + visibility + isolated deny), then a
+   prompt that reports window loss on activation loss, then
+   the same four-outcome check under `#linux-checks` /
+   `#macos-checks`. Qt and Xcode builds are required; the
+   portable `host-consent` CTest does not substitute for
+   them.
+3. End to end, synthetic only: approved prompt -> capture ->
+   `armFresh` -> `bindFresh` -> `beginFresh` on in-memory
+   sinks; rejected / window-lost leaves no sink bound and no
+   take started. Real devices and a real user gesture remain
+   manual, opt-in checks outside CI.
