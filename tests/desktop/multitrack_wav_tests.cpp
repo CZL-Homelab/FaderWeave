@@ -2,10 +2,18 @@
 // Device-free tests for the multitrack core writing real WAV files
 // through DisposableWavSink into caller-created temporary directories.
 // Synthetic PCM only: no devices, no user files, no production paths.
+// The final two cases drive the complete same-clock path
+// (SameClockStemAssembler -> MultiTrackStaging -> StagingWriterAdapter
+// -> MultiTrackTakeCoordinator -> DisposableWavSink) with two distinct
+// synthetic sources and a shared origin frame; they exercise test-only
+// disposable files and make no production or format claim.
 #include "audio/multitrack.hpp"
+#include "audio/multitrack_assembler.hpp"
+#include "audio/multitrack_writer.hpp"
 #include "disposable_wav_sink.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -13,6 +21,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -145,6 +155,273 @@ void verifyWavHeaderWithOrigin(const std::vector<std::uint8_t>& bytes, std::uint
     check(fwck.sampleRate == sampleRate, "fwck: sample rate");
     check(fwck.bytesPerFrame == channels * 4, "fwck: bytes per frame");
     check(fwck.committedFrames == dataFrames, "fwck: committed frames");
+}
+
+namespace assembler_test {
+namespace auth = fw::take_authorization;
+namespace mt = fw::multitrack_take;
+namespace st = fw::multitrack_staging;
+namespace ma = fw::multitrack_assembler;
+namespace mw = fw::multitrack_writer;
+
+// Two clearly distinct synthetic sources (Programme 440 Hz, Host
+// 550 Hz) written through the real same-clock assembler/staging/
+// writer/coordinator path into disposable WAV sinks in one unique
+// caller-created temporary directory. Both sinks receive the same
+// declared origin frame through the existing DisposableWavSink
+// metadata API before their first append.
+struct WavTakeFixture {
+    static constexpr std::uint32_t kBytesPerFrame = 4; // mono float32
+    static constexpr std::uint32_t kSampleRate = 48000;
+    static constexpr std::uint32_t kFramesPerBlock = 4;
+    static constexpr std::uint32_t kOriginFrame = 480;
+    static constexpr std::uint64_t kGeneration = 1;
+
+    TempDir dir;
+    DisposableWavSink programme;
+    DisposableWavSink host;
+    mt::MultiTrackTakeCoordinator take;
+    st::MultiTrackStaging staging;
+    std::array<auth::TakeTrack, 2> roster{
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Host)};
+    std::array<mt::SinkBinding, 2> bindings{};
+    ma::ClockDomain domain{21, true};
+    ma::SameClockStemAssembler assembler;
+    mw::StagingWriterAdapter writer;
+    auth::TakeTicket ticket{};
+
+    explicit WavTakeFixture(std::string_view destination)
+        : programme(dir.path, "programme.wav", 1, kSampleRate),
+          host(dir.path, "host.wav", 1, kSampleRate),
+          take(kBytesPerFrame),
+          staging(4, 2, kBytesPerFrame, kFramesPerBlock),
+          assembler(staging, take, kBytesPerFrame, kFramesPerBlock),
+          writer(staging, take) {
+        check(programme.ok() && host.ok(),
+              "assembler-wav: both disposable wav sinks created in the temp dir");
+        programme.setOriginFrame(kOriginFrame);
+        host.setOriginFrame(kOriginFrame);
+        bindings[0] = mt::SinkBinding{auth::TrackKind::Programme, &programme};
+        bindings[1] = mt::SinkBinding{auth::TrackKind::Host, &host};
+        check(take.arm(auth::ArmRequest{auth::TakeSource::LocalForeground, true, roster,
+                                        std::string(destination), kGeneration})
+                  .ok,
+              "assembler-wav: arm reviewed programme+host take");
+        check(take.bindSinks(bindings, destination, kGeneration).ok,
+              "assembler-wav: bind both sinks in plan order");
+        const auto [beginResult, ticketOpt] = take.begin(kGeneration);
+        check(beginResult.ok && ticketOpt.has_value(), "assembler-wav: begin issues ticket");
+        ticket = *ticketOpt;
+        check(staging.start(kGeneration, ticket), "assembler-wav: staging starts on ticket");
+        check(assembler.bind(kGeneration, ticket, domain, roster),
+              "assembler-wav: assembler binds the exact coordinator plan");
+        check(writer.bind(ticket), "assembler-wav: writer binds the same take");
+    }
+};
+
+void checkOnlyExpectedWavFiles(const std::filesystem::path& dir) {
+    std::size_t count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        ++count;
+        const std::string name = entry.path().filename().string();
+        check(name == "programme.wav" || name == "host.wav",
+              "assembler-wav: no stray file in the disposable temp dir");
+    }
+    check(count == 2, "assembler-wav: temp dir holds exactly the two expected wav files");
+}
+} // namespace assembler_test
+
+void assemblerWriterDisposableWavEndToEnd() {
+    using namespace assembler_test;
+    WavTakeFixture f("assembler-wav-end-to-end");
+
+    const auto p0 = sinePayload(0, f.kFramesPerBlock, 440.0, f.kSampleRate);
+    const auto h0 = sinePayload(0, f.kFramesPerBlock, 550.0, f.kSampleRate);
+    const auto p1 = sinePayload(4, f.kFramesPerBlock, 440.0, f.kSampleRate);
+    const auto h1 = sinePayload(4, f.kFramesPerBlock, 550.0, f.kSampleRate);
+
+    // Host arrives before Programme for the first interval; the
+    // assembler must commit once in plan order on the same domain.
+    const ma::AssemblerResult h0First =
+        f.assembler.accept(f.ticket, f.domain, auth::TrackKind::Host, h0, 0, f.kFramesPerBlock);
+    check(h0First.ok && !h0First.committed && h0First.error == ma::AssemblerError::none,
+          "assembler-wav: Host stored first, interval still incomplete");
+    const ma::AssemblerResult p0Done =
+        f.assembler.accept(f.ticket, f.domain, auth::TrackKind::Programme, p0, 0,
+                           f.kFramesPerBlock);
+    check(p0Done.ok && p0Done.committed, "assembler-wav: Programme completes interval 0 once");
+    const mw::WriterResult pumped0 = f.writer.pumpOnce();
+    check(pumped0.ok && pumped0.hadBlock, "assembler-wav: writer pushes interval 0");
+    check(f.programme.writtenFrames() == f.kFramesPerBlock &&
+              f.host.writtenFrames() == f.kFramesPerBlock,
+          "assembler-wav: both sinks wrote the first complete interval");
+
+    check(f.assembler.accept(f.ticket, f.domain, auth::TrackKind::Programme, p1, 4,
+                             f.kFramesPerBlock)
+                  .ok,
+          "assembler-wav: interval 1 Programme stored");
+    const ma::AssemblerResult p1Done =
+        f.assembler.accept(f.ticket, f.domain, auth::TrackKind::Host, h1, 4, f.kFramesPerBlock);
+    check(p1Done.ok && p1Done.committed, "assembler-wav: interval 1 commits");
+
+    // A pending partial interval after the last complete block must be
+    // discarded by stop() and never reach the WAV files.
+    const auto p2 = sinePayload(8, f.kFramesPerBlock, 440.0, f.kSampleRate);
+    const ma::AssemblerResult pendingPartial =
+        f.assembler.accept(f.ticket, f.domain, auth::TrackKind::Programme, p2, 8,
+                           f.kFramesPerBlock);
+    check(pendingPartial.ok && !pendingPartial.committed &&
+              f.assembler.status().presentTracks == 1,
+          "assembler-wav: partial interval stays pending, not staged");
+    const ma::AssemblerResult stopped = f.assembler.stop();
+    check(stopped.ok && !stopped.committed, "assembler-wav: stop discards partial and acks drain");
+    check(f.staging.status().phase == st::StagingPhase::draining &&
+              f.staging.status().producerQuiesced && f.staging.status().pending == 1,
+          "assembler-wav: only the completed second interval remains staged");
+
+    const mw::WriterResult drained = f.writer.drainAndFinish();
+    check(drained.ok && f.writer.phase() == mw::WriterPhase::finished,
+          "assembler-wav: writer drains interval 1 and finishes");
+    const mt::CoordinatorStatus status = f.take.status();
+    check(status.phase == mt::CoordinatorPhase::complete && status.error == mt::CoordinatorError::none &&
+              status.acceptedFrames == 8 && status.committedFrames == 8 &&
+              status.multi.has_value() && status.multi->phase == MultiTrackPhase::complete &&
+              status.multi->accepted == 8 && status.multi->committed == 8 && status.multi->recovered,
+          "assembler-wav: coordinator completes on the 8-frame common prefix");
+    const st::StagingStatus stagingStatus = f.staging.status();
+    check(stagingStatus.phase == st::StagingPhase::closed && stagingStatus.pending == 0 &&
+              stagingStatus.enqueued == 2 && stagingStatus.nextFrame == 8 &&
+              !stagingStatus.overflowed,
+          "assembler-wav: staging closed cleanly after exactly two full intervals");
+
+    const auto programmeFile = readFile(f.programme.path());
+    const auto hostFile = readFile(f.host.path());
+    verifyWavHeaderWithOrigin(programmeFile, 1, f.kSampleRate, 8, f.kOriginFrame);
+    verifyWavHeaderWithOrigin(hostFile, 1, f.kSampleRate, 8, f.kOriginFrame);
+    std::vector<std::uint8_t> expectedProgramme(p0);
+    expectedProgramme.insert(expectedProgramme.end(), p1.begin(), p1.end());
+    std::vector<std::uint8_t> expectedHost(h0);
+    expectedHost.insert(expectedHost.end(), h1.begin(), h1.end());
+    check(expectedProgramme != expectedHost &&
+              std::vector<std::uint8_t>(programmeFile.begin() + 44,
+                                        programmeFile.begin() + 44 +
+                                            static_cast<std::ptrdiff_t>(expectedProgramme.size())) ==
+                  expectedProgramme,
+          "assembler-wav: programme file carries its own exact synthetic samples");
+    check(std::vector<std::uint8_t>(hostFile.begin() + 44,
+                                    hostFile.begin() + 44 +
+                                        static_cast<std::ptrdiff_t>(expectedHost.size())) ==
+              expectedHost,
+          "assembler-wav: host file carries its own distinct synthetic samples");
+    check(std::memcmp(programmeFile.data() + 44, hostFile.data() + 44, expectedProgramme.size()) !=
+              0,
+          "assembler-wav: two sources remain visibly distinct in the wav data");
+    checkOnlyExpectedWavFiles(f.dir.path);
+}
+
+void assemblerWriterShortWriteRejectsPartialAndKeepsCommonPrefix() {
+    using namespace assembler_test;
+    WavTakeFixture f("assembler-wav-short-write");
+    // Host accepts exactly the first 4-frame block (16 bytes), then
+    // short-writes the second block so the core rejects that batch.
+    f.host.setAppendByteBudget(16);
+
+    const auto p0 = sinePayload(0, f.kFramesPerBlock, 440.0, f.kSampleRate);
+    const auto h0 = sinePayload(0, f.kFramesPerBlock, 550.0, f.kSampleRate);
+    const auto p1 = sinePayload(4, f.kFramesPerBlock, 440.0, f.kSampleRate);
+    const auto h1 = sinePayload(4, f.kFramesPerBlock, 550.0, f.kSampleRate);
+
+    check(f.assembler.accept(f.ticket, f.domain, auth::TrackKind::Programme, p0, 0,
+                             f.kFramesPerBlock)
+              .ok,
+          "assembler-wav: short-write interval 0 Programme stored");
+    check(f.assembler.accept(f.ticket, f.domain, auth::TrackKind::Host, h0, 0, f.kFramesPerBlock)
+              .committed,
+          "assembler-wav: short-write interval 0 commits");
+    const mw::WriterResult pumped0 = f.writer.pumpOnce();
+    check(pumped0.ok && pumped0.hadBlock, "assembler-wav: short-write interval 0 pushed");
+    check(f.programme.writtenFrames() == f.kFramesPerBlock &&
+              f.host.writtenFrames() == f.kFramesPerBlock,
+          "assembler-wav: short-write first block written to both sinks");
+
+    check(f.assembler.accept(f.ticket, f.domain, auth::TrackKind::Programme, p1, 4,
+                             f.kFramesPerBlock)
+              .ok,
+          "assembler-wav: short-write interval 1 Programme stored");
+    check(f.assembler.accept(f.ticket, f.domain, auth::TrackKind::Host, h1, 4, f.kFramesPerBlock)
+              .committed,
+          "assembler-wav: short-write interval 1 staged");
+    const auto p2 = sinePayload(8, f.kFramesPerBlock, 440.0, f.kSampleRate);
+    const ma::AssemblerResult pendingPartial =
+        f.assembler.accept(f.ticket, f.domain, auth::TrackKind::Programme, p2, 8,
+                           f.kFramesPerBlock);
+    check(pendingPartial.ok && !pendingPartial.committed &&
+              f.assembler.status().presentTracks == 1,
+          "assembler-wav: short-write partial interval never enqueued");
+
+    const mw::WriterResult failed = f.writer.pumpOnce();
+    check(!failed.ok && failed.error == mw::WriterError::sink && failed.hadBlock,
+          "assembler-wav: short write is reported as an explicit sink failure");
+    check(f.writer.phase() == mw::WriterPhase::failed &&
+              f.writer.error() == mw::WriterError::sink,
+          "assembler-wav: failed writer preserves sink error without finishing");
+    const mt::CoordinatorStatus failedStatus = f.take.status();
+    check(failedStatus.phase == mt::CoordinatorPhase::failed &&
+              failedStatus.error == mt::CoordinatorError::sink &&
+              failedStatus.acceptedFrames == 8 && failedStatus.committedFrames == 4 &&
+              failedStatus.multi.has_value() &&
+              failedStatus.multi->phase == MultiTrackPhase::failed &&
+              failedStatus.multi->reason == MultiTrackError::sink &&
+              failedStatus.multi->accepted == 4 && failedStatus.multi->committed == 4 &&
+              failedStatus.multi->recovered,
+          "assembler-wav: coordinator fails clearly and seals the 4-frame common prefix");
+
+    // The rejected second interval and pending partial must not pollute
+    // the actual files: both are sealed to the shared 4-frame prefix
+    // with the same declared origin and their own first-block samples.
+    const auto programmeFile = readFile(f.programme.path());
+    const auto hostFile = readFile(f.host.path());
+    verifyWavHeaderWithOrigin(programmeFile, 1, f.kSampleRate, 4, f.kOriginFrame);
+    verifyWavHeaderWithOrigin(hostFile, 1, f.kSampleRate, 4, f.kOriginFrame);
+    check(std::vector<std::uint8_t>(programmeFile.begin() + 44,
+                                    programmeFile.begin() + 44 +
+                                        static_cast<std::ptrdiff_t>(p0.size())) == p0,
+          "assembler-wav: short-write programme file keeps only its committed samples");
+    check(std::vector<std::uint8_t>(hostFile.begin() + 44,
+                                    hostFile.begin() + 44 +
+                                        static_cast<std::ptrdiff_t>(h0.size())) == h0,
+          "assembler-wav: short-write host file keeps only its committed samples");
+    check(programmeFile.size() == 44 + p0.size() + 24 &&
+              hostFile.size() == 44 + h0.size() + 24,
+          "assembler-wav: rejected interval bytes are absent from both files");
+
+    // Close the failed staging ring through the real producer ack without
+    // sealing or writing either sink again.
+    check(f.writer.requestAbort(st::StagingAbortReason::interrupted),
+          "assembler-wav: writer requests abort from failed state");
+    check(f.staging.status().phase == st::StagingPhase::aborting &&
+              !f.staging.status().producerQuiesced,
+          "assembler-wav: abort waits for the producer ack");
+    const ma::AssemblerResult stopped = f.assembler.stop();
+    check(stopped.ok && f.assembler.status().phase == ma::AssemblerPhase::stopped &&
+              f.assembler.status().presentTracks == 0,
+          "assembler-wav: stop drops the pending partial and acks the abort");
+    const mw::WriterResult cleaned = f.writer.completeAbort();
+    check(cleaned.ok && f.writer.phase() == mw::WriterPhase::failed &&
+              f.writer.error() == mw::WriterError::sink,
+          "assembler-wav: failed cleanup preserves the first sink error");
+    check(f.staging.status().phase == st::StagingPhase::aborted &&
+              f.staging.status().pending == 0 && f.staging.status().enqueued == 2,
+          "assembler-wav: failed staging abort drops no extra block");
+    check(f.take.status().phase == mt::CoordinatorPhase::failed &&
+              f.take.status().error == mt::CoordinatorError::sink &&
+              f.take.status().committedFrames == 4,
+          "assembler-wav: failed take stays failed without a second seal");
+    check(readFile(f.programme.path()) == programmeFile &&
+              readFile(f.host.path()) == hostFile,
+          "assembler-wav: cleanup leaves the sealed wav files byte-for-byte unchanged");
+    checkOnlyExpectedWavFiles(f.dir.path);
 }
 
 void happyPathThreeTracks() {
@@ -506,6 +783,8 @@ int main() {
     originSetButSealFailsLeavesNoFwck();
     exclusiveCreateSealRoundTrip();
     stereoSmoke();
+    assemblerWriterDisposableWavEndToEnd();
+    assemblerWriterShortWriteRejectsPartialAndKeepsCommonPrefix();
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";
     return 0;
 }
