@@ -50,17 +50,38 @@
 // Matrix::restart history flags are control history, not steady-state
 // gain state, and do not affect the shadow.
 //
-// Stable identity: channel identity is the active slot, never a
-// label or binding (none are supplied; channels are added with empty
-// label/binding). Admission assigns monotonic serial ids in insertion
-// order, so inputs receive ids 1..inputs and outputs inputs+1..
-// inputs+outputs, deterministically for a given active shape. The
-// result reports the slot -> id mapping explicitly (inputIds /
-// outputIds) so callers address the shadow by stable id, not by
-// display position. Changing the active shape reassigns output ids;
-// keep the shape stable if identity must persist across updates.
-// Custom caller-chosen ids are not settable through SparseState's
-// public API, so this adapter does not invent a second id scheme.
+// Identity: local ids are NOT persistent identity. Channel identity
+// in the Matrix is the active slot, never a label or binding (none are
+// supplied; channels are added with empty label/binding). Admission
+// assigns monotonic serial ids in insertion order, so inputs receive
+// ids 1..inputs and outputs inputs+1..inputs+outputs for a given
+// active shape -- but every conversion rebuilds the state from
+// createRouter(), discarding any previous lineage. The same slot
+// therefore gets the same local id on the next conversion even when
+// the roster was reordered, a channel was replaced, or the shape
+// changed (output local ids shift when the input count changes).
+// inputIds / outputIds report the slot -> local id mapping for THIS
+// snapshot only; never carry a local id across conversions.
+//
+// External roster identity (optional, explicit, snapshot-scoped):
+// when a caller supplies ExternalRosterIdentity, the adapter returns
+// the external-id <-> local-id mapping for this snapshot only
+// (inputExternalIds / outputExternalIds plus the local*IdFor /
+// external*IdFor lookups). External ids are opaque caller-chosen
+// non-zero uint32 values: never derived from a label, binding, slot
+// or local id, and never invented or persisted by this adapter.
+// Input and output namespaces are independent, so the same value may
+// name one input and one output; within one direction every active
+// slot must have a distinct non-zero id and inactive slots must be
+// 0. Missing, duplicate or stray entries reject the whole conversion
+// with ShadowError::externalIdentity. There is no registry or
+// carry-over between calls: reordering a roster, replacing a
+// channel -- even with the same label -- or changing the shape
+// requires the caller to supply a fresh explicit mapping and obtain
+// new control authorization (through the existing SessionGate
+// versioned submit) before the new local ids may be used. An
+// external id must only ever be resolved against the ShadowResult
+// that returned it, never against a later snapshot's state.
 //
 // Construction uses only the existing admission API (createRouter,
 // addChannel, connectBatch, setMuted, start/stop) on a private draft
@@ -96,6 +117,19 @@ enum class ShadowError : unsigned {
     dsp,        // A send or bus effect rack is non-empty.
     alignment,  // An active output has a non-zero alignment delay.
     admission,  // The existing admission API rejected a pre-validated plan.
+    externalIdentity, // Supplied external roster mapping is missing (0 for an
+                      // active slot), duplicated within a direction, or
+                      // non-zero for an inactive slot. See header.
+};
+
+// Explicit external roster identity, supplied by the caller when
+// (and only when) the snapshot must be addressed by something other
+// than its non-persistent local ids. See the header: opaque non-zero
+// unique ids, independent input/output namespaces, 0 for inactive
+// slots. Engaged as a whole -- both directions or neither.
+struct ExternalRosterIdentity {
+    std::array<std::uint32_t, maxInputs> inputIds{};
+    std::array<std::uint32_t, maxOutputs> outputIds{};
 };
 
 struct ShadowRequest {
@@ -103,14 +137,23 @@ struct ShadowRequest {
     bool stopped = true;            // Explicit run state, see header.
     std::array<bool, maxInputs> inputMuted{};   // Active slots only.
     std::array<bool, maxOutputs> outputMuted{}; // Active slots only.
+    std::optional<ExternalRosterIdentity> externalIdentity; // Optional; see header.
 };
 
 struct ShadowResult {
     bool ok = false;
     ShadowError error = ShadowError::none;
     SparseState state; // On failure: a default empty SparseState.
-    std::array<std::uint32_t, maxInputs> inputIds{};   // Slot -> stable serial id.
-    std::array<std::uint32_t, maxOutputs> outputIds{}; // Slot -> stable serial id.
+    // Slot -> local serial id for THIS snapshot only. Not persistent
+    // identity: a fresh conversion reassigns ids from scratch.
+    std::array<std::uint32_t, maxInputs> inputIds{};
+    std::array<std::uint32_t, maxOutputs> outputIds{};
+    // External roster identity for THIS snapshot only; meaningful only
+    // when hasExternalIdentity is true and the slot is active, else 0.
+    // See the header and the local*IdFor / external*IdFor lookups.
+    bool hasExternalIdentity = false;
+    std::array<std::uint32_t, maxInputs> inputExternalIds{};
+    std::array<std::uint32_t, maxOutputs> outputExternalIds{};
     unsigned inputs = 0;
     unsigned outputs = 0;
     std::size_t edges = 0; // Configured (non-zero) sends in `state`.
@@ -122,6 +165,33 @@ inline ShadowResult failure(ShadowError error) {
     ShadowResult result;
     result.error = error;
     return result;
+}
+
+// External roster identity must be complete and unique for the
+// active shape: every active slot non-zero, no duplicates within a
+// direction (the other direction's namespace is independent), and 0
+// for every inactive slot. Bounded by maxInputs / maxOutputs.
+inline bool externalIdentityValid(const ExternalRosterIdentity& identity,
+                                  unsigned inputs, unsigned outputs) noexcept {
+    for (unsigned i = 0; i < maxInputs; ++i) {
+        if (i < inputs) {
+            if (identity.inputIds[i] == 0) return false;
+            for (unsigned k = 0; k < i; ++k)
+                if (identity.inputIds[k] == identity.inputIds[i]) return false;
+        } else if (identity.inputIds[i] != 0) {
+            return false;
+        }
+    }
+    for (unsigned j = 0; j < maxOutputs; ++j) {
+        if (j < outputs) {
+            if (identity.outputIds[j] == 0) return false;
+            for (unsigned k = 0; k < j; ++k)
+                if (identity.outputIds[k] == identity.outputIds[j]) return false;
+        } else if (identity.outputIds[j] != 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // dB value for a non-zero symmetric gain, or nullopt when the gain is
@@ -150,6 +220,13 @@ inline ShadowResult convertShadow(const ShadowRequest& request) {
     if (!matrix || matrix->inputs == 0 || matrix->inputs > maxInputs ||
         matrix->outputs == 0 || matrix->outputs > maxOutputs)
         return detail::failure(ShadowError::shape);
+
+    // External identity is validated against the active shape before
+    // any admission work, so a bad roster mapping leaves no partial
+    // plan behind. It is never derived or carried over from a
+    // previous conversion.
+    if (request.externalIdentity && !detail::externalIdentityValid(*request.externalIdentity, matrix->inputs, matrix->outputs))
+        return detail::failure(ShadowError::externalIdentity);
 
     for (unsigned i = 0; i < maxInputs; ++i)
         for (unsigned j = 0; j < maxOutputs; ++j)
@@ -247,10 +324,45 @@ inline ShadowResult convertShadow(const ShadowRequest& request) {
         state = started.state;
     }
 
+    if (request.externalIdentity) {
+        result.hasExternalIdentity = true;
+        result.inputExternalIds = request.externalIdentity->inputIds;
+        result.outputExternalIds = request.externalIdentity->outputIds;
+    }
     result.ok = true;
     result.error = ShadowError::none;
     result.state = std::move(state);
     return result;
+}
+
+// Snapshot-scoped external <-> local lookups. Each resolves only
+// against the ShadowResult that returned it: a failed result, a
+// result built without external identity, a zero external id, an
+// unknown id, or a local id outside the active roster yields
+// nullopt. Never resolve against another snapshot's state.
+inline std::optional<std::uint32_t> localInputIdFor(const ShadowResult& result, std::uint32_t externalId) noexcept {
+    if (!result.ok || !result.hasExternalIdentity || externalId == 0) return std::nullopt;
+    for (unsigned i = 0; i < result.inputs; ++i)
+        if (result.inputExternalIds[i] == externalId) return result.inputIds[i];
+    return std::nullopt;
+}
+inline std::optional<std::uint32_t> externalInputIdFor(const ShadowResult& result, std::uint32_t localId) noexcept {
+    if (!result.ok || !result.hasExternalIdentity || localId == 0) return std::nullopt;
+    for (unsigned i = 0; i < result.inputs; ++i)
+        if (result.inputIds[i] == localId) return result.inputExternalIds[i];
+    return std::nullopt;
+}
+inline std::optional<std::uint32_t> localOutputIdFor(const ShadowResult& result, std::uint32_t externalId) noexcept {
+    if (!result.ok || !result.hasExternalIdentity || externalId == 0) return std::nullopt;
+    for (unsigned j = 0; j < result.outputs; ++j)
+        if (result.outputExternalIds[j] == externalId) return result.outputIds[j];
+    return std::nullopt;
+}
+inline std::optional<std::uint32_t> externalOutputIdFor(const ShadowResult& result, std::uint32_t localId) noexcept {
+    if (!result.ok || !result.hasExternalIdentity || localId == 0) return std::nullopt;
+    for (unsigned j = 0; j < result.outputs; ++j)
+        if (result.outputIds[j] == localId) return result.outputExternalIds[j];
+    return std::nullopt;
 }
 
 } // namespace fw::sparse_shadow
