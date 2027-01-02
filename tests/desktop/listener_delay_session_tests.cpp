@@ -45,6 +45,21 @@ static LA::Plan delayPlan(unsigned proc) {
         {{1, 3}, {2, 3}});
 }
 
+// Dry node 1 fans out to `joins` processing branches of `proc` frames, so
+// each dry edge 1->join needs `proc` frames of compensation.
+static LA::Plan fanPlan(unsigned joins, unsigned proc) {
+    std::vector<Node> nodes{nd(1, NodeClass::passthrough)};
+    std::vector<LA::Edge> edges;
+    for (unsigned j = 0; j < joins; ++j) {
+        const unsigned src = 2 + j, join = 2 + joins + j;
+        nodes.push_back(nd(src, NodeClass::processing, proc));
+        nodes.push_back(nd(join, NodeClass::passthrough));
+        edges.push_back({1, join});
+        edges.push_back({src, join});
+    }
+    return LA::compute(nodes, edges);
+}
+
 static std::vector<Frame> impulse(std::size_t n) {
     std::vector<Frame> block(n, Frame{0.0f, 0.0f});
     block[0] = Frame{1.0f, 0.5f};
@@ -55,6 +70,14 @@ using Binding = ListenerDelaySession::EdgeSourceBinding;
 
 static std::vector<Binding> bindings(InputId first, InputId second) {
     return {{1, 3, first}, {2, 3, second}};
+}
+
+static std::vector<Binding> bindJoins(unsigned joins, InputId source) {
+    std::vector<Binding> out;
+    out.reserve(joins);
+    for (unsigned j = 0; j < joins; ++j)
+        out.push_back({1, 2 + joins + j, source});
+    return out;
 }
 
 static bool equalFrames(const std::vector<Frame>& a, const std::vector<Frame>& b) {
@@ -373,6 +396,54 @@ int main() {
         std::vector<Frame> guardRefused(8, Frame{9.0f, 9.0f});
         CHECK(!guard.process(0, guardTicket, InputId::PhoneMic, 1, 3, impulse(8), guardRefused));
         CHECK(guardRefused[0].l == 9.0f && guardRefused[7].r == 9.0f);
+    }
+
+    // Resource-budget prepare failure preserves the target lane's old
+    // ticket, configuration and pending history while the other lane stays
+    // independent and keeps its own pending tail.
+    {
+        ListenerDelaySession session;
+        CHECK(session.configure(0, trusted(1), 31, delayPlan(37),
+                                bindings(InputId::HostMic, InputId::HostMic)));
+        CHECK(session.configure(1, trusted(2), 31, delayPlan(11),
+                                bindings(InputId::HostMic, InputId::HostMic)));
+        const auto ticket0 = session.currentTicket(0);
+        const auto ticket1 = session.currentTicket(1);
+        const auto epoch0 = session.epoch(0);
+        const auto epoch1 = session.epoch(1);
+        std::vector<Frame> pending0(20, Frame{0.0f, 0.0f});
+        pending0[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(0, ticket0, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(pending0.data(), pending0.size()),
+                              std::span<Frame>(pending0.data(), pending0.size())));
+        CHECK(firstNonzero(pending0) == -1);
+        std::vector<Frame> pending1(5, Frame{0.0f, 0.0f});
+        pending1[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(1, ticket1, InputId::HostMic, 1, 3,
+                              std::span<const Frame>(pending1.data(), pending1.size()),
+                              std::span<Frame>(pending1.data(), pending1.size())));
+        CHECK(firstNonzero(pending1) == -1);
+
+        // 11 non-zero edges exceed the bank's 10-edge steady budget.
+        const auto overBudget = fanPlan(11, 10);
+        CHECK(overBudget.ok() && overBudget.compensations().size() == 11);
+        CHECK(!session.configure(0, trusted(1), 31, overBudget,
+                                 bindJoins(11, InputId::HostMic)));
+        CHECK(session.configured(0));
+        CHECK(session.epoch(0) == epoch0);
+        CHECK(session.currentTicket(0) == ticket0);
+        CHECK(session.openMask(0) == 31 && session.allowedMask(0) == 31);
+        CHECK(session.configured(1) && session.epoch(1) == epoch1);
+        CHECK(session.currentTicket(1) == ticket1);
+
+        const auto tail0 =
+            run(session, 0, ticket0, InputId::HostMic, std::vector<Frame>(32, Frame{0.0f, 0.0f}));
+        CHECK(firstNonzero(tail0) == 17);
+        CHECK(tail0[17].l == 1.0f && tail0[17].r == 0.5f);
+        const auto tail1 =
+            run(session, 1, ticket1, InputId::HostMic, std::vector<Frame>(64, Frame{0.0f, 0.0f}));
+        CHECK(firstNonzero(tail1) == 6);
+        CHECK(tail1[6].l == 1.0f && tail1[6].r == 0.5f);
     }
 
     // Owner-bound tickets distinguish independent sessions that share the
