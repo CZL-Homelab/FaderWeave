@@ -7,11 +7,45 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <memory>
+#include <new>
 #include <span>
 #include <type_traits>
 #include <vector>
+
+// Deterministic allocation-fault seam for the approved-plan assembly boundary.
+// Counts only while armed; never affects normal test execution.
+static bool allocationFaultArmed = false;
+static std::size_t allocationFaultAt = 0;
+static std::size_t allocationFaultCount = 0;
+static bool allocationFaultNow() {
+    if (!allocationFaultArmed) return false;
+    if (++allocationFaultCount < allocationFaultAt) return false;
+    allocationFaultArmed = false;
+    return true;
+}
+static void armAllocationFault(std::size_t failAt) {
+    allocationFaultArmed = true;
+    allocationFaultAt = failAt;
+    allocationFaultCount = 0;
+}
+void* operator new(std::size_t size) {
+    if (allocationFaultNow()) throw std::bad_alloc{};
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc{};
+}
+void* operator new[](std::size_t size) {
+    if (allocationFaultNow()) throw std::bad_alloc{};
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc{};
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 using namespace fw;
 using fw::listener_provenance::InputId;
@@ -1607,6 +1641,111 @@ int main() {
                               peerTail, peerTailOut));
         CHECK(firstNonzero(peerTailOut) == 6);
         CHECK(peerTailOut[6].l == -0.75f && peerTailOut[6].r == 0.25f);
+    }
+
+    // Approved config request -> estimate -> apply/rollback boundary: a
+    // fallible snapshot-copy failure (before estimate) and a bank assembly
+    // failure (after the read-only estimate succeeds) both return false,
+    // consume the target control version, invalidate only the target R&D
+    // receipt and leave the original native Matrix and the peer lane's valid
+    // snapshot/ticket/pending history untouched. Recovery requires a strictly
+    // newer version; the old target receipt stays refused.
+    {
+        using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        open(matrix, InputId::HostMic, 2);
+        ObservedListenerDelaySession dual;
+        Scope target(1, dual, 0), peer(2, dual, 1);
+        CHECK(target.beginClock() && peer.beginClock());
+        const auto bind = bindBoth(InputId::HostMic);
+        CHECK(target.configureApproved(1, matrix, delayPlan(37), bind));
+        CHECK(peer.configureApproved(1, matrix, delayPlan(11), bind));
+        const auto targetReceipt = target.planReceipt();
+        const auto peerReceipt = peer.planReceipt();
+        const auto peerTicket = peer.laneTicket();
+        const auto peerEpoch = dual.epoch(1);
+        CHECK(targetReceipt.valid() && peerReceipt.valid() && peerTicket.valid());
+
+        // Peer pending pulse at local frame 6 after its 5-frame stage.
+        std::vector<Frame> peerStage(5, Frame{0.0f, 0.0f});
+        peerStage[0] = Frame{0.75f, -0.25f};
+        CHECK(peer.processPlanned(peerReceipt, InputId::HostMic, 1, 3,
+                                  std::span<const Frame>(peerStage.data(), peerStage.size()),
+                                  std::span<Frame>(peerStage.data(), peerStage.size())));
+        CHECK(firstNonzero(peerStage) == -1);
+
+        Matrix native = matrix;
+        auto nativeBank = std::make_unique<SyncBank>();
+        native.alignment[0] = {7, nativeBank.get(), false};
+        const auto nativeBefore = native.alignment[0];
+        unsigned frames = 999;
+
+        const auto plan23 = delayPlan(23);
+        // Fault 1: snapshot copy itself fails before estimate/apply.
+        armAllocationFault(1);
+        CHECK(!target.configureApproved(2, matrix, plan23, bind));
+        CHECK(!allocationFaultArmed && allocationFaultCount == 1);
+        CHECK(!dual.configured(0) &&
+              dual.highestControlVersion(0) == 2 &&
+              !target.planReceipt().valid() && !target.hasLaneTicket());
+        CHECK(!target.compensation(targetReceipt, 1, 3, frames));
+        CHECK(!target.projectNativeAlignment(native, targetReceipt, 0, 1, 3,
+                                             nativeBank.get()));
+        CHECK(native.alignment[0].frames == nativeBefore.frames &&
+              native.alignment[0].storage == nativeBefore.storage &&
+              !native.alignment[0].reset);
+        CHECK(dual.configured(1) && peer.planReceipt() == peerReceipt &&
+              peer.laneTicket() == peerTicket && dual.epoch(1) == peerEpoch &&
+              dual.highestControlVersion(1) == 1);
+
+        // Recover target with a newer version, then fail inside the bank
+        // assembly after the read-only estimate has reported success.
+        CHECK(target.configureApproved(3, matrix, delayPlan(19), bind));
+        const auto recoveredReceipt = target.planReceipt();
+        CHECK(recoveredReceipt.valid() &&
+              recoveredReceipt.planOwner != targetReceipt.planOwner);
+        CHECK(!target.compensation(targetReceipt, 1, 3, frames));
+        CHECK(target.compensation(recoveredReceipt, 1, 3, frames) && frames == 19);
+        armAllocationFault(3);
+        CHECK(!target.configureApproved(4, matrix, plan23, bind));
+        CHECK(!allocationFaultArmed && allocationFaultCount == 3);
+        CHECK(!dual.configured(0) &&
+              dual.highestControlVersion(0) == 4 &&
+              !target.planReceipt().valid() && !target.hasLaneTicket());
+        CHECK(!target.compensation(recoveredReceipt, 1, 3, frames));
+        CHECK(!target.projectNativeAlignment(native, recoveredReceipt, 0, 1, 3,
+                                             nativeBank.get()));
+        CHECK(native.alignment[0].frames == nativeBefore.frames &&
+              native.alignment[0].storage == nativeBefore.storage &&
+              !native.alignment[0].reset);
+        CHECK(dual.configured(1) && peer.planReceipt() == peerReceipt &&
+              peer.laneTicket() == peerTicket && dual.epoch(1) == peerEpoch);
+
+        // Replay of the consumed failed version fails closed; a strictly
+        // newer version installs fresh and refuses both old target receipts.
+        CHECK(!target.configureApproved(4, matrix, plan23, bind));
+        CHECK(!dual.configured(0) && dual.highestControlVersion(0) == 4);
+        CHECK(target.configureApproved(5, matrix, delayPlan(17), bind));
+        const auto freshReceipt = target.planReceipt();
+        CHECK(freshReceipt.valid() &&
+              freshReceipt.planOwner != recoveredReceipt.planOwner &&
+              freshReceipt.planOwner != targetReceipt.planOwner);
+        CHECK(!target.compensation(targetReceipt, 1, 3, frames));
+        CHECK(!target.compensation(recoveredReceipt, 1, 3, frames));
+        CHECK(target.compensation(freshReceipt, 1, 3, frames) && frames == 17);
+
+        // Peer snapshot and pending pulse history never moved across any of
+        // the target failures or recoveries.
+        CHECK(peer.planReceipt() == peerReceipt &&
+              peer.laneTicket() == peerTicket && dual.epoch(1) == peerEpoch &&
+              dual.highestControlVersion(1) == 1);
+        std::vector<Frame> peerTail(64, Frame{0.0f, 0.0f});
+        std::vector<Frame> peerTailOut(64, Frame{0.0f, 0.0f});
+        CHECK(peer.processPlanned(peerReceipt, InputId::HostMic, 1, 3,
+                                  peerTail, peerTailOut));
+        CHECK(firstNonzero(peerTailOut) == 6);
+        CHECK(peerTailOut[6].l == 0.75f && peerTailOut[6].r == -0.25f);
     }
 
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
