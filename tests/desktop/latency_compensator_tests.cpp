@@ -143,6 +143,20 @@ static std::vector<Frame> runChunked(ReferenceDelay& r, const std::vector<Frame>
     }
     return out;
 }
+static std::vector<Frame> runChunkedInPlace(LatencyCompensator& c,
+                                            const std::vector<Frame>& input,
+                                            const std::vector<std::size_t>& chunks) {
+    std::vector<Frame> data = input;
+    std::size_t at = 0, index = 0;
+    while (at < data.size()) {
+        const std::size_t size = std::min(chunks[index++ % chunks.size()], data.size() - at);
+        const std::span<const Frame> in(data.data() + at, size);
+        const std::span<Frame> out(data.data() + at, size);
+        CHECK(c.process(in, out));
+        at += size;
+    }
+    return data;
+}
 
 int main() {
     // Zero compensation is transparent, sample for sample, across blocks.
@@ -277,6 +291,37 @@ int main() {
             const auto gotTail = runChunked(*c, tail, chunks);
             const auto expectedTail = runChunked(reference, tail, chunks);
             CHECK(framesEqual(gotTail, expectedTail));
+        }
+    }
+    // Fully in-place blocks are bit-exact against the independent reference
+    // across zero/max delays, warm-up, ring wraps, varied chunk sizes and a
+    // reset in the middle of the stream (empty spans are a safe no-op).
+    {
+        const std::array<unsigned, 4> delays = {0, 1, 37, 48000};
+        const std::vector<std::size_t> chunks = {1, 7, 64, 129, 480, 1009};
+        for (const unsigned delay : delays) {
+            auto c = makeCompensator();
+            CHECK(c->configure(joinPlan(delay), 1, 3));
+            CHECK(c->delayFrames() == delay);
+            ReferenceDelay reference(delay);
+            const std::size_t frames =
+                std::max<std::size_t>(2 * LatencyCompensator::ringCapacity, 2 * delay + 97);
+            auto input = syntheticBlock(frames, 0x31415926u + delay);
+            input[0] = Frame{-0.0f, std::numeric_limits<float>::denorm_min()};
+            input[frames / 2] = Frame{std::numeric_limits<float>::denorm_min(), -0.0f};
+            const auto got = runChunkedInPlace(*c, input, chunks);
+            const auto expected = runChunked(reference, input, chunks);
+            CHECK(framesBitEqual(got, expected));
+            c->reset();
+            reference.reset();
+            CHECK(c->process(std::span<const Frame>{}, std::span<Frame>{}));
+            auto tail = syntheticBlock(frames / 2 + 31, 0x27182818u + delay);
+            tail[0] = Frame{0.0f, -0.0f};
+            tail[tail.size() / 2] =
+                Frame{-std::numeric_limits<float>::denorm_min(), std::numeric_limits<float>::denorm_min()};
+            const auto gotTail = runChunkedInPlace(*c, tail, chunks);
+            const auto expectedTail = runChunked(reference, tail, chunks);
+            CHECK(framesBitEqual(gotTail, expectedTail));
         }
     }
     // Rejections preserve the previous configuration and history.

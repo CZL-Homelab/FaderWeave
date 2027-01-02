@@ -85,19 +85,27 @@ public:
             for (std::size_t i = 0; i < input.size(); ++i) output[i] = input[i];
             return true;
         }
+        const unsigned delay = delay_;
+        // Source slot for the first frame is (write_ + capacity - delay) mod
+        // capacity; since delay <= maxDelayFrames < capacity that is one
+        // conditional subtract. Both cursors then advance by one per frame
+        // with a single conditional wrap, so the inner loop has no modulo or
+        // division. The read cursor also advances during warm-up (unused) so
+        // it is aligned as soon as validFrames_ reaches delay.
+        std::size_t read = write_ >= delay ? write_ - delay
+                                           : write_ + ringCapacity - delay;
         for (std::size_t i = 0; i < input.size(); ++i) {
             const float in[2] = {input[i].l, input[i].r};
             float out[2] = {0.0f, 0.0f};
-            if (validFrames_ >= delay_) {
-                const auto read = (write_ + ringCapacity - delay_) % ringCapacity;
+            if (validFrames_ >= delay)
                 for (std::size_t ch = 0; ch < subChannels; ++ch)
                     out[ch] = rings_[ch][read];
-            }
             for (std::size_t ch = 0; ch < subChannels; ++ch)
                 rings_[ch][write_] = in[ch];
             output[i] = Frame{out[0], out[1]};
             if (++write_ == ringCapacity) write_ = 0;
-            if (validFrames_ < delay_) ++validFrames_;
+            if (++read == ringCapacity) read = 0;
+            if (validFrames_ < delay) ++validFrames_;
         }
         return true;
     }
