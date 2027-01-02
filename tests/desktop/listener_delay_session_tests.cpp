@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <deque>
 #include <iostream>
 #include <span>
 #include <type_traits>
@@ -36,6 +37,36 @@ static ListenerConfig trusted(unsigned listener) {
 static Node nd(unsigned id, NodeClass kind, unsigned proc = 0) {
     return Node{id, kind, LA::Clock{48000, 1}, proc, 0, false};
 }
+
+static Node ndClock(unsigned id, NodeClass kind, unsigned proc,
+                    unsigned rate, unsigned domain) {
+    return Node{id, kind, LA::Clock{rate, domain}, proc, 0, false};
+}
+
+// Independent per-sample reference for one stateful hard-delay edge,
+// deliberately separate from the bounded ring implementation.
+class ReferenceDelay {
+public:
+    explicit ReferenceDelay(unsigned delay) : delay_(delay) {}
+    std::vector<Frame> process(const std::vector<Frame>& input) {
+        std::vector<Frame> output(input.size(), Frame{0.0f, 0.0f});
+        for (std::size_t i = 0; i < input.size(); ++i) {
+            if (delay_ == 0) {
+                output[i] = input[i];
+                continue;
+            }
+            if (history_.size() >= delay_) {
+                output[i] = history_.front();
+                history_.pop_front();
+            }
+            history_.push_back(input[i]);
+        }
+        return output;
+    }
+private:
+    unsigned delay_ = 0;
+    std::deque<Frame> history_;
+};
 
 // Dry node 1 and processing node 2 join at node 3; edge 1->3 receives
 // `proc` frames of hard compensation on the early dry branch.
@@ -606,6 +637,183 @@ int main() {
                                std::vector<Frame>(64, Frame{0.0f, 0.0f}));
         CHECK(firstNonzero(tail1) == 6);
         CHECK(tail1[6].l == 0.75f && tail1[6].r == -0.25f);
+    }
+
+    // Dual-lane end-to-end hard latency against independent per-edge delay
+    // references: lane 0 legally reconfigure to a new clock domain and
+    // two-join topology while lane 1's new-clock replacement is rejected.
+    // Old generation/new lane histories never leak; a legal zero-delay
+    // edge refuses foreign-owner/cross-lane tickets and illegal sources.
+    {
+        ListenerDelaySession session;
+        const auto old0 = delayPlan(13);
+        const auto old1 = delayPlan(29);
+        CHECK(session.configure(0, trusted(1), 31, old0,
+                                bindings(InputId::HostMic, InputId::PhoneMic)));
+        CHECK(session.configure(1, trusted(2), 31, old1,
+                                bindings(InputId::HostMic, InputId::PhoneMic)));
+        const auto oldTicket0 = session.currentTicket(0);
+        const auto oldTicket1 = session.currentTicket(1);
+        const auto oldEpoch0 = session.epoch(0);
+        const auto oldEpoch1 = session.epoch(1);
+
+        ReferenceDelay oldRef0(13), ref1(29);
+        auto lane0First = std::vector<Frame>(5, Frame{0.0f, 0.0f});
+        lane0First[0] = Frame{1.0f, 0.5f};
+        std::vector<Frame> lane0FirstOut(5, Frame{9.0f, 9.0f});
+        CHECK(session.process(0, oldTicket0, InputId::HostMic, 1, 3,
+                              lane0First, lane0FirstOut));
+        CHECK(equalFrames(lane0FirstOut, oldRef0.process(lane0First)));
+        CHECK(firstNonzero(lane0FirstOut) == -1);
+        auto lane1First = std::vector<Frame>(10, Frame{0.0f, 0.0f});
+        lane1First[0] = Frame{0.75f, -0.25f};
+        std::vector<Frame> lane1FirstOut(10, Frame{9.0f, 9.0f});
+        CHECK(session.process(1, oldTicket1, InputId::HostMic, 1, 3,
+                              lane1First, lane1FirstOut));
+        CHECK(equalFrames(lane1FirstOut, ref1.process(lane1First)));
+        CHECK(firstNonzero(lane1FirstOut) == -1);
+
+        // Lane 0: valid replacement in a new clock domain, two joins with
+        // two non-zero and two legal zero-compensation edges.
+        const auto new0 = LA::compute(
+            {ndClock(1, NodeClass::passthrough, 0, 96000, 2),
+             ndClock(2, NodeClass::processing, 23, 96000, 2),
+             ndClock(3, NodeClass::processing, 7, 96000, 2),
+             ndClock(4, NodeClass::passthrough, 0, 96000, 2),
+             ndClock(5, NodeClass::passthrough, 0, 96000, 2)},
+            {{1, 4}, {2, 4}, {1, 5}, {3, 5}});
+        CHECK(new0.ok() && new0.maxArrival() == 23);
+        unsigned frames = 0;
+        CHECK(new0.compensationFor(1, 4, frames) == LA::Plan::Lookup::legal && frames == 23);
+        CHECK(new0.compensationFor(1, 5, frames) == LA::Plan::Lookup::legal && frames == 7);
+        CHECK(new0.compensationFor(2, 4, frames) == LA::Plan::Lookup::legal && frames == 0);
+        CHECK(new0.compensationFor(3, 5, frames) == LA::Plan::Lookup::legal && frames == 0);
+        const std::vector<Binding> newBindings = {
+            {1, 4, InputId::HostMic}, {1, 5, InputId::PhoneMic},
+            {2, 4, InputId::TabletMic}, {3, 5, InputId::ObsReturn}};
+        CHECK(session.configure(0, trusted(1), 31, new0, newBindings));
+        const auto newTicket0 = session.currentTicket(0);
+        CHECK(newTicket0 != oldTicket0 && session.epoch(0) == oldEpoch0 + 1);
+        CHECK(newTicket0.owner == oldTicket0.owner && newTicket0.lane == 0);
+
+        // Retired lane-0 ticket and old edge are refused; the old pending
+        // impulse (which would have surfaced at frame 8) cannot leak into
+        // the new epoch.
+        std::vector<Frame> refused(8, Frame{9.0f, 9.0f});
+        CHECK(!session.process(0, oldTicket0, InputId::HostMic, 1, 3,
+                               impulse(8), refused));
+        CHECK(refused[0].l == 9.0f && refused[7].r == 9.0f);
+        CHECK(!session.process(0, newTicket0, InputId::HostMic, 1, 3,
+                               impulse(8), refused));
+        CHECK(refused[0].l == 9.0f && refused[7].r == 9.0f);
+        ReferenceDelay ref0a(23), ref0b(7);
+        auto leakCheck = std::vector<Frame>(16, Frame{0.0f, 0.0f});
+        std::vector<Frame> leakOut(16, Frame{9.0f, 9.0f});
+        CHECK(session.process(0, newTicket0, InputId::HostMic, 1, 4,
+                              leakCheck, leakOut));
+        CHECK(equalFrames(leakOut, ref0a.process(leakCheck)));
+        CHECK(firstNonzero(leakOut) == -1);
+
+        // Lane 1: a new-clock replacement with an excluded source binding
+        // is rejected; the old plan, ticket, epoch and pending history stay.
+        const auto rejectedPlan = LA::compute(
+            {ndClock(1, NodeClass::passthrough, 0, 44100, 7),
+             ndClock(2, NodeClass::processing, 17, 44100, 7),
+             ndClock(3, NodeClass::passthrough, 0, 44100, 7)},
+            {{1, 3}, {2, 3}});
+        CHECK(rejectedPlan.ok());
+        const std::vector<Binding> rejectedBindings = {
+            {1, 3, InputId::PlayerTrack}, {2, 3, InputId::HostMic}};
+        CHECK(!session.configure(1, trusted(2), 31, rejectedPlan,
+                                 rejectedBindings));
+        CHECK(session.configured(1) && session.epoch(1) == oldEpoch1);
+        CHECK(session.currentTicket(1) == oldTicket1);
+        CHECK(session.openMask(1) == 31 && session.allowedMask(1) == 15);
+
+        // Lane 0 new edge 1->4 (delay 23) first pulse, plus its second
+        // join 1->5 (delay 7) interleaved; independent references confirm
+        // each edge's history without cross-edge leakage.
+        auto a1 = std::vector<Frame>(11, Frame{0.0f, 0.0f});
+        a1[0] = Frame{1.0f, 0.5f};
+        std::vector<Frame> a1Out(11, Frame{9.0f, 9.0f});
+        CHECK(session.process(0, newTicket0, InputId::HostMic, 1, 4, a1, a1Out));
+        CHECK(equalFrames(a1Out, ref0a.process(a1)));
+        CHECK(firstNonzero(a1Out) == -1);
+        auto b1 = std::vector<Frame>(5, Frame{0.0f, 0.0f});
+        b1[0] = Frame{-0.75f, 0.25f};
+        std::vector<Frame> b1Out(5, Frame{9.0f, 9.0f});
+        CHECK(session.process(0, newTicket0, InputId::PhoneMic, 1, 5, b1, b1Out));
+        CHECK(equalFrames(b1Out, ref0b.process(b1)));
+        CHECK(firstNonzero(b1Out) == -1);
+        auto b2 = std::vector<Frame>(12, Frame{0.0f, 0.0f});
+        b2[3] = Frame{0.5f, -0.5f};
+        std::vector<Frame> b2Out(12, Frame{9.0f, 9.0f});
+        CHECK(session.process(0, newTicket0, InputId::PhoneMic, 1, 5, b2, b2Out));
+        CHECK(equalFrames(b2Out, ref0b.process(b2)));
+        CHECK(firstNonzero(b2Out) == 2);
+
+        // Legal zero-compensation edge 2->4: accepted transparently for
+        // its bound source, then refused without publishing for foreign
+        // owner/cross-lane tickets and mismatched or unknown sources.
+        auto zeroIn = std::vector<Frame>(8, Frame{0.0f, 0.0f});
+        zeroIn[2] = Frame{0.75f, -0.5f};
+        std::vector<Frame> zeroOut(8, Frame{9.0f, 9.0f});
+        CHECK(session.process(0, newTicket0, InputId::TabletMic, 2, 4,
+                              zeroIn, zeroOut));
+        CHECK(equalFrames(zeroOut, zeroIn));
+        ListenerDelaySession foreign;
+        CHECK(foreign.configure(0, trusted(1), 31, delayPlan(5),
+                                bindings(InputId::HostMic, InputId::HostMic)));
+        const auto foreignTicket = foreign.currentTicket(0);
+        CHECK(foreignTicket.owner != newTicket0.owner);
+        std::vector<Frame> zeroRefused(8, Frame{9.0f, 9.0f});
+        CHECK(!session.process(0, foreignTicket, InputId::TabletMic, 2, 4,
+                               zeroIn, zeroRefused));
+        CHECK(zeroRefused[2].l == 9.0f && zeroRefused[2].r == 9.0f);
+        zeroRefused = std::vector<Frame>(8, Frame{9.0f, 9.0f});
+        CHECK(!session.process(0, oldTicket1, InputId::TabletMic, 2, 4,
+                               zeroIn, zeroRefused));
+        CHECK(zeroRefused[2].l == 9.0f && zeroRefused[2].r == 9.0f);
+        zeroRefused = std::vector<Frame>(8, Frame{9.0f, 9.0f});
+        CHECK(!session.process(0, newTicket0, InputId::HostMic, 2, 4,
+                               zeroIn, zeroRefused));
+        CHECK(zeroRefused[2].l == 9.0f && zeroRefused[2].r == 9.0f);
+        zeroRefused = std::vector<Frame>(8, Frame{9.0f, 9.0f});
+        CHECK(!session.process(0, newTicket0, static_cast<InputId>(99), 2, 4,
+                               zeroIn, zeroRefused));
+        CHECK(zeroRefused[2].l == 9.0f && zeroRefused[2].r == 9.0f);
+
+        // Lane 1 legal zero edge 2->3: accepted only for its bound source;
+        // an excluded listener source is still refused with output intact.
+        auto lane1Zero = std::vector<Frame>(4, Frame{0.0f, 0.0f});
+        lane1Zero[1] = Frame{0.75f, -0.25f};
+        std::vector<Frame> lane1ZeroOut(4, Frame{9.0f, 9.0f});
+        CHECK(session.process(1, oldTicket1, InputId::PhoneMic, 2, 3,
+                              lane1Zero, lane1ZeroOut));
+        CHECK(equalFrames(lane1ZeroOut, lane1Zero));
+        lane1ZeroOut = std::vector<Frame>(4, Frame{9.0f, 9.0f});
+        CHECK(!session.process(1, oldTicket1, InputId::PlayerTrack, 2, 3,
+                               lane1Zero, lane1ZeroOut));
+        CHECK(lane1ZeroOut[1].l == 9.0f && lane1ZeroOut[1].r == 9.0f);
+
+        // Resume lane 0 edge 1->4 after all interleaved work: the earlier
+        // pulse emerges at frame 12 (16 zero warmup/leak check + 11-frame
+        // block -> 23-frame delay) and the second join/history did not
+        // disturb it; then lane 1's old pending pulse emerges at frame 19.
+        auto a2 = std::vector<Frame>(40, Frame{0.0f, 0.0f});
+        a2[5] = Frame{-0.5f, 0.25f};
+        std::vector<Frame> a2Out(40, Frame{9.0f, 9.0f});
+        CHECK(session.process(0, newTicket0, InputId::HostMic, 1, 4, a2, a2Out));
+        CHECK(equalFrames(a2Out, ref0a.process(a2)));
+        CHECK(firstNonzero(a2Out) == 12);
+        CHECK(a2Out[12].l == 1.0f && a2Out[12].r == 0.5f);
+        auto lane1Tail = std::vector<Frame>(64, Frame{0.0f, 0.0f});
+        std::vector<Frame> lane1TailOut(64, Frame{9.0f, 9.0f});
+        CHECK(session.process(1, oldTicket1, InputId::HostMic, 1, 3,
+                              lane1Tail, lane1TailOut));
+        CHECK(equalFrames(lane1TailOut, ref1.process(lane1Tail)));
+        CHECK(firstNonzero(lane1TailOut) == 19);
+        CHECK(lane1TailOut[19].l == 0.75f && lane1TailOut[19].r == -0.25f);
     }
 
     // Owner-bound tickets distinguish independent sessions that share the
