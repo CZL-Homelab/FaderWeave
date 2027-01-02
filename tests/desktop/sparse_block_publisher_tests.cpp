@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Standalone synthetic tests for fw::sparse_publish::BlockPublisher.
 // Device-free, offline, synthetic signals only. Not a production check.
-// Compile directly with g++ -std=c++20 -I apps/native (no CMake entry).
+// Built by the portable native CTest target; can also be compiled
+// directly with g++ -std=c++20 -I apps/native.
 #include "audio/sparse_block_publisher.hpp"
 
 #include <cmath>
