@@ -60,6 +60,15 @@ struct Simulation {
     // (no real backend reports unavailable / pending transfers).
     static void setUnavailable(StudioBridge& host, unsigned mask) { host.unavailable = mask; }
     static void setTransfer(StudioBridge& host, unsigned ticket) { host.transfer.ticket = ticket; }
+    // Test-only seam mirroring setTransfer: record an endpoint
+    // binding ticket a synthetic probe cannot produce (real
+    // bindings arrive only through a swapCommit/pollSwap on a
+    // non-probe backend). This changes only the bridge's
+    // recorded ticket: a stale receipt is invalidated by the
+    // next poll, and any later issuance still needs a real
+    // poll-confirmed receipt for the new binding plus a fresh
+    // Session snapshot, so nothing here is an all-true grant.
+    static void setBinding(StudioBridge& host, unsigned ticket) { host.binding = ticket; }
 };
 } // namespace fw
 
@@ -627,6 +636,104 @@ static bool mockConsentContract() {
     return !bridge.active();
 }
 
+
+// Binding change between begin and decide: a review opened
+// under binding 0 cannot be approved after the endpoint
+// binding moves to 7 (the receipt goes stale until a new mix
+// is poll-confirmed under the new binding), and a failed
+// decide does not consume the valid later request: a fresh
+// begin/decide under binding 7 still issues a token the
+// owner-bound gate accepts. The binding is set through the
+// Simulation seam because synthetic probes cannot run a
+// swapCommit; issuance still requires the real poll
+// confirmation and Session snapshot for the new binding.
+static bool mockConsentBindingChange() {
+    using fw::json::Value;
+    using namespace fw::multitrack_take;
+    using namespace fw::take_authorization;
+    using namespace fw::take_freshness;
+    std::wstring receiptState;
+    unsigned levels = 0;
+    TestBridge bridge([&](std::wstring_view text) {
+        if (text.find(L"levels") != text.npos) ++levels;
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() == L"planReceipt") receiptState = data[L"state"].string();
+    }, {}, true);
+    auto query = [&](unsigned run, unsigned revision) {
+        receiptState.clear();
+        bridge.request(L"{\"action\":\"planReceipt\",\"run\":" + std::to_wstring(run) +
+                       L",\"revision\":" + std::to_wstring(revision) + L",\"query\":1}");
+        return receiptState;
+    };
+    auto mix = [&](unsigned run, unsigned revision, bool open) {
+        bridge.request(L"{\"action\":\"mix\",\"run\":" + std::to_wstring(run) +
+                       L",\"revision\":" + std::to_wstring(revision) +
+                       L",\"plan\":{\"sends\":[[" + (open ? L"1,1" : L"0,0") +
+                       L"]],\"processing\":[[false,false,false]]}}");
+    };
+    auto waitApplied = [&](unsigned run, unsigned revision) {
+        for (int tick = 0; tick < 400; ++tick) {
+            pause(5);
+            bridge.poll();
+            if (query(run, revision) == L"applied") return true;
+        }
+        return false;
+    };
+    using fw::MockConsent;
+    using fw::MockConsentDecision;
+    const auto begin = [&](unsigned run, unsigned revision, unsigned binding) {
+        return fw::Simulation::beginMockConsent(bridge, run, revision, binding);
+    };
+    const auto decide = [&](MockConsent& consent, MockConsentDecision decision) {
+        return fw::Simulation::decideMockConsent(bridge, std::move(consent), decision);
+    };
+    const auto roster = [] {
+        return std::vector<TakeTrack>{TakeTrack::reviewedTrack(TrackKind::Programme),
+                                      TakeTrack::reviewedTrack(TrackKind::Host)};
+    }();
+    bridge.request(L"{\"action\":\"start\",\"run\":1,\"probe\":true,\"inputs\":[\"x\"],\"outputs\":[\"y\"],"
+                   L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+    if (!bridge.running()) return false;
+    mix(1, 1, true);
+    if (!waitApplied(1, 1)) return false;
+    // Review opened under the unbound ticket.
+    auto stale = begin(1, 1, 0);
+    if (!stale.has_value()) return false;
+    // Endpoint binding moves before the decision: the receipt
+    // is stale, so neither the old request nor a premature
+    // new-binding request can be opened or approved.
+    fw::Simulation::setBinding(bridge, 7);
+    if (decide(*stale, MockConsentDecision::approved).has_value()) return false;
+    if (stale->issued()) return false; // Failed decide still moves the handle.
+    if (begin(1, 1, 7).has_value() || begin(1, 1, 0).has_value()) return false;
+    // The failed decide used only read-only snapshots: poll
+    // events still arrive on the owner's next poll.
+    const unsigned levelsBefore = levels;
+    for (int tick = 0; tick < 400 && levels == levelsBefore; ++tick) { pause(5); bridge.poll(); }
+    if (levels == levelsBefore) return false;
+    // A new mix poll-confirmed under binding 7 opens a valid
+    // later request; the earlier rejection did not consume it.
+    mix(1, 2, false);
+    if (!waitApplied(1, 2)) return false;
+    if (begin(1, 2, 0).has_value() || begin(1, 1, 7).has_value()) return false;
+    auto consent = begin(1, 2, 7);
+    if (!consent.has_value()) return false;
+    auto token = decide(*consent, MockConsentDecision::approved);
+    if (!token.has_value()) return false;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, fw::Simulation::session(bridge), fw::Simulation::ownerId(bridge));
+    auto captured = gate.captureFromIssuedOwner(PlanIdentity{1, 2, 7, 1}, std::move(*token));
+    if (!captured.has_value()) return false;
+    if (!gate.armFresh(*captured, PlanIdentity{1, 2, 7, 1},
+                       ArmRequest{TakeSource::LocalForeground, true, roster, "consent-binding", 1}).ok)
+        return false;
+    if (!gate.stop().ok) return false;
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return !bridge.active();
+}
+
 // Owner issuance and mock consent must not consume poll
 // events: issuing a token, beginning/deciding a review and
 // capturing through the gate use only read-only snapshots,
@@ -702,6 +809,7 @@ int main() {
     if (!planReceiptDiagnostic()) return 23;
     if (!ownerObservationContract()) return 24;
     if (!mockConsentContract()) return 25;
+    if (!mockConsentBindingChange()) return 28;
     if (!ownerIssuancePreservesPollEvents()) return 26;
     if (!consentHasNoRequestEntry()) return 27;
     int rejected = 0, levels = 0, events = 0;
