@@ -391,6 +391,28 @@ void destinationHistoryBounded() {
           "evicted destination may be armed again");
 }
 
+void foreignGateTicketWithSameGenerationAndSerialRefused() {
+    const auto roster = twoTracks();
+    TakeAuthorization a, b;
+    check(a.issuer() != 0 && b.issuer() != 0, "both gates have non-zero issuers");
+    check(a.issuer() != b.issuer(), "independent gates have distinct issuers");
+    check(a.arm(request(TakeSource::LocalForeground, true, roster, "a-1", 1)).ok, "arm gate A");
+    check(b.arm(request(TakeSource::LocalForeground, true, roster, "b-1", 1)).ok, "arm gate B");
+    const auto ticketA = a.begin(1).ticket;
+    const auto ticketB = b.begin(1).ticket;
+    checkEq(ticketA.generation, ticketB.generation, "both first takes share generation 1");
+    checkEq(ticketA.serial, ticketB.serial, "both first takes share serial 1");
+    check(ticketA != ticketB, "issuers make the tickets distinct");
+    check(a.status().issuer == a.issuer() && b.status().issuer == b.issuer(),
+          "status reports the gate issuer");
+    checkError(a.accept(ticketB, 10), TakeError::stale_ticket, "foreign ticket refused by gate A");
+    checkEq(a.acceptedFrames(), 0, "foreign ticket moves no counter on gate A");
+    checkError(b.accept(ticketA, 10), TakeError::stale_ticket, "foreign ticket refused by gate B");
+    checkEq(b.acceptedFrames(), 0, "foreign ticket moves no counter on gate B");
+    check(a.accept(ticketA, 10).ok, "own ticket still accepted by gate A");
+    check(b.accept(ticketB, 10).ok, "own ticket still accepted by gate B");
+}
+
 } // namespace
 
 int main() {
@@ -408,6 +430,7 @@ int main() {
         generationMonotonicAndOldTicketDead();
         stopFromArmedConsumesGeneration();
         destinationHistoryBounded();
+        foreignGateTicketWithSameGenerationAndSerialRefused();
         std::cout << "take authorization: approval, generations, tickets, destinations ok\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

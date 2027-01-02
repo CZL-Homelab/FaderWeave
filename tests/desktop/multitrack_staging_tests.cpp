@@ -554,6 +554,28 @@ void invalidConstructionThrows() {
     check(threw, "track count above the multi-track cap rejected");
 }
 
+void foreignIssuerWithSameGenerationAndSerialRejected() {
+    MultiTrackStaging staging(2, 2, 2, 4);
+    const TakeTicket own{1, 1, 111};
+    const TakeTicket foreign{1, 1, 222};
+    const std::vector<std::uint8_t> p = pattern(2, 2, 0x11), h = pattern(2, 2, 0x77);
+    const std::array<bool, 2> noMute{false, false};
+    check(staging.start(1, own), "start binds issuer 111");
+    check(staging.status().boundIssuer == 111, "status reports bound issuer");
+    check(staging.tryEnqueue(foreign, framesOf({&p, &h}), 2, 0, noMute) == StagingError::stale_ticket,
+          "foreign issuer with same generation/serial rejected");
+    check(staging.tryEnqueue(own, framesOf({&p, &h}), 2, 0, noMute) == StagingError::none,
+          "own issuer enqueues");
+    StagedBlockView view;
+    check(staging.tryDequeue(view), "dequeue own block");
+    check(view.issuer == 111, "view carries the bound issuer");
+    check(!staging.requestAbort(foreign, StagingAbortReason::overflow),
+          "foreign issuer cannot request abort");
+    check(!staging.abort(foreign, StagingAbortReason::interrupted),
+          "foreign issuer cannot abort");
+    check(staging.status().phase == StagingPhase::open, "foreign abort left staging open");
+}
+
 } // namespace
 
 int main() {
@@ -579,6 +601,7 @@ int main() {
         stopDrainVsRequestAbortBarrier(true);
         restartBindsNextGenerationOnly();
         invalidConstructionThrows();
+        foreignIssuerWithSameGenerationAndSerialRejected();
         std::cout << "multitrack_staging: bounded SPSC ring + generation/ticket ok\n";
         return 0;
     } catch (const std::exception& error) {

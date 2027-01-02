@@ -17,10 +17,14 @@
 //     The monotonic uint32 cursors wrap at 2^32; pending is
 //     computed by unsigned subtraction, which stays correct
 //     across the wrap because pending is always < capacity.
-//   * phase_, the bound generation/serial and every counter are
-//     std::atomic; there is no lock and no allocation after
-//     construction. This is NOT a lock-free or hard-realtime
-//     guarantee (is_always_lock_free is platform-dependent and
+//   * phase_, the bound (issuer, generation, serial) and every
+//     counter are std::atomic; there is no lock and no allocation
+//     after construction. The issuer is part of the binding: two
+//     independent gates can both issue generation 1 / serial 1,
+//     so a ticket is bound only when issuer, generation and
+//     serial all match the ticket start() was given. This is NOT a
+//     lock-free or hard-realtime guarantee (is_always_lock_free is
+//     platform-dependent and
 //     unclaimed here): enqueue is a bounded memcpy, but nothing
 //     bounds scheduling latency.
 //   * start() resets generation, ticket and cursors only from a
@@ -79,6 +83,7 @@ inline constexpr std::size_t kMaxStagingBlocks = 256;
 inline constexpr std::uint32_t kMaxBlockFrames = 4096;
 
 struct StagedBlockView {
+    std::uint64_t issuer = 0; // Issuer bound by start(); 0 = unissued.
     std::uint64_t generation = 0;
     std::uint32_t firstFrame = 0;
     std::uint32_t count = 0;
@@ -94,6 +99,7 @@ struct StagedBlockView {
 
 struct StagingStatus {
     StagingPhase phase = StagingPhase::idle;
+    std::uint64_t boundIssuer = 0; // Ticket issuer bound by start().
     std::uint64_t generation = 0;
     std::uint64_t boundSerial = 0; // Ticket serial bound by start().
     std::uint32_t nextFrame = 0; // Producer's expected next firstFrame.
@@ -176,6 +182,7 @@ public:
         tail_.store(0, std::memory_order_relaxed);
         boundGeneration_.store(generation, std::memory_order_relaxed);
         boundSerial_.store(ticket.serial, std::memory_order_relaxed);
+        boundIssuer_.store(ticket.issuer, std::memory_order_relaxed);
         nextFrame_.store(0, std::memory_order_relaxed);
         enqueued_.store(0, std::memory_order_relaxed);
         dequeued_.store(0, std::memory_order_relaxed);
@@ -208,17 +215,14 @@ public:
             // Only a refusal by the bound producer in a pending
             // drain or abort can acknowledge its quiescence.
             if ((phase == StagingPhase::draining || phase == StagingPhase::aborting) &&
-                ticket.generation == boundGeneration_.load(std::memory_order_acquire) &&
-                ticket.serial == boundSerial_.load(std::memory_order_acquire))
+                boundMatches(ticket))
                 producerQuiesced_.store(true, std::memory_order_release);
             return StagingError::wrong_state;
         }
         // A producer acknowledgement permanently ends acceptance.
         if (producerQuiesced_.load(std::memory_order_acquire))
             return StagingError::wrong_state;
-        if (ticket.generation != boundGeneration_.load(std::memory_order_acquire) ||
-            ticket.serial != boundSerial_.load(std::memory_order_acquire))
-            return StagingError::stale_ticket;
+        if (!boundMatches(ticket)) return StagingError::stale_ticket;
         // Drain/abort may have raced the initial phase read. Now
         // that the ticket is known to be bound, acknowledge it
         // before validating/copying/recording overflow.
@@ -252,6 +256,7 @@ public:
         slot.count = count;
         slot.trackCount = trackCount_;
         slot.generation = boundGeneration_.load(std::memory_order_acquire);
+        slot.issuer = boundIssuer_.load(std::memory_order_acquire);
         // Re-check before publishing. If drain/abort arrived while
         // copying, refuse and acknowledge without publishing. If it
         // arrives after this last check, the consumer must wait for
@@ -288,6 +293,7 @@ public:
         for (std::size_t t = 0; t < trackCount_; ++t)
             std::copy(slot.storage[t].begin(), slot.storage[t].begin() + static_cast<std::ptrdiff_t>(bytes),
                       scratch_.storage[t].begin());
+        out.issuer = slot.issuer;
         out.generation = slot.generation;
         out.firstFrame = slot.firstFrame;
         out.count = slot.count;
@@ -367,9 +373,7 @@ public:
     // idle/closed/aborted) write nothing, so a later same-ticket
     // call can never rewrite a pending or sealed reason.
     bool requestAbort(TakeTicket ticket, StagingAbortReason reason) {
-        if (ticket.generation != boundGeneration_.load(std::memory_order_acquire) ||
-            ticket.serial != boundSerial_.load(std::memory_order_acquire))
-            return false;
+        if (!boundMatches(ticket)) return false;
         StagingPhase expected = phase_.load(std::memory_order_acquire);
         for (;;) {
             if (expected == StagingPhase::aborting)
@@ -398,9 +402,7 @@ public:
     bool completeAbort(TakeTicket ticket) {
         const auto phase = phase_.load(std::memory_order_acquire);
         if (phase != StagingPhase::aborting ||
-            !producerQuiesced_.load(std::memory_order_acquire) ||
-            ticket.generation != boundGeneration_.load(std::memory_order_acquire) ||
-            ticket.serial != boundSerial_.load(std::memory_order_acquire))
+            !producerQuiesced_.load(std::memory_order_acquire) || !boundMatches(ticket))
             return false;
         const std::uint32_t head = head_.load(std::memory_order_acquire);
         const std::uint32_t tail = tail_.load(std::memory_order_acquire);
@@ -426,6 +428,7 @@ public:
     StagingStatus status() const {
         StagingStatus out;
         out.phase = phase_.load(std::memory_order_acquire);
+        out.boundIssuer = boundIssuer_.load(std::memory_order_acquire);
         out.generation = boundGeneration_.load(std::memory_order_acquire);
         out.boundSerial = boundSerial_.load(std::memory_order_acquire);
         out.nextFrame = nextFrame_.load(std::memory_order_acquire);
@@ -472,6 +475,7 @@ private:
         std::array<std::vector<std::uint8_t>, kMaxMultiTracks> storage{};
         std::array<bool, kMaxMultiTracks> muted{};
         std::uint64_t generation = 0;
+        std::uint64_t issuer = 0;
         std::uint32_t firstFrame = 0;
         std::uint32_t count = 0;
         std::size_t trackCount = 0;
@@ -489,6 +493,16 @@ private:
     std::atomic<std::uint64_t> boundGeneration_{0};
     std::atomic<std::uint64_t> lastGeneration_{0}; // Monotonic across start() calls.
     std::atomic<std::uint64_t> boundSerial_{0};
+    std::atomic<std::uint64_t> boundIssuer_{0};
+
+    // Full (issuer, generation, serial) match against the binding
+    // set by start(). A foreign gate's ticket with the same
+    // generation and serial does not match.
+    bool boundMatches(TakeTicket ticket) const noexcept {
+        return ticket.issuer == boundIssuer_.load(std::memory_order_acquire) &&
+               ticket.generation == boundGeneration_.load(std::memory_order_acquire) &&
+               ticket.serial == boundSerial_.load(std::memory_order_acquire);
+    }
     std::atomic<std::uint32_t> nextFrame_{0};
     std::atomic<std::uint64_t> enqueued_{0};
     std::atomic<std::uint64_t> dequeued_{0};
