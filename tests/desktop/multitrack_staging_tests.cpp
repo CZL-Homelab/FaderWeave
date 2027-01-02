@@ -299,7 +299,7 @@ void ackPermanentlyEndsAcceptance() {
           "acceptance resumes only after start resets the ack");
 }
 
-void abortReasonIsAtomicAndTakeScoped() {
+void abortReasonIsFrozenAtFirstSuccessAndTakeScoped() {
     MultiTrackStaging staging(2, 2, 2, 4);
     const TakeTicket ticket{1, 1};
     check(staging.start(1, ticket), "start");
@@ -308,12 +308,69 @@ void abortReasonIsAtomicAndTakeScoped() {
     check(staging.status().abortReason.has_value() &&
               *staging.status().abortReason == StagingAbortReason::overflow,
           "reason visible once the request is released");
-    check(staging.requestAbort(ticket, StagingAbortReason::interrupted), "repeat request overwrites atomically");
-    check(*staging.status().abortReason == StagingAbortReason::interrupted, "latest reason wins");
+    // A stale-ticket request must not rewrite the pending reason.
+    check(!staging.requestAbort(TakeTicket{1, 2}, StagingAbortReason::interrupted),
+          "stale ticket cannot request abort");
+    check(*staging.status().abortReason == StagingAbortReason::overflow,
+          "stale request leaves the pending reason untouched");
+    // A repeat with the current ticket is idempotent, but the
+    // first successful reason is frozen: it must not be replaced.
+    check(staging.requestAbort(ticket, StagingAbortReason::interrupted),
+          "repeat request is idempotent");
+    check(*staging.status().abortReason == StagingAbortReason::overflow,
+          "first successful reason stays frozen under a repeat");
     staging.producerStop();
     check(staging.completeAbort(ticket), "complete abort");
     check(staging.start(2, TakeTicket{2, 1}), "reopen");
     check(!staging.status().abortReason.has_value(), "reason does not leak into the next take");
+}
+
+void terminalSameTicketRequestAbortPreservesSealedReason() {
+    // After completeAbort the phase is terminal. A later request
+    // with the same (still bound) ticket must fail and must not
+    // rewrite the sealed reason -- including via abort(), whose
+    // request phase is the same entry point.
+    MultiTrackStaging staging(2, 2, 2, 4);
+    const TakeTicket ticket{1, 1};
+    check(staging.start(1, ticket), "start");
+    const auto p = pattern(2, 2, 0x11), h = pattern(2, 2, 0x77);
+    check(staging.tryEnqueue(ticket, framesOf({&p, &h}), 2, 0, noMute) == StagingError::none, "enqueue");
+    check(staging.requestAbort(ticket, StagingAbortReason::overflow), "first abort request");
+    staging.producerStop();
+    check(staging.completeAbort(ticket), "abort seals to aborted");
+    const StagingStatus sealed = staging.status();
+    check(sealed.phase == StagingPhase::aborted && sealed.abortReason.has_value() &&
+              *sealed.abortReason == StagingAbortReason::overflow && sealed.dropped == 1,
+          "sealed aborted state with overflow reason");
+    check(!staging.requestAbort(ticket, StagingAbortReason::interrupted),
+          "same-ticket request after aborted is rejected");
+    check(!staging.abort(ticket, StagingAbortReason::interrupted),
+          "convenience abort after aborted is rejected");
+    const StagingStatus after = staging.status();
+    check(after.phase == StagingPhase::aborted && after.abortReason.has_value() &&
+              *after.abortReason == StagingAbortReason::overflow && after.dropped == 1,
+          "sealed reason and accounting survive same-ticket retries");
+    // The old ticket stays stale once a newer generation starts.
+    check(staging.start(2, TakeTicket{2, 1}), "reopen generation 2");
+    check(!staging.requestAbort(ticket, StagingAbortReason::interrupted),
+          "old-generation ticket cannot abort the new take");
+    check(!staging.status().abortReason.has_value(), "new take has no reason");
+
+    // A closed take likewise rejects a same-ticket abort and
+    // reports no reason at all.
+    MultiTrackStaging closed(2, 2, 2, 4);
+    const TakeTicket closedTicket{1, 9};
+    check(closed.start(1, closedTicket), "closed staging start");
+    check(closed.tryEnqueue(closedTicket, framesOf({&p, &h}), 2, 0, noMute) == StagingError::none,
+          "closed staging enqueue");
+    check(closed.stopDrain(), "stopDrain");
+    StagedBlockView view;
+    check(closed.tryDequeue(view), "drain the only block");
+    check(closed.status().phase == StagingPhase::closed, "drained ring is closed");
+    check(!closed.requestAbort(closedTicket, StagingAbortReason::overflow),
+          "same-ticket request after closed is rejected");
+    check(!closed.status().abortReason.has_value() && !closed.status().abortRequested,
+          "closed take reports no abort reason");
 }
 
 void twoThreadAbortInterleavingDiscardsSafely() {
@@ -475,7 +532,8 @@ int main() {
         twoThreadSpscDeliversInOrder(1);
         twoThreadSpscDeliversInOrder(2);
         ackPermanentlyEndsAcceptance();
-        abortReasonIsAtomicAndTakeScoped();
+        abortReasonIsFrozenAtFirstSuccessAndTakeScoped();
+        terminalSameTicketRequestAbortPreservesSealedReason();
         twoThreadAbortInterleavingDiscardsSafely();
         acceptedAbortIsNotOverwrittenByStopDrain();
         startRejectsSameOrOlderGeneration();
