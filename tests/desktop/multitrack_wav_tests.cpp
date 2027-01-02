@@ -21,13 +21,32 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <new>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace {
+
+bool g_countAllocations = false;
+std::size_t g_allocationCount = 0;
+} // namespace
+
+void* operator new(std::size_t size) {
+    if (g_countAllocations) ++g_allocationCount;
+    if (void* const block = std::malloc(size == 0 ? 1 : size)) return block;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* block) noexcept { std::free(block); }
+void operator delete(void* block, std::size_t) noexcept { std::free(block); }
+void operator delete[](void* block) noexcept { std::free(block); }
+void operator delete[](void* block, std::size_t) noexcept { std::free(block); }
 
 namespace {
 
@@ -1966,6 +1985,116 @@ void combinedNthTrackFlushAndSealFailuresKeepExplicitDisposition() {
     }
 }
 
+// Synthetic device-free orchestration probe over the existing prepared
+// objects: PreparedWavTake + callbackHandoffReady + SameClockBlockOwner
+// already form the minimal prepared/ready handle consumed by the capture
+// callback, so no extra wrapper type is introduced. One coherent callback
+// pushes one complete synthetic block into independent disposable WAV
+// sinks (zero heap allocation in the ready gate + callback push), then an
+// explicit producer stop -> writer drain/ack -> real WAV readback/manifest
+// closes the take. This is default-unwired R&D: no audio device, real
+// clock, recording, host integration or hard-realtime guarantee is claimed.
+void preparedTakeSyntheticCallbackOrchestrationProbe() {
+    using namespace assembler_test;
+    const std::array<auth::TakeTrack, 2> roster{
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Host)};
+    const std::array<auth::TrackKind, 2> kinds{auth::TrackKind::Programme,
+                                               auth::TrackKind::Host};
+    TempDir dir;
+    PreparedWavTakeRequest request;
+    request.directory = dir.path;
+    request.destination = "orchestration-probe";
+    request.roster = roster;
+    request.channels = 1;
+    request.sampleRate = 48000;
+    request.bytesPerFrame = 4;
+    request.framesPerBlock = 4;
+    request.originFrame = 960;
+    request.capacityBlocks = 4;
+    request.generation = 1;
+    request.domain = ma::ClockDomain{191, true};
+    auto prepared = PreparedWavTake::create(request);
+    check(prepared.ok && prepared.take && prepared.owner.valid(),
+          "orchestration: prepared handle validates and binds independent sinks");
+    auto& handle = *prepared.take;
+    check(handle.sink(auth::TrackKind::Programme) &&
+              handle.sink(auth::TrackKind::Host) &&
+              handle.sink(auth::TrackKind::Programme)->ok() &&
+              handle.sink(auth::TrackKind::Host)->ok() &&
+              handle.sink(auth::TrackKind::Programme)->path() !=
+                  handle.sink(auth::TrackKind::Host)->path(),
+          "orchestration: two independent disposable WAV sinks are ready");
+    std::array<std::uint8_t, 16> pBytes{}, hBytes{};
+    for (std::size_t i = 0; i < pBytes.size(); ++i) {
+        pBytes[i] = static_cast<std::uint8_t>(0x35u + i);
+        hBytes[i] = static_cast<std::uint8_t>(0xC5u + i * 5u);
+    }
+    const std::array<fw::block_owner::OutputBlock, 2> callbackBlock{{
+        fw::block_owner::OutputBlock{auth::TrackKind::Programme,
+                                     std::span<const std::uint8_t>(pBytes)},
+        fw::block_owner::OutputBlock{auth::TrackKind::Host,
+                                     std::span<const std::uint8_t>(hBytes)}}};
+    const auto runCallback = [&] {
+        if (!multitrack_control::callbackHandoffReady(
+                handle.take(), handle.staging(), handle.owner(), handle.writer(),
+                handle.generation(), handle.ticket(), handle.domain()))
+            return false;
+        return handle.owner()
+            .submit(handle.ticket(), handle.domain(), callbackBlock, 0, 4)
+            .committed;
+    };
+    g_allocationCount = 0;
+    g_countAllocations = true;
+    const bool callbackOk = runCallback();
+    g_countAllocations = false;
+    const std::size_t callbackAllocations = g_allocationCount;
+    check(callbackOk && callbackAllocations == 0,
+          "orchestration: handoff gate + coherent callback push allocate nothing");
+    check(handle.owner().stop().ok &&
+              handle.owner().status().phase == fw::block_owner::OwnerPhase::stopped &&
+              handle.staging().status().phase == st::StagingPhase::draining &&
+              handle.staging().status().producerQuiesced &&
+              handle.staging().status().pending == 1,
+          "orchestration: explicit owner stop is the real producer drain ack");
+    check(handle.writer().drainAndFinish().ok &&
+              handle.writer().phase() == mw::WriterPhase::finished,
+          "orchestration: writer drains and acknowledges the stopped take");
+    const mt::CoordinatorStatus status = handle.take().status();
+    check(status.phase == mt::CoordinatorPhase::complete &&
+              status.error == mt::CoordinatorError::none &&
+              status.committedFrames == 4 && status.acceptedFrames == 4 &&
+              status.generation == handle.generation() && status.issuer == prepared.owner.issuer,
+          "orchestration: coordinator reaches terminal complete for the prepared generation");
+    const auto pFile = readFile(handle.sink(auth::TrackKind::Programme)->path());
+    const auto hFile = readFile(handle.sink(auth::TrackKind::Host)->path());
+    verifyWavHeaderWithOrigin(pFile, 1, 48000, 4, 960);
+    verifyWavHeaderWithOrigin(hFile, 1, 48000, 4, 960);
+    check(std::vector<std::uint8_t>(pFile.begin() + 44, pFile.begin() + 44 + 16) ==
+                  std::vector<std::uint8_t>(pBytes.begin(), pBytes.end()) &&
+              std::vector<std::uint8_t>(hFile.begin() + 44, hFile.begin() + 44 + 16) ==
+                  std::vector<std::uint8_t>(hBytes.begin(), hBytes.end()),
+          "orchestration: each independent WAV carries only its own callback track");
+    const auto spanOf = [](const std::vector<std::uint8_t>& bytes) {
+        return std::span<const std::uint8_t>(bytes);
+    };
+    const std::array<WavDeliveryArtifact, 2> artifacts{{
+        WavDeliveryArtifact{auth::TrackKind::Programme, WavArtifactIdentity{1401}, spanOf(pFile),
+                            prepared.owner},
+        WavDeliveryArtifact{auth::TrackKind::Host, WavArtifactIdentity{1402}, spanOf(hFile),
+                            prepared.owner}}};
+    const TakeReadbackManifest manifest =
+        buildTakeReadbackManifest(status, prepared.owner, kinds, artifacts);
+    check(manifest.valid && manifest.complete &&
+              manifest.outcome == TakeReadbackOutcome::complete &&
+              manifest.reason == TakeManifestReason::none &&
+              manifest.issuer == prepared.owner.issuer &&
+              manifest.generation == prepared.owner.generation &&
+              manifest.committedFrames == 4 && manifest.acceptedFrames == 4,
+          "orchestration: owner-bound real WAV readback completes the orchestration probe");
+    checkOnlyExpectedWavFiles(dir.path);
+}
+
 void preparedWavTakePreprovisionsAndRollsBackFailedCreation() {
     using namespace assembler_test;
     const std::array<auth::TakeTrack, 2> roster{
@@ -3037,6 +3166,7 @@ int main() {
     captureSeamDisposableWavShortWriteRecoversPrefix();
     combinedNthTrackFlushAndSealFailuresKeepExplicitDisposition();
     preparedWavTakePreprovisionsAndRollsBackFailedCreation();
+    preparedTakeSyntheticCallbackOrchestrationProbe();
     preparedTakeManifestRequiresSameOwnerGenerationAndLayout();
     preparedTakeCaptureAbortPrefixAndReadFailureClassification();
     preparedTakeActivationFailureRollsBackOwnedSinks();
