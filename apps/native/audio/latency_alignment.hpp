@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include <algorithm>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace fw {
@@ -123,42 +125,86 @@ public:
                 (n.kind == NodeClass::processing && n.creativeDelay))
                 return reject(Problem::invalidLatency);
         }
-        const auto indexOf = [&](unsigned id) -> std::size_t {
-            for (std::size_t i = 0; i < nodes.size(); ++i) if (nodes[i].id == id) return i;
-            return nodes.size();
+        // Resolve node ids and edge endpoints once on the control thread.
+        // Later Kahn/arrival/compensation passes walk bounded adjacency
+        // lists instead of rescanning all edges and linearly searching nodes.
+        std::vector<std::pair<unsigned, std::size_t>> nodeIndex;
+        nodeIndex.reserve(nodes.size());
+        for (std::size_t i = 0; i < nodes.size(); ++i) nodeIndex.emplace_back(nodes[i].id, i);
+        std::sort(nodeIndex.begin(), nodeIndex.end());
+        const auto resolveNode = [&](unsigned id, std::size_t& index) -> bool {
+            const auto it = std::lower_bound(
+                nodeIndex.begin(), nodeIndex.end(), id,
+                [](const std::pair<unsigned, std::size_t>& entry, unsigned value) {
+                    return entry.first < value;
+                });
+            if (it == nodeIndex.end() || it->first != id) return false;
+            index = it->second;
+            return true;
         };
-        for (std::size_t i = 0; i < edges.size(); ++i) {
-            if (indexOf(edges[i].from) >= nodes.size() || indexOf(edges[i].to) >= nodes.size())
+        struct ResolvedEdge {
+            unsigned from = 0, to = 0;
+            std::size_t fromIndex = 0, toIndex = 0;
+        };
+        std::vector<ResolvedEdge> resolved;
+        resolved.reserve(edges.size());
+        std::bitset<maxNodes * maxNodes> seenEdges;
+        for (const auto& edge : edges) {
+            ResolvedEdge re{edge.from, edge.to, 0, 0};
+            if (!resolveNode(edge.from, re.fromIndex) || !resolveNode(edge.to, re.toIndex))
                 return reject(Problem::danglingEdge);
-            for (std::size_t j = 0; j < i; ++j)
-                if (edges[j].from == edges[i].from && edges[j].to == edges[i].to)
-                    return reject(Problem::duplicateEdge);
+            const std::size_t key = re.fromIndex * maxNodes + re.toIndex;
+            if (seenEdges.test(key)) return reject(Problem::duplicateEdge);
+            seenEdges.set(key);
+            resolved.push_back(re);
+        }
+
+        const std::size_t n = nodes.size();
+        std::vector<std::size_t> inCount(n, 0), outCount(n, 0);
+        for (const auto& e : resolved) {
+            ++outCount[e.fromIndex];
+            ++inCount[e.toIndex];
+        }
+        std::vector<std::size_t> inBegin(n + 1, 0), outBegin(n + 1, 0);
+        for (std::size_t i = 0; i < n; ++i) {
+            inBegin[i + 1] = inBegin[i] + inCount[i];
+            outBegin[i + 1] = outBegin[i] + outCount[i];
+        }
+        std::vector<std::size_t> inEdges(resolved.size()), outEdges(resolved.size());
+        std::vector<std::size_t> inCursor(inBegin.begin(), inBegin.end());
+        std::vector<std::size_t> outCursor(outBegin.begin(), outBegin.end());
+        for (std::size_t i = 0; i < resolved.size(); ++i) {
+            const auto& e = resolved[i];
+            outEdges[outCursor[e.fromIndex]++] = i;
+            inEdges[inCursor[e.toIndex]++] = i;
         }
 
         // Kahn topological order; a short order means a cycle (incl. self-loops).
-        std::vector<unsigned> indegree(nodes.size(), 0);
-        for (const auto& e : edges) ++indegree[indexOf(e.to)];
+        std::vector<unsigned> indegree(n, 0);
+        for (const auto& e : resolved) ++indegree[e.toIndex];
         std::vector<std::size_t> order;
-        order.reserve(nodes.size());
+        order.reserve(n);
         std::vector<std::size_t> ready;
-        for (std::size_t i = 0; i < nodes.size(); ++i) if (!indegree[i]) ready.push_back(i);
+        for (std::size_t i = 0; i < n; ++i) if (!indegree[i]) ready.push_back(i);
         while (!ready.empty()) {
             const auto v = ready.back(); ready.pop_back();
             order.push_back(v);
-            for (const auto& e : edges) if (indexOf(e.from) == v && --indegree[indexOf(e.to)] == 0)
-                ready.push_back(indexOf(e.to));
+            for (std::size_t p = outBegin[v]; p < outBegin[v + 1]; ++p) {
+                const auto& e = resolved[outEdges[p]];
+                if (--indegree[e.toIndex] == 0) ready.push_back(e.toIndex);
+            }
         }
-        if (order.size() != nodes.size()) return reject(Problem::cycle);
+        if (order.size() != n) return reject(Problem::cycle);
 
         // arrival[i] = latency at this node's output, before any join
         // compensation added on its outgoing edges. A join first aligns its
         // incoming branches to their maximum, so arrival is branch-independent.
-        std::vector<unsigned> arrival(nodes.size(), 0);
+        std::vector<unsigned> arrival(n, 0);
         for (const auto v : order) {
             unsigned best = 0;
-            for (const auto& e : edges) {
-                if (indexOf(e.to) != v) continue;
-                const unsigned branch = arrival[indexOf(e.from)];
+            for (std::size_t p = inBegin[v]; p < inBegin[v + 1]; ++p) {
+                const auto& e = resolved[inEdges[p]];
+                const unsigned branch = arrival[e.fromIndex];
                 if (branch > best) best = branch;
             }
             // Hard latency counts for processing and creative nodes alike;
@@ -170,12 +216,16 @@ public:
             plan.maxArrival_ = std::max(plan.maxArrival_, arrival[v]);
         }
         // Compensation per incoming edge of each multi-input node.
-        for (std::size_t v = 0; v < nodes.size(); ++v) {
-            unsigned best = 0; std::size_t inputs = 0;
-            for (const auto& e : edges) if (indexOf(e.to) == v) { ++inputs; best = std::max(best, arrival[indexOf(e.from)]); }
-            if (inputs < 2) continue;
-            for (const auto& e : edges) if (indexOf(e.to) == v) {
-                const unsigned c = best - arrival[indexOf(e.from)];
+        for (std::size_t v = 0; v < n; ++v) {
+            unsigned best = 0;
+            for (std::size_t p = inBegin[v]; p < inBegin[v + 1]; ++p) {
+                const auto& e = resolved[inEdges[p]];
+                best = std::max(best, arrival[e.fromIndex]);
+            }
+            if (inCount[v] < 2) continue;
+            for (std::size_t p = inBegin[v]; p < inBegin[v + 1]; ++p) {
+                const auto& e = resolved[inEdges[p]];
+                const unsigned c = best - arrival[e.fromIndex];
                 if (c) plan.compensations_.push_back({e.from, e.to, c});
             }
         }
