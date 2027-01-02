@@ -15,10 +15,14 @@
 // to match exactly before forwarding; a foreign same-generation clock
 // owner, a foreign session owner, cross-lane ticket, stale clock/lane
 // generation or reset generation is refused without calling the peer lane
-// or publishing output.
+// or publishing output. configureApproved() additionally binds one
+// immutable approved LatencyAlignment plan snapshot to a never-reused plan
+// owner and issues a lane receipt; compensation and planned processing use
+// only that receipt and its stored plan, never caller-supplied delay values.
 #include "audio/observed_listener_delay_session.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <span>
 
 namespace fw::synthetic_rnd {
@@ -30,6 +34,21 @@ public:
     using LaneTicket = ObservedListenerDelaySession::Ticket;
     using ControlVersion = ObservedListenerDelaySession::ControlVersion;
     using EdgeSourceBinding = ObservedListenerDelaySession::EdgeSourceBinding;
+
+    // Receipt for one accepted approved-plan installation on this lane. The
+    // plan owner is a process-wide never-reused id, so equal numeric clock
+    // or lane generations from another lane/plan can never be substituted.
+    struct PlanReceipt {
+        std::uint64_t planOwner = 0;
+        ClockTicket clock{};
+        LaneTicket lane{};
+        unsigned listener = 0;
+        bool valid() const noexcept {
+            return planOwner != 0 && clock.valid() && lane.valid() &&
+                   listener >= 1 && listener <= 4;
+        }
+        bool operator==(const PlanReceipt&) const = default;
+    };
 
     SyntheticListenerLaneScope(unsigned listener,
                                ObservedListenerDelaySession& session,
@@ -46,6 +65,8 @@ public:
     bool beginClock() {
         clockTicket_ = clock_.begin();
         laneTicket_ = LaneTicket{};
+        plan_.reset();
+        planOwner_ = 0;
         if (!clockTicket_.valid()) return false;
         if (session_.configured(slot_)) {
             if (!session_.beginEpoch(slot_)) return false;
@@ -65,6 +86,8 @@ public:
             clockTicket_.owner == 0 ||
             clockTicket_.generation != clock_.generation())
             return false;
+        plan_.reset();
+        planOwner_ = 0;
         if (!session_.configure(slot_, controlVersion, matrix, clock_.config(),
                                 plan, bindings)) {
             laneTicket_ = LaneTicket{};
@@ -72,6 +95,75 @@ public:
         }
         laneTicket_ = session_.currentTicket(slot_);
         return laneTicket_.valid() && laneTicket_.lane == slot_;
+    }
+
+    // Install an approved immutable plan snapshot only after the same
+    // read-only estimate succeeds. On any rejection the scoped receipt is
+    // cleared and the observed adapter applies its normal fail-closed lane
+    // invalidation; an accepted install issues a fresh receipt binding the
+    // plan owner to this exact clock/lane generation pair.
+    bool configureApproved(ControlVersion controlVersion, const fw::Matrix& matrix,
+                           const LatencyAlignment::Plan& plan,
+                           std::span<const EdgeSourceBinding> bindings) {
+        if (!clockTicket_.valid() || !clock_.trusted() ||
+            clockTicket_.owner == 0 ||
+            clockTicket_.generation != clock_.generation() || !plan.ok())
+            return false;
+        const auto planOwner = listener_provenance::detail::nextOwnerId();
+        if (planOwner == 0) return false;
+        const auto estimate = session_.estimateConfigure(
+            slot_, controlVersion, matrix, clock_.config(), plan, bindings);
+        const bool estimateOk = estimate.ok();
+        const bool installed = session_.configure(
+            slot_, controlVersion, matrix, clock_.config(), plan, bindings);
+        if (!estimateOk || !installed) {
+            laneTicket_ = LaneTicket{};
+            plan_.reset();
+            planOwner_ = 0;
+            return false;
+        }
+        laneTicket_ = session_.currentTicket(slot_);
+        if (!laneTicket_.valid() || laneTicket_.lane != slot_) {
+            plan_.reset();
+            planOwner_ = 0;
+            return false;
+        }
+        plan_ = plan; // Independent immutable snapshot of the approved plan.
+        planOwner_ = planOwner;
+        return true;
+    }
+
+    PlanReceipt planReceipt() const noexcept {
+        if (!clockTicket_.valid() || !laneTicket_.valid() || planOwner_ == 0 ||
+            !plan_.has_value())
+            return PlanReceipt{};
+        return PlanReceipt{planOwner_, clockTicket_, laneTicket_, clock_.listener()};
+    }
+
+    // Derive compensation only from this lane's current approved plan and
+    // matching receipt. A stale/foreign/tampered receipt or an edge not in
+    // the approved plan returns false without touching lane history.
+    bool compensation(const PlanReceipt& receipt, unsigned from, unsigned to,
+                      unsigned& frames) const noexcept {
+        const PlanReceipt current = planReceipt();
+        if (!current.valid() || receipt != current) return false;
+        frames = 0;
+        return plan_->compensationFor(from, to, frames) ==
+               LatencyAlignment::Plan::Lookup::legal;
+    }
+
+    // Process an edge only through the lane's current approved-plan receipt
+    // and only when that edge is legal in the stored plan snapshot.
+    bool processPlanned(const PlanReceipt& receipt, listener_provenance::InputId source,
+                        unsigned from, unsigned to, std::span<const Frame> input,
+                        std::span<Frame> output) noexcept {
+        const PlanReceipt current = planReceipt();
+        if (!current.valid() || receipt != current) return false;
+        unsigned frames = 0;
+        if (plan_->compensationFor(from, to, frames) !=
+            LatencyAlignment::Plan::Lookup::legal)
+            return false;
+        return process(receipt.clock, receipt.lane, source, from, to, input, output);
     }
 
     bool acceptFrames(const ClockTicket& clockTicket, std::uint64_t firstFrame,
@@ -105,6 +197,8 @@ private:
     unsigned slot_ = 0;
     ClockTicket clockTicket_{};
     LaneTicket laneTicket_{};
+    std::optional<LatencyAlignment::Plan> plan_;
+    std::uint64_t planOwner_ = 0;
 };
 
 } // namespace fw::synthetic_rnd
