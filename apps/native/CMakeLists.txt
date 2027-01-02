@@ -56,6 +56,12 @@ add_executable(fw_sparse_admission_tests ../../tests/desktop/sparse_admission_te
 target_include_directories(fw_sparse_admission_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME sparse-admission COMMAND fw_sparse_admission_tests)
 set_tests_properties(sparse-admission PROPERTIES TIMEOUT 30)
+# Optional cost measurement for the sparse execution core. Excluded
+# from default builds and from CTest; build the named target on the
+# machine to be measured and run the binary directly (see its header).
+add_executable(fw_sparse_execution_bench EXCLUDE_FROM_ALL ../../tests/desktop/sparse_execution_bench.cpp)
+target_include_directories(fw_sparse_execution_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(fw_sparse_execution_bench PRIVATE FW_BENCH_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
 
 add_executable(fw_latency_alignment_tests ../../tests/desktop/latency_alignment_tests.cpp)
 target_include_directories(fw_latency_alignment_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
