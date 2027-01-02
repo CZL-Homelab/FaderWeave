@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Exercise the actual application return queue and session, without WASAPI.
-#include "audio/follow.hpp"
+#include "audio/return_audio.hpp"
 #include "audio/session.hpp"
 #include <array>
 #include <chrono>
