@@ -1031,6 +1031,198 @@ int main() {
               fresh.totalSteadyBytes == 2 * LatencyCompensator::storageBytes);
     }
 
+
+    // Dual-lane maximum/zero budget boundaries, reset plus replacement
+    // peak coexistence, and stale estimate snapshots. Both lanes can hold
+    // the 10-edge maximum at once; beginEpoch reset frees no rings, so the
+    // reported replacement peak is unchanged. An old estimate remains a
+    // plain value; real configure decisions and failures re-evaluate fresh
+    // committed state and preserve owner, epochs, tickets and lane history.
+    {
+        const std::size_t edgeBytes = LatencyCompensator::storageBytes;
+        const std::size_t metadata = LatencyCompensatorBank::metadataBudgetBytes;
+        constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+        ListenerDelaySession session;
+        CHECK(session.configure(0, trusted(1), 31, fanPlan(10, 37),
+                                bindJoins(10, InputId::HostMic)));
+        CHECK(session.configure(1, trusted(2), 31, fanPlan(10, 11),
+                                bindJoins(10, InputId::HostMic)));
+        const auto ticket0 = session.currentTicket(0);
+        const auto ticket1 = session.currentTicket(1);
+        const auto epoch0 = session.epoch(0);
+        const auto epoch1 = session.epoch(1);
+        CHECK(ticket0.valid() && ticket1.valid() &&
+              ticket0.owner == ticket1.owner);
+        const auto maxBoth = session.resourceBudget();
+        CHECK(maxBoth.lanes[0].nonZeroEdges == 10 &&
+              maxBoth.lanes[1].nonZeroEdges == 10);
+        CHECK(maxBoth.lanes[0].steadyBytes == 10 * edgeBytes &&
+              maxBoth.lanes[1].steadyBytes == 10 * edgeBytes);
+        CHECK(maxBoth.totalSteadyBytes == 20 * edgeBytes);
+        CHECK(maxBoth.metadataBudgetBytes == metadata);
+        const std::size_t base = 20 * edgeBytes + metadata;
+        CHECK(maxBoth.replacementPeakBytes(0) == base);
+        CHECK(maxBoth.replacementPeakBytes(10 * edgeBytes) ==
+              base + 10 * edgeBytes);
+        CHECK(maxBoth.replacementPeakBytes(kMax - base) == kMax);
+        CHECK(maxBoth.replacementPeakBytes(kMax - base - 1) == kMax - 1);
+        CHECK(maxBoth.replacementPeakBytes(kMax) == kMax);
+
+        // Pending history on both max lanes; reset only lane 0 and verify
+        // lane 1's history and both resource totals survive that reset.
+        std::vector<Frame> pending0(20, Frame{0.0f, 0.0f});
+        pending0[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(0, ticket0, InputId::HostMic, 1, 12,
+                              std::span<const Frame>(pending0.data(), pending0.size()),
+                              std::span<Frame>(pending0.data(), pending0.size())));
+        CHECK(firstNonzero(pending0) == -1);
+        std::vector<Frame> pending1(5, Frame{0.0f, 0.0f});
+        pending1[0] = Frame{0.75f, -0.25f};
+        CHECK(session.process(1, ticket1, InputId::HostMic, 1, 12,
+                              std::span<const Frame>(pending1.data(), pending1.size()),
+                              std::span<Frame>(pending1.data(), pending1.size())));
+        CHECK(firstNonzero(pending1) == -1);
+        CHECK(session.beginEpoch(0));
+        const auto reset0 = session.currentTicket(0);
+        CHECK(reset0.valid() && reset0 != ticket0 &&
+              reset0.owner == ticket0.owner &&
+              session.epoch(0) == epoch0 + 1);
+        CHECK(session.epoch(1) == epoch1 &&
+              session.currentTicket(1) == ticket1);
+        const auto afterReset = session.resourceBudget();
+        CHECK(afterReset.lanes[0].nonZeroEdges == 10 &&
+              afterReset.lanes[1].nonZeroEdges == 10 &&
+              afterReset.totalSteadyBytes == 20 * edgeBytes);
+        CHECK(afterReset.replacementPeakBytes(10 * edgeBytes) ==
+              base + 10 * edgeBytes);
+        std::vector<Frame> stale0(8, Frame{9.0f, 9.0f});
+        CHECK(!session.process(0, ticket0, InputId::HostMic, 1, 12,
+                               impulse(8), stale0));
+        CHECK(stale0[0].l == 9.0f && stale0[7].r == 9.0f);
+
+        // Estimate zero/max replacements for the reset lane from the same
+        // dual-max committed budget without changing state.
+        const auto zeroCandidate = fanPlan(0, 10);
+        CHECK(zeroCandidate.ok() && zeroCandidate.compensations().empty());
+        const auto zeroEstimate = session.estimateConfigure(
+            0, trusted(1), 31, zeroCandidate, bindJoins(0, InputId::HostMic));
+        CHECK(zeroEstimate.ok() &&
+              zeroEstimate.laneSteadyBytes == 10 * edgeBytes &&
+              zeroEstimate.otherLaneSteadyBytes == 10 * edgeBytes &&
+              zeroEstimate.totalSteadyBytes == 20 * edgeBytes);
+        CHECK(zeroEstimate.bank.nextNonZeroEdges == 0 &&
+              zeroEstimate.bank.nextSteadyBytes == 0 &&
+              zeroEstimate.replacementPeakBytes == base);
+        const auto maxEstimate = session.estimateConfigure(
+            0, trusted(1), 31, fanPlan(10, 10),
+            bindJoins(10, InputId::HostMic));
+        CHECK(maxEstimate.ok() &&
+              maxEstimate.laneSteadyBytes == 10 * edgeBytes &&
+              maxEstimate.otherLaneSteadyBytes == 10 * edgeBytes &&
+              maxEstimate.totalSteadyBytes == 20 * edgeBytes);
+        CHECK(maxEstimate.bank.nextNonZeroEdges == 10 &&
+              maxEstimate.bank.nextSteadyBytes == 10 * edgeBytes &&
+              maxEstimate.replacementPeakBytes == base + 10 * edgeBytes);
+        CHECK(session.currentTicket(0) == reset0 &&
+              session.currentTicket(1) == ticket1);
+
+        // Peer pending tail survives lane 0's reset/reads untouched.
+        std::vector<Frame> tail1(64, Frame{0.0f, 0.0f});
+        std::vector<Frame> tail1Out(64, Frame{0.0f, 0.0f});
+        CHECK(session.process(1, ticket1, InputId::HostMic, 1, 12,
+                              tail1, tail1Out));
+        CHECK(firstNonzero(tail1Out) == 6);
+        CHECK(tail1Out[6].l == 0.75f && tail1Out[6].r == -0.25f);
+
+        // Reset lane 0 has no old tail. Install the zero-edge plan: committed
+        // bytes drop only for lane 0, then a max replacement fits again.
+        auto zeroLane = std::vector<Frame>(64, Frame{0.0f, 0.0f});
+        std::vector<Frame> zeroLaneOut(64, Frame{0.0f, 0.0f});
+        CHECK(session.process(0, reset0, InputId::HostMic, 1, 12,
+                              zeroLane, zeroLaneOut));
+        CHECK(firstNonzero(zeroLaneOut) == -1);
+        CHECK(session.configure(0, trusted(1), 31, zeroCandidate,
+                                bindJoins(0, InputId::HostMic)));
+        const auto zeroTicket = session.currentTicket(0);
+        CHECK(zeroTicket.valid() && zeroTicket != reset0 &&
+              session.epoch(0) == epoch0 + 2);
+        const auto afterZero = session.resourceBudget();
+        CHECK(afterZero.lanes[0].nonZeroEdges == 0 &&
+              afterZero.lanes[0].steadyBytes == 0 &&
+              afterZero.lanes[1].nonZeroEdges == 10 &&
+              afterZero.lanes[1].steadyBytes == 10 * edgeBytes &&
+              afterZero.totalSteadyBytes == 10 * edgeBytes);
+        CHECK(afterZero.replacementPeakBytes(10 * edgeBytes) ==
+              10 * edgeBytes + 10 * edgeBytes + metadata);
+
+        // The earlier max estimate is a stale plain snapshot; a fresh
+        // estimate reports the lower committed lane bytes. Real configure
+        // re-evaluates fresh state and never reuses the old snapshot.
+        CHECK(maxEstimate.laneSteadyBytes == 10 * edgeBytes &&
+              maxEstimate.totalSteadyBytes == 20 * edgeBytes);
+        const auto freshMaxEstimate = session.estimateConfigure(
+            0, trusted(1), 31, fanPlan(10, 37),
+            bindJoins(10, InputId::HostMic));
+        CHECK(freshMaxEstimate.ok() &&
+              freshMaxEstimate.laneSteadyBytes == 0 &&
+              freshMaxEstimate.otherLaneSteadyBytes == 10 * edgeBytes &&
+              freshMaxEstimate.totalSteadyBytes == 10 * edgeBytes &&
+              freshMaxEstimate.replacementPeakBytes ==
+                  20 * edgeBytes + metadata);
+        CHECK(session.configure(0, trusted(1), 31, fanPlan(10, 37),
+                                bindJoins(10, InputId::HostMic)));
+        const auto maxTicket = session.currentTicket(0);
+        CHECK(maxTicket.valid() && maxTicket != zeroTicket &&
+              session.epoch(0) == epoch0 + 3);
+        CHECK(session.resourceBudget().totalSteadyBytes == 20 * edgeBytes);
+
+        // Over-budget rejection at the dual-max boundary keeps both lanes'
+        // tickets, epochs, resources and fresh pending histories; owner id
+        // and generations are not consumed by estimate or failed prepare.
+        std::vector<Frame> fresh0(10, Frame{0.0f, 0.0f});
+        fresh0[0] = Frame{1.0f, 0.5f};
+        CHECK(session.process(0, maxTicket, InputId::HostMic, 1, 12,
+                              std::span<const Frame>(fresh0.data(), fresh0.size()),
+                              std::span<Frame>(fresh0.data(), fresh0.size())));
+        std::vector<Frame> fresh1(5, Frame{0.0f, 0.0f});
+        fresh1[0] = Frame{0.75f, -0.25f};
+        CHECK(session.process(1, ticket1, InputId::HostMic, 1, 12,
+                              std::span<const Frame>(fresh1.data(), fresh1.size()),
+                              std::span<Frame>(fresh1.data(), fresh1.size())));
+        const auto over = session.estimateConfigure(
+            0, trusted(1), 31, fanPlan(11, 10),
+            bindJoins(11, InputId::HostMic));
+        CHECK(!over.ok() &&
+              over.problem ==
+                  ListenerDelaySession::ConfigureProblem::bankRejected &&
+              over.bank.problem ==
+                  LatencyCompensatorBank::FitProblem::nonzeroEdgesExceeded &&
+              over.replacementPeakBytes ==
+                  20 * edgeBytes + 11 * edgeBytes + metadata);
+        CHECK(!session.configure(0, trusted(1), 31, fanPlan(11, 10),
+                                 bindJoins(11, InputId::HostMic)));
+        CHECK(session.configured(0) && session.epoch(0) == epoch0 + 3 &&
+              session.currentTicket(0) == maxTicket);
+        CHECK(session.configured(1) && session.epoch(1) == epoch1 &&
+              session.currentTicket(1) == ticket1);
+        const auto afterOver = session.resourceBudget();
+        CHECK(afterOver.totalSteadyBytes == 20 * edgeBytes &&
+              afterOver.lanes[0].nonZeroEdges == 10 &&
+              afterOver.lanes[1].nonZeroEdges == 10);
+        auto tail0 = std::vector<Frame>(32, Frame{0.0f, 0.0f});
+        std::vector<Frame> tail0Out(32, Frame{0.0f, 0.0f});
+        CHECK(session.process(0, maxTicket, InputId::HostMic, 1, 12,
+                              tail0, tail0Out));
+        CHECK(firstNonzero(tail0Out) == 27); // 37 - 10 pending frames.
+        CHECK(tail0Out[27].l == 1.0f && tail0Out[27].r == 0.5f);
+        auto tail1b = std::vector<Frame>(32, Frame{0.0f, 0.0f});
+        std::vector<Frame> tail1bOut(32, Frame{0.0f, 0.0f});
+        CHECK(session.process(1, ticket1, InputId::HostMic, 1, 12,
+                              tail1b, tail1bOut));
+        CHECK(firstNonzero(tail1bOut) == 6); // 11 - 5 pending frames.
+        CHECK(tail1bOut[6].l == 0.75f && tail1bOut[6].r == -0.25f);
+    }
+
     // Read-only estimate/prepare consistency with an existing different old
     // lane across 0/1/10/11 non-zero edges and failed/invalid/moved-from
     // candidates. Query and failure never alter either lane's ticket/history;
