@@ -2,7 +2,7 @@
 
 Thanks for helping improve the mixer and graph. English and Chinese are welcome. 欢迎用中文描述使用场景、复现步骤、测试结果和改进建议。
 
-Read the [code of conduct](CODE_OF_CONDUCT.md). Use [Discussions](https://github.com/CZL-Homelab/FaderWeave/discussions) for questions and open-ended designs. For a reproducible defect, concrete feature request or hardware result, [choose an issue form](https://github.com/CZL-Homelab/FaderWeave/issues/new/choose). Report vulnerabilities through [the private channel](SECURITY.md).
+Read the [code of conduct](CODE_OF_CONDUCT.md). Use [Discussions](https://github.com/CZL-Homelab/FaderWeave/discussions) for questions and open-ended designs. For a reproducible defect, concrete feature request or hardware result, [choose an issue form](https://github.com/CZL-Homelab/FaderWeave/issues/new/choose). Report vulnerabilities through [the private channel](SECURITY.md). For feedback IDs and coordinated allocation across machines, see the [feedback register / 反馈编号规范](docs/feedback-register.md).
 
 ## Run a checkout
 
