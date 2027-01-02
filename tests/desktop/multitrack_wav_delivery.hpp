@@ -1,21 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
-// Test-only, device-free delivery gate for the disposable multitrack
-// WAV fixtures. It validates the exact RIFF/fmt/data/fwck layout
-// emitted by DisposableWavSink and requires 2..3 tracks to agree on
+// Test-only, device-free delivery gates for the disposable multitrack
+// WAV fixtures. Both validate the exact RIFF/fmt/data/fwck layout
+// emitted by DisposableWavSink and require 2..3 tracks to agree on
 // origin frame, sample rate, bytes per frame, committed frames, and
 // the real RIFF/data lengths.
 //
-// It is bounded, allocation-free and strictly read-only over
-// caller-provided byte spans: it never opens a path, file, device or
-// session and never patches or repairs input bytes. Agreement here is
-// only delivery consistency between caller-declared metadata; it does
-// not prove that two captures came from the same real clock, and it
-// grants no take authorization.
+// validateWavDelivery() is the legacy metadata-consistency gate: it
+// receives only byte spans, so it cannot distinguish two role slots
+// that point at the same span, nor a reversed Programme/Host order
+// when every artifact carries identical metadata. It stays a pure
+// consistency check for existing callers.
+//
+// validateWavDeliveryRoster() adds the explicit expected ordered
+// TrackKind roster and a caller-declared opaque identity per artifact.
+// It rejects duplicate or unknown roles, a count or order mismatch, a
+// missing or repeated identity, and overlapping span aliases before
+// reusing validateWavDelivery() for metadata consistency. Two genuinely
+// independent artifacts with byte-identical silent data remain valid
+// when their opaque identities differ and their spans do not overlap.
+//
+// Both gates are bounded, allocation-free and strictly read-only over
+// caller-provided byte spans: they never open a path, file, device or
+// session, never derive identity from a pointer or parsed metadata,
+// and never patch or repair input bytes. WavArtifactIdentity is only
+// an opaque test token supplied by the caller; it is not a path,
+// pointer, file handle, content digest or OS file identity, and
+// neither it nor the parsed metadata proves real file provenance,
+// same-clock capture or take authorization. Non-overlapping spans
+// likewise do not prove two independent files. A real host/file
+// integration must establish that separately.
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string_view>
+
+#include "audio/take_authorization.hpp"
 
 namespace fw::test {
 
@@ -42,6 +63,15 @@ enum class WavDeliveryError {
     committed_frames_mismatch,
     riff_length_mismatch,
     data_length_mismatch,
+    roster_unknown_role,
+    roster_duplicate_role,
+    artifact_count_mismatch,
+    artifact_unknown_role,
+    artifact_duplicate_role,
+    artifact_order_mismatch,
+    artifact_identity_missing,
+    artifact_identity_duplicate,
+    artifact_alias,
 };
 
 inline constexpr std::string_view wavDeliveryErrorName(WavDeliveryError error) noexcept {
@@ -66,6 +96,15 @@ inline constexpr std::string_view wavDeliveryErrorName(WavDeliveryError error) n
         case WavDeliveryError::committed_frames_mismatch: return "committed_frames_mismatch";
         case WavDeliveryError::riff_length_mismatch: return "riff_length_mismatch";
         case WavDeliveryError::data_length_mismatch: return "data_length_mismatch";
+        case WavDeliveryError::roster_unknown_role: return "roster_unknown_role";
+        case WavDeliveryError::roster_duplicate_role: return "roster_duplicate_role";
+        case WavDeliveryError::artifact_count_mismatch: return "artifact_count_mismatch";
+        case WavDeliveryError::artifact_unknown_role: return "artifact_unknown_role";
+        case WavDeliveryError::artifact_duplicate_role: return "artifact_duplicate_role";
+        case WavDeliveryError::artifact_order_mismatch: return "artifact_order_mismatch";
+        case WavDeliveryError::artifact_identity_missing: return "artifact_identity_missing";
+        case WavDeliveryError::artifact_identity_duplicate: return "artifact_identity_duplicate";
+        case WavDeliveryError::artifact_alias: return "artifact_alias";
     }
     return "unknown";
 }
@@ -86,6 +125,25 @@ struct WavDeliveryResult {
     WavDeliveryError error = WavDeliveryError::none;
     std::size_t trackIndex = 0; // Failing track for a parse or cross-track mismatch.
     WavDeliveryInfo info{};     // First/common track metadata when parsed.
+};
+
+// Opaque caller-supplied test identity for one delivered artifact
+// presentation. Zero is unset and rejected. It is intentionally a
+// plain token, never derived from a span pointer, path or WAV metadata;
+// it is not a real file identity or authorization.
+struct WavArtifactIdentity {
+    std::uint64_t token = 0;
+    friend constexpr bool operator==(const WavArtifactIdentity&,
+                                     const WavArtifactIdentity&) = default;
+};
+
+// One caller-declared delivery slot for the stronger roster gate. The
+// role is an explicit TrackKind label, not a filename or metadata
+// guess; bytes is the actual read-only artifact span to validate.
+struct WavDeliveryArtifact {
+    take_authorization::TrackKind role = take_authorization::TrackKind::Programme;
+    WavArtifactIdentity identity{};
+    std::span<const std::uint8_t> bytes{};
 };
 
 namespace wav_delivery_detail {
@@ -213,6 +271,104 @@ inline WavDeliveryResult validateWavDelivery(
     result.error = WavDeliveryError::none;
     result.info = common;
     return result;
+}
+
+namespace wav_delivery_detail {
+
+inline bool spansAlias(std::span<const std::uint8_t> left,
+                       std::span<const std::uint8_t> right) noexcept {
+    if (left.empty() || right.empty()) return false;
+    const auto leftBegin = reinterpret_cast<std::uintptr_t>(left.data());
+    const auto leftEnd = leftBegin + left.size();
+    const auto rightBegin = reinterpret_cast<std::uintptr_t>(right.data());
+    const auto rightEnd = rightBegin + right.size();
+    return leftBegin < rightEnd && rightBegin < leftEnd;
+}
+
+} // namespace wav_delivery_detail
+
+// Stronger read-only delivery check: the explicit expected ordered
+// TrackKind roster must match the delivered artifact roles slot by
+// slot, every artifact identity must be non-zero and unique, and no
+// two spans may overlap or share an alias. Only after those checks
+// does it delegate shared origin/rate/bytes/frames/length agreement to
+// validateWavDelivery(). trackIndex names the failing expected/per-
+// artifact slot (or the first missing/extra slot on a count mismatch).
+inline WavDeliveryResult validateWavDeliveryRoster(
+    std::span<const take_authorization::TrackKind> expectedRoster,
+    std::span<const WavDeliveryArtifact> artifacts) noexcept {
+    using take_authorization::TrackKind;
+    using take_authorization::isValidTrackKind;
+    WavDeliveryResult result;
+    if (expectedRoster.size() < 2) {
+        result.error = WavDeliveryError::too_few_tracks;
+        return result;
+    }
+    if (expectedRoster.size() > kMaxWavDeliveryTracks) {
+        result.error = WavDeliveryError::too_many_tracks;
+        return result;
+    }
+    for (std::size_t i = 0; i < expectedRoster.size(); ++i) {
+        if (!isValidTrackKind(expectedRoster[i])) {
+            result.error = WavDeliveryError::roster_unknown_role;
+            result.trackIndex = i;
+            return result;
+        }
+        for (std::size_t j = 0; j < i; ++j) {
+            if (expectedRoster[j] == expectedRoster[i]) {
+                result.error = WavDeliveryError::roster_duplicate_role;
+                result.trackIndex = i;
+                return result;
+            }
+        }
+    }
+    if (artifacts.size() != expectedRoster.size()) {
+        result.error = WavDeliveryError::artifact_count_mismatch;
+        result.trackIndex = artifacts.size() < expectedRoster.size() ? artifacts.size()
+                                                                    : expectedRoster.size();
+        return result;
+    }
+    for (std::size_t i = 0; i < artifacts.size(); ++i) {
+        const TrackKind role = artifacts[i].role;
+        if (!isValidTrackKind(role)) {
+            result.error = WavDeliveryError::artifact_unknown_role;
+            result.trackIndex = i;
+            return result;
+        }
+        for (std::size_t j = 0; j < i; ++j) {
+            if (artifacts[j].role == role) {
+                result.error = WavDeliveryError::artifact_duplicate_role;
+                result.trackIndex = i;
+                return result;
+            }
+        }
+        if (role != expectedRoster[i]) {
+            result.error = WavDeliveryError::artifact_order_mismatch;
+            result.trackIndex = i;
+            return result;
+        }
+        if (artifacts[i].identity.token == 0) {
+            result.error = WavDeliveryError::artifact_identity_missing;
+            result.trackIndex = i;
+            return result;
+        }
+        for (std::size_t j = 0; j < i; ++j) {
+            if (artifacts[j].identity == artifacts[i].identity) {
+                result.error = WavDeliveryError::artifact_identity_duplicate;
+                result.trackIndex = i;
+                return result;
+            }
+            if (wav_delivery_detail::spansAlias(artifacts[j].bytes, artifacts[i].bytes)) {
+                result.error = WavDeliveryError::artifact_alias;
+                result.trackIndex = i;
+                return result;
+            }
+        }
+    }
+    std::array<std::span<const std::uint8_t>, kMaxWavDeliveryTracks> bytes{};
+    for (std::size_t i = 0; i < artifacts.size(); ++i) bytes[i] = artifacts[i].bytes;
+    return validateWavDelivery(
+        std::span<const std::span<const std::uint8_t>>(bytes.data(), artifacts.size()));
 }
 
 } // namespace fw::test
