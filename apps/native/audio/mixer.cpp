@@ -103,7 +103,9 @@ void Channel::configure(Processing next) noexcept {
         envelope = next.shape.damping;
         hold = 0;
     }
-    if (switches.compressor != next.compressor) gain = 1;
+    // A mono/invert remap restarts the detector path; do not carry an old
+    // compressor envelope onto the remapped signal.
+    if (remap || switches.compressor != next.compressor) gain = 1;
     switches = next;
 }
 
