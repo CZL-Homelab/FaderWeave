@@ -118,6 +118,26 @@ target_include_directories(fw_multitrack_wav_tests PRIVATE "${CMAKE_CURRENT_SOUR
     "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/desktop")
 add_test(NAME multitrack-wav COMMAND fw_multitrack_wav_tests)
 set_tests_properties(multitrack-wav PROPERTIES TIMEOUT 30)
+# R&D isolation: the take coordinator, staging ring and writer adapter
+# stay header-only test targets, never linked into fw_mix or any host.
+# The staging and writer tests use std::thread/std::barrier, so link
+# Threads::Threads for every platform.
+add_executable(fw_multitrack_take_tests ../../tests/desktop/multitrack_take_tests.cpp
+    audio/multitrack.cpp)
+target_include_directories(fw_multitrack_take_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME multitrack-take COMMAND fw_multitrack_take_tests)
+set_tests_properties(multitrack-take PROPERTIES TIMEOUT 30)
+add_executable(fw_multitrack_staging_tests ../../tests/desktop/multitrack_staging_tests.cpp)
+target_include_directories(fw_multitrack_staging_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_multitrack_staging_tests PRIVATE Threads::Threads)
+add_test(NAME multitrack-staging COMMAND fw_multitrack_staging_tests)
+set_tests_properties(multitrack-staging PROPERTIES TIMEOUT 30)
+add_executable(fw_multitrack_writer_tests ../../tests/desktop/multitrack_writer_tests.cpp
+    audio/multitrack.cpp)
+target_include_directories(fw_multitrack_writer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_multitrack_writer_tests PRIVATE Threads::Threads)
+add_test(NAME multitrack-writer COMMAND fw_multitrack_writer_tests)
+set_tests_properties(multitrack-writer PROPERTIES TIMEOUT 30)
 add_executable(fw_programme_bench EXCLUDE_FROM_ALL ../../tests/desktop/programme_bench.cpp)
 target_link_libraries(fw_programme_bench PRIVATE fw_mix)
 add_executable(fw_effects_tests ../../tests/desktop/effects_tests.cpp)

@@ -193,6 +193,23 @@ void bindRejectsWrongTicketAndGeometry() {
     check(staging3.start(2, TakeTicket{2, 1}), "staging started on generation 2");
     StagingWriterAdapter wrongGen(staging3, take3);
     check(!wrongGen.bind(*ticketOpt), "generation mismatch refused");
+
+    // Same generation but a different bound ticket serial: staging and
+    // coordinator must agree on the exact issued ticket before binding.
+    RecordingSink p4, h4;
+    MultiTrackTakeCoordinator take4(2);
+    MultiTrackStaging staging4(4, 2, 2, 4);
+    check(take4.arm(ArmRequest{TakeSource::LocalForeground, true, programmeHost(), "writer-6", 1}).ok,
+          "arm fourth");
+    check(take4.bindSinks(bindings({SinkBinding{TrackKind::Programme, &p4}, SinkBinding{TrackKind::Host, &h4}}),
+                          "writer-6", 1).ok, "bind fourth");
+    const auto [begin4, ticket4] = take4.begin(1);
+    check(begin4.ok && ticket4.has_value(), "begin fourth");
+    check(staging4.start(1, TakeTicket{1, ticket4->serial + 1}), "staging started on wrong serial");
+    StagingWriterAdapter wrongSerial(staging4, take4);
+    check(!wrongSerial.bind(*ticket4), "bound ticket serial mismatch refused");
+    check(wrongSerial.phase() == WriterPhase::idle, "serial mismatch leaves adapter idle");
+    check(p4.appends.empty() && h4.seals.empty(), "serial mismatch touches no sink");
 }
 
 void producerQueueIsDecoupledFromBlockedWriter() {
