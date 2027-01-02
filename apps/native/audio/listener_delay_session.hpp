@@ -62,6 +62,55 @@ public:
     static constexpr std::size_t kLaneCount = 2;
     using Epoch = std::uint64_t;
 
+    // Actual committed per-lane ring usage plus the conservative prepare()
+    // metadata bound. These are ring+metadata budgets, not process RSS:
+    // allocator slack, code and unrelated objects are excluded. This is
+    // diagnostic state only and grants no authorization.
+    struct ResourceBudget {
+        struct Lane {
+            std::size_t nonZeroEdges = 0;
+            std::size_t steadyBytes = 0; // Committed ring storage only.
+        };
+        std::array<Lane, kLaneCount> lanes{};
+        std::size_t totalSteadyBytes = 0; // Both lanes' committed rings.
+        std::size_t metadataBudgetBytes = LatencyCompensatorBank::metadataBudgetBytes;
+        // Single-lane replacement transient peak: both lanes' committed
+        // rings (the target lane's old rings are still live while staging)
+        // + the candidate lane's rings + the conservative metadata bound.
+        // It does not impose or imply a new production capacity limit.
+        std::size_t replacementPeakBytes(std::size_t candidateSteadyBytes) const noexcept {
+            return totalSteadyBytes + candidateSteadyBytes + metadataBudgetBytes;
+        }
+    };
+
+    enum class ConfigureProblem : std::uint8_t {
+        none,
+        invalidSlot,
+        ownerExhausted,
+        invalidPlan,
+        invalidConfigMask,
+        epochExhausted,
+        invalidBindings,
+        bankRejected, // Inspect bank.problem for the structured bank reason.
+    };
+
+    // Read-only pre-check for configure(). It mirrors the same validation
+    // and bank estimate without allocation, history reset, epoch advance or
+    // ticket change. ok() still does not guarantee success: allocation or a
+    // compensator configure failure inside prepare() can reject afterwards.
+    struct ConfigureEstimate {
+        ConfigureProblem problem = ConfigureProblem::invalidSlot;
+        LatencyCompensatorBank::PlanFit bank{};
+        unsigned lane = 0; // Target lane whose replacement was estimated.
+        unsigned allowedMask = 0;
+        std::size_t laneSteadyBytes = 0;
+        std::size_t otherLaneSteadyBytes = 0;
+        std::size_t totalSteadyBytes = 0;
+        std::size_t replacementPeakBytes = 0;
+        std::size_t metadataBudgetBytes = LatencyCompensatorBank::metadataBudgetBytes;
+        bool ok() const noexcept { return problem == ConfigureProblem::none; }
+    };
+
     struct Ticket {
         std::uint64_t owner = 0; // Issuing session; 0 = unissued/exhausted.
         unsigned lane = 0;       // Bound listener lane, 0..kLaneCount-1.
@@ -95,6 +144,28 @@ public:
         listener_provenance::InputId source = listener_provenance::InputId::HostMic;
     };
 
+    // Actual dual-lane ring/metadata budget snapshot; never changes owner,
+    // epoch, bindings, masks or history.
+    ResourceBudget resourceBudget() const noexcept {
+        ResourceBudget budget;
+        for (std::size_t i = 0; i < kLaneCount; ++i) {
+            budget.lanes[i].nonZeroEdges = lanes_[i].bank.nonZeroEdgeCount();
+            budget.lanes[i].steadyBytes = lanes_[i].bank.allocatedBytes();
+            budget.totalSteadyBytes += budget.lanes[i].steadyBytes;
+        }
+        return budget;
+    }
+
+    // Pure read-only estimate of configure() for one lane. It shares the
+    // validation order and bank estimate with configure(), but leaves the
+    // lane, both banks, epochs, bindings and history untouched.
+    ConfigureEstimate estimateConfigure(
+        unsigned slot, const listener_provenance::ListenerConfig& config,
+        unsigned openMask, const LatencyAlignment::Plan& plan,
+        std::span<const EdgeSourceBinding> edgeSources) const noexcept {
+        return evaluateConfigure(slot, config, openMask, plan, edgeSources);
+    }
+
     // Install or replace one listener lane. Rejections (bad lane/config/
     // mask/plan/bindings, epoch exhaustion, bank budget/allocation failure)
     // leave the lane's prior configuration, bindings, epoch and history
@@ -103,12 +174,10 @@ public:
     bool configure(unsigned slot, const listener_provenance::ListenerConfig& config,
                    unsigned openMask, const LatencyAlignment::Plan& plan,
                    std::span<const EdgeSourceBinding> edgeSources) {
+        const ConfigureEstimate estimate =
+            evaluateConfigure(slot, config, openMask, plan, edgeSources);
+        if (!estimate.ok()) return false;
         Lane* lane = laneFor(slot);
-        if (!lane || owner_ == 0 || !plan.ok()) return false;
-        const auto allowed = listener_provenance::verifiedAllowedMask(config, openMask);
-        if (!allowed.has_value()) return false;
-        if (lane->epoch == std::numeric_limits<Epoch>::max()) return false; // Fail closed.
-        if (!validBindings(plan, *allowed, edgeSources)) return false;
         if (!lane->bank.prepare(plan)) return false; // Transactional in the bank.
         lane->bindingCount = edgeSources.size();
         for (std::size_t i = 0; i < edgeSources.size(); ++i)
@@ -116,7 +185,7 @@ public:
         lane->configured = true;
         lane->config = config;
         lane->openMask = openMask;
-        lane->allowedMask = *allowed;
+        lane->allowedMask = estimate.allowedMask;
         ++lane->epoch;
         return true;
     }
@@ -208,6 +277,56 @@ private:
         std::size_t bindingCount = 0;
         LatencyCompensatorBank bank;
     };
+
+    ConfigureEstimate evaluateConfigure(
+        unsigned slot, const listener_provenance::ListenerConfig& config,
+        unsigned openMask, const LatencyAlignment::Plan& plan,
+        std::span<const EdgeSourceBinding> edgeSources) const noexcept {
+        ConfigureEstimate estimate;
+        estimate.lane = slot;
+        const Lane* lane = laneFor(slot);
+        const ResourceBudget budget = resourceBudget();
+        estimate.totalSteadyBytes = budget.totalSteadyBytes;
+        estimate.metadataBudgetBytes = budget.metadataBudgetBytes;
+        if (!lane) {
+            estimate.problem = ConfigureProblem::invalidSlot;
+            return estimate;
+        }
+        estimate.laneSteadyBytes = budget.lanes[slot].steadyBytes;
+        estimate.otherLaneSteadyBytes =
+            budget.totalSteadyBytes - estimate.laneSteadyBytes;
+        estimate.bank = lane->bank.estimatePlan(plan);
+        estimate.replacementPeakBytes =
+            budget.replacementPeakBytes(estimate.bank.nextSteadyBytes);
+        if (owner_ == 0) {
+            estimate.problem = ConfigureProblem::ownerExhausted;
+            return estimate;
+        }
+        if (!plan.ok()) {
+            estimate.problem = ConfigureProblem::invalidPlan;
+            return estimate;
+        }
+        const auto allowed = listener_provenance::verifiedAllowedMask(config, openMask);
+        if (!allowed.has_value()) {
+            estimate.problem = ConfigureProblem::invalidConfigMask;
+            return estimate;
+        }
+        estimate.allowedMask = *allowed;
+        if (lane->epoch == std::numeric_limits<Epoch>::max()) {
+            estimate.problem = ConfigureProblem::epochExhausted;
+            return estimate;
+        }
+        if (!validBindings(plan, *allowed, edgeSources)) {
+            estimate.problem = ConfigureProblem::invalidBindings;
+            return estimate;
+        }
+        if (!estimate.bank.ok()) {
+            estimate.problem = ConfigureProblem::bankRejected;
+            return estimate;
+        }
+        estimate.problem = ConfigureProblem::none;
+        return estimate;
+    }
 
     static bool validBindings(const LatencyAlignment::Plan& plan, unsigned allowedMask,
                               std::span<const EdgeSourceBinding> bindings) noexcept {

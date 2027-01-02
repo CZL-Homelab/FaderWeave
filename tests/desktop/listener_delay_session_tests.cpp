@@ -866,6 +866,54 @@ int main() {
         CHECK(firstNonzero(outBAgain) == 11);
     }
 
+    // Dual-lane resource budget reports actual committed ring bytes and the
+    // conservative metadata bound separately; the read-only configure
+    // estimate exposes totals, replacement peak and target lane without
+    // mutating epochs, tickets or pending history.
+    {
+        ListenerDelaySession session;
+        CHECK(session.configure(0, trusted(1), 31, delayPlan(37),
+                                bindings(InputId::HostMic, InputId::HostMic)));
+        CHECK(session.configure(1, trusted(2), 31, fanPlan(2, 11),
+                                bindJoins(2, InputId::HostMic)));
+        const std::size_t edgeBytes = LatencyCompensator::storageBytes;
+        const auto budget = session.resourceBudget();
+        CHECK(budget.lanes[0].nonZeroEdges == 1 &&
+              budget.lanes[0].steadyBytes == edgeBytes);
+        CHECK(budget.lanes[1].nonZeroEdges == 2 &&
+              budget.lanes[1].steadyBytes == 2 * edgeBytes);
+        CHECK(budget.totalSteadyBytes == 3 * edgeBytes);
+        CHECK(budget.metadataBudgetBytes ==
+              LatencyCompensatorBank::metadataBudgetBytes);
+        CHECK(budget.replacementPeakBytes(10 * edgeBytes) ==
+              3 * edgeBytes + 10 * edgeBytes +
+                  LatencyCompensatorBank::metadataBudgetBytes);
+
+        const auto ticket0 = session.currentTicket(0);
+        const auto ticket1 = session.currentTicket(1);
+        const auto epoch0 = session.epoch(0);
+        const auto epoch1 = session.epoch(1);
+        const auto ten = fanPlan(10, 10);
+        const auto estimate = session.estimateConfigure(
+            0, trusted(1), 31, ten, bindJoins(10, InputId::HostMic));
+        CHECK(estimate.ok() &&
+              estimate.problem == ListenerDelaySession::ConfigureProblem::none);
+        CHECK(estimate.lane == 0 && estimate.allowedMask == 31);
+        CHECK(estimate.laneSteadyBytes == edgeBytes &&
+              estimate.otherLaneSteadyBytes == 2 * edgeBytes &&
+              estimate.totalSteadyBytes == 3 * edgeBytes);
+        CHECK(estimate.bank.ok() && estimate.bank.currentSteadyBytes == edgeBytes &&
+              estimate.bank.nextNonZeroEdges == 10 &&
+              estimate.bank.nextSteadyBytes == 10 * edgeBytes);
+        CHECK(estimate.replacementPeakBytes ==
+              3 * edgeBytes + 10 * edgeBytes +
+                  LatencyCompensatorBank::metadataBudgetBytes);
+        CHECK(estimate.metadataBudgetBytes ==
+              LatencyCompensatorBank::metadataBudgetBytes);
+        CHECK(session.epoch(0) == epoch0 && session.currentTicket(0) == ticket0);
+        CHECK(session.epoch(1) == epoch1 && session.currentTicket(1) == ticket1);
+    }
+
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "listener_delay_session_tests: ok\n";
     return 0;
