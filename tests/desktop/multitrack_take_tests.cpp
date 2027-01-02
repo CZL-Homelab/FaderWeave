@@ -11,6 +11,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -18,6 +19,17 @@ namespace {
 using namespace fw;
 using namespace fw::multitrack_take;
 using namespace fw::take_authorization;
+
+// The coordinator owns the gate and the sink registrations: copying
+// or moving it would duplicate live ticket state over shared sinks.
+static_assert(!std::is_copy_constructible_v<MultiTrackTakeCoordinator>,
+              "coordinator must not be copy-constructible");
+static_assert(!std::is_copy_assignable_v<MultiTrackTakeCoordinator>,
+              "coordinator must not be copy-assignable");
+static_assert(!std::is_move_constructible_v<MultiTrackTakeCoordinator>,
+              "coordinator must not be move-constructible");
+static_assert(!std::is_move_assignable_v<MultiTrackTakeCoordinator>,
+              "coordinator must not be move-assignable");
 
 void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -305,6 +317,109 @@ void badBytesPerFrameBindsNothing() {
     check(programme.appends.empty() && programme.seals.empty(), "nothing written");
 }
 
+
+void runningStopSealsCommonPrefixAndReopens() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}})).ok, "bind");
+    const auto ticket = take.begin(1).second.value();
+    const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20);
+    check(take.push(ticket, framesOf({&p, &h}), 4, 0).ok, "push before stop");
+    check(take.stop().ok, "running stop succeeds");
+    check(take.status().phase == CoordinatorPhase::idle, "idle after running stop");
+    check(take.authorization().state() == TakeState::Stopped, "gate stopped");
+    check(programme.seals.size() == 1 && programme.seals[0] == 4 &&
+              host.seals.size() == 1 && host.seals[0] == 4,
+          "running stop seals each sink exactly once to the common prefix");
+    check(take.push(ticket, framesOf({&p, &h}), 4, 4).error == TakeError::wrong_state,
+          "ticket is dead after stop");
+    // Reopen under the next generation; the old sinks are untouched.
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-2", 2}).ok,
+          "re-arm after stop consumes generation 2");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}})).ok, "re-bind");
+    check(take.begin(2).first.ok, "re-begin with generation 2");
+    check(programme.seals.size() == 1, "reopening does not reseal old sinks");
+}
+
+void stopSealFailureStaysFailedThenSecondStopConfirms() {
+    RecordingSink programme, host;
+    host.failSeal = true;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}})).ok, "bind");
+    const auto ticket = take.begin(1).second.value();
+    const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20);
+    check(take.push(ticket, framesOf({&p, &h}), 4, 0).ok, "push before stop");
+    check(!take.stop().ok, "stop with a failing seal reports failure, not success");
+    const CoordinatorStatus failed = take.status();
+    check(failed.phase == CoordinatorPhase::failed, "seal failure on stop stays failed");
+    check(failed.error == CoordinatorError::seal, "failure detail is seal");
+    check(failed.multi.has_value() && failed.multi->committed == 4 && !failed.multi->recovered,
+          "core retained: committed 4, not recovered");
+    check(failed.committedFrames == 4, "committedFrames reports the sealed prefix");
+    check(programme.seals.size() == 1 && host.seals.size() == 1, "seal attempted exactly once");
+    check(take.stop().ok, "second stop confirms the reset");
+    check(take.status().phase == CoordinatorPhase::idle, "idle after confirming stop");
+    check(!take.status().multi.has_value(), "core dropped after confirming stop");
+    check(programme.seals.size() == 1 && host.seals.size() == 1, "confirming stop does not reseal");
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-2", 2}).ok,
+          "reopen after confirmed stop");
+}
+
+void stopFromArmedAndBoundWritesNothing() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    check(take.stop().ok, "stop from idle is idempotent");
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
+    check(take.stop().ok, "stop from armed");
+    check(programme.appends.empty() && programme.seals.empty(), "armed stop touches no sink");
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-2", 2}).ok, "re-arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}})).ok, "bind");
+    check(take.stop().ok, "stop from bound");
+    check(programme.appends.empty() && programme.seals.empty() && host.seals.empty(),
+          "bound stop seals nothing: the core never ran");
+}
+
+void sinkFailureSeparatesGateAcceptedFromCommonPrefix() {
+    RecordingSink programme, host;
+    host.failOnCall = 2;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}})).ok, "bind");
+    const auto ticket = take.begin(1).second.value();
+    const auto p1 = batch(4, 2, 0x10), h1 = batch(4, 2, 0x20);
+    check(take.push(ticket, framesOf({&p1, &h1}), 4, 0).ok, "first batch");
+    const auto p2 = batch(4, 2, 0x11), h2 = batch(4, 2, 0x21);
+    check(!take.push(ticket, framesOf({&p2, &h2}), 4, 4).ok, "second batch fails at the sink");
+    const CoordinatorStatus failed = take.status();
+    check(failed.phase == CoordinatorPhase::failed, "failed after sink failure");
+    // The gate approved the batch, but the common prefix is the
+    // first batch only; the two numbers must stay distinct.
+    checkEq(failed.acceptedFrames, 8, "gate-accepted counter advanced by the approved batch");
+    check(failed.committedFrames == 4, "common prefix is the first batch only");
+    check(failed.multi.has_value() && failed.multi->committed == 4, "core committed 4");
+    check(take.stop().ok, "stop resets the failed take");
+    // Next generation: the old ticket must write nothing.
+    RecordingSink nextProgramme, nextHost;
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-2", 2}).ok, "re-arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &nextProgramme},
+                                   SinkBinding{TrackKind::Host, &nextHost}})).ok, "re-bind");
+    check(take.begin(2).first.ok, "re-begin");
+    check(take.push(ticket, framesOf({&p1, &h1}), 4, 0).error == TakeError::stale_ticket,
+          "previous generation ticket is stale");
+    check(nextProgramme.appends.empty() && nextHost.appends.empty(), "old ticket writes no sink");
+}
+
 } // namespace
 
 int main() {
@@ -318,6 +433,10 @@ int main() {
         mutedTrackWritesZerosAndOthersKeepPayload();
         failedSealForbidsCompleteAndCancelSealsOnce();
         badBytesPerFrameBindsNothing();
+        runningStopSealsCommonPrefixAndReopens();
+        stopSealFailureStaysFailedThenSecondStopConfirms();
+        stopFromArmedAndBoundWritesNothing();
+        sinkFailureSeparatesGateAcceptedFromCommonPrefix();
         std::cout << "multitrack_take: authorization + common frame order + seal-prefix ok\n";
         return 0;
     } catch (const std::exception& error) {
