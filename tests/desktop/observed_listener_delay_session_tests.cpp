@@ -2229,6 +2229,62 @@ int main() {
         CHECK(native.modes[1] == BusMode::mono && native.restart[2][0]);
     }
 
+    // Repeating the exact staged projection from the same plan/receipt is an
+    // idempotent control-side no-op (bounded target check, no Matrix recopy);
+    // clearing the reset flag still makes the next projection re-arm it.
+    {
+        using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+        const auto plan = LA::compute(
+            {nd(1, NodeClass::passthrough), nd(2, NodeClass::processing, 29),
+             nd(3, NodeClass::passthrough), nd(4, NodeClass::processing, 7),
+             nd(5, NodeClass::passthrough)},
+            {{1, 3}, {2, 3}, {1, 5}, {4, 5}});
+        const std::vector<Binding> bindings{
+            {1, 3, InputId::HostMic}, {2, 3, InputId::HostMic},
+            {1, 5, InputId::HostMic}, {4, 5, InputId::HostMic}};
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        ObservedListenerDelaySession session;
+        Scope lane(1, session, 0);
+        CHECK(lane.beginClock() &&
+              lane.configureApproved(1, matrix, plan, bindings));
+        const auto receipt = lane.planReceipt();
+        auto bank0 = std::make_unique<SyncBank>();
+        auto bank2 = std::make_unique<SyncBank>();
+        auto sentinel = std::make_unique<SyncBank>();
+        Matrix native = matrix;
+        native.alignment[3] = {5, sentinel.get(), false};
+        const Scope::NativeAlignmentTarget targets[]{
+            {0, 1, 3, bank0.get()}, {2, 1, 5, bank2.get()}};
+        CHECK(lane.projectNativeAlignments(native, receipt, targets));
+        const auto committed = native;
+        CHECK(lane.projectNativeAlignments(native, receipt, targets));
+        for (unsigned i = 0; i < maxOutputs; ++i)
+            CHECK(native.alignment[i].frames == committed.alignment[i].frames &&
+                  native.alignment[i].storage == committed.alignment[i].storage &&
+                  native.alignment[i].reset == committed.alignment[i].reset);
+        native.alignment[0].reset = false;
+        CHECK(lane.projectNativeAlignments(native, receipt, targets) &&
+              native.alignment[0].reset &&
+              native.alignment[2].reset &&
+              native.alignment[0].frames == 29 &&
+              native.alignment[2].frames == 7 &&
+              !native.alignment[3].reset);
+        // A malformed Matrix claiming more than maxOutputs is refused by
+        // both projection forms without touching any alignment field.
+        Matrix oversized = native;
+        oversized.outputs = maxOutputs + 1;
+        const auto oversizedBefore = oversized;
+        CHECK(!lane.projectNativeAlignment(oversized, receipt, 0, 1, 3,
+                                           bank0.get()));
+        CHECK(!lane.projectNativeAlignments(oversized, receipt, targets));
+        for (unsigned i = 0; i < maxOutputs; ++i)
+            CHECK(oversized.alignment[i].frames == oversizedBefore.alignment[i].frames &&
+                  oversized.alignment[i].storage == oversizedBefore.alignment[i].storage &&
+                  oversized.alignment[i].reset == oversizedBefore.alignment[i].reset);
+        CHECK(oversized.outputs == maxOutputs + 1);
+    }
+
     // Bounded control/projection path: read-only receipt/budget queries,
     // compensation lookup, single and staged batch projection and one planned
     // edge process perform no heap allocation (assertion uses the same

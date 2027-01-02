@@ -215,6 +215,7 @@ public:
     bool projectNativeAlignment(fw::Matrix& matrix, const PlanReceipt& receipt,
                                 unsigned output, unsigned from, unsigned to,
                                 fw::SyncBank* storage) const noexcept {
+        if (matrix.outputs > fw::maxOutputs) return false;
         if (output >= fw::maxOutputs || output >= matrix.outputs) return false;
         const PlanReceipt current = planReceipt();
         if (!current.valid() || receipt != current) return false;
@@ -250,22 +251,32 @@ public:
         if (!current.valid() || receipt != current) return false;
         if (plan_->clock().sampleRate != fw::rate) return false;
         std::array<fw::Alignment, fw::maxOutputs> accepted{};
-        unsigned seenOutputs = 0;
+        std::array<bool, fw::maxOutputs> seen{};
+        bool changed = false;
         for (const auto& target : targets) {
             if (target.output >= fw::maxOutputs || target.output >= matrix.outputs)
                 return false;
-            const unsigned bit = 1u << target.output;
-            if (seenOutputs & bit) return false; // Duplicate/conflicting output.
-            seenOutputs |= bit;
+            if (seen[target.output]) return false; // Duplicate/conflicting output.
+            seen[target.output] = true;
             unsigned frames = 0;
             if (plan_->compensationFor(target.from, target.to, frames) !=
                 LatencyAlignment::Plan::Lookup::legal)
                 return false;
             if (frames > fw::maxSyncFrames) return false;
             if (frames != 0 && target.storage == nullptr) return false;
-            accepted[target.output] =
-                fw::Alignment{frames, frames ? target.storage : nullptr, true};
+            const fw::Alignment next{
+                frames, frames ? target.storage : nullptr, true};
+            accepted[target.output] = next;
+            const auto& current = matrix.alignment[target.output];
+            if (current.frames != next.frames ||
+                current.storage != next.storage ||
+                current.reset != next.reset)
+                changed = true;
         }
+        // Re-projecting the same plan/outputs is a real no-op once the
+        // alignment and reset flag already match: return before paying the
+        // bounded Matrix copy cost. A cleared reset flag still commits.
+        if (!changed) return true;
         fw::Matrix candidate = matrix;
         for (const auto& target : targets)
             candidate.alignment[target.output] = accepted[target.output];
