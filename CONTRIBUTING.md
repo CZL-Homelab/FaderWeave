@@ -4,6 +4,12 @@ Thanks for helping improve the mixer and graph. English and Chinese are welcome.
 
 Read the [code of conduct](CODE_OF_CONDUCT.md). Use [Discussions](https://github.com/CZL-Homelab/FaderWeave/discussions) for questions and open-ended designs. For a reproducible defect, concrete feature request or hardware result, [choose an issue form](https://github.com/CZL-Homelab/FaderWeave/issues/new/choose). Report vulnerabilities through [the private channel](SECURITY.md).
 
+## Register an issue / 登记反馈
+
+Search open and closed issues first. Use a plain title and the closest form. Maintainers follow the [registration and label guide](docs/feedback-register.md) to assign the ID, verify the type, select areas and applicable topics, and confirm one priority and one intake state. Link the original issue in any related PR.
+
+先查已开和已关的 Issue。提交者选最接近的表单，写明场景和验收条件。登记负责人按 [Issue 登记与标签规范](docs/feedback-register.md) 统一编号，核对类型、模块、功能、优先级和状态。通过 CLI、API 或代理登记也要回读核对。关联 PR 请引用原 Issue，方便跟踪验收。
+
 ## Run a checkout
 
 Fork the project on GitHub and clone your fork. Set the shared repository as `upstream` with `git remote add upstream https://github.com/CZL-Homelab/FaderWeave.git`. Use Node 24 and a current Chrome or Edge. The application has no npm runtime dependencies.

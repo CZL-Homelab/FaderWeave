@@ -2,6 +2,10 @@
 
 This guide applies to the whole repository. Start with [the project overview](README.md) and [the architecture](docs/architecture.md). Preserve work already in the checkout. Keep each change focused and describe what you verified.
 
+## Register and triage issues
+
+Follow the [issue registration and label guide](docs/feedback-register.md) for every new issue, including CLI and API submissions. Check open and closed reports before allocating an ID. Verify the remote title, ID, type, areas, relevant topics, one priority and one intake state. Preserve existing valid labels. Only mark work queued or high priority on a maintainer decision. Keep vulnerability details [private](SECURITY.md).
+
 ## Design for continuous use
 
 Follow the [engineering principles](docs/principles.md) · [性能优先，优化到家，稳定不炸，功能全面](docs/principles.zh-CN.md).
