@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// R&D-only, device-free "one callback = one complete coherent block"
+// owner facade over fw::multitrack_assembler::SameClockStemAssembler.
+//
+// This header is not production wiring: it opens no devices, files,
+// threads or network, is linked into no host and changes no existing
+// production interface (Mixer, Feed, Recorder, staging, writer and
+// assembler are untouched). It is the small owner boundary for a
+// callback that has already rendered every planned output for one
+// block: the callback submits the ordered output views once, and the
+// owner admits either all of them for that exact interval or none.
+//
+// Clock domain, generation and order are caller assertions, not proof
+// of a hardware clock or real device synchronisation:
+//   * bind() delegates all authorization to SameClockStemAssembler: the
+//     coordinator must be running with this exact TakeTicket and plan,
+//     staging must be fresh and bound to the same issuer/generation/
+//     serial, and the roster must match the reviewed plan in order. A
+//     caller-declared trusted clock domain id is frozen for the take.
+//   * submit() is the single callback boundary. Every output must carry
+//     a planned TrackKind exactly once, in plan order, under the bound
+//     trusted clock domain and ticket, with the fixed block count and
+//     frame interval. Different trusted clock domains are refused as
+//     mixed_clock_domain; chunks from different clocks are never
+//     stitched into one block. The check is a metadata comparison only
+//     and claims no real clock synchronisation.
+//   * Admission is whole-block: all views are validated before the
+//     assembler is touched, duplicate/overlapping output views are
+//     refused, and equal content in genuinely distinct spans (for
+//     example independent legal silence) is still accepted. A rejected
+//     submission copies no bytes and advances no interval; only a
+//     complete valid block is passed to the assembler, which makes the
+//     one staging enqueue.
+//   * Order is exact and contiguous: a block earlier than the expected
+//     interval is refused as late_block, a later one as frame_gap.
+//     Neither fills, fabricates nor repeats frames. A staging fault or
+//     a closed/aborted take fails the owner closed; no old payload is
+//     retried into a later interval or take.
+//   * stop() forwards the producer drain quiesce; abort() forwards the
+//     producer abort quiesce only and returns abort_pending because the
+//     writer still owns requestAbort()/completeAbort(). Neither fakes a
+//     writer ack or a completed seal.
+//
+// Construction takes a reference to an existing assembler; the
+// assembler, staging and coordinator must outlive the owner. The owner
+// allocates nothing, takes no locks and does no I/O. Single producer
+// thread: submit()/stop()/abort() are sequential, as in the assembler.
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <span>
+
+#include "multitrack_assembler.hpp"
+#include "multitrack.hpp"
+#include "take_authorization.hpp"
+
+namespace fw::block_owner {
+
+using multitrack_assembler::AssemblerError;
+using multitrack_assembler::AssemblerPhase;
+using multitrack_assembler::AssemblerResult;
+using multitrack_assembler::ClockDomain;
+using multitrack_assembler::SameClockStemAssembler;
+using take_authorization::TakeTicket;
+using take_authorization::TakeTrack;
+using take_authorization::TrackKind;
+
+enum class OwnerPhase { idle, open, stopped, aborted, failed };
+
+enum class OwnerError {
+    none,
+    wrong_state,
+    stale_ticket,
+    untrusted_clock_domain,
+    mixed_clock_domain, // Trusted domain id differs from the bound one.
+    missing_track,      // Fewer output views than planned tracks.
+    extra_track,        // More output views than planned tracks.
+    unknown_kind,
+    duplicate_track,
+    order_mismatch,
+    duplicate_view, // Two output spans overlap/alias the same bytes.
+    bad_shape,      // Count, frame length or mute span shape mismatch.
+    late_block,     // firstFrame < expected next interval.
+    frame_gap,      // firstFrame > expected next interval (a gap).
+    frame_range,    // Interval would exceed the shared frame capacity.
+    staging_full,
+    staging_error,
+    assembler_rejected,
+    abort_pending, // Producer abort quiesce only; writer must finish.
+};
+
+struct OutputBlock {
+    TrackKind kind = TrackKind::Programme;
+    std::span<const std::uint8_t> bytes{};
+};
+
+struct OwnerResult {
+    bool ok = false;
+    OwnerError error = OwnerError::none;
+    bool committed = false; // Whole block enqueued exactly once.
+    std::size_t trackIndex = 0;
+};
+
+struct OwnerStatus {
+    OwnerPhase phase = OwnerPhase::idle;
+    std::uint64_t generation = 0;
+    std::uint64_t clockDomainId = 0;
+    std::size_t trackCount = 0;
+    std::uint32_t framesPerBlock = 0;
+    std::uint32_t bytesPerFrame = 0;
+    std::uint32_t expectedFirstFrame = 0;
+    OwnerError lastError = OwnerError::none;
+};
+
+inline OwnerResult ownerOk(bool committed) {
+    return OwnerResult{true, OwnerError::none, committed, 0};
+}
+
+inline OwnerResult ownerFail(OwnerError error, std::size_t trackIndex = 0) {
+    return OwnerResult{false, error, false, trackIndex};
+}
+
+namespace owner_detail {
+
+// Half-open overlap on valid byte spans, compared with std::less's
+// strict total order (no integer address addition that could wrap).
+inline bool spansOverlap(std::span<const std::uint8_t> left,
+                         std::span<const std::uint8_t> right) noexcept {
+    if (left.empty() || right.empty()) return false;
+    const std::less<const std::uint8_t*> less;
+    return less(left.data(), right.data() + right.size()) &&
+           less(right.data(), left.data() + left.size());
+}
+
+} // namespace owner_detail
+
+class SameClockBlockOwner {
+public:
+    explicit SameClockBlockOwner(SameClockStemAssembler& assembler) noexcept
+        : assembler_(assembler), bytesPerFrame_(assembler.bytesPerFrame()),
+          framesPerBlock_(assembler.framesPerBlock()) {}
+    SameClockBlockOwner(const SameClockBlockOwner&) = delete;
+    SameClockBlockOwner& operator=(const SameClockBlockOwner&) = delete;
+    SameClockBlockOwner(SameClockBlockOwner&&) = delete;
+    SameClockBlockOwner& operator=(SameClockBlockOwner&&) = delete;
+
+    std::uint32_t framesPerBlock() const noexcept { return framesPerBlock_; }
+    std::uint32_t bytesPerFrame() const noexcept { return bytesPerFrame_; }
+    std::uint32_t expectedFirstFrame() const noexcept { return expectedFirstFrame_; }
+
+    OwnerStatus status() const noexcept {
+        OwnerStatus out;
+        out.phase = phase_;
+        out.generation = generation_;
+        out.clockDomainId = domain_.id;
+        out.trackCount = trackCount_;
+        out.framesPerBlock = framesPerBlock_;
+        out.bytesPerFrame = bytesPerFrame_;
+        out.expectedFirstFrame = expectedFirstFrame_;
+        out.lastError = lastError_;
+        return out;
+    }
+
+    // Control period only, idle -> open. Authorization is entirely the
+    // existing assembler's bind(): exact running coordinator ticket and
+    // plan roster, fresh staging and caller-declared trusted domain.
+    // Any failure changes no owner state.
+    bool bind(std::uint64_t generation, TakeTicket ticket, ClockDomain domain,
+              std::span<const TakeTrack> roster) noexcept {
+        if (phase_ != OwnerPhase::idle) return false;
+        if (!assembler_.bind(generation, ticket, domain, roster)) return false;
+        trackCount_ = roster.size();
+        for (std::size_t i = 0; i < trackCount_; ++i) kinds_[i] = roster[i].kind;
+        generation_ = generation;
+        ticket_ = ticket;
+        domain_ = domain;
+        expectedFirstFrame_ = 0;
+        lastError_ = OwnerError::none;
+        phase_ = OwnerPhase::open;
+        return true;
+    }
+
+    // One callback = one complete coherent block. `outputs` must contain
+    // every planned TrackKind once in plan order; `count` must equal the
+    // fixed block period and each view must be count * bytesPerFrame
+    // bytes. All structural checks run before any assembler call, so a
+    // rejection copies no bytes and changes neither the pending partial
+    // nor the expected interval. Only a fully valid block is passed to
+    // the assembler in roster order and committed once.
+    OwnerResult submit(TakeTicket ticket, ClockDomain domain,
+                       std::span<const OutputBlock> outputs, std::uint32_t firstFrame,
+                       std::uint32_t count, std::span<const bool> muted = {}) noexcept {
+        if (phase_ != OwnerPhase::open)
+            return fail(OwnerError::wrong_state);
+        if (ticket != ticket_)
+            return fail(OwnerError::stale_ticket);
+        if (!domain.trusted)
+            return fail(OwnerError::untrusted_clock_domain);
+        if (domain.id != domain_.id)
+            return fail(OwnerError::mixed_clock_domain);
+        if (outputs.size() < trackCount_)
+            return fail(OwnerError::missing_track, outputs.size());
+        if (outputs.size() > trackCount_)
+            return fail(OwnerError::extra_track, trackCount_);
+        if (!muted.empty() && muted.size() != trackCount_)
+            return fail(OwnerError::bad_shape);
+        for (std::size_t i = 0; i < trackCount_; ++i) {
+            const TrackKind kind = outputs[i].kind;
+            if (!take_authorization::isValidTrackKind(kind))
+                return fail(OwnerError::unknown_kind, i);
+            for (std::size_t j = 0; j < i; ++j)
+                if (outputs[j].kind == kind)
+                    return fail(OwnerError::duplicate_track, i);
+            if (kind != kinds_[i])
+                return fail(OwnerError::order_mismatch, i);
+        }
+        if (count == 0 || count != framesPerBlock_)
+            return fail(OwnerError::bad_shape);
+        const std::size_t expectedBytes = static_cast<std::size_t>(count) * bytesPerFrame_;
+        for (std::size_t i = 0; i < trackCount_; ++i) {
+            if (outputs[i].bytes.size() != expectedBytes)
+                return fail(OwnerError::bad_shape, i);
+            for (std::size_t j = 0; j < i; ++j)
+                if (owner_detail::spansOverlap(outputs[i].bytes, outputs[j].bytes))
+                    return fail(OwnerError::duplicate_view, i);
+        }
+        if (firstFrame < expectedFirstFrame_)
+            return fail(OwnerError::late_block);
+        if (firstFrame > expectedFirstFrame_)
+            return fail(OwnerError::frame_gap);
+        if (firstFrame > kMultiTrackCapacityFrames - count)
+            return fail(OwnerError::frame_range);
+
+        AssemblerResult last{};
+        for (std::size_t i = 0; i < trackCount_; ++i) {
+            const auto accepted = assembler_.accept(
+                ticket_, domain_, outputs[i].kind, outputs[i].bytes, firstFrame, count,
+                muted.empty() ? false : muted[i]);
+            if (!accepted.ok) {
+                phase_ = OwnerPhase::failed;
+                return fail(mapAssemblerError(accepted.error), i);
+            }
+            if (i + 1 < trackCount_ && accepted.committed) {
+                phase_ = OwnerPhase::failed;
+                return fail(OwnerError::assembler_rejected, i);
+            }
+            last = accepted;
+        }
+        if (!last.ok || !last.committed) {
+            phase_ = OwnerPhase::failed;
+            return fail(OwnerError::assembler_rejected, trackCount_);
+        }
+        expectedFirstFrame_ = firstFrame + count;
+        return ownerOk(true);
+    }
+
+    // Producer drain quiesce only: discards the pending partial (there is
+    // none from an accepted whole block) and forwards the real ack.
+    AssemblerResult stop() noexcept {
+        if (phase_ != OwnerPhase::open) {
+            lastError_ = OwnerError::wrong_state;
+            return multitrack_assembler::assemblerFail(AssemblerError::wrong_state);
+        }
+        const AssemblerResult result = assembler_.stop();
+        if (result.ok) {
+            phase_ = OwnerPhase::stopped;
+        } else {
+            phase_ = OwnerPhase::failed;
+            lastError_ = mapAssemblerError(result.error);
+        }
+        return result;
+    }
+
+    // Producer abort quiesce only: returns failure with abort_pending
+    // because the writer still must requestAbort()/completeAbort().
+    AssemblerResult abort() noexcept {
+        if (phase_ != OwnerPhase::open) {
+            lastError_ = OwnerError::wrong_state;
+            return multitrack_assembler::assemblerFail(AssemblerError::wrong_state);
+        }
+        const AssemblerResult result = assembler_.abort();
+        if (result.error == AssemblerError::abort_pending)
+            phase_ = OwnerPhase::aborted;
+        else
+            phase_ = OwnerPhase::failed;
+        lastError_ = mapAssemblerError(result.error);
+        return result;
+    }
+
+private:
+    OwnerResult fail(OwnerError error, std::size_t trackIndex = 0) noexcept {
+        lastError_ = error;
+        return ownerFail(error, trackIndex);
+    }
+
+    static OwnerError mapAssemblerError(AssemblerError error) noexcept {
+        switch (error) {
+            case AssemblerError::none: return OwnerError::none;
+            case AssemblerError::wrong_state: return OwnerError::wrong_state;
+            case AssemblerError::stale_ticket: return OwnerError::stale_ticket;
+            case AssemblerError::unknown_kind: return OwnerError::unknown_kind;
+            case AssemblerError::duplicate_track: return OwnerError::duplicate_track;
+            case AssemblerError::wrong_clock_domain: return OwnerError::mixed_clock_domain;
+            case AssemblerError::untrusted_clock_domain: return OwnerError::untrusted_clock_domain;
+            case AssemblerError::wrong_frame_range: return OwnerError::frame_gap;
+            case AssemblerError::bad_length: return OwnerError::bad_shape;
+            case AssemblerError::staging_full: return OwnerError::staging_full;
+            case AssemblerError::staging_error: return OwnerError::staging_error;
+            case AssemblerError::abort_pending: return OwnerError::abort_pending;
+        }
+        return OwnerError::assembler_rejected;
+    }
+
+    SameClockStemAssembler& assembler_;
+    std::uint32_t bytesPerFrame_ = 0;
+    std::uint32_t framesPerBlock_ = 0;
+    std::array<TrackKind, kMaxMultiTracks> kinds_{};
+    std::size_t trackCount_ = 0;
+    std::uint64_t generation_ = 0;
+    TakeTicket ticket_{};
+    ClockDomain domain_{};
+    std::uint32_t expectedFirstFrame_ = 0;
+    OwnerPhase phase_ = OwnerPhase::idle;
+    OwnerError lastError_ = OwnerError::none;
+};
+
+} // namespace fw::block_owner
