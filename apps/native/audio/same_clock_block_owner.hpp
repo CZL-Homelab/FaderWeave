@@ -56,6 +56,8 @@
 #include <cstdint>
 #include <functional>
 #include <span>
+#include <stdexcept>
+#include <vector>
 
 #include "multitrack_assembler.hpp"
 #include "multitrack.hpp"
@@ -165,6 +167,81 @@ inline bool spansOverlap(std::span<const std::uint8_t> left,
 }
 
 } // namespace owner_detail
+
+// Optional control-period preparation for a legitimate one-source,
+// multi-tap callback. The owner refuses overlapping output spans because
+// two aliases cannot by themselves prove they represent independent stem
+// data. A caller that really does fan one rendered source to several
+// planned tracks can explicitly copy it into distinct pre-allocated
+// views with this helper before submit().
+//
+// Construction allocates one bounded block buffer per slot. prepare()
+// validates the whole shape first, copies each input into its own slot
+// with std::copy, and allocates nothing, takes no locks and does no I/O.
+// Inputs must be caller-owned source spans that do not overlap this
+// helper's internal storage; the returned prepared views stay valid
+// until the next prepare() or destruction and must be handed to the
+// owner synchronously before then. This only materialises distinct byte
+// ranges: it proves no hardware clock, device callback or provenance.
+class CanonicalBlockCopies {
+public:
+    CanonicalBlockCopies(std::uint32_t framesPerBlock, std::uint32_t bytesPerFrame,
+                         std::size_t maxTracks)
+        : framesPerBlock_(framesPerBlock), bytesPerFrame_(bytesPerFrame),
+          maxTracks_(maxTracks) {
+        if (framesPerBlock == 0 ||
+            framesPerBlock > multitrack_staging::kMaxBlockFrames ||
+            bytesPerFrame == 0 || bytesPerFrame > kMaxBytesPerFrame ||
+            maxTracks == 0 || maxTracks > kMaxMultiTracks)
+            throw std::invalid_argument("canonical block copy bounds");
+        blockBytes_ = static_cast<std::size_t>(framesPerBlock) * bytesPerFrame;
+        for (std::size_t i = 0; i < maxTracks_; ++i) storage_[i].assign(blockBytes_, 0);
+    }
+    CanonicalBlockCopies(const CanonicalBlockCopies&) = delete;
+    CanonicalBlockCopies& operator=(const CanonicalBlockCopies&) = delete;
+    CanonicalBlockCopies(CanonicalBlockCopies&&) = delete;
+    CanonicalBlockCopies& operator=(CanonicalBlockCopies&&) = delete;
+
+    std::uint32_t framesPerBlock() const noexcept { return framesPerBlock_; }
+    std::uint32_t bytesPerFrame() const noexcept { return bytesPerFrame_; }
+    std::size_t maxTracks() const noexcept { return maxTracks_; }
+    std::size_t blockBytes() const noexcept { return blockBytes_; }
+
+    // Copies inputs[i] into slot i and writes a distinct OutputBlock
+    // span for each into prepared[i]. The same source span may appear in
+    // several inputs (one-source multi-tap); the resulting prepared spans
+    // never overlap. Any shape mismatch or input aliasing internal storage
+    // returns false before any destination byte or prepared entry changes.
+    bool prepare(std::span<const OutputBlock> inputs, std::uint32_t count,
+                 std::span<OutputBlock> prepared) noexcept {
+        if (inputs.empty() || inputs.size() > maxTracks_ || prepared.size() != inputs.size() ||
+            count != framesPerBlock_)
+            return false;
+        const std::size_t bytes = static_cast<std::size_t>(count) * bytesPerFrame_;
+        for (std::size_t i = 0; i < inputs.size(); ++i) {
+            if (inputs[i].bytes.size() != bytes) return false;
+            for (std::size_t s = 0; s < maxTracks_; ++s) {
+                const std::span<const std::uint8_t> slot(
+                    storage_[s].data(), storage_[s].size());
+                if (owner_detail::spansOverlap(inputs[i].bytes, slot)) return false;
+            }
+        }
+        for (std::size_t i = 0; i < inputs.size(); ++i) {
+            std::copy(inputs[i].bytes.begin(), inputs[i].bytes.end(), storage_[i].begin());
+            prepared[i].kind = inputs[i].kind;
+            prepared[i].bytes =
+                std::span<const std::uint8_t>(storage_[i].data(), bytes);
+        }
+        return true;
+    }
+
+private:
+    std::uint32_t framesPerBlock_ = 0;
+    std::uint32_t bytesPerFrame_ = 0;
+    std::size_t maxTracks_ = 0;
+    std::size_t blockBytes_ = 0;
+    std::array<std::vector<std::uint8_t>, kMaxMultiTracks> storage_{};
+};
 
 class SameClockBlockOwner {
 public:
