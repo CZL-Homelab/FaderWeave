@@ -56,7 +56,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -101,6 +100,10 @@ struct StagingStatus {
     std::size_t pending = 0;
     bool abortRequested = false;
     bool producerQuiesced = false;
+    // Non-empty only when an abort was requested for the current
+    // take; empty means "no abort requested", never a stored
+    // reason of none. Read from an atomic encoding, published
+    // before abortRequested_ is released in requestAbort().
     std::optional<StagingAbortReason> abortReason;
 };
 
@@ -142,10 +145,15 @@ public:
     std::uint32_t bytesPerFrame() const noexcept { return bytesPerFrame_; }
     std::uint32_t maxFramesPerBlock() const noexcept { return maxFramesPerBlock_; }
 
-    // Bind this staging to one take, from a terminal phase with an
-    // empty ring (quiescent: neither side holds a slot or a
-    // pending abort request). Resets cursors, counters and the
-    // overflow flag. Producer-side.
+    // Bind this staging to one take. Caller contract: ONLY the
+    // coordinator owner may call this, and only after both the
+    // producer and the consumer have fully stopped (no in-flight
+    // tryEnqueue/tryDequeue, and any retained StagedBlockView
+    // already copied or handed over). The terminal-phase and
+    // empty-ring checks below are necessary sanity guards, not a
+    // proof of quiescence: they cannot observe a thread that is
+    // about to call in. Resets cursors, counters and the overflow
+    // flag. Producer-side.
     bool start(std::uint64_t generation, TakeTicket ticket) {
         if ((phase_.load(std::memory_order_acquire) != StagingPhase::idle &&
              phase_.load(std::memory_order_acquire) != StagingPhase::closed &&
@@ -165,7 +173,7 @@ public:
         overflowed_.store(false, std::memory_order_relaxed);
         abortRequested_.store(false, std::memory_order_relaxed);
         producerQuiesced_.store(false, std::memory_order_relaxed);
-        abortReason_.reset();
+        abortReasonCode_.store(0, std::memory_order_relaxed);
         phase_.store(StagingPhase::open, std::memory_order_release);
         return true;
     }
@@ -186,7 +194,11 @@ public:
                             std::span<const bool> muted) {
         if (phase_.load(std::memory_order_acquire) != StagingPhase::open)
             return StagingError::wrong_state;
-        if (abortRequested_.load(std::memory_order_acquire)) {
+        // An ack (producerStop()/stopDrain()) or a pending abort
+        // request permanently ends acceptance for this take: the
+        // producer has promised it will not publish again.
+        if (producerQuiesced_.load(std::memory_order_acquire) ||
+            abortRequested_.load(std::memory_order_acquire)) {
             producerQuiesced_.store(true, std::memory_order_release);
             return StagingError::wrong_state;
         }
@@ -269,21 +281,23 @@ public:
     // Producer-side. Open -> draining (or closed at once if the
     // ring is already empty). Queued blocks stay deliverable; the
     // ring closes automatically once the consumer has taken the
-    // last one. If an abort was requested, this quiesces the
-    // producer instead of opening a drain, so the consumer can
-    // discard. Idempotent while draining.
+    // last one. Calling this is a quiesce ack: tryEnqueue refuses
+    // afterwards. If an abort was requested -- including one
+    // landing between the checks below -- this acks instead of
+    // closing, so the consumer's completeAbort() is never
+    // pre-empted by a closed phase. Idempotent while draining.
     bool stopDrain() {
         if (phase_.load(std::memory_order_acquire) != StagingPhase::open)
             return phase_.load(std::memory_order_acquire) == StagingPhase::draining;
-        if (abortRequested_.load(std::memory_order_acquire)) {
-            producerQuiesced_.store(true, std::memory_order_release);
-            return true;
-        }
-        // Store draining first, then re-check emptiness: the
-        // consumer may have dequeued the last block just before
-        // this store, and only the later of the two threads can
-        // safely decide the close.
+        producerQuiesced_.store(true, std::memory_order_release);
+        if (abortRequested_.load(std::memory_order_acquire)) return true;
+        // Store draining first, then re-check emptiness and the
+        // abort request: the consumer may have dequeued the last
+        // block (or requested an abort) just before this store,
+        // and only the later of the two threads can safely decide
+        // the close.
         phase_.store(StagingPhase::draining, std::memory_order_release);
+        if (abortRequested_.load(std::memory_order_acquire)) return true;
         if (head_.load(std::memory_order_acquire) ==
             tail_.load(std::memory_order_acquire))
             phase_.store(StagingPhase::closed, std::memory_order_release);
@@ -308,7 +322,12 @@ public:
             ticket.generation != boundGeneration_.load(std::memory_order_acquire) ||
             ticket.serial != boundSerial_.load(std::memory_order_acquire))
             return false;
-        abortReason_ = reason;
+        // Publish the reason first, then release the request:
+        // a status() reader that sees abortRequested_ acquire
+        // true also sees this code. A repeat request overwrites
+        // the single atomic code; it cannot tear.
+        abortReasonCode_.store(static_cast<std::uint8_t>(reason) + 1,
+                               std::memory_order_relaxed);
         abortRequested_.store(true, std::memory_order_release);
         return true;
     }
@@ -343,6 +362,10 @@ public:
         return requestAbort(ticket, reason) && completeAbort(ticket);
     }
 
+    // Non-transactional snapshot: each field is read atomically,
+    // but fields are independent loads and may describe slightly
+    // different instants under concurrency. Callers that need a
+    // consistent picture must observe both sides quiescent.
     StagingStatus status() const {
         StagingStatus out;
         out.phase = phase_.load(std::memory_order_acquire);
@@ -355,10 +378,16 @@ public:
         out.overflowed = overflowed_.load(std::memory_order_acquire);
         out.abortRequested = abortRequested_.load(std::memory_order_acquire);
         out.producerQuiesced = producerQuiesced_.load(std::memory_order_acquire);
-        out.abortReason = abortReason_;
+        // Report a reason only for a request this take actually
+        // made; a stale code from a previous take reads as empty.
+        const std::uint8_t code = abortReasonCode_.load(std::memory_order_acquire);
+        if (out.abortRequested && code != 0)
+            out.abortReason = static_cast<StagingAbortReason>(code - 1);
         const std::uint32_t head = head_.load(std::memory_order_acquire);
         const std::uint32_t tail = tail_.load(std::memory_order_acquire);
-        out.pending = head >= tail ? head - tail : 0;
+        // Unsigned difference: correct across the uint32 cursor
+        // wrap because pending is always < capacity <= 256.
+        out.pending = static_cast<std::size_t>(head - tail);
         return out;
     }
 
@@ -391,10 +420,11 @@ private:
     std::atomic<bool> overflowed_{false};
     std::atomic<bool> abortRequested_{false};
     std::atomic<bool> producerQuiesced_{false};
-    // Written by requestAbort() only after the ticket check, and
-    // read by status() only; the abortRequested_ release store
-    // above orders it against completeAbort()/status() readers.
-    std::optional<StagingAbortReason> abortReason_;
+    // Atomic reason encoding: 0 = none, 1.. = StagingAbortReason + 1.
+    // Written only by requestAbort() (after the ticket check and
+    // before the abortRequested_ release store); read only by
+    // status(), gated on abortRequested_.
+    std::atomic<std::uint8_t> abortReasonCode_{0};
 };
 
 } // namespace fw::multitrack_staging
