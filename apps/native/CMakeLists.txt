@@ -214,6 +214,14 @@ add_executable(fw_multitrack_take_tests ../../tests/desktop/multitrack_take_test
 target_include_directories(fw_multitrack_take_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME multitrack-take COMMAND fw_multitrack_take_tests)
 set_tests_properties(multitrack-take PROPERTIES TIMEOUT 30)
+# Experimental, test-only freshness bridge over a real synthetic
+# Session probe: linked into no host library, no production action.
+add_executable(fw_take_plan_freshness_tests ../../tests/desktop/take_plan_freshness_tests.cpp
+    audio/multitrack.cpp)
+target_include_directories(fw_take_plan_freshness_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_take_plan_freshness_tests PRIVATE fw_session)
+add_test(NAME take-plan-freshness COMMAND fw_take_plan_freshness_tests)
+set_tests_properties(take-plan-freshness PROPERTIES TIMEOUT 30)
 add_executable(fw_multitrack_staging_tests ../../tests/desktop/multitrack_staging_tests.cpp)
 target_include_directories(fw_multitrack_staging_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(fw_multitrack_staging_tests PRIVATE Threads::Threads)

@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Device-free freshness checks for fw::take_freshness. The Session
+// is a real synthetic probe (no backend, no devices, no files) and
+// the sinks are in-memory; the bridge under test is the header-only,
+// host-unlinked FreshTakeGate. Compile through CTest
+// (fw_take_plan_freshness_tests), which links fw_session and
+// audio/multitrack.cpp only.
+#include "audio/take_plan_freshness.hpp"
+
+#include <chrono>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace std::chrono_literals;
+using namespace fw;
+using namespace fw::multitrack_take;
+using namespace fw::take_authorization;
+using namespace fw::take_freshness;
+
+void check(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+Matrix baseMatrix() {
+    Matrix matrix;
+    matrix.inputs = 2;
+    matrix.outputs = 2;
+    matrix.sends[0][0] = {1, 1};
+    matrix.sends[1][1] = {1, 1};
+    return matrix;
+}
+Matrix mutedMatrix() {
+    Matrix matrix = baseMatrix();
+    matrix.sends[0][0] = {};
+    return matrix;
+}
+
+void untilApplied(Session& session, std::uint64_t serial, const char* what) {
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const Status status = session.poll();
+        if (status.phase == Phase::running && status.planAccepted == serial &&
+            status.planApplied == serial)
+            return;
+        if (status.phase == Phase::failed) throw std::runtime_error("Probe failed");
+        std::this_thread::sleep_for(5ms);
+    }
+    throw std::runtime_error(what);
+}
+void untilStopped(Session& session) {
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (session.poll().phase == Phase::stopped) return;
+        std::this_thread::sleep_for(5ms);
+    }
+    throw std::runtime_error("Probe did not stop");
+}
+
+class MemorySink final : public MultiTrackSink {
+public:
+    std::vector<std::vector<std::uint8_t>> appends;
+    std::vector<std::uint32_t> seals;
+    bool append(std::span<const std::uint8_t> bytes, std::uint32_t /*firstFrame*/) noexcept override {
+        appends.emplace_back(bytes.begin(), bytes.end());
+        return true;
+    }
+    bool seal(std::uint32_t committed) noexcept override {
+        seals.push_back(committed);
+        return true;
+    }
+};
+
+std::vector<SinkBinding> programmeHost(MemorySink& programme, MemorySink& host) {
+    return {SinkBinding{TrackKind::Programme, &programme}, SinkBinding{TrackKind::Host, &host}};
+}
+std::array<TakeTrack, 2> roster() {
+    return {TakeTrack::reviewedTrack(TrackKind::Programme),
+            TakeTrack::reviewedTrack(TrackKind::Host)};
+}
+PlanIdentity identity(unsigned run = 1, unsigned revision = 1, unsigned binding = 7,
+                      std::uint64_t query = 1) {
+    return PlanIdentity{run, revision, binding, query};
+}
+std::vector<std::uint8_t> batch(std::uint8_t fill) {
+    return std::vector<std::uint8_t>(4 * 2, fill); // 4 frames, bytesPerFrame 2.
+}
+std::vector<MultiTrackFrame> framesOf(const std::vector<std::uint8_t>& a,
+                                      const std::vector<std::uint8_t>& b) {
+    return {MultiTrackFrame{a}, MultiTrackFrame{b}};
+}
+
+void captureBeforeStartReturnsNullopt() {
+    Session session;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, [&] { return session.poll(); });
+    check(!gate.capture(identity(), TakeSource::LocalForeground, true).has_value(),
+          "capture before any run must be nullopt");
+    check(!gate.capture(PlanIdentity{0, 1, 7, 1}, TakeSource::LocalForeground, true).has_value(),
+          "capture with unknown run must be nullopt");
+    check(!gate.capture(PlanIdentity{1, 1, 7, 0}, TakeSource::LocalForeground, true).has_value(),
+          "capture with unknown query must be nullopt");
+    check(take.status().phase == CoordinatorPhase::idle, "failed captures leave coordinator idle");
+}
+
+void happyPathFreshApprovalRunsAndSeals() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MemorySink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, [&] { return session.poll(); });
+
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(captured.has_value(), "fresh applied plan must capture");
+    check(captured->serial == 1 && captured->usable(), "capture binds serial 1");
+    const auto armed = gate.armFresh(*captured, identity(),
+                                     ArmRequest{TakeSource::LocalForeground, true, roster(),
+                                                "fresh-1", 1});
+    check(armed.ok && armed.freshness == FreshnessError::none, "fresh arm reaches the gate");
+    check(gate.hasFreshApproval() && take.status().phase == CoordinatorPhase::armed, "armed with approval");
+    check(gate.bindFresh(programmeHost(programme, host), "fresh-1", 1, identity()).ok, "fresh bind");
+    const auto begun = gate.beginFresh(1, identity());
+    check(begun.ok && begun.ticket.has_value(), "fresh begin issues a ticket");
+    check(gate.coordinator().push(*begun.ticket, framesOf(batch(0x10), batch(0x20)), 4, 0).ok,
+          "push under fresh ticket");
+    check(gate.finish().ok, "finish");
+    check(take.status().phase == CoordinatorPhase::complete, "take complete");
+    check(programme.seals.size() == 1 && programme.seals[0] == 4 &&
+              host.seals.size() == 1 && host.seals[0] == 4,
+          "each sink sealed exactly once to 4");
+    check(!gate.hasFreshApproval(), "finish drops the fresh approval");
+    session.stop();
+    untilStopped(session);
+}
+
+void nonForegroundAndUnconfirmedNeverReachGate() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MemorySink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, [&] { return session.poll(); });
+
+    for (TakeSource bad : {TakeSource::Scene, TakeSource::Phone, TakeSource::Macro,
+                           TakeSource::Reconnect, static_cast<TakeSource>(99)}) {
+        auto captured = gate.capture(identity(), bad, true);
+        check(captured.has_value(), "capture records the presented source");
+        const auto armed = gate.armFresh(
+            *captured, identity(),
+            ArmRequest{bad, true, roster(), "fresh-bad", take.authorization().nextGeneration()});
+        check(!armed.ok && armed.freshness == FreshnessError::none &&
+                  armed.authorization == TakeError::wrong_source,
+              "non-foreground source rejected by the original gate");
+        check(take.status().phase == CoordinatorPhase::idle &&
+                  take.authorization().nextGeneration() == 1,
+              "rejected source consumes no generation");
+    }
+    auto unconfirmed = gate.capture(identity(), TakeSource::LocalForeground, false);
+    check(unconfirmed.has_value(), "capture records unconfirmed approval");
+    const auto refused = gate.armFresh(
+        *unconfirmed, identity(),
+        ArmRequest{TakeSource::LocalForeground, false, roster(), "fresh-bad", 1});
+    check(!refused.ok && refused.authorization == TakeError::unconfirmed, "unconfirmed rejected");
+    check(take.authorization().nextGeneration() == 1, "unconfirmed consumes no generation");
+    // A request that no longer matches the captured approval poisons
+    // the capture instead of reaching the gate with a different source.
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    const auto mismatched = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::Phone, true, roster(), "fresh-bad", 1});
+    check(!mismatched.ok && mismatched.freshness == FreshnessError::approval_mismatch &&
+              mismatched.authorization == TakeError::none,
+          "request/source mismatch poisons without reaching the gate");
+    check(!captured->usable(), "mismatched capture is poisoned");
+    // The coordinator is still usable by a fresh foreground approval.
+    auto fresh = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(gate.armFresh(*fresh, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-ok", 1}).ok,
+          "fresh foreground arm still succeeds");
+    check(programme.appends.empty() && host.appends.empty() && programme.seals.empty(),
+          "rejected approvals touched no sink");
+    check(gate.stop().ok, "stop armed take");
+    session.stop();
+    untilStopped(session);
+}
+
+void gateRejectionDoesNotBurnCapture() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, [&] { return session.poll(); });
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    const auto wrong = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-gen", 99});
+    check(!wrong.ok && wrong.authorization == TakeError::wrong_generation &&
+              wrong.freshness == FreshnessError::none,
+          "wrong generation is a gate rejection");
+    check(captured->usable(), "gate rejection must not poison the capture");
+    check(gate.armFresh(*captured, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-gen", 1}).ok,
+          "corrected generation arms with the same capture");
+    const auto replay = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-gen", 1});
+    check(!replay.ok && replay.freshness == FreshnessError::consumed, "capture is single-use");
+    check(take.status().phase == CoordinatorPhase::armed, "replay does not re-arm");
+    check(gate.stop().ok, "stop armed take");
+    session.stop();
+    untilStopped(session);
+}
+
+void supersededSerialPoisonsCapture() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MemorySink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, [&] { return session.poll(); });
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(session.apply(mutedMatrix()) == 2, "second plan issued serial 2");
+    untilApplied(session, 2, "second plan not applied");
+    const auto stale = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-stale", 1});
+    check(!stale.ok && stale.freshness == FreshnessError::serial_mismatch, "superseded serial rejected");
+    check(!captured->usable(), "superseded capture is poisoned");
+    const auto replay = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-stale", 1});
+    check(!replay.ok && replay.freshness == FreshnessError::poisoned, "poisoned capture stays dead");
+    check(take.status().phase == CoordinatorPhase::idle &&
+              take.authorization().nextGeneration() == 1,
+          "stale approval consumed nothing");
+    check(programme.appends.empty() && programme.seals.empty(), "stale approval touched no sink");
+    auto fresh = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(fresh.has_value() && fresh->serial == 2, "new capture binds serial 2");
+    check(gate.armFresh(*fresh, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-2", 1}).ok,
+          "fresh capture arms after supersede");
+    check(gate.stop().ok, "stop armed take");
+    session.stop();
+    untilStopped(session);
+}
+
+void terminationPoisonsAndRestartCannotRevive() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, [&] { return session.poll(); });
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(captured.has_value(), "capture before stop");
+    session.stop();
+    untilStopped(session);
+    const auto afterStop = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-stop", 1});
+    check(!afterStop.ok && afterStop.freshness == FreshnessError::not_running,
+          "stopped run rejects the old approval");
+    check(!gate.capture(identity(), TakeSource::LocalForeground, true).has_value(),
+          "capture while stopped is nullopt");
+    // Restart re-issues serial 1; the poisoned capture must not revive.
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "restarted plan not applied");
+    const auto revived = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-stop", 1});
+    check(!revived.ok && revived.freshness == FreshnessError::poisoned,
+          "restarted serial 1 does not revive a poisoned capture");
+    check(take.status().phase == CoordinatorPhase::idle, "revival attempt armed nothing");
+    session.stop();
+    untilStopped(session);
+}
+
+void identityAndQueryChangesBlockBindAndBegin() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MemorySink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, [&] { return session.poll(); });
+    // Each arm consumes a generation and reserves its destination,
+    // so successive arms in this scenario use the live next
+    // generation and a fresh destination id.
+    const auto armOk = [&](const char* destination) {
+        auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+        check(captured.has_value(), "capture for bind/begin scenario");
+        check(gate.armFresh(*captured, identity(),
+                            ArmRequest{TakeSource::LocalForeground, true, roster(), destination,
+                                       take.authorization().nextGeneration()})
+                  .ok,
+              "arm for bind/begin scenario");
+    };
+
+    // Serial moves between arm and bind: bind must not touch sinks.
+    armOk("fresh-bind-1");
+    check(session.apply(mutedMatrix()) == 2, "plan moves between arm and bind");
+    untilApplied(session, 2, "moved plan not applied");
+    const auto staleBind = gate.bindFresh(programmeHost(programme, host), "fresh-bind-1", take.authorization().generation(), identity());
+    check(!staleBind.ok && staleBind.freshness == FreshnessError::serial_mismatch, "stale bind rejected");
+    check(programme.appends.empty() && host.appends.empty() && programme.seals.empty(),
+          "stale bind touched no sink");
+    check(take.status().phase == CoordinatorPhase::armed, "stale bind leaves gate armed");
+    check(!gate.hasFreshApproval(), "stale bind expires the fresh approval");
+    check(gate.stop().ok, "stop after stale bind");
+    check(gate.bindFresh(programmeHost(programme, host), "fresh-bind-1", take.authorization().generation(), identity()).freshness ==
+              FreshnessError::no_capture,
+          "bind without fresh approval rejected");
+
+    // Binding changes between arm and bind.
+    armOk("fresh-bind-2");
+    const auto wrongBinding = gate.bindFresh(programmeHost(programme, host), "fresh-bind-2", take.authorization().generation(),
+                                             identity(1, 1, 8, 1));
+    check(!wrongBinding.ok && wrongBinding.freshness == FreshnessError::identity_mismatch,
+          "changed binding blocks bind");
+    check(programme.appends.empty(), "changed binding touched no sink");
+    check(gate.stop().ok, "stop after binding change");
+
+    // Query changes between arm and bind.
+    armOk("fresh-bind-3");
+    const auto wrongQuery = gate.bindFresh(programmeHost(programme, host), "fresh-bind-3", take.authorization().generation(),
+                                           identity(1, 1, 7, 2));
+    check(!wrongQuery.ok && wrongQuery.freshness == FreshnessError::query_mismatch,
+          "changed query blocks bind");
+    check(gate.stop().ok, "stop after query change");
+
+    // Revision changes between bind and begin.
+    armOk("fresh-bind-4");
+    check(gate.bindFresh(programmeHost(programme, host), "fresh-bind-4", take.authorization().generation(), identity()).ok, "bind");
+    const auto wrongRevision = gate.beginFresh(take.authorization().generation(), identity(1, 2, 7, 1));
+    check(!wrongRevision.ok && wrongRevision.freshness == FreshnessError::identity_mismatch &&
+              !wrongRevision.ticket.has_value(),
+          "changed revision blocks begin");
+    check(take.status().phase == CoordinatorPhase::bound, "blocked begin leaves take bound");
+    check(programme.appends.empty() && programme.seals.empty(), "blocked begin touched no sink");
+    check(gate.stop().ok, "stop after revision change");
+
+    // Query 0 at bind is unknown, not merely different.
+    armOk("fresh-bind-5");
+    const auto unknownQuery = gate.bindFresh(programmeHost(programme, host), "fresh-bind-5", take.authorization().generation(),
+                                             identity(1, 1, 7, 0));
+    check(!unknownQuery.ok && unknownQuery.freshness == FreshnessError::query_unknown,
+          "unknown query blocks bind");
+    check(gate.stop().ok, "stop after unknown query");
+    session.stop();
+    untilStopped(session);
+}
+
+void wrongIssuerCannotUseAnotherGatesCapture() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator first(2), second(2);
+    FreshTakeGate gateFirst(first, [&] { return session.poll(); });
+    FreshTakeGate gateSecond(second, [&] { return session.poll(); });
+    auto captured = gateFirst.capture(identity(), TakeSource::LocalForeground, true);
+    check(captured.has_value(), "capture by first gate");
+    const auto foreign = gateSecond.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-foreign", 1});
+    check(!foreign.ok && foreign.freshness == FreshnessError::wrong_issuer,
+          "foreign issuer rejected");
+    check(second.status().phase == CoordinatorPhase::idle, "foreign arm touched no coordinator");
+    session.stop();
+    untilStopped(session);
+}
+
+} // namespace
+
+int main() try {
+    captureBeforeStartReturnsNullopt();
+    happyPathFreshApprovalRunsAndSeals();
+    nonForegroundAndUnconfirmedNeverReachGate();
+    gateRejectionDoesNotBurnCapture();
+    supersededSerialPoisonsCapture();
+    terminationPoisonsAndRestartCannotRevive();
+    identityAndQueryChangesBlockBindAndBegin();
+    wrongIssuerCannotUseAnotherGatesCapture();
+    std::cout << "take_plan_freshness: foreground approval freshness over real Session receipts ok\n";
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}
