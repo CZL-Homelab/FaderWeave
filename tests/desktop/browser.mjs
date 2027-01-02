@@ -37,6 +37,7 @@ import { libraryChecks } from './library_checks.mjs';
 import { findChecks } from './find_checks.mjs';
 import { anchoredDraftChecks } from './anchored_draft_checks.mjs';
 import { moveSelectionChecks } from './move_selection_checks.mjs';
+import { linkVisibilityChecks } from './link_visibility_checks.mjs';
 import { swapChecks } from './swap_checks.mjs';
 import { listenerAllChecks } from './listener_all_checks.mjs';
 
@@ -1660,6 +1661,11 @@ async function run() {
   if (process.argv.includes('--find-only')) return findChecks(await create());
   if (process.argv.includes('--anchored-draft-only')) return anchoredDraftChecks(await create());
   if (process.argv.includes('--move-selection-only')) return moveSelectionChecks(await create());
+  if (process.argv.includes('--link-visibility-only')) {
+    await linkVisibilityChecks(await create());
+    console.log('PASS link visibility checks');
+    return;
+  }
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
   if (process.argv.includes('--studio-tail-only')) return studioTail();

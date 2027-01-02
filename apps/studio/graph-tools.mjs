@@ -17,8 +17,22 @@ import { canvasDialog } from './canvas-style.mjs';
 import { canvasLibrary } from './canvas-library.mjs';
 import { canvasFindDialog } from './canvas-find-dialog.mjs';
 import { anchoredDraftButton, mountAnchoredDraftLayer } from './canvas-anchored-draft.mjs';
+import { linkVisibilityLabel, nextLinkVisibilityMode, parseLinkVisibilityMode } from './canvas-link-visibility.mjs';
 
 const preferenceKey='fw.studio.navigation.v1';
+// Global link-visibility mode is a view preference like navigation, not
+// scene data: stored locally, never sent to the audio engine.
+const linkVisibilityKey='fw.studio.link-visibility.v1';
+function linkVisibilitySettings() {
+  try {
+    const value=JSON.parse(localStorage.getItem(linkVisibilityKey));
+    return parseLinkVisibilityMode(typeof value==='string'?value:value?.mode);
+  } catch { return parseLinkVisibilityMode(); }
+}
+function persistLinkVisibility(mode) {
+  try { localStorage.setItem(linkVisibilityKey,JSON.stringify({mode})); }
+  catch { /* Private browsing or quota: keep the in-memory mode only. */ }
+}
 function navigationSettings() {
   try {
     const value=JSON.parse(localStorage.getItem(preferenceKey));
@@ -30,6 +44,7 @@ export function graphTools(options) {
   const {model,action,drawer,render}=options;
   const edits=canvasModel(options);
   const navigation=navigationSettings();
+  let linkVisibilityMode=linkVisibilitySettings();
   let lastClick, mounted, arcClick, copied, hand=false;
   model.layoutBusy=()=>mounted?.busy();
   function renderSelection(ids) {
@@ -187,6 +202,11 @@ export function graphTools(options) {
     for (const {feed} of racks.values()) if (feed && !racks.has(feed.scope))
       racks.set(feed.scope,mix.racks[feed.scope]);
     const visual=appearance(state,racks);
+    // Read live by canvas-wires measure(), the only place fx-lines-hidden
+    // is applied, so every redraw repaints the current mode. Cycling the
+    // button only advances this value and redraws wires: no model, edits,
+    // selection, focus or card-position change.
+    visual.linkVisibility=()=>linkVisibilityMode;
     const slot=mix.probe?'':[mix.layout || 'local',mix.inputs.length,mix.buses.length].join('.');
     const layout=state.canvasLayout??=canvasLayout(slot);
     layout.retarget(slot);
@@ -414,6 +434,49 @@ export function graphTools(options) {
       onCommit:plan=>command('link',[plan.scope],{from:plan.from,to:plan.to,port:plan.port})});
     anchoredButton=anchoredDraftButton({viewport,zh,
       isArmed:()=>anchoredDrafts.armed(),onToggle:()=>anchoredDrafts.toggle()});
+    // Global link-visibility cycle (ComfyUI f139c90 linkVisibilityMode).
+    // In-flow toolbar button, before the non-shrinking .actions cluster
+    // so it stays inside a narrow viewport. Cycling only advances the
+    // view mode and redraws wires; it never commands, edits or focuses.
+    let linkVisibilityCleanup=null;
+    {
+      const workspace=viewport.closest?.('.graph-workspace');
+      const toolsEl=workspace?.querySelector?.('.graph-tools');
+      const doc=viewport.ownerDocument || document;
+      if (toolsEl && doc?.createElement) {
+        const lifetime=new AbortController();
+        const button=doc.createElement('button');
+        button.type='button';
+        button.className='tool fx-link-visibility-button';
+        button.dataset.linkVisibilityButton='';
+        let previousFocus=null;
+        const sync=()=>{
+          button.dataset.linkVisibility=linkVisibilityMode;
+          const label=linkVisibilityLabel(linkVisibilityMode,zh);
+          button.textContent=label;
+          button.title=tr('点击切换连线显示：全部 / 隐藏隐藏节点 / 全部隐藏（仅外观）',
+            'Click to cycle link visibility: all / hide hidden nodes / all hidden (view only)');
+          button.setAttribute('aria-label',label+' · '+tr('点击切换连线显示','Click to cycle link visibility'));
+        };
+        button.addEventListener('pointerdown',()=>{ previousFocus=doc.activeElement; },{signal:lifetime.signal});
+        button.addEventListener('click',()=>{
+          linkVisibilityMode=nextLinkVisibilityMode(linkVisibilityMode);
+          persistLinkVisibility(linkVisibilityMode);
+          sync();
+          view.wires.redraw();
+          // A pointer cycle must not steal focus from the card or viewport
+          // that had it; keyboard activation keeps focus on the button.
+          if (previousFocus && previousFocus!==button && previousFocus.isConnected && previousFocus!==doc.body)
+            previousFocus.focus({preventScroll:true});
+          previousFocus=null;
+        },{signal:lifetime.signal});
+        const actions=toolsEl.querySelector('.actions');
+        if (actions && actions.parentNode===toolsEl) actions.parentNode.insertBefore(button,actions);
+        else toolsEl.append(button);
+        sync();
+        linkVisibilityCleanup=()=>{ lifetime.abort(); button.remove(); };
+      }
+    }
     function library(scope,draft=false) {
       nav.select();
       if (!scope && !draft) return model.strips.open();
@@ -661,6 +724,7 @@ export function graphTools(options) {
         findDialog.dispose();
         anchoredDrafts.dispose();
         anchoredButton.dispose();
+        linkVisibilityCleanup?.();
         frames.dispose();
         cancelAnimationFrame(updateFrame);
         map.dispose();
