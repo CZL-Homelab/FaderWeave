@@ -19,6 +19,7 @@
 // immutable approved LatencyAlignment plan snapshot to a never-reused plan
 // owner and issues a lane receipt; compensation and planned processing use
 // only that receipt and its stored plan, never caller-supplied delay values.
+#include "audio/mixer.hpp"
 #include "audio/observed_listener_delay_session.hpp"
 
 #include <cstdint>
@@ -76,25 +77,33 @@ public:
     }
 
     // Install or replace the referenced lane using only this clock's
-    // trusted listener role and the observed Matrix snapshot. A rejected
-    // command clears the scoped lane ticket; the observed adapter already
-    // invalidates its own lane while leaving peers untouched.
+    // trusted listener role and the observed Matrix snapshot. Any
+    // rejection clears the scoped plan receipt and lane ticket; a valid
+    // clock authority still forwards the rejected command to the observed
+    // adapter so its version is consumed and the target lane fails closed
+    // without touching the peer lane.
     bool configure(ControlVersion controlVersion, const fw::Matrix& matrix,
                    const LatencyAlignment::Plan& plan,
                    std::span<const EdgeSourceBinding> bindings) {
-        if (!clockTicket_.valid() || !clock_.trusted() ||
-            clockTicket_.owner == 0 ||
-            clockTicket_.generation != clock_.generation())
-            return false;
         plan_.reset();
         planOwner_ = 0;
+        laneTicket_ = LaneTicket{};
+        if (!clockTicket_.valid() || !clockTicket_.owner ||
+            !clock_.trusted() ||
+            clockTicket_.generation != clock_.generation()) {
+            return false;
+        }
         if (!session_.configure(slot_, controlVersion, matrix, clock_.config(),
                                 plan, bindings)) {
             laneTicket_ = LaneTicket{};
             return false;
         }
         laneTicket_ = session_.currentTicket(slot_);
-        return laneTicket_.valid() && laneTicket_.lane == slot_;
+        if (!laneTicket_.valid() || laneTicket_.lane != slot_) {
+            laneTicket_ = LaneTicket{};
+            return false;
+        }
+        return true;
     }
 
     // Install an approved immutable plan snapshot only after the same
@@ -105,31 +114,70 @@ public:
     bool configureApproved(ControlVersion controlVersion, const fw::Matrix& matrix,
                            const LatencyAlignment::Plan& plan,
                            std::span<const EdgeSourceBinding> bindings) {
-        if (!clockTicket_.valid() || !clock_.trusted() ||
-            clockTicket_.owner == 0 ||
-            clockTicket_.generation != clock_.generation() || !plan.ok())
+        plan_.reset();
+        planOwner_ = 0;
+        laneTicket_ = LaneTicket{};
+        const bool clockOk = clockTicket_.valid() && clock_.trusted() &&
+            clockTicket_.owner != 0 &&
+            clockTicket_.generation == clock_.generation();
+        if (!clockOk) return false;
+        if (!plan.ok()) {
+            // An invalid or moved-from plan is still a new command: consume
+            // its version and fail the target lane closed instead of leaving
+            // the previously approved plan receipt publishable.
+            (void)session_.configure(slot_, controlVersion, matrix, clock_.config(),
+                                     plan, bindings);
             return false;
+        }
         const auto planOwner = listener_provenance::detail::nextOwnerId();
-        if (planOwner == 0) return false;
+        if (planOwner == 0) {
+            // Never install an approved lane without a fresh owner receipt.
+            // Consume the command with a rejected plan so the observed
+            // adapter still invalidates only the target lane.
+            const auto rejected = LatencyAlignment::compute({}, {});
+            (void)session_.configure(slot_, controlVersion, matrix, clock_.config(),
+                                     rejected, bindings);
+            return false;
+        }
         const auto estimate = session_.estimateConfigure(
             slot_, controlVersion, matrix, clock_.config(), plan, bindings);
         const bool estimateOk = estimate.ok();
         const bool installed = session_.configure(
             slot_, controlVersion, matrix, clock_.config(), plan, bindings);
         if (!estimateOk || !installed) {
-            laneTicket_ = LaneTicket{};
-            plan_.reset();
-            planOwner_ = 0;
             return false;
         }
         laneTicket_ = session_.currentTicket(slot_);
         if (!laneTicket_.valid() || laneTicket_.lane != slot_) {
-            plan_.reset();
-            planOwner_ = 0;
+            laneTicket_ = LaneTicket{};
             return false;
         }
         plan_ = plan; // Independent immutable snapshot of the approved plan.
         planOwner_ = planOwner;
+        return true;
+    }
+
+    // Project one legal edge of the currently approved plan into a native
+    // Mixer Matrix output alignment. The caller supplies the explicit
+    // output/edge mapping; the receipt binds this scope's owner, clock,
+    // lane and plan. Any stale/foreign/tampered receipt, illegal edge,
+    // missing storage or delay beyond the native maxSyncFrames bound leaves
+    // the Matrix untouched so the previous native configuration and history
+    // remain authoritative. A successful projection marks only that output
+    // for a fresh native alignment history.
+    bool projectNativeAlignment(fw::Matrix& matrix, const PlanReceipt& receipt,
+                                unsigned output, unsigned from, unsigned to,
+                                fw::SyncBank* storage) const noexcept {
+        if (output >= fw::maxOutputs) return false;
+        const PlanReceipt current = planReceipt();
+        if (!current.valid() || receipt != current) return false;
+        unsigned frames = 0;
+        if (plan_->compensationFor(from, to, frames) !=
+            LatencyAlignment::Plan::Lookup::legal)
+            return false;
+        if (frames > fw::maxSyncFrames) return false;
+        if (frames != 0 && storage == nullptr) return false;
+        matrix.alignment[output] = fw::Alignment{frames, frames ? storage : nullptr, true};
         return true;
     }
 
