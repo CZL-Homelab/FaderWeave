@@ -8,6 +8,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 
 namespace {
 using namespace fw::listener_provenance;
@@ -26,6 +27,11 @@ void checkEq(std::uint64_t got, std::uint64_t want, const char* message) {
 
 using Source = fw::listener_provenance::Source;
 using In = InputId;
+
+static_assert(!std::is_copy_constructible_v<ListenerClock>, "clock cannot be copied");
+static_assert(!std::is_copy_assignable_v<ListenerClock>, "clock cannot be copy-assigned");
+static_assert(!std::is_move_constructible_v<ListenerClock>, "clock cannot be moved");
+static_assert(!std::is_move_assignable_v<ListenerClock>, "clock cannot be move-assigned");
 
 ListenerConfig trusted(unsigned listener) { return ListenerConfig{listener, true, true}; }
 

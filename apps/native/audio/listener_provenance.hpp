@@ -324,11 +324,17 @@ inline TraceResult trace(const Graph& graph, const ListenerConfig& config,
 // trusted probe/rehearsal configuration. begin() and reset() both start
 // a NEW generation: nextFrame returns to 0 and every accepted-frame and
 // closed-history entry from the previous generation is discarded, so
-// stale history can never leak into a new generation.
+// stale history can never leak into a new generation. Copying or moving
+// would duplicate the live generation, frame position and history, so
+// the clock is single-owner and cannot be cloned or moved.
 class ListenerClock {
 public:
     ListenerClock(unsigned listener, bool probe, bool rehearsal) noexcept
         : listener_(listener), probe_(probe), rehearsal_(rehearsal) {}
+    ListenerClock(const ListenerClock&) = delete;
+    ListenerClock& operator=(const ListenerClock&) = delete;
+    ListenerClock(ListenerClock&&) = delete;
+    ListenerClock& operator=(ListenerClock&&) = delete;
 
     unsigned listener() const noexcept { return listener_; }
     bool probe() const noexcept { return probe_; }
