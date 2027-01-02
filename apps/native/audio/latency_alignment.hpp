@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace fw {
@@ -54,18 +55,45 @@ public:
     struct Edge { unsigned from = 0, to = 0; };
     struct Compensation { unsigned from = 0, to = 0, frames = 0; };
 
+    // A Plan is only meaningful as produced by compute(). All state is
+    // private; only compute() (via friendship) can construct one, so a
+    // result cannot be hand-built, deleted, or edited after the fact.
+    // Callers read it through the getters below and compensationFor().
     struct Plan {
-        Problem problem = Problem::none;
-        std::vector<Compensation> compensations; // Only joins with a non-zero delay.
-        unsigned maxArrival = 0;                 // Frames at the latest join output.
-        bool ok() const noexcept { return problem == Problem::none; }
+        enum class Lookup { legal, unknownEdge, invalidPlan };
+        bool ok() const noexcept { return problem_ == Problem::none && fromCompute_; }
+        Problem problem() const noexcept { return problem_; }
+        std::span<const Compensation> compensations() const noexcept { return compensations_; }
+        unsigned maxArrival() const noexcept { return maxArrival_; }
+        // Legal edges of the validated graph, including zero-compensation
+        // edges. A legal edge with no entry has compensation 0.
+        bool hasLegalEdge(unsigned from, unsigned to) const noexcept {
+            for (const auto& e : legalEdges_) if (e.from == from && e.to == to) return true;
+            return false;
+        }
+        Lookup compensationFor(unsigned from, unsigned to, unsigned& frames) const noexcept {
+            if (!ok()) return Lookup::invalidPlan;
+            if (!hasLegalEdge(from, to)) return Lookup::unknownEdge;
+            frames = 0;
+            for (const auto& c : compensations_)
+                if (c.from == from && c.to == to) frames = c.frames;
+            return Lookup::legal;
+        }
+    private:
+        friend class LatencyAlignment;
+        Plan() = default;
+        Problem problem_ = Problem::none;
+        std::vector<Compensation> compensations_;
+        unsigned maxArrival_ = 0;
+        bool fromCompute_ = false;
+        std::vector<Edge> legalEdges_;
     };
 
     // Compute a plan, or a rejected Plan carrying the first Problem found.
     // Never returns a partial plan.
     static Plan compute(const std::vector<Node>& nodes, const std::vector<Edge>& edges) {
         Plan plan;
-        const auto reject = [&](Problem p) { plan.compensations.clear(); plan.maxArrival = 0; plan.problem = p; return plan; };
+        const auto reject = [&](Problem p) { plan.compensations_.clear(); plan.maxArrival_ = 0; plan.problem_ = p; return plan; };
         if (nodes.empty()) return reject(Problem::empty);
         if (nodes.size() > maxNodes || edges.size() > maxEdges) return reject(Problem::tooLarge);
 
@@ -139,7 +167,7 @@ public:
                                  ? 0u : nodes[v].processingLatency;
             if (own > maxProcessingLatency - best) return reject(Problem::invalidLatency); // Overflow / bound.
             arrival[v] = best + own;
-            plan.maxArrival = std::max(plan.maxArrival, arrival[v]);
+            plan.maxArrival_ = std::max(plan.maxArrival_, arrival[v]);
         }
         // Compensation per incoming edge of each multi-input node.
         for (std::size_t v = 0; v < nodes.size(); ++v) {
@@ -148,12 +176,14 @@ public:
             if (inputs < 2) continue;
             for (const auto& e : edges) if (indexOf(e.to) == v) {
                 const unsigned c = best - arrival[indexOf(e.from)];
-                if (c) plan.compensations.push_back({e.from, e.to, c});
+                if (c) plan.compensations_.push_back({e.from, e.to, c});
             }
         }
-        std::sort(plan.compensations.begin(), plan.compensations.end(),
+        std::sort(plan.compensations_.begin(), plan.compensations_.end(),
                   [](const Compensation& a, const Compensation& b) {
                       return a.to != b.to ? a.to < b.to : a.from < b.from; });
+        plan.fromCompute_ = true;
+        plan.legalEdges_ = edges;
         return plan;
     }
 
@@ -166,9 +196,9 @@ public:
             current_ = std::move(next);
             return true;
         }
-        const Plan& current() const noexcept { return current_; }
+        const Plan* current() const noexcept { return current_ ? &*current_ : nullptr; }
     private:
-        Plan current_;
+        std::optional<Plan> current_;
     };
 };
 
