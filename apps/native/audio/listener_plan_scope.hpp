@@ -62,6 +62,10 @@ public:
     };
     static constexpr std::size_t maxNativeTargets = fw::maxOutputs;
     static constexpr std::size_t stagedMatrixBytes = sizeof(fw::Matrix);
+    static constexpr std::size_t stagedProjectionBytes =
+        stagedMatrixBytes + maxNativeTargets * sizeof(fw::Alignment);
+    static_assert(stagedProjectionBytes ==
+                  ListenerDelaySession::stagedNativeMatrixBytes);
 
     // Receipt for one accepted approved-plan installation on this lane. The
     // plan owner is a process-wide never-reused id, so equal numeric clock
