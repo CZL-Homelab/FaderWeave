@@ -822,7 +822,23 @@ export function graphTools(options) {
         return;
       }
       const card=target.closest('.fx-card'), id=card.dataset.scope;
-      if (target.dataset.port==='out' || edge(id)?.sourceNode!==source) return error();
+      if (target.dataset.port==='out') return error(tr(
+        '未应用：不能把输入接到输出端口。请改拖到目标节点的输入端（A 或 B）；若要从输出端分支，请从该输出端拖出。',
+        'Not applied: an input cannot connect to an output port. Drop it on a target input (A or B); to branch from an output, drag from that output.'));
+      const route=edge(id);
+      if (!route) {
+        if (!bus(id)) return error();
+        const inputLabel=tag(node(source)), busLabel=tag(node(id));
+        return error(tr(
+          `未应用：这是作用于整个 ${busLabel} 总线的总线级效果。若要只给 ${inputLabel} 加前端增益，请先在调音台建立 ${inputLabel} → ${busLabel} 送出，再在该送出中添加增益；若要调整整个总线，请调整 ${busLabel} 总线电平。`,
+          `Not applied: this is a bus-wide effect on all of ${busLabel}. To add front-end gain only to ${inputLabel}, first create the ${inputLabel} → ${busLabel} send in the mixer, then add the gain in that send; to adjust the whole bus, change the ${busLabel} bus level.`));
+      }
+      if (route.sourceNode!==source) {
+        const inputLabel=tag(node(source)), ownerLabel=tag(node(route.sourceNode)), busLabel=tag(node(route.destinationNode));
+        return error(tr(
+          `未应用：这个节点属于 ${ownerLabel} → ${busLabel} 的送出，不属于 ${inputLabel}。请先在调音台建立 ${inputLabel} → ${busLabel} 送出，再在该送出中添加增益；或切换到 ${ownerLabel} 的送出图。`,
+          `Not applied: this node belongs to the ${ownerLabel} → ${busLabel} send, not ${inputLabel}. First create the ${inputLabel} → ${busLabel} send in the mixer and add gain in that send, or open ${ownerLabel}'s send graph.`));
+      }
       command('link',[id],{from:'src',to:card.dataset.fxKey.split('/')[1],port:target.dataset.port==='b'?1:0});
     };
     viewport.addEventListener('keydown',e=>{
