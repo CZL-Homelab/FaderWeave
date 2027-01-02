@@ -252,6 +252,53 @@ void graphRejection() {
               "graph node unchanged");
 }
 
+void duckKeysUseOnlyEligibleVoices() {
+    // L1 excludes nothing, so the unverified OBS return (bit 3) and the
+    // player track (bit 4) are observable audio. They must still never
+    // become duck detector triggers: only the three voice inputs may.
+    Graph returnAndVoice;
+    check(returnAndVoice.add(Node::sum(1, Source::fromInput(In::ObsReturn),
+                                       Source::fromInput(In::HostMic))),
+          "return+host key");
+    check(returnAndVoice.add(Node::duck(0, Source::fromInput(In::PlayerTrack),
+                                        Source::node(1))),
+          "player target keyed by return+host");
+    const auto r1 = traceGraph(returnAndVoice, trusted(1), 31, 0);
+    check(r1.valid, "return+host key trace valid");
+    checkEq(r1.audio, 16, "duck audio stays the player target only");
+    checkEq(r1.triggers, 1, "only the host voice in the key triggers");
+
+    Graph nonVoiceKey;
+    check(nonVoiceKey.add(Node::sum(1, Source::fromInput(In::ObsReturn),
+                                    Source::fromInput(In::PlayerTrack))),
+          "OBS+player key");
+    check(nonVoiceKey.add(Node::duck(0, Source::fromInput(In::PlayerTrack),
+                                     Source::node(1))),
+          "player target keyed by OBS+player");
+    const auto r2 = traceGraph(nonVoiceKey, trusted(1), 31, 0);
+    check(r2.valid, "non-voice key trace valid");
+    checkEq(r2.audio, 16, "non-voice key leaves target audio intact");
+    checkEq(r2.triggers, 0, "OBS return and player never trigger");
+
+    // The same provenance survives a listener clock query and a clean reset
+    // while the old generation remains retired.
+    ListenerClock clock(1, true, true);
+    const auto generation = clock.begin();
+    const auto current = clock.query(generation, nonVoiceKey, 31, 0);
+    check(current.valid && current.triggers == 0, "clock current generation excludes non-voice trigger");
+    const auto next = clock.reset();
+    check(next != generation, "reset starts a new generation");
+    check(!clock.query(generation, nonVoiceKey, 31, 0).valid, "old clock generation stays retired");
+    const auto fresh = clock.query(next, returnAndVoice, 31, 0);
+    check(fresh.valid && fresh.triggers == 1, "new generation keeps only the voice trigger");
+
+    // L2 excludes the player target entirely, so the detector stays empty.
+    const auto l2 = traceGraph(returnAndVoice, trusted(2), 31, 0);
+    check(l2.valid, "L2 trace valid");
+    checkEq(l2.audio, 0, "L2 excludes the player target");
+    checkEq(l2.triggers, 0, "inactive L2 target has no detector");
+}
+
 void clockAccept() {
     ListenerClock clock(3, true, true);
     check(!clock.active(), "clock inactive before begin");
@@ -349,6 +396,7 @@ int main() {
         provenanceAndExclusions();
         duckFollowsOpenMask();
         graphRejection();
+        duckKeysUseOnlyEligibleVoices();
         clockAccept();
         clockResetAndGeneration();
         std::cout << "listener provenance: exclusions, duck, graph rejection, clock/reset ok\n";

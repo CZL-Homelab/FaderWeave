@@ -31,6 +31,13 @@ inline constexpr unsigned inputBit(InputId input) noexcept {
     return 1u << static_cast<unsigned>(input);
 }
 
+// Only the fixed voice inputs may trigger a duck detector. The OBS return
+// is unverified and the player track is not a voice; neither may become a
+// trigger even when a listener exclusion mask leaves them observable.
+inline constexpr unsigned kVoiceMask =
+    inputBit(InputId::HostMic) | inputBit(InputId::PhoneMic) |
+    inputBit(InputId::TabletMic);
+
 inline constexpr bool isValidListener(unsigned listener) noexcept {
     return listener >= 1 && listener <= kListenerCount;
 }
@@ -190,7 +197,7 @@ struct Evaluator {
     const std::array<int, kMaxNodes>& indexById;
     const unsigned openMask;
     const unsigned excluded;
-    const unsigned voicesMask; // openMask & ~excluded (5 bits).
+    const unsigned voicesMask; // Open, non-excluded voice inputs only.
     std::array<Evaluation, kMaxNodes> eval{};
     std::array<unsigned char, kMaxNodes> state{}; // 0 unseen, 1 visiting, 2 done.
     std::array<unsigned, kMaxNodes> closed{};
@@ -289,7 +296,8 @@ inline TraceResult traceGraph(const Graph& graph, const ListenerConfig& config,
         if (node.kind == NodeKind::Duck && !validSource(node.key)) return invalid;
     }
 
-    detail::Evaluator evaluator{graph, indexById, openMask, *excluded, openMask & ~*excluded & kInputMask};
+    detail::Evaluator evaluator{graph, indexById, openMask, *excluded,
+                                openMask & ~*excluded & kVoiceMask};
     for (unsigned i = 0; i < graph.count; ++i) {
         if (evaluator.failed) return invalid;
         evaluator.evaluate(i); // Visit every node: disconnected cycles fail too.
