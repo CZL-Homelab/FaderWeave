@@ -30,7 +30,7 @@ function banner() {
   el.innerHTML='<strong role="status"></strong><time></time><span></span><button type="button"></button>';
   return el;
 }
-export function recorderTransport({model,state,post,changed,stemSnapshot}) {
+export function recorderTransport({model,state,post,changed,stemSnapshot,planReceipt}) {
   const strip=banner(), badge=banner();
   document.querySelector('#alerts').before(strip);
   let take,root;
@@ -159,6 +159,19 @@ export function recorderTransport({model,state,post,changed,stemSnapshot}) {
     recheckStemSelection(prior, selection) {
       const input = stemDiagnosticInput(selection);
       return input ? recheckStemDiagnostic(prior, input) : null;
+    },
+    // Active read-only plan-receipt diagnostic, delegated to the
+    // mountStudio-owned query cache. The stem review above never calls
+    // this: it stays snapshot-only. Querying is explicit; nothing here
+    // posts automatically, flushes a plan or authorizes a take.
+    queryPlanReceipt() {
+      return typeof planReceipt?.query === 'function' ? planReceipt.query() : null;
+    },
+    receivePlanReceipt(data) {
+      return typeof planReceipt?.receive === 'function' ? planReceipt.receive(data) : null;
+    },
+    planReceiptLatest() {
+      return typeof planReceipt?.latest === 'function' ? planReceipt.latest() : null;
     },
     mount(dialog) {
       root=dialog;
