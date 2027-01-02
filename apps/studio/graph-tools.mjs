@@ -479,7 +479,7 @@ export function graphTools(options) {
     // canvas-anchored-draft.mjs); a commit still goes through the
     // validated command('link') path below, gated by a fresh snapshot.
     let anchoredButton;
-    const anchoredDrafts=mountAnchoredDraftLayer(board,{zh,editable:canEdit,
+    const anchoredDrafts=mountAnchoredDraftLayer(board,{zh,editable:canEdit,linkRenderMode:()=>linkRenderMode,
       onStateChange:()=>anchoredButton?.sync(),
       anchor:(scope,id)=>{ try { return view.anchor(scope,id,true,0); } catch { return null; } },
       getSnapshot:scope=>{ const graph=racks.get(scope); return graph ?
@@ -634,6 +634,11 @@ export function graphTools(options) {
           persistLinkRenderMode(linkRenderMode);
           sync();
           view.wires.redraw();
+          // The anchored-draft overlay paints its own preview through
+          // wirePath; repaint it in the new mode now, without waiting
+          // for pointer movement. render() is view-only: it touches
+          // neither the draft store, the anchor, nor focus.
+          anchoredDrafts.render();
           // A pointer cycle must not steal focus from the card or
           // viewport that had it; keyboard activation keeps focus on
           // the control used.

@@ -440,6 +440,14 @@ export function mountAnchoredDraftLayer(board, options = {}) {
   const getSnapshot = typeof options.getSnapshot === 'function' ? options.getSnapshot : null;
   const onCommit = typeof options.onCommit === 'function' ? options.onCommit : null;
   const onStateChange = typeof options.onStateChange === 'function' ? options.onStateChange : null;
+  // Link-render mode is view state only, read live per render (like
+  // canvas-wires) so a host cycle repaints this preview in the current
+  // mode. Accepts a dynamic getter or a plain value; anything else
+  // (including a missing option, for existing callers) is the spline.
+  const linkRenderModeOf = () => {
+    const value = typeof options.linkRenderMode === 'function' ? options.linkRenderMode() : options.linkRenderMode;
+    return value === 'straight' || value === 'linear' ? value : 'spline';
+  };
   const lifetime = new AbortController();
   const doc = typeof board.ownerDocument === 'object' && board.ownerDocument
     ? board.ownerDocument : document;
@@ -475,7 +483,7 @@ export function mountAnchoredDraftLayer(board, options = {}) {
       hint = status.hint;
       const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
       path.classList.add('fw-anchored-draft-preview');
-      path.setAttribute('d', wirePath({ x: draft.anchorX, y: draft.anchorY }, { x: draft.x, y: draft.y }));
+      path.setAttribute('d', wirePath({ x: draft.anchorX, y: draft.anchorY }, { x: draft.x, y: draft.y }, [], linkRenderModeOf()));
       path.setAttribute('fill', 'none');
       path.setAttribute('stroke', '#c98a00');
       path.setAttribute('stroke-width', '2');
