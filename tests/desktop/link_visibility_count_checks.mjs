@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hidden-wires indicator for the global link-visibility mode: synthetic
-// stopped Studio only, no device access and no audio traffic. Bypassing
+// stopped Studio only, no device access and no audio traffic. Hiding
 // a card hides its wires in hideHidden and the in-flow chip reports the
 // exact number hidden by view; showAll hides the chip and restores the
 // wires, hideAll reports the total. Cycling (from either control) and
 // the chip's appearance never change selection, focus, positions or
 // the route snapshot.
 import assert from 'node:assert/strict';
+import { hiddenCardFixture } from './canvas_hidden_fixture.mjs';
 
 export async function linkVisibilityCountChecks(page) {
   const get = s => page.locator(s);
@@ -15,6 +16,7 @@ export async function linkVisibilityCountChecks(page) {
   const chip = get('.fx-link-visibility-count');
   const card = n => get('.fx-card[data-fx-key$="/n' + n + '"]');
   const title = n => card(n).locator('.fx-title strong');
+  const hideN2 = hidden => page.evaluate(hiddenCardFixture, {selector: '.fx-card[data-fx-key$="/n2"]', hidden});
   const visibleCount = () => page.evaluate(() => [...document.querySelectorAll('.fx-arc')]
     .filter(el => !el.classList.contains('fx-lines-hidden') && el.style.display !== 'none' &&
       getComputedStyle(el).display !== 'none').length);
@@ -72,12 +74,10 @@ export async function linkVisibilityCountChecks(page) {
   assert.equal(await visibleCount(), 4);
   assert.equal(await chip.count(), 0, 'all cards normal in hideHidden: chip absent');
 
-  // Hide n2 via the board's hidden flag: its two wires hide in
-  // hideHidden and the chip reports 2. Cycle twice to force a redraw
-  // that re-reads the flag.
-  await page.evaluate(() => {
-    document.querySelector('.fx-card[data-fx-key$="/n2"]').hidden = true;
-  });
+  // Stable synthetic hidden state at the board boundary: n2's two
+  // wires hide in hideHidden and the chip reports 2 even across a
+  // toolbar reflow that calls place() again.
+  await hideN2(true);
   await page.waitForFunction(() => document.querySelectorAll('.fx-arc').length === 4);
   await cycleTo('showAll');
   await cycleTo('hideHidden');
@@ -98,7 +98,7 @@ export async function linkVisibilityCountChecks(page) {
   assert.equal(await selectedCount(), 1);
   await get('.viewport').focus();
   assert.equal(await focusedIsViewport(), true);
-  const bypassed = JSON.stringify(await snapshot());
+  const hiddenSnapshot = JSON.stringify(await snapshot());
 
   // showAll: chip disappears, wires return, snapshot byte-identical.
   await button.click();
@@ -107,7 +107,7 @@ export async function linkVisibilityCountChecks(page) {
   assert.equal(await visibleCount(), 4);
   assert.equal(await selectedCount(), 1);
   assert.equal(await focusedIsViewport(), true);
-  assert.equal(JSON.stringify(await snapshot()), bypassed, 'route snapshot byte-identical in showAll');
+  assert.equal(JSON.stringify(await snapshot()), hiddenSnapshot, 'route snapshot byte-identical in showAll');
 
   // hideAll: chip shows the total wire count, snapshot byte-identical.
   await button.click();
@@ -119,7 +119,7 @@ export async function linkVisibilityCountChecks(page) {
   assert.equal(await visibleCount(), 0);
   assert.equal(await selectedCount(), 1);
   assert.equal(await focusedIsViewport(), true);
-  assert.equal(JSON.stringify(await snapshot()), bypassed, 'route snapshot byte-identical in hideAll');
+  assert.equal(JSON.stringify(await snapshot()), hiddenSnapshot, 'route snapshot byte-identical in hideAll');
 
   // Back to hideHidden: chip reports the two hidden-card wires again.
   await button.click();
@@ -130,7 +130,7 @@ export async function linkVisibilityCountChecks(page) {
   assert.equal(await visibleCount(), 2);
   assert.equal(await selectedCount(), 1);
   assert.equal(await focusedIsViewport(), true);
-  assert.equal(JSON.stringify(await snapshot()), bypassed);
+  assert.equal(JSON.stringify(await snapshot()), hiddenSnapshot);
 
   // Clicking the chip cycles exactly like the button, focus preserved.
   await chip.click();
@@ -139,7 +139,7 @@ export async function linkVisibilityCountChecks(page) {
   assert.equal(await visibleCount(), 4);
   assert.equal(await selectedCount(), 1);
   assert.equal(await focusedIsViewport(), true);
-  assert.equal(JSON.stringify(await snapshot()), bypassed);
+  assert.equal(JSON.stringify(await snapshot()), hiddenSnapshot);
   await button.click();
   assert.equal(await mode(), 'hideAll');
   assert.deepEqual(await chipState(), {
@@ -190,14 +190,12 @@ export async function linkVisibilityCountChecks(page) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), withChip);
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  // English wording uses the same view-hidden phrasing. Switching
-  // language remounts the graph, so re-arm the synthetic hidden flag
-  // on the fresh card and cycle twice to repaint the wires and chip.
+  // English wording uses the same view-hidden phrasing. The fixture
+  // also applies to the fresh n2 after language remount; cycle the
+  // *real* controls to repaint the wires and chip.
   await action('lang');
   await button.waitFor();
-  await page.evaluate(() => {
-    document.querySelector('.fx-card[data-fx-key$="/n2"]').hidden = true;
-  });
+  assert.equal(await card(2).evaluate(el => el.hidden), true);
   await cycleTo('showAll');
   await cycleTo('hideHidden');
   await chip.waitFor();
@@ -205,6 +203,12 @@ export async function linkVisibilityCountChecks(page) {
   assert.equal(await chip.innerText(), '2 wires hidden by view');
   assert.equal(await chip.getAttribute('data-hidden-count'), '2');
   assert.equal(await visibleCount(), 2);
+  await noAudioTraffic();
+  await hideN2(false);
+  await cycleTo('showAll');
+  await cycleTo('hideHidden');
+  assert.equal(await visibleCount(), 4);
+  assert.equal(await chip.count(), 0);
   await noAudioTraffic();
   await page.close();
 }
