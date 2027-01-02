@@ -10,6 +10,7 @@
 #include "audio/multitrack_staging.hpp"
 
 #include <cstdint>
+#include <barrier>
 #include <iostream>
 #include <thread>
 #include <stdexcept>
@@ -188,12 +189,12 @@ void convenienceAbortRequiresQuiescedProducer() {
     const TakeTicket ticket{1, 1};
     check(staging.start(1, ticket), "start");
     check(!staging.abort(ticket, StagingAbortReason::interrupted),
-          "convenience abort refuses a live producer");
-    check(staging.status().phase == StagingPhase::open, "refused abort leaves the take open");
+          "convenience abort cannot complete against a live producer");
+    check(staging.status().phase == StagingPhase::aborting,
+          "request was accepted (aborting); completion waits for the ack");
     staging.producerStop();
-    check(staging.abort(ticket, StagingAbortReason::interrupted),
-          "convenience abort succeeds after producerStop");
-    check(staging.status().phase == StagingPhase::aborted, "aborted via convenience form");
+    check(staging.completeAbort(ticket), "completion succeeds after producerStop");
+    check(staging.status().phase == StagingPhase::aborted, "aborted via request/ack");
 }
 
 void capacityOneViewSurvivesProducerOverwrite() {
@@ -367,6 +368,81 @@ void twoThreadAbortInterleavingDiscardsSafely() {
           "threaded abort reason recorded");
 }
 
+void acceptedAbortIsNotOverwrittenByStopDrain() {
+    MultiTrackStaging staging(2, 2, 2, 4);
+    const TakeTicket ticket{1, 1};
+    check(staging.start(1, ticket), "start");
+    const auto p = pattern(2, 2, 0x11), h = pattern(2, 2, 0x77);
+    check(staging.tryEnqueue(ticket, framesOf({&p, &h}), 2, 0, noMute) == StagingError::none, "enqueue");
+    check(staging.requestAbort(ticket, StagingAbortReason::overflow), "abort accepted");
+    check(staging.status().phase == StagingPhase::aborting, "phase is aborting");
+    check(staging.stopDrain(), "stopDrain still acks");
+    check(staging.status().phase == StagingPhase::aborting,
+          "stopDrain must not replace aborting with draining/closed");
+    check(staging.tryEnqueue(ticket, framesOf({&p, &h}), 2, 2, noMute) == StagingError::wrong_state,
+          "no acceptance while aborting");
+    staging.producerStop();
+    check(staging.completeAbort(ticket), "complete abort after ack");
+    check(staging.status().phase == StagingPhase::aborted, "aborted is terminal");
+    check(staging.stopDrain() == false, "stopDrain after abort does not revive the take");
+    check(staging.status().phase == StagingPhase::aborted, "aborted survives a late stopDrain");
+}
+
+void startRejectsSameOrOlderGeneration() {
+    MultiTrackStaging staging(2, 2, 2, 4);
+    const auto p = pattern(2, 2, 0x11), h = pattern(2, 2, 0x77);
+    check(staging.start(1, TakeTicket{1, 1}), "start generation 1");
+    check(staging.stopDrain(), "close generation 1");
+    check(staging.status().phase == StagingPhase::closed, "closed");
+    check(!staging.start(1, TakeTicket{1, 1}), "same generation/ticket replay refused");
+    check(staging.status().phase == StagingPhase::closed &&
+              staging.status().generation == 1,
+          "refused replay changed no state");
+    check(!staging.start(0, TakeTicket{}), "zero generation refused");
+    check(staging.start(2, TakeTicket{2, 7}), "next generation accepted");
+    check(staging.tryEnqueue(TakeTicket{1, 1}, framesOf({&p, &h}), 2, 0, noMute) ==
+              StagingError::stale_ticket,
+          "old ticket is stale in the new generation");
+    check(staging.tryEnqueue(TakeTicket{2, 7}, framesOf({&p, &h}), 2, 0, noMute) == StagingError::none,
+          "new ticket accepted");
+    check(!staging.start(1, TakeTicket{1, 1}), "rollback refused while running");
+    check(staging.status().phase == StagingPhase::open, "rollback attempt changed no state");
+}
+
+void stopDrainVsRequestAbortBarrier(bool prefill) {
+    // Both sides released by one barrier: whichever CAS wins,
+    // the terminal phase must be exactly one of closed/aborted
+    // and the accounting must balance. Bounded iterations.
+    for (int iteration = 0; iteration < 20; ++iteration) {
+        MultiTrackStaging staging(2, 2, 2, 4);
+        const TakeTicket ticket{1, 1};
+        check(staging.start(1, ticket), "barrier test start");
+        const auto p = pattern(2, 2, 0x11), h = pattern(2, 2, 0x77);
+        if (prefill)
+            check(staging.tryEnqueue(ticket, framesOf({&p, &h}), 2, 0, noMute) == StagingError::none,
+                  "prefill one block");
+        std::barrier sync{2};
+        std::thread producer([&] {
+            sync.arrive_and_wait();
+            staging.stopDrain();
+        });
+        std::thread consumer([&] {
+            sync.arrive_and_wait();
+            staging.requestAbort(ticket, StagingAbortReason::interrupted);
+            for (int attempt = 0; attempt < 10000 && !staging.completeAbort(ticket); ++attempt)
+                std::this_thread::yield();
+        });
+        producer.join();
+        consumer.join();
+        const StagingStatus status = staging.status();
+        check(status.phase == StagingPhase::aborted || status.phase == StagingPhase::closed,
+              "barrier race ends in exactly one terminal phase");
+        checkEq(status.dequeued + status.dropped, status.enqueued,
+              "barrier race accounting balances");
+        check(status.pending <= staging.capacityBlocks(), "pending never exceeds capacity");
+    }
+}
+
 void invalidConstructionThrows() {
     bool threw = false;
     try {
@@ -401,6 +477,10 @@ int main() {
         ackPermanentlyEndsAcceptance();
         abortReasonIsAtomicAndTakeScoped();
         twoThreadAbortInterleavingDiscardsSafely();
+        acceptedAbortIsNotOverwrittenByStopDrain();
+        startRejectsSameOrOlderGeneration();
+        stopDrainVsRequestAbortBarrier(false);
+        stopDrainVsRequestAbortBarrier(true);
         restartBindsNextGenerationOnly();
         invalidConstructionThrows();
         std::cout << "multitrack_staging: bounded SPSC ring + generation/ticket ok\n";
