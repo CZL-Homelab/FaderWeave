@@ -17,7 +17,7 @@ import { canvasDialog } from './canvas-style.mjs';
 import { canvasLibrary } from './canvas-library.mjs';
 import { canvasFindDialog } from './canvas-find-dialog.mjs';
 import { anchoredDraftButton, mountAnchoredDraftLayer } from './canvas-anchored-draft.mjs';
-import { linkVisibilityLabel, nextLinkVisibilityMode, parseLinkVisibilityMode } from './canvas-link-visibility.mjs';
+import { countHiddenWires, hiddenWiresLabel, linkVisibilityLabel, nextLinkVisibilityMode, parseLinkVisibilityMode } from './canvas-link-visibility.mjs';
 
 const preferenceKey='fw.studio.navigation.v1';
 // Global link-visibility mode is a view preference like navigation, not
@@ -438,6 +438,10 @@ export function graphTools(options) {
     // In-flow toolbar button, before the non-shrinking .actions cluster
     // so it stays inside a narrow viewport. Cycling only advances the
     // view mode and redraws wires; it never commands, edits or focuses.
+    // The hidden-count chip sits beside it, in the same flow, and is
+    // present only while the global mode actually hides a wire. Both
+    // controls cycle through the one `cycle` below; neither ever
+    // touches audio, mutes, bypass states, routes or scenes.
     let linkVisibilityCleanup=null;
     {
       const workspace=viewport.closest?.('.graph-workspace');
@@ -449,7 +453,12 @@ export function graphTools(options) {
         button.type='button';
         button.className='tool fx-link-visibility-button';
         button.dataset.linkVisibilityButton='';
+        const chip=doc.createElement('button');
+        chip.type='button';
+        chip.className='tool fx-link-visibility-count';
+        chip.dataset.linkVisibilityCount='';
         let previousFocus=null;
+        let originalRedraw=null, wrappedRedraw=null;
         const sync=()=>{
           button.dataset.linkVisibility=linkVisibilityMode;
           const label=linkVisibilityLabel(linkVisibilityMode,zh);
@@ -458,23 +467,88 @@ export function graphTools(options) {
             'Click to cycle link visibility: all / hide hidden nodes / all hidden (view only)');
           button.setAttribute('aria-label',label+' · '+tr('点击切换连线显示','Click to cycle link visibility'));
         };
-        button.addEventListener('pointerdown',()=>{ previousFocus=doc.activeElement; },{signal:lifetime.signal});
-        button.addEventListener('click',()=>{
+        // Recompute from live board state only: `.fx-arc` wire elements
+        // for the descriptors and `.fx-card` datasets for endpoint
+        // hiddenness. No cached snapshot is kept between redraws.
+        const refreshChip=()=>{
+          const endpointStates=new Map();
+          for (const card of board.querySelectorAll?.('.fx-card') ?? []) {
+            const key=card.dataset?.fxKey;
+            if (key) endpointStates.set(key,card.dataset);
+          }
+          const wires=[];
+          for (const arc of board.querySelectorAll?.('.fx-arc') ?? []) {
+            const {scope,from,to,feed}=arc.dataset ?? {};
+            if (!scope || !from || !to) continue;
+            let wire={scope,from,to};
+            if (feed) {
+              const slash=feed.lastIndexOf('/');
+              if (slash>0) wire={...wire,feed:{scope:feed.slice(0,slash),from:feed.slice(slash+1)}};
+            }
+            wires.push(wire);
+          }
+          const count=countHiddenWires(wires,linkVisibilityMode,endpointStates);
+          if (!count) {
+            if (chip.isConnected) {
+              const hadFocus=doc.activeElement===chip;
+              chip.remove();
+              // Appearing/disappearing must not strand keyboard focus
+              // on <body>; hand it to the neighbouring cycle control.
+              if (hadFocus) button.focus({preventScroll:true});
+            }
+            return;
+          }
+          if (!chip.isConnected) {
+            const parent=button.parentNode;
+            if (parent) parent.insertBefore(chip,button.nextSibling);
+            else toolsEl.append(chip);
+          }
+          chip.dataset.linkVisibility=linkVisibilityMode;
+          chip.dataset.hiddenCount=String(count);
+          const label=hiddenWiresLabel(count,zh);
+          if (chip.textContent!==label) chip.textContent=label;
+          chip.title=tr('点击切换连线显示：全部 / 隐藏隐藏节点 / 全部隐藏（仅外观）— 连线仅因视图隐藏，未移除、未静音',
+            'Click to cycle link visibility: all / hide hidden nodes / all hidden (view only) — wires are hidden by view, not removed or muted');
+          chip.setAttribute('aria-label',label+' · '+tr('点击切换连线显示','Click to cycle link visibility'));
+        };
+        // Single source of truth for cycling, shared by button and chip.
+        // The redraw goes through the wrapped `view.wires.redraw`, which
+        // refreshes the chip from live state after repainting the wires.
+        const cycle=()=>{
           linkVisibilityMode=nextLinkVisibilityMode(linkVisibilityMode);
           persistLinkVisibility(linkVisibilityMode);
           sync();
           view.wires.redraw();
           // A pointer cycle must not steal focus from the card or viewport
-          // that had it; keyboard activation keeps focus on the button.
-          if (previousFocus && previousFocus!==button && previousFocus.isConnected && previousFocus!==doc.body)
+          // that had it; keyboard activation keeps focus on the control
+          // used (or, if the chip vanished, on the visibility button).
+          if (previousFocus && previousFocus!==button && previousFocus!==chip &&
+              previousFocus.isConnected && previousFocus!==doc.body)
             previousFocus.focus({preventScroll:true});
           previousFocus=null;
-        },{signal:lifetime.signal});
+        };
+        for (const control of [button,chip]) {
+          control.addEventListener('pointerdown',()=>{ previousFocus=doc.activeElement; },{signal:lifetime.signal});
+          control.addEventListener('click',cycle,{signal:lifetime.signal});
+        }
         const actions=toolsEl.querySelector('.actions');
         if (actions && actions.parentNode===toolsEl) actions.parentNode.insertBefore(button,actions);
         else toolsEl.append(button);
+        // Hook the existing redraw point only: every wires redraw
+        // (mode cycle, bend, move, frame change) repaints visibility
+        // and then refreshes the chip from the fresh DOM state.
+        if (typeof view.wires?.redraw==='function') {
+          originalRedraw=view.wires.redraw;
+          wrappedRedraw=(...args)=>{ const result=originalRedraw(...args); refreshChip(); return result; };
+          view.wires.redraw=wrappedRedraw;
+        }
         sync();
-        linkVisibilityCleanup=()=>{ lifetime.abort(); button.remove(); };
+        refreshChip();
+        linkVisibilityCleanup=()=>{
+          lifetime.abort();
+          if (wrappedRedraw && view.wires?.redraw===wrappedRedraw) view.wires.redraw=originalRedraw;
+          button.remove(); chip.remove();
+        };
       }
     }
     function library(scope,draft=false) {
