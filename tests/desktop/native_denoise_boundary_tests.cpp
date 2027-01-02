@@ -139,6 +139,62 @@ void engineBypassReset() {
           "engine bypass/reopen starts from fresh denoise history");
 }
 
+Matrix chain(double range) {
+    Matrix m;
+    m.inputs = m.outputs = 1;
+    m.sends[0][0] = {1, 1};
+    fx::Draft draft;
+    const std::array<double, 2> noise{-40, range};
+    const std::array<double, 3> delay{50, 0, 100};
+    check(draft.append(L"denoise", 0, 0, noise), "valid chain denoise instruction");
+    check(draft.append(L"delay", 1, 0, delay), "valid chain delay instruction");
+    check(m.effects.attach(0, 0, draft), "attach chain");
+    return m;
+}
+
+void applyCoalesced(Mixer& mixer, Matrix& control, const Matrix& next) {
+    Matrix pending = control;
+    pending.replace(next);
+    Matrix applied = pending;
+    control = pending;
+    control.restart = {};
+    mixer.apply(applied);
+}
+
+void bypassContinuity() {
+    const auto active = plan(20), bypass = plan(0);
+    auto mixer = std::make_unique<Mixer>();
+    Matrix control = active;
+    mixer->apply(control);
+    Block input, output;
+    input.fill({0.2f, 0});
+    // Prime the route FIFO and let all send ramps settle.
+    for (int i = 0; i < 12; ++i) render(*mixer, input, output);
+    for (const auto s : output)
+        check(std::abs(s.l - 0.2f) < 1e-5f && s.r == 0, "denoise fixture route warm");
+
+    applyCoalesced(*mixer, control, bypass);
+    for (int i = 0; i < 4; ++i) {
+        render(*mixer, input, output);
+        for (const auto s : output)
+            check(s.l == input[0].l && s.r == 0,
+                  "denoise bypass keeps the dry path continuous without a gap");
+    }
+
+    // A local denoise bypass must clear only the denoise state. The
+    // neighboring delay history continues instead of being flushed.
+    auto chainMixer = std::make_unique<Mixer>();
+    Matrix chainControl = chain(20);
+    chainMixer->apply(chainControl);
+    input.fill({0.1f, 0});
+    for (int i = 0; i < 20; ++i) render(*chainMixer, input, output);
+    check(output.back().l > 0.05f, "chain delay history is running before bypass");
+    applyCoalesced(*chainMixer, chainControl, chain(0));
+    for (int i = 0; i < 3; ++i) render(*chainMixer, input, output);
+    check(output.back().l > 0.05f,
+          "local denoise bypass preserves the neighboring delay history");
+}
+
 void oneSidedStereo() {
     const auto active = plan(20);
     for (const bool left : {true, false}) {
@@ -295,6 +351,7 @@ int main() {
     coalescedBypassAndReopen();
     bypassFromStart();
     engineBypassReset();
+    bypassContinuity();
     oneSidedStereo();
     routeIsolationAndMute();
     nonFiniteInputRecovery();

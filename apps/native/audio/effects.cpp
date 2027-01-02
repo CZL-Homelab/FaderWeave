@@ -263,20 +263,34 @@ bool Plan::copySends(const Plan& source, unsigned output) noexcept {
     return true;
 }
 
-bool rewired(Rack before, Rack after) noexcept {
+bool bypassed(const Node& node) noexcept {
+    if (node.kind == Kind::denoise) return node.noise.floor == 1;
+    return hasWetControl(node.kind) && wetness(node) == 0;
+}
+
+bool structural(Rack before, Rack after) noexcept {
     if (before.size() != after.size()) return true;
     for (std::size_t i = 0; i < before.size(); ++i) {
         const auto& a = before[i];
         const auto& b = after[i];
-        if (a.kind != b.kind || a.a != b.a || a.b != b.b) return true;
+        if (a.kind != b.kind || a.a != b.a || a.b != b.b || a.history != b.history) return true;
         // Muting a parallel branch must also flush downstream shared effects.
         if ((a.kind == Kind::gain || a.kind == Kind::mix) && (a.basic.x == 0) != (b.basic.x == 0)) return true;
         if (a.kind == Kind::mix && (a.basic.y == 0) != (b.basic.y == 0)) return true;
-        if (a.history != b.history || (hasWetControl(a.kind) && (wetness(a) == 0) != (wetness(b) == 0))) return true;
-        // Zero range is denoise bypass; reopening must start with fresh history.
-        if (a.kind == Kind::denoise && (a.noise.floor == 1) != (b.noise.floor == 1)) return true;
     }
     return false;
+}
+
+std::uint16_t localBypassChanges(Rack before, Rack after) noexcept {
+    if (structural(before, after)) return 0;
+    std::uint16_t mask = 0;
+    for (std::size_t i = 0; i < before.size(); ++i)
+        if (bypassed(before[i]) != bypassed(after[i])) mask |= std::uint16_t(1u << i);
+    return mask;
+}
+
+bool rewired(Rack before, Rack after) noexcept {
+    return structural(before, after) || localBypassChanges(before, after) != 0;
 }
 
 void Engine::clear(Rack rack) noexcept {

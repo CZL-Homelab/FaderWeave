@@ -188,6 +188,7 @@ class Mixer {
     // drop the readings of a cleared rack. Audio thread only.
     void recordFxCompressor(fx::Rack rack) noexcept;
     void clearFxCompressor(fx::Rack rack) noexcept;
+    void clearLocal(fx::Rack before, fx::Rack after, std::uint16_t mask) noexcept;
     struct Preview {
         audition::MusicDuck* controller;
         std::span<audition::Ambience* const> returns;
