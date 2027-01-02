@@ -2,11 +2,65 @@
 #include "audio/multitrack.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
+#include <new>
 #include <vector>
 
+// Synthetic one-shot allocation failure injection for the muted
+// zero-fill path; no production hook is added.
 namespace {
+struct AllocationFailure {
+    std::size_t bytes = 0;
+    int remaining = 0;
+};
+AllocationFailure g_allocationFailure;
+} // namespace
+
+void* operator new(std::size_t size) {
+    if (g_allocationFailure.remaining > 0 && size == g_allocationFailure.bytes) {
+        --g_allocationFailure.remaining;
+        throw std::bad_alloc();
+    }
+    if (void* const block = std::malloc(size == 0 ? 1 : size)) return block;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* block) noexcept { std::free(block); }
+void operator delete(void* block, std::size_t) noexcept { std::free(block); }
+void operator delete[](void* block) noexcept { std::free(block); }
+void operator delete[](void* block, std::size_t) noexcept { std::free(block); }
+
+namespace {
+
+class ThrowOnAllocation {
+public:
+    explicit ThrowOnAllocation(std::size_t bytes) {
+        g_allocationFailure = AllocationFailure{bytes, 1};
+    }
+    ~ThrowOnAllocation() { g_allocationFailure = AllocationFailure{}; }
+    ThrowOnAllocation(const ThrowOnAllocation&) = delete;
+    ThrowOnAllocation& operator=(const ThrowOnAllocation&) = delete;
+};
+
+class FixedSink final : public fw::MultiTrackSink {
+public:
+    std::array<std::uint32_t, 4> seals{};
+    std::size_t sealCalls = 0;
+    std::size_t appendCalls = 0;
+
+    bool append(std::span<const std::uint8_t>, std::uint32_t) noexcept override {
+        ++appendCalls;
+        return true;
+    }
+    bool seal(std::uint32_t committed) noexcept override {
+        if (sealCalls < seals.size()) seals[sealCalls] = committed;
+        ++sealCalls;
+        return true;
+    }
+};
 
 using namespace fw;
 
@@ -285,6 +339,41 @@ void cancelSealsExactlyOnce() {
     check(a.seals.size() == 1 && b.seals.size() == 1, "cancel: second cancel does not reseal");
 }
 
+void mutedZeroFillAllocationFailureSealsPrefix() {
+    FixedSink first, second;
+    MultiTrack tracks(2);
+    check(tracks.addTrack("first", &first), "alloc: add first");
+    check(tracks.addTrack("second", &second), "alloc: add second");
+    check(tracks.begin(), "alloc: begin");
+    const auto a1 = batch(4, 2, 0x10);
+    const auto b1 = batch(4, 2, 0x20);
+    check(tracks.push(framesOf({&a1, &b1}), 4, 0), "alloc: first batch accepted");
+    tracks.setMuted(1, true);
+    const auto a2 = batch(4, 2, 0x11);
+    const auto b2 = batch(4, 2, 0x21);
+    const auto failing = framesOf({&a2, &b2});
+    bool pushed = true;
+    {
+        ThrowOnAllocation fault(8); // Muted zero-fill: 4 frames * 2 bytes.
+        pushed = tracks.push(failing, 4, 4);
+    }
+    check(!pushed, "alloc: muted zero-fill allocation failure refused");
+    const MultiTrackStatus failed = tracks.status();
+    check(failed.phase == MultiTrackPhase::failed, "alloc: allocation failure fails the run");
+    check(failed.reason == MultiTrackError::sink, "alloc: reason is sink");
+    check(failed.accepted == 4, "alloc: accepted stays at the common prefix");
+    check(failed.written[0] == 8 && failed.written[1] == 4,
+          "alloc: partial first sink write is visible but not accepted");
+    check(failed.committed == 4 && failed.recovered,
+          "alloc: every sink sealed once to the common prefix 4");
+    check(first.sealCalls == 1 && first.seals[0] == 4 &&
+              second.sealCalls == 1 && second.seals[0] == 4,
+          "alloc: both sinks sealed once to 4");
+    tracks.finish();
+    check(tracks.status().phase == MultiTrackPhase::failed,
+          "alloc: finish after allocation failure stays failed");
+}
+
 } // namespace
 
 int main() {
@@ -296,6 +385,7 @@ int main() {
     partialSinkFailureNeverReportsComplete();
     failedSealForbidsComplete();
     cancelSealsExactlyOnce();
+    mutedZeroFillAllocationFailureSealsPrefix();
     std::cout << "Multitrack passed (device-free, max 3 tracks)\n";
     return 0;
 }
