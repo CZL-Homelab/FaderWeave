@@ -72,6 +72,12 @@ add_executable(fw_sparse_admission_tests ../../tests/desktop/sparse_admission_te
 target_include_directories(fw_sparse_admission_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME sparse-admission COMMAND fw_sparse_admission_tests)
 set_tests_properties(sparse-admission PROPERTIES TIMEOUT 30)
+# Header-only sparse session gate wrapper: test-only entry, linked into
+# no library or host, like sparse-admission above.
+add_executable(fw_sparse_session_gate_tests ../../tests/desktop/sparse_session_gate_tests.cpp)
+target_include_directories(fw_sparse_session_gate_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME sparse-session-gate COMMAND fw_sparse_session_gate_tests)
+set_tests_properties(sparse-session-gate PROPERTIES TIMEOUT 30)
 # Optional cost measurement for the sparse execution core. Excluded
 # from default builds and from CTest; build the named target on the
 # machine to be measured and run the binary directly (see its header).
