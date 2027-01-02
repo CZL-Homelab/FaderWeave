@@ -56,6 +56,24 @@ static_assert(!std::is_move_constructible_v<LatencyCompensatorBank>,
               "bank cannot be moved");
 static_assert(!std::is_move_assignable_v<LatencyCompensatorBank>,
               "bank cannot be move-assigned");
+// Cross-platform byte bounds: one stereo frame is two 4-byte floats and the
+// fixed ring/metadata constants keep their exact relationship.
+static_assert(sizeof(Frame) == 2 * sizeof(float) && sizeof(float) == 4);
+static_assert(LatencyCompensator::subChannels == 2);
+static_assert(LatencyCompensator::ringCapacity == 48001);
+static_assert(LatencyCompensator::storageBytes == 384008);
+static_assert(LatencyCompensatorBank::steadyBudgetBytes == 4u * 1024u * 1024u);
+static_assert(LatencyCompensatorBank::maxNonZeroEdges == 10);
+static_assert(LatencyCompensatorBank::maxTotalBytes ==
+              LatencyCompensatorBank::steadyBudgetBytes);
+static_assert(LatencyCompensatorBank::metadataBudgetBytes >=
+              2 * LatencyCompensatorBank::maxNonZeroEdges *
+                  sizeof(LatencyCompensator));
+static_assert(LatencyCompensatorBank::maxPeakBytes ==
+              2 * LatencyCompensatorBank::steadyBudgetBytes +
+                  LatencyCompensatorBank::metadataBudgetBytes);
+static_assert(LatencyCompensatorBank::metadataBudgetBytes <
+              std::numeric_limits<std::size_t>::max() / 4);
 
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { ++failures; \
@@ -614,6 +632,35 @@ int main() {
         CHECK(b.prepare(candidate));
         CHECK(b.generation() == 2 && b.nonZeroEdgeCount() == 2 &&
               b.currentTicket() != ticket);
+    }
+
+    // Finite extreme and subnormal input survives all maximum-count delayed
+    // edges unchanged at the bounded 10-edge steady budget; static byte
+    // assertions above pin the cross-platform ring/metadata accounting.
+    {
+        LatencyCompensatorBank b;
+        CHECK(b.prepare(fanPlan(10, 10)));
+        CHECK(b.nonZeroEdgeCount() == 10);
+        const auto ticket = b.currentTicket();
+        std::vector<Frame> input(128, Frame{});
+        input[0] = Frame{std::numeric_limits<float>::max() / 4.0f,
+                         -std::numeric_limits<float>::max() / 4.0f};
+        input[1] = Frame{std::numeric_limits<float>::denorm_min(),
+                         -std::numeric_limits<float>::denorm_min()};
+        input[2] = Frame{-0.0f, 0.0f};
+        for (std::size_t i = 3; i < input.size(); ++i)
+            input[i] = Frame{static_cast<float>(i) / 64.0f,
+                             -static_cast<float>(i) / 128.0f};
+        for (unsigned j = 0; j < 10; ++j) {
+            std::vector<Frame> output(input.size(), Frame{9.0f, 9.0f});
+            CHECK(b.process(ticket, 1, 12 + j, input, output));
+            for (std::size_t i = 0; i < output.size(); ++i) {
+                CHECK(std::isfinite(output[i].l) && std::isfinite(output[i].r));
+                const Frame want = i < 10 ? Frame{} : input[i - 10];
+                CHECK(output[i].l == want.l && output[i].r == want.r);
+            }
+        }
+        CHECK(b.generation() == 1 && b.nonZeroEdgeCount() == 10);
     }
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "latency_bank_tests: ok\n";
