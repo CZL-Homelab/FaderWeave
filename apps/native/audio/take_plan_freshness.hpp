@@ -88,6 +88,7 @@
 #include <utility>
 
 #include "multitrack_take.hpp"
+#include "take_owner_observation.hpp"
 #include "session.hpp"
 #include "take_authorization.hpp"
 
@@ -325,6 +326,23 @@ public:
         slot->foregroundConfirmed = foregroundConfirmed;
         slot->state = IssuedCapture::State::live;
         return FreshCapture{gateId_, token};
+    }
+
+    // Owner-observed capture: stricter than capture(). The
+    // observation must pass the pure admission predicate and its
+    // run/revision/binding must exactly match the presented
+    // identity, or nullopt is returned without touching the
+    // registry. A passing observation delegates to capture()
+    // with LocalForeground / true, so a stale Session snapshot
+    // still fails closed and no caller-supplied source or
+    // confirmation bool is ever trusted on this path.
+    std::optional<FreshCapture> captureFromOwner(PlanIdentity identity,
+                                                 const OwnerObservation& observation) {
+        if (!ownerObservationAllowsFreshReview(observation)) return std::nullopt;
+        if (!isValidIdentity(identity) || identity.run != observation.run ||
+            identity.revision != observation.revision || identity.binding != observation.binding)
+            return std::nullopt;
+        return capture(identity, TakeSource::LocalForeground, true);
     }
 
     // Arm through the original gate only when this gate's registry

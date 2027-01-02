@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "studio_bridge.hpp"
+#include "audio/take_plan_freshness.hpp"
 #include "panel_meters.hpp"
 #include "panel_request.hpp"
 #include <cmath>
@@ -39,8 +40,25 @@ struct Simulation {
     static void feedPlanReceipt(StudioBridge& host, const Status& status) {
         host.updatePlanReceipt(status);
     }
+    static Session& session(StudioBridge& host) { return host.audio; }
+    static OwnerObservation ownerObservation(StudioBridge& host) { return host.ownerObservation(); }
+    // Test-only seams mirroring feedPlanReceipt: inject the two
+    // bridge-private blockers a synthetic probe cannot produce
+    // (no real backend reports unavailable / pending transfers).
+    static void setUnavailable(StudioBridge& host, unsigned mask) { host.unavailable = mask; }
+    static void setTransfer(StudioBridge& host, unsigned ticket) { host.transfer.ticket = ticket; }
 };
 } // namespace fw
+
+// Test-only host: foreground / reviewable are mock permissions
+// granted explicitly by the test, never by a diagnostic reply.
+class TestBridge final : public fw::StudioBridge {
+public:
+    using fw::StudioBridge::StudioBridge;
+    bool foreground = true, reviewable = true;
+    bool canSwap() const noexcept override { return foreground; }
+    bool canReview() const noexcept override { return reviewable; }
+};
 
 static bool programmeControl() {
     using fw::json::Value;
@@ -268,10 +286,123 @@ static bool planReceiptDiagnostic() {
     return !bridge.active() && badReply.empty();
 }
 
+// Owner observation over a real isolated StudioBridge probe:
+// the observation is built from private bridge state only, a
+// legitimate fresh review needs the mock foreground/review
+// grants explicitly, and owner changes, non-foreground,
+// mock denial, hold, transfer and unavailable all block
+// issuance. planReceipt diagnostics never grant anything.
+static bool ownerObservationContract() {
+    using fw::json::Value;
+    using namespace fw::multitrack_take;
+    using namespace fw::take_authorization;
+    using namespace fw::take_freshness;
+    std::wstring receiptState;
+    TestBridge bridge([&](std::wstring_view text) {
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() == L"planReceipt") receiptState = data[L"state"].string();
+    }, {}, true);
+    auto query = [&](unsigned run, unsigned revision) {
+        receiptState.clear();
+        bridge.request(L"{\"action\":\"planReceipt\",\"run\":" + std::to_wstring(run) +
+                       L",\"revision\":" + std::to_wstring(revision) + L",\"query\":1}");
+        return receiptState;
+    };
+    auto mix = [&](unsigned run, unsigned revision, bool open) {
+        bridge.request(L"{\"action\":\"mix\",\"run\":" + std::to_wstring(run) +
+                       L",\"revision\":" + std::to_wstring(revision) +
+                       L",\"plan\":{\"sends\":[[" + (open ? L"1,1" : L"0,0") +
+                       L"]],\"processing\":[[false,false,false]]}}");
+    };
+    auto waitApplied = [&](unsigned run, unsigned revision) {
+        for (int tick = 0; tick < 400; ++tick) {
+            pause(5);
+            bridge.poll();
+            if (query(run, revision) == L"applied") return true;
+        }
+        return false;
+    };
+    bridge.request(L"{\"action\":\"start\",\"run\":1,\"probe\":true,\"inputs\":[\"x\"],\"outputs\":[\"y\"],"
+                   L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+    if (!bridge.running()) return false;
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, fw::Simulation::session(bridge));
+    const auto observe = [&] { return fw::Simulation::ownerObservation(bridge); };
+    const auto identityFor = [](unsigned revision) { return PlanIdentity{1, revision, 0, 1}; };
+    const auto roster = [] {
+        return std::vector<TakeTrack>{TakeTrack::reviewedTrack(TrackKind::Programme),
+                                      TakeTrack::reviewedTrack(TrackKind::Host)};
+    }();
+    // No mix yet: the private receipt is absent, so no observation
+    // can issue, even with both mock grants on.
+    if (observe().receiptPresent || gate.captureFromOwner(identityFor(1), observe()).has_value()) return false;
+    mix(1, 1, true);
+    if (query(1, 1) != L"pending" || !waitApplied(1, 1)) return false;
+    const auto good = observe();
+    if (!fw::ownerObservationAllowsFreshReview(good) || good.run != 1 || good.revision != 1 ||
+        good.binding != 0 || !good.receiptConfirmed) return false;
+    auto captured = gate.captureFromOwner(identityFor(1), good);
+    if (!captured.has_value()) return false;
+    if (!gate.armFresh(*captured, identityFor(1),
+                       ArmRequest{TakeSource::LocalForeground, true, roster, "owner-1", 1}).ok) return false;
+    if (!gate.stop().ok) return false;
+    // Non-foreground and mock permission denial block issuance
+    // and leave the current review alone.
+    bridge.foreground = false;
+    if (observe().foreground || gate.captureFromOwner(identityFor(1), observe()).has_value()) return false;
+    bridge.foreground = true;
+    auto kept = gate.captureFromOwner(identityFor(1), observe());
+    if (!kept.has_value()) return false;
+    bridge.reviewable = false;
+    if (observe().reviewable || gate.captureFromOwner(identityFor(1), observe()).has_value()) return false;
+    bridge.reviewable = true;
+    if (!gate.armFresh(*kept, identityFor(1),
+                       ArmRequest{TakeSource::LocalForeground, true, roster, "owner-2", 2}).ok) return false;
+    if (!gate.stop().ok) return false;
+    // Owner change: a new revision supersedes the previous one.
+    mix(1, 2, false);
+    if (!waitApplied(1, 2) || observe().revision != 2 ||
+        gate.captureFromOwner(identityFor(1), observe()).has_value()) return false;
+    auto revised = gate.captureFromOwner(identityFor(2), observe());
+    if (!revised.has_value()) return false;
+    if (!gate.cancelReview(*revised)) return false;
+    // Hold gate: a closed talk gate blocks, and its safe apply
+    // invalidates the private receipt.
+    mix(1, 3, false);
+    if (!waitApplied(1, 3)) return false;
+    bridge.request(LR"({"action":"hold","run":1,"op":"arm","epoch":1,"slot":1,"talk":"Ctrl+F2","cough":"","global":false})");
+    const auto heldObs = observe();
+    if (!heldObs.holdGate || heldObs.receiptPresent ||
+        gate.captureFromOwner(identityFor(3), heldObs).has_value()) return false;
+    bridge.request(LR"({"action":"hold","run":1,"op":"clear","epoch":1})");
+    mix(1, 4, true);
+    if (!waitApplied(1, 4)) return false;
+    // Pending transfer and unavailable block; a planReceipt
+    // diagnostic reply (still "applied") grants neither.
+    fw::Simulation::setTransfer(bridge, 42);
+    if (!observe().transferPending || gate.captureFromOwner(identityFor(4), observe()).has_value()) return false;
+    fw::Simulation::setTransfer(bridge, 0);
+    fw::Simulation::setUnavailable(bridge, 1u << 8);
+    if (!observe().unavailable || query(1, 4) != L"applied" ||
+        gate.captureFromOwner(identityFor(4), observe()).has_value()) return false;
+    fw::Simulation::setUnavailable(bridge, 0);
+    // Fresh again after the blockers clear; stop ends it all.
+    auto final = gate.captureFromOwner(identityFor(4), observe());
+    if (!final.has_value()) return false;
+    if (!gate.cancelReview(*final)) return false;
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    const auto stopped = observe();
+    return !bridge.active() && !stopped.running && !stopped.receiptPresent &&
+           !gate.captureFromOwner(identityFor(4), stopped).has_value();
+}
+
 int main() {
     if (!programmeControl()) return 20;
     if (!compressorLevels()) return 22;
     if (!planReceiptDiagnostic()) return 23;
+    if (!ownerObservationContract()) return 24;
     int rejected = 0, levels = 0, events = 0;
     int measured = 0, inspected = 0;
     if (!fw::panelRequest(std::wstring(256,L'{')) || fw::panelRequest(std::wstring(257,L'{'))) return 90;

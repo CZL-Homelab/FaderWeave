@@ -273,7 +273,9 @@ add_test(NAME recorder COMMAND fw_recorder_tests)
 add_executable(fw_json_tests ../../tests/desktop/json_tests.cpp)
 target_link_libraries(fw_json_tests PRIVATE fw_studio)
 add_test(NAME json COMMAND fw_json_tests)
-add_executable(fw_bridge_tests ../../tests/desktop/bridge_tests.cpp)
+# Owner-observation contract: coordinator implementation only, as in
+# fw_take_plan_freshness_tests; no host or device linkage is added.
+add_executable(fw_bridge_tests ../../tests/desktop/bridge_tests.cpp audio/multitrack.cpp)
 target_link_libraries(fw_bridge_tests PRIVATE fw_studio)
 add_test(NAME bridge COMMAND fw_bridge_tests)
 add_executable(fw_bridge_effects_tests ../../tests/desktop/bridge_effects_tests.cpp)

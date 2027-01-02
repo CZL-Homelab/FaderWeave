@@ -1020,6 +1020,54 @@ void gateSeesTerminalThroughSnapshotWithoutPoll() {
     untilStopped(session);
 }
 
+
+// Owner observation: the pure predicate requires every native
+// owner condition at once, and captureFromOwner only forwards
+// LocalForeground/true through the snapshot-checked capture.
+// Fabricated observations here are the test-only device: each
+// single failing condition blocks issuance and leaves the
+// current review untouched.
+void ownerObservationPureContract() {
+    const OwnerObservation good{true, true, true, 1, 1, 7, true, true, true, false, false, false}; // binding 7 matches identity() below
+    check(ownerObservationAllowsFreshReview(good), "all-good observation must be admitted");
+    const auto blocked = [&](auto mutate) {
+        OwnerObservation observation = good;
+        mutate(observation);
+        return !ownerObservationAllowsFreshReview(observation);
+    };
+    check(blocked([](OwnerObservation& o) { o.running = false; }), "not running blocks");
+    check(blocked([](OwnerObservation& o) { o.foreground = false; }), "non-foreground blocks");
+    check(blocked([](OwnerObservation& o) { o.reviewable = false; }), "unreviewable blocks");
+    check(blocked([](OwnerObservation& o) { o.receiptPresent = false; }), "missing receipt blocks");
+    check(blocked([](OwnerObservation& o) { o.receiptConfirmed = false; }), "unconfirmed receipt blocks");
+    check(blocked([](OwnerObservation& o) { o.receiptMatches = false; }), "mismatched receipt blocks");
+    check(blocked([](OwnerObservation& o) { o.transferPending = true; }), "pending transfer blocks");
+    check(blocked([](OwnerObservation& o) { o.unavailable = true; }), "unavailable port blocks");
+    check(blocked([](OwnerObservation& o) { o.holdGate = true; }), "hold gate blocks");
+    check(!ownerObservationAllowsFreshReview(OwnerObservation{}), "empty observation blocks");
+
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto captured = gate.captureFromOwner(identity(1, 1, 7, 1), good);
+    check(captured.has_value(), "good observation captures");
+    // Identity/observation mismatch blocks without touching the live review.
+    check(!gate.captureFromOwner(identity(1, 1, 8, 1), good).has_value(),
+          "identity/observation binding mismatch blocks");
+    check(!gate.captureFromOwner(identity(1, 1, 7, 1),
+                                 OwnerObservation{true, false, true, 1, 1, 7, true, true, true, false, false, false})
+              .has_value(),
+          "non-foreground observation blocks");
+    check(gate.armFresh(*captured, identity(1, 1, 7, 1),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-owner", 1}).ok,
+          "original owner capture still arms after blocked attempts");
+    check(gate.stop().ok, "stop owner-observation scenario");
+    session.stop();
+    untilStopped(session);
+}
+
 } // namespace
 
 int main() try {
@@ -1049,6 +1097,7 @@ int main() try {
     supersededUnauthorizedCaptureCannotBecomeForeground();
     planReceiptSnapshotIsReadOnlyForGateAndPoll();
     gateSeesTerminalThroughSnapshotWithoutPoll();
+    ownerObservationPureContract();
     std::cout << "take_plan_freshness: foreground approval freshness over real Session receipts ok\n";
     return 0;
 } catch (const std::exception& error) {

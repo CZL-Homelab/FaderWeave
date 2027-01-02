@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "audio/session.hpp"
+#include "audio/take_owner_observation.hpp"
 #include "audio/audition.hpp"
 #include "json.hpp"
 #include <functional>
@@ -104,6 +105,10 @@ private:
     void invalidatePlanReceipt() noexcept { planReceipt = {}; }
     void updatePlanReceipt(const Status&);
     void planReceiptRequest(const json::Value&);
+    // Read-only owner observation for experimental take freshness.
+    // Built only from private bridge state; never exposed over
+    // the request surface and never mutated by diagnostics.
+    OwnerObservation ownerObservation() const noexcept;
     void publishRecording(RecordStatus state);
     void pollRecording();
     void mediaRequest(const json::Value&);

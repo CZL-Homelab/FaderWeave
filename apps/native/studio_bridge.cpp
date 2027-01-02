@@ -907,6 +907,14 @@ void StudioBridge::updatePlanReceipt(const Status& status) {
     planReceipt.confirmed = status.phase == Phase::running && status.planApplied == planReceipt.serial;
 }
 
+OwnerObservation StudioBridge::ownerObservation() const noexcept {
+    return {running(), canSwap(), canReview(), runId, version, binding,
+            planReceipt.present, planReceipt.confirmed,
+            planReceipt.present && planReceipt.serial != 0 && planReceipt.run == runId &&
+                planReceipt.revision == version && planReceipt.binding == binding,
+            transfer.ticket != 0, unavailable != 0, (held && slot) || hold.closed()};
+}
+
 void StudioBridge::planReceiptRequest(const Value& request) {
     // Read-only diagnostic. Malformed or stale requests report unknown
     // and never reach the outer fail-stop handler. The Session serial is
