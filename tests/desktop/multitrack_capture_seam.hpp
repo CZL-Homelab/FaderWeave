@@ -119,6 +119,40 @@ inline void putFloat32LE(std::uint8_t* output, float value) noexcept {
     output[3] = static_cast<std::uint8_t>((bits >> 24) & 0xFFu);
 }
 
+// Internal finite scan shared by the public packer and the whole-batch
+// producer validation. Returns true at the first offending sample.
+inline bool findNonFinite(std::span<const fw::Frame> frames, std::size_t& frameIndex,
+                          std::uint32_t& channelIndex) noexcept {
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        if (!std::isfinite(frames[i].l)) {
+            frameIndex = i;
+            channelIndex = 0;
+            return true;
+        }
+        if (!std::isfinite(frames[i].r)) {
+            frameIndex = i;
+            channelIndex = 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Internal write-only LE transform. Callers must have already validated
+// shape/capacity/overlap/finiteness for these exact spans. It is not a
+// public pack entry point: packStereoFloat32LE always performs the full
+// validation itself, so an external caller cannot bypass rejection by
+// invoking this detail helper, and the producer reaches it only after a
+// complete whole-batch validation.
+inline void packValidatedFramesLE(std::span<const fw::Frame> frames,
+                                  std::span<std::uint8_t> output) noexcept {
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        std::uint8_t* const slot = output.data() + i * kCaptureBytesPerFrame;
+        putFloat32LE(slot, frames[i].l);
+        putFloat32LE(slot + 4, frames[i].r);
+    }
+}
+
 } // namespace capture_seam_detail
 
 inline FramePackResult packStereoFloat32LE(std::span<const fw::Frame> frames,
@@ -142,25 +176,15 @@ inline FramePackResult packStereoFloat32LE(std::span<const fw::Frame> frames,
         result.error = FramePackError::overlap;
         return result;
     }
-    for (std::size_t i = 0; i < frames.size(); ++i) {
-        if (!std::isfinite(frames[i].l)) {
-            result.error = FramePackError::non_finite;
-            result.frameIndex = i;
-            result.channelIndex = 0;
-            return result;
-        }
-        if (!std::isfinite(frames[i].r)) {
-            result.error = FramePackError::non_finite;
-            result.frameIndex = i;
-            result.channelIndex = 1;
-            return result;
-        }
+    std::size_t frameIndex = 0;
+    std::uint32_t channelIndex = 0;
+    if (capture_seam_detail::findNonFinite(frames, frameIndex, channelIndex)) {
+        result.error = FramePackError::non_finite;
+        result.frameIndex = frameIndex;
+        result.channelIndex = channelIndex;
+        return result;
     }
-    for (std::size_t i = 0; i < frames.size(); ++i) {
-        std::uint8_t* const slot = output.data() + i * kCaptureBytesPerFrame;
-        capture_seam_detail::putFloat32LE(slot, frames[i].l);
-        capture_seam_detail::putFloat32LE(slot + 4, frames[i].r);
-    }
+    capture_seam_detail::packValidatedFramesLE(frames, output);
     result.ok = true;
     result.error = FramePackError::none;
     result.packedBytes = expected;
@@ -185,9 +209,13 @@ inline FramePackResult packStereoFloat32LE(std::span<const fw::Frame> frames,
 // track slot; pushBlock() allocates nothing, takes no locks, opens no
 // sink and does no I/O. It is synchronous, like the assembler and
 // staging it feeds: this is NOT a non-blocking, hard-realtime or
-// scheduling-latency claim. The ticket/domain/roster are caller
-// assertions, not proof of a real shared hardware clock or
-// authorization beyond the existing assembler/coordinator gates.
+// scheduling-latency claim. The caller owns the source Frame spans
+// for the entire synchronous pushBlock() call and must not mutate or
+// invalidate them until it returns (validation, transform and the
+// assembler copy all happen inside that call; there is no async
+// snapshot). The ticket/domain/roster are caller assertions, not proof
+// of a real shared hardware clock or authorization beyond the existing
+// assembler/coordinator gates.
 enum class CaptureProducerPhase { idle, open, stopped, failed };
 
 enum class CaptureBlockError {
@@ -323,32 +351,27 @@ public:
         if (!muted.empty() && muted.size() != trackCount_)
             return fail(CaptureBlockError::bad_shape);
 
-        // Validate every sample before packing or touching the assembler.
+        // Validate every sample of every track before packing or
+        // touching the assembler; a bad last track therefore cannot
+        // leave an earlier track partially submitted.
         for (std::size_t i = 0; i < trackCount_; ++i) {
-            const auto frames = batch[i].frames;
-            for (std::size_t f = 0; f < frames.size(); ++f) {
-                if (!std::isfinite(frames[f].l))
-                    return fail(CaptureBlockError::non_finite, i, f, 0);
-                if (!std::isfinite(frames[f].r))
-                    return fail(CaptureBlockError::non_finite, i, f, 1);
-            }
+            std::size_t badFrame = 0;
+            std::uint32_t badChannel = 0;
+            if (capture_seam_detail::findNonFinite(batch[i].frames, badFrame, badChannel))
+                return fail(CaptureBlockError::non_finite, i, badFrame, badChannel);
         }
 
         if (count != framesPerBlock_ || firstFrame != expectedFirstFrame_ ||
             firstFrame > kMultiTrackCapacityFrames - count)
             return fail(CaptureBlockError::wrong_frame_range);
 
+        // The whole batch is validated above, so write each track through
+        // the private LE transform without the public packer's second
+        // finite scan. Output spans are the pre-allocated producer buffers.
         const std::size_t bytes = static_cast<std::size_t>(count) * kCaptureBytesPerFrame;
         for (std::size_t i = 0; i < trackCount_; ++i) {
-            const auto packed =
-                packStereoFloat32LE(batch[i].frames,
-                                    std::span<std::uint8_t>(buffers_[i].data(), bytes));
-            if (!packed.ok) {
-                if (packed.error == FramePackError::non_finite)
-                    return fail(CaptureBlockError::non_finite, i, packed.frameIndex,
-                                packed.channelIndex);
-                return fail(CaptureBlockError::pack_error, i);
-            }
+            capture_seam_detail::packValidatedFramesLE(
+                batch[i].frames, std::span<std::uint8_t>(buffers_[i].data(), bytes));
         }
 
         std::array<bool, kMaxMultiTracks> muteFlags{};
