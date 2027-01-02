@@ -96,6 +96,32 @@ public:
         LatencyAlignment::maxEdges * sizeof(std::unique_ptr<LatencyCompensator>) + 128;
     static constexpr std::size_t maxPeakBytes =
         2 * steadyBudgetBytes + metadataBudgetBytes;
+
+    enum class FitProblem : std::uint8_t {
+        none,
+        invalidPlan,
+        ownerExhausted,
+        generationExhausted,
+        nonzeroEdgesExceeded,
+        peakBudgetExceeded,
+    };
+
+    // Structured result of the allocation-free pre-check shared with
+    // prepare(). peakBytes counts the committed rings, the replacement
+    // rings staged by prepare() and the conservative metadata budget; it is
+    // not process RSS. ok() means those resource and state checks pass, not
+    // that prepare() is guaranteed to succeed: allocation, compensator
+    // configuration or a raced test fault can still reject without changing
+    // the bank.
+    struct PlanFit {
+        FitProblem problem = FitProblem::invalidPlan;
+        std::size_t currentSteadyBytes = 0; // Committed rings before prepare().
+        std::size_t nextNonZeroEdges = 0;
+        std::size_t nextSteadyBytes = 0;    // Replacement rings staged by prepare().
+        std::size_t peakBytes = 0;          // current + next + metadata budget.
+        bool ok() const noexcept { return problem == FitProblem::none; }
+    };
+
     using Generation = unsigned;
 
     LatencyCompensatorBank() noexcept
@@ -113,16 +139,18 @@ public:
         allocationFaultAfterEntries_ = after;
     }
 
+    // Read-only, bounded and allocation-free resource/state estimate. It
+    // never reads or clears bank history, never changes the ticket or
+    // generation and shares evaluatePlan() with prepare() so the pre-check
+    // cannot drift.
+    PlanFit estimatePlan(const LatencyAlignment::Plan& plan) const noexcept {
+        return evaluatePlan(plan);
+    }
+
     bool prepare(const LatencyAlignment::Plan& plan) {
-        if (!plan.ok()) return false;
-        if (owner_ == 0) return false; // Owner id exhausted.
-        if (generation_ == std::numeric_limits<Generation>::max()) return false; // Fail closed.
-        // Capacity pre-check before allocating anything.
-        std::size_t nonZero = 0;
-        for (const auto& c : plan.compensations()) if (c.frames) ++nonZero;
-        if (nonZero > maxNonZeroEdges) return false;
-        if (allocatedBytes() + nonZero * LatencyCompensator::storageBytes + metadataBudgetBytes > maxPeakBytes)
-            return false;
+        const PlanFit fit = evaluatePlan(plan);
+        if (!fit.ok()) return false;
+        const std::size_t nonZero = fit.nextNonZeroEdges;
         // Build the complete replacement in locals. Resource failures
         // return false without touching committed state.
         std::optional<LatencyAlignment::Plan> nextPlan;
@@ -208,6 +236,26 @@ public:
     }
 
 private:
+    PlanFit evaluatePlan(const LatencyAlignment::Plan& plan) const noexcept {
+        PlanFit fit;
+        fit.currentSteadyBytes = allocatedBytes();
+        if (!plan.ok()) return fit; // invalidPlan
+        for (const auto& c : plan.compensations())
+            if (c.frames) ++fit.nextNonZeroEdges;
+        fit.nextSteadyBytes = fit.nextNonZeroEdges * LatencyCompensator::storageBytes;
+        fit.peakBytes =
+            fit.currentSteadyBytes + fit.nextSteadyBytes + metadataBudgetBytes;
+        if (owner_ == 0) fit.problem = FitProblem::ownerExhausted;
+        else if (generation_ == std::numeric_limits<Generation>::max())
+            fit.problem = FitProblem::generationExhausted;
+        else if (fit.nextNonZeroEdges > maxNonZeroEdges)
+            fit.problem = FitProblem::nonzeroEdgesExceeded;
+        else if (fit.peakBytes > maxPeakBytes)
+            fit.problem = FitProblem::peakBudgetExceeded;
+        else fit.problem = FitProblem::none;
+        return fit;
+    }
+
     static bool spansOk(std::span<const Frame> input, std::span<Frame> output) noexcept {
         if (input.size() != output.size()) return false;
         if (!input.empty() && !output.empty() && input.data() != output.data()) {

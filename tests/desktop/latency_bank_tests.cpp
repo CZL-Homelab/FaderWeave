@@ -303,6 +303,40 @@ int main() {
         CHECK(LatencyCompensatorBank::maxPeakBytes >=
               2 * 10 * LatencyCompensator::storageBytes);
     }
+    // Read-only PlanFit estimate reports validity, committed/new ring bytes,
+    // metadata-inclusive peak and structured failures without allocating or
+    // touching the current plan or ticket.
+    {
+        LatencyCompensatorBank b;
+        const auto one = fanPlan(1, 37);
+        const auto fitOne = b.estimatePlan(one);
+        CHECK(fitOne.ok() && fitOne.currentSteadyBytes == 0 &&
+              fitOne.nextNonZeroEdges == 1 &&
+              fitOne.nextSteadyBytes == LatencyCompensator::storageBytes &&
+              fitOne.peakBytes == LatencyCompensator::storageBytes +
+                                       LatencyCompensatorBank::metadataBudgetBytes);
+        CHECK(b.prepare(one));
+        const auto fitSame = b.estimatePlan(one);
+        CHECK(fitSame.ok() &&
+              fitSame.currentSteadyBytes == LatencyCompensator::storageBytes &&
+              fitSame.peakBytes == 2 * LatencyCompensator::storageBytes +
+                                       LatencyCompensatorBank::metadataBudgetBytes);
+        const auto ten = fanPlan(10, 10);
+        g_forbiddenAllocations = 0;
+        g_forbidAlloc = true;
+        const auto fitTen = b.estimatePlan(ten);
+        g_forbidAlloc = false;
+        CHECK(fitTen.ok() && fitTen.nextNonZeroEdges == 10 &&
+              g_forbiddenAllocations == 0);
+        const auto tooMany = b.estimatePlan(fanPlan(11, 10));
+        CHECK(tooMany.problem ==
+              LatencyCompensatorBank::FitProblem::nonzeroEdgesExceeded);
+        auto movedSource = fanPlan(1, 10);
+        LA::Plan movedDestination(std::move(movedSource));
+        CHECK(b.estimatePlan(movedSource).problem ==
+              LatencyCompensatorBank::FitProblem::invalidPlan);
+        CHECK(b.estimatePlan(movedDestination).ok());
+    }
     // Allocation failure after the first new entry is allocated:
     // prepare() returns false, no exception escapes, and the previous
     // generation, edge count, history and resources are all intact.
