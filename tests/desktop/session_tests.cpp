@@ -241,6 +241,20 @@ int main() try {
         until(flaky, [](auto status) { return status.phase == fw::Phase::failed; });
         check(flaky.poll().planAccepted == 0, "fault terminal after factory retry leaked a receipt");
     }
+    // stop() then an immediate start, without any poll in between: the
+    // previous worker has already reached its terminal phase, so the
+    // new start joins it instead of refusing on a joinable thread.
+    session.start({}, matrix, true);
+    until(session, [](auto status) {
+        return status.phase == fw::Phase::running && status.planApplied == 1;
+    });
+    session.stop();
+    session.start({}, matrix, true);
+    until(session, [](auto status) {
+        return status.phase == fw::Phase::running && status.planAccepted == 1 && status.planApplied == 1;
+    });
+    session.stop();
+    until(session, [](auto status) { return status.phase == fw::Phase::stopped; });
     // Restart: the receipt restarts at 1 and goes unknown (0 applied)
     // to actual only after the new run applies its first plan.
     session.start({}, matrix, true);

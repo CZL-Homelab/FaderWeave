@@ -86,8 +86,18 @@ void Session::attachAlignment() noexcept {
 }
 
 void Session::start(const Patch& patch, const Matrix& matrix, bool probe) {
-    if (worker.joinable() || recorder.pending() || !matrix.inputs || matrix.inputs > maxInputs ||
+    if (recorder.pending() || !matrix.inputs || matrix.inputs > maxInputs ||
         !matrix.outputs || matrix.outputs > maxOutputs || (!probe && !create)) throw std::logic_error("Audio session state");
+    if (worker.joinable()) {
+        // stop() sets quit before the worker exits, so a joinable worker
+        // with quit set is already finishing: join it here (the same cost
+        // poll() pays at a terminal phase) instead of refusing a
+        // stop-then-start sequence that never polled in between. A
+        // joinable worker without quit is a live run and must not be
+        // waited on from the control thread.
+        if (!quit.load()) throw std::logic_error("Audio session state");
+        worker.join();
+    }
     prepareStorage(matrix);
     backend = probe ? nullptr : create();
     if (!probe && !backend) throw std::runtime_error("Audio backend");
