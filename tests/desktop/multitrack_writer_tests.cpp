@@ -368,6 +368,200 @@ void sinkFailureSealsCommonPrefixAndBlocksFinish() {
           "drain failure seals once to the common prefix only");
 }
 
+
+void failedSinkFailureClosesStagingViaAckPreservingError() {
+    // A sink failure fails the adapter, but the staging ring stays
+    // open and the producer can still write. The request/ack close
+    // must still work from failed -- without sealing again and
+    // without overwriting the sink failure.
+    RecordingSink programme, host;
+    programme.failOnCall = 2; // Second programme batch fails.
+    MultiTrackTakeCoordinator take(2);
+    MultiTrackStaging staging(4, 2, 2, 2);
+    const TakeTicket ticket = runningTake(take, staging, programme, host, "writer-12");
+    StagingWriterAdapter adapter(staging, take);
+    check(adapter.bind(ticket), "bind");
+    const std::array<bool, 2> unmuted{false, false};
+    const auto p0 = pattern(2, 2, 0x11), h0 = pattern(2, 2, 0x77);
+    const auto p1 = pattern(2, 2, 0x33), h1 = pattern(2, 2, 0x99);
+    const auto p2 = pattern(2, 2, 0x55), h2 = pattern(2, 2, 0xAB);
+    const auto p3 = pattern(2, 2, 0x22), h3 = pattern(2, 2, 0x88);
+    check(staging.tryEnqueue(ticket, framesOf({&p0, &h0}), 2, 0, unmuted) == StagingError::none, "enqueue 0");
+    check(adapter.pumpOnce().hadBlock, "first block pushes");
+    check(staging.tryEnqueue(ticket, framesOf({&p1, &h1}), 2, 2, unmuted) == StagingError::none, "enqueue 1");
+    const WriterResult failed = adapter.pumpOnce();
+    check(!failed.ok && failed.error == WriterError::sink && failed.hadBlock, "sink failure reported");
+    check(adapter.phase() == WriterPhase::failed && adapter.error() == WriterError::sink &&
+              take.status().phase == CoordinatorPhase::failed &&
+              take.status().error == CoordinatorError::sink,
+          "adapter and coordinator failed on the sink error");
+    check(staging.status().phase == StagingPhase::open, "staging still open after the push failure");
+    // An old/foreign ticket is rejected while the ring is open.
+    check(staging.tryEnqueue(TakeTicket{ticket.generation + 1, ticket.serial},
+                             framesOf({&p2, &h2}), 2, 4, unmuted) == StagingError::stale_ticket,
+          "foreign ticket rejected while failed");
+    checkEq(staging.status().pending, 0, "stale ticket enqueues nothing");
+    // The producer can still write until the writer requests the abort.
+    check(staging.tryEnqueue(ticket, framesOf({&p2, &h2}), 2, 4, unmuted) == StagingError::none,
+          "producer still writes into the open ring after failure");
+    check(adapter.requestAbort(StagingAbortReason::interrupted), "request abort from failed");
+    check(adapter.requestAbort(StagingAbortReason::overflow), "repeat request is idempotent");
+    check(staging.status().abortReason.has_value() &&
+              *staging.status().abortReason == StagingAbortReason::interrupted,
+          "first abort reason frozen from failed");
+    check(adapter.phase() == WriterPhase::failed && adapter.error() == WriterError::sink,
+          "request from failed preserves the sink failure");
+    check(!adapter.completeAbort().ok, "completion waits for the producer ack");
+    // A refused enqueue under the request acks the producer.
+    check(staging.tryEnqueue(ticket, framesOf({&p3, &h3}), 2, 6, unmuted) == StagingError::wrong_state,
+          "producer attempt under the request is refused and acks");
+    check(adapter.completeAbort().ok, "ack completes the staging close from failed");
+    check(adapter.phase() == WriterPhase::failed && adapter.error() == WriterError::sink,
+          "cleanup from failed preserves phase and sink error");
+    check(staging.status().phase == StagingPhase::aborted, "staging aborted, not left open");
+    checkEq(staging.status().dropped, 1, "pending block discarded by the completed abort");
+    check(take.status().phase == CoordinatorPhase::failed &&
+              take.status().error == CoordinatorError::sink,
+          "coordinator failure unchanged: no second abort");
+    check(programme.seals.size() == 1 && programme.seals[0] == 2 && host.seals.size() == 1 && host.seals[0] == 2,
+          "exactly one seal to the 2-frame common prefix, no double seal");
+    check(!adapter.completeAbort().ok && !adapter.requestAbort(StagingAbortReason::overflow) &&
+              !adapter.abort(StagingAbortReason::overflow).ok,
+          "duplicate terminal calls from failed are rejected");
+    check(!adapter.pumpOnce().ok && !adapter.drainAndFinish().ok, "no work after failed cleanup");
+    check(staging.tryEnqueue(ticket, framesOf({&p3, &h3}), 2, 6, unmuted) == StagingError::wrong_state,
+          "producer writes nothing after the staging abort");
+    check(programme.seals.size() == 1, "no second seal from duplicate attempts");
+}
+
+void failedDrainSinkFailureClosesStaging() {
+    // stopDrain() already acked the producer, so the staging close
+    // from a drain failure completes immediately after the request.
+    RecordingSink programme, host;
+    programme.failOnCall = 2;
+    MultiTrackTakeCoordinator take(2);
+    MultiTrackStaging staging(4, 2, 2, 2);
+    const TakeTicket ticket = runningTake(take, staging, programme, host, "writer-13");
+    StagingWriterAdapter adapter(staging, take);
+    check(adapter.bind(ticket), "bind");
+    const std::array<bool, 2> unmuted{false, false};
+    const auto p0 = pattern(2, 2, 0x11), h0 = pattern(2, 2, 0x77);
+    const auto p1 = pattern(2, 2, 0x33), h1 = pattern(2, 2, 0x99);
+    const auto p2 = pattern(2, 2, 0x55), h2 = pattern(2, 2, 0xAB);
+    check(staging.tryEnqueue(ticket, framesOf({&p0, &h0}), 2, 0, unmuted) == StagingError::none, "enqueue 0");
+    check(staging.tryEnqueue(ticket, framesOf({&p1, &h1}), 2, 2, unmuted) == StagingError::none, "enqueue 1");
+    check(staging.tryEnqueue(ticket, framesOf({&p2, &h2}), 2, 4, unmuted) == StagingError::none, "enqueue 2");
+    const WriterResult drained = adapter.drainAndFinish();
+    check(!drained.ok && drained.error == WriterError::sink, "drain fails on the sink batch");
+    check(adapter.phase() == WriterPhase::failed && adapter.error() == WriterError::sink,
+          "failed on the sink error after drain");
+    check(staging.status().phase == StagingPhase::draining, "ring left draining, not closed");
+    checkEq(staging.status().pending, 1, "one block still pending after the failed drain");
+    check(adapter.requestAbort(StagingAbortReason::interrupted), "request abort from drain failure");
+    check(adapter.completeAbort().ok, "stopDrain ack lets the close complete at once");
+    check(adapter.phase() == WriterPhase::failed && adapter.error() == WriterError::sink,
+          "drain cleanup preserves the sink failure");
+    check(staging.status().phase == StagingPhase::aborted, "staging aborted after drain failure");
+    checkEq(staging.status().dropped, 1, "pending block discarded by the drain cleanup");
+    check(programme.seals.size() == 1 && programme.seals[0] == 2 && host.seals.size() == 1,
+          "one seal only after drain cleanup");
+    check(!adapter.completeAbort().ok, "duplicate completion rejected after drain cleanup");
+}
+
+void failedAdapterWithTerminalCoordinatorClosesStagingOnly() {
+    // Coordinator rejected the push because another owner stopped
+    // the take first (already sealed). The adapter fails, then
+    // closes the staging ring without touching the coordinator.
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    MultiTrackStaging staging(4, 2, 2, 2);
+    const TakeTicket ticket = runningTake(take, staging, programme, host, "writer-14");
+    StagingWriterAdapter adapter(staging, take);
+    check(adapter.bind(ticket), "bind");
+    const std::array<bool, 2> unmuted{false, false};
+    const auto p0 = pattern(2, 2, 0x11), h0 = pattern(2, 2, 0x77);
+    check(staging.tryEnqueue(ticket, framesOf({&p0, &h0}), 2, 0, unmuted) == StagingError::none, "enqueue");
+    check(take.stop().ok, "coordinator stopped by another owner");
+    check(take.status().phase == CoordinatorPhase::idle && programme.seals.size() == 1,
+          "stop sealed the sinks exactly once");
+    const WriterResult failed = adapter.pumpOnce();
+    check(!failed.ok && failed.error == WriterError::wrong_state && failed.hadBlock,
+          "push against a stopped coordinator fails the adapter");
+    check(adapter.phase() == WriterPhase::failed && staging.status().phase == StagingPhase::open,
+          "adapter failed, staging still open");
+    check(adapter.requestAbort(StagingAbortReason::interrupted), "request abort from failed");
+    staging.producerStop();
+    check(adapter.completeAbort().ok, "staging close completes without a coordinator abort");
+    check(adapter.phase() == WriterPhase::failed && adapter.error() == WriterError::wrong_state,
+          "first failure preserved, coordinator untouched");
+    check(staging.status().phase == StagingPhase::aborted, "staging aborted");
+    check(programme.seals.size() == 1 && host.seals.size() == 1, "no second seal on terminal coordinator");
+}
+
+void threadedFailedWriterProducerKeepsTrying() {
+    // The producer keeps enqueueing after the writer's sink
+    // failure until the abort request refuses it; the writer then
+    // completes the ack handshake. Two distinguishable tracks.
+    RecordingSink programme, host;
+    programme.failOnCall = 2; // Second programme batch fails.
+    MultiTrackTakeCoordinator take(2);
+    MultiTrackStaging staging(64, 2, 2, 2);
+    const TakeTicket ticket = runningTake(take, staging, programme, host, "writer-15");
+    StagingWriterAdapter adapter(staging, take);
+    check(adapter.bind(ticket), "bind threaded failed take");
+    std::atomic<bool> ok{true};
+    std::atomic<bool> producerExited{false};
+    std::thread producer([&] {
+        const std::array<bool, 2> unmuted{false, false};
+        std::uint32_t block = 0;
+        for (int attempt = 0; attempt < 20000; ++attempt) {
+            // Backpressure: never let the bounded ring fill, so the
+            // only failure under test is the sink fault.
+            // Under an abort request, attempt once more so the
+            // refused enqueue acks the producer.
+            if (staging.status().pending >= 2 && !staging.status().abortRequested) {
+                std::this_thread::yield(); continue;
+            }
+            const auto p = pattern(2, 2, static_cast<std::uint8_t>(0x10 + block));
+            const auto h = pattern(2, 2, static_cast<std::uint8_t>(0x80 + block));
+            const StagingError result = staging.tryEnqueue(ticket, framesOf({&p, &h}), 2,
+                                                           block * 2, unmuted);
+            if (result == StagingError::none) { ++block; continue; }
+            if (result == StagingError::wrong_state) break; // Acked by the abort request.
+            if (result == StagingError::full) { std::this_thread::yield(); continue; }
+            ok = false; break;
+        }
+        producerExited = true;
+    });
+    WriterResult firstFailure;
+    WriterResult cleanup;
+    std::thread writer([&] {
+        for (int attempt = 0; attempt < 20000; ++attempt) {
+            const WriterResult pumped = adapter.pumpOnce();
+            if (!pumped.ok) { firstFailure = pumped; break; }
+            if (!pumped.hadBlock) std::this_thread::yield();
+        }
+        if (firstFailure.ok) { ok = false; return; }
+        if (!adapter.requestAbort(StagingAbortReason::interrupted)) { ok = false; return; }
+        for (int attempt = 0; attempt < 20000 && !staging.status().producerQuiesced; ++attempt)
+            std::this_thread::yield();
+        cleanup = adapter.completeAbort();
+    });
+    producer.join();
+    writer.join();
+    check(ok.load() && producerExited.load(), "producer exits via the abort ack");
+    check(!firstFailure.ok && firstFailure.error == WriterError::sink, "threaded writer fails on the sink");
+    check(cleanup.ok, "threaded ack completes the staging close from failed");
+    check(adapter.phase() == WriterPhase::failed && adapter.error() == WriterError::sink,
+          "threaded cleanup preserves the sink failure");
+    check(staging.status().phase == StagingPhase::aborted, "threaded staging aborted");
+    check(take.status().phase == CoordinatorPhase::failed &&
+              take.status().error == CoordinatorError::sink,
+          "threaded coordinator stays on the sink failure");
+    check(programme.seals.size() == 1 && programme.seals[0] == 2 && host.seals.size() == 1 && host.seals[0] == 2,
+          "threaded sinks sealed exactly once to 2 frames");
+}
+
 } // namespace
 
 int main() {
@@ -380,6 +574,10 @@ int main() {
         overflowRequiresAckAndSealsCommonPrefix();
         interruptedAbortViaAckAndDuplicateTerminalRequest();
         sinkFailureSealsCommonPrefixAndBlocksFinish();
+        failedSinkFailureClosesStagingViaAckPreservingError();
+        failedDrainSinkFailureClosesStaging();
+        failedAdapterWithTerminalCoordinatorClosesStagingOnly();
+        threadedFailedWriterProducerKeepsTrying();
         std::cout << "multitrack_writer: staging -> coordinator adapter ok\n";
         return 0;
     } catch (const std::exception& error) {

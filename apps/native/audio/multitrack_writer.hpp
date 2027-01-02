@@ -30,6 +30,17 @@
 //     sink to the common prefix committed before the abort and
 //     fails the take. Until the producer quiesces, the
 //     coordinator is untouched and pending blocks are retained.
+//     The same request/ack close is entered from WriterPhase::failed
+//     after a push failure: the adapter stays failed with the
+//     first failure preserved, and completeAbort() finalizes the
+//     staging handshake only -- coordinator.abort() runs only if
+//     the coordinator is still running, so a core that already
+//     sealed the common prefix is never sealed a second time.
+//     The writer thread alone calls requestAbort()/completeAbort();
+//     the producer acks by producerStop(), stopDrain() or a
+//     refused tryEnqueue() under the request. Both calls use the
+//     bound ticket only; an old or foreign ticket is never
+//     accepted, and completeAbort() never implies a request.
 //
 // Writer-thread only: bind(), pumpOnce(), drainAndFinish() and the
 // abort calls run on the single consumer thread. phase()/error()/
@@ -218,12 +229,18 @@ public:
 
     // Abort phase 1 (writer side): request only. Discards nothing
     // and touches no sink until the producer quiesces and
-    // completeAbort() runs. Returns false with no adapter state
-    // change when the adapter is not bound or the staging refuses
-    // the request (stale ticket or terminal phase); the first
-    // successful reason is frozen, as in the staging itself.
+    // completeAbort() runs. Entered from bound, and from failed
+    // to close the staging ring after a push failure left it
+    // open. Returns false with no adapter state change when the
+    // adapter is idle, finished or already aborted, when the
+    // staging abort already completed, or when the staging
+    // refuses the request (stale bound ticket or terminal
+    // phase); the first successful reason is frozen, as in the
+    // staging itself, and a request from failed leaves the
+    // first failure (phase_/error_) untouched.
     bool requestAbort(StagingAbortReason reason) {
-        if (phase_ != WriterPhase::bound) return false;
+        if ((phase_ != WriterPhase::bound && phase_ != WriterPhase::failed) || abortCompleted_)
+            return false;
         if (!staging_.requestAbort(ticket_, reason)) return false;
         if (!abortReason_.has_value()) abortReason_ = reason;
         return true;
@@ -236,9 +253,36 @@ public:
     // prefix committed before the abort and fails the take; that
     // failed coordinator state -- not a successful TakeResult --
     // is the success criterion here.
+    //
+    // From failed (a push failure already set phase_/error_), the
+    // same staging handshake closes the ring, but the coordinator
+    // is aborted only if it is still running. A coordinator the
+    // failed push already sealed -- or one stopped by another
+    // owner -- is left exactly as it is: no second seal, and
+    // phase_ stays failed with the first failure preserved. A
+    // successful cleanup from failed therefore returns ok while
+    // phase_ remains failed.
     WriterResult completeAbort() {
-        if (phase_ != WriterPhase::bound) return writerFail(WriterError::wrong_state);
+        if ((phase_ != WriterPhase::bound && phase_ != WriterPhase::failed) || abortCompleted_)
+            return writerFail(WriterError::wrong_state);
         if (!staging_.completeAbort(ticket_)) return writerFail(WriterError::wrong_state);
+        abortCompleted_ = true;
+        if (phase_ == WriterPhase::failed) {
+            if (coordinator_.status().phase != CoordinatorPhase::running) {
+                // Already terminal (sealed by the failed push, or
+                // stopped elsewhere): staging is closed, nothing
+                // more may be written or sealed.
+                return writerOk();
+            }
+            const std::optional<StagingAbortReason> frozen = staging_.status().abortReason;
+            if (!frozen.has_value() && !abortReason_.has_value())
+                return writerFail(WriterError::wrong_state);
+            const StagingAbortReason reason = frozen.has_value() ? *frozen : *abortReason_;
+            (void)coordinator_.abort(ticket_, toAbortReason(reason));
+            return coordinator_.status().phase == CoordinatorPhase::failed
+                       ? writerOk()
+                       : writerFail(WriterError::wrong_state);
+        }
         const std::optional<StagingAbortReason> frozen = staging_.status().abortReason;
         // The staging reason is authoritative when present. Under
         // the sole-writer contract requestAbort() above always
@@ -270,6 +314,8 @@ public:
     // producer has already quiesced (producerStop(), stopDrain(),
     // or a refused tryEnqueue() under the request); otherwise the
     // request stays pending and the coordinator is untouched.
+    // From failed it performs the same staging-only cleanup as
+    // completeAbort() above.
     WriterResult abort(StagingAbortReason reason) {
         if (!requestAbort(reason)) return writerFail(WriterError::wrong_state);
         return completeAbort();
@@ -324,6 +370,7 @@ private:
     std::size_t trackCount_ = 0;
     TakeTicket ticket_{};
     std::optional<StagingAbortReason> abortReason_;
+    bool abortCompleted_ = false; // Staging handshake sealed; no second complete.
     WriterPhase phase_ = WriterPhase::idle;
     WriterError error_ = WriterError::none;
 };
