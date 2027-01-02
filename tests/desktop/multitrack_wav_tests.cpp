@@ -11,6 +11,7 @@
 #include "audio/multitrack_assembler.hpp"
 #include "audio/multitrack_writer.hpp"
 #include "disposable_wav_sink.hpp"
+#include "multitrack_take_readback.hpp"
 #include "multitrack_wav_delivery.hpp"
 
 #include <algorithm>
@@ -682,6 +683,43 @@ void checkSampleIntegrity(const std::vector<std::uint8_t>& programme,
               overResult.delivery.error == WavDeliveryError::committed_out_of_range,
           "sample-gate: past kMaxTakeFrames fails metadata before any scan");
 }
+
+TakeReadbackResult validateTakeArtifacts(const mt::CoordinatorStatus& status,
+                                         const std::vector<std::uint8_t>& programme,
+                                         const std::vector<std::uint8_t>& host,
+                                         std::uint64_t firstIdentity = 501) {
+    const auto spanOf = [](const std::vector<std::uint8_t>& bytes) {
+        return std::span<const std::uint8_t>(bytes);
+    };
+    const std::array<auth::TrackKind, 2> expected{auth::TrackKind::Programme,
+                                                   auth::TrackKind::Host};
+    const std::array<WavDeliveryArtifact, 2> delivered{{
+        WavDeliveryArtifact{auth::TrackKind::Programme,
+                            WavArtifactIdentity{firstIdentity}, spanOf(programme)},
+        WavDeliveryArtifact{auth::TrackKind::Host,
+                            WavArtifactIdentity{firstIdentity + 1}, spanOf(host)},
+    }};
+    return validateTakeReadback(status, expected, delivered);
+}
+
+class FailOnAppendSink final : public MultiTrackSink {
+public:
+    explicit FailOnAppendSink(DisposableWavSink& sink) : sink_(&sink) {}
+    std::size_t failOnCall = 0;
+    std::size_t calls = 0;
+    bool append(std::span<const std::uint8_t> bytes,
+                std::uint32_t firstFrame) noexcept override {
+        ++calls;
+        if (failOnCall != 0 && calls == failOnCall) return false;
+        return sink_->append(bytes, firstFrame);
+    }
+    bool seal(std::uint32_t committed) noexcept override {
+        return sink_->seal(committed);
+    }
+
+private:
+    DisposableWavSink* sink_;
+};
 } // namespace assembler_test
 
 void assemblerWriterDisposableWavEndToEnd() {
@@ -790,6 +828,23 @@ void assemblerWriterDisposableWavEndToEnd() {
                              f.kBytesPerFrame, 8);
     checkBoundedMetadataRange(hostFile, f.kOriginFrame);
     checkSampleIntegrity(programmeFile, hostFile);
+    const TakeReadbackResult takeReadback =
+        validateTakeArtifacts(status, programmeFile, hostFile);
+    check(takeReadback.outcome == TakeReadbackOutcome::complete &&
+              takeReadback.complete && !takeReadback.recoveredPrefix &&
+              takeReadback.artifactsValid && takeReadback.recovered &&
+              takeReadback.error == TakeReadbackError::none &&
+              takeReadback.acceptedFrames == 8 && takeReadback.committedFrames == 8 &&
+              takeReadbackOutcomeName(takeReadback.outcome) == "complete",
+          "assembler-wav: complete take readback matches sealed full-length artifacts");
+    const auto shortProgramme = rewriteWavFrames(programmeFile, 4, f.kOriginFrame);
+    const auto shortHost = rewriteWavFrames(hostFile, 4, f.kOriginFrame);
+    const TakeReadbackResult prefixMismatch =
+        validateTakeArtifacts(status, shortProgramme, shortHost, 511);
+    check(prefixMismatch.outcome == TakeReadbackOutcome::rejected &&
+              !prefixMismatch.complete && prefixMismatch.artifactsValid &&
+              prefixMismatch.error == TakeReadbackError::artifact_prefix_mismatch,
+          "assembler-wav: complete status rejects a valid shorter artifact prefix");
     check(readFile(f.programme.path()) == programmeFile &&
               readFile(f.host.path()) == hostFile,
           "assembler-wav: delivery gate leaves both temporary wav files byte-for-byte unchanged");
@@ -897,7 +952,147 @@ void assemblerWriterShortWriteRejectsPartialAndKeepsCommonPrefix() {
     check(readFile(f.programme.path()) == programmeFile &&
               readFile(f.host.path()) == hostFile,
           "assembler-wav: cleanup leaves the sealed wav files byte-for-byte unchanged");
+    const mt::CoordinatorStatus sealedFailure = f.take.status();
+    const TakeReadbackResult takeReadback =
+        validateTakeArtifacts(sealedFailure, programmeFile, hostFile, 531);
+    check(takeReadback.outcome == TakeReadbackOutcome::recovered_common_prefix &&
+              !takeReadback.complete && takeReadback.recoveredPrefix &&
+              takeReadback.artifactsValid && takeReadback.recovered &&
+              takeReadback.error == TakeReadbackError::none &&
+              takeReadback.acceptedFrames == 8 && takeReadback.committedFrames == 4 &&
+              takeReadbackOutcomeName(takeReadback.outcome) == "recovered_common_prefix",
+          "assembler-wav: valid failed short-write artifacts are only a recovered prefix");
     checkOnlyExpectedWavFiles(f.dir.path);
+}
+
+void assemblerWriterAbortAfterDeliveredPrefixRecoversCommonPrefix() {
+    using namespace assembler_test;
+    WavTakeFixture f("assembler-wav-abort");
+    const auto p0 = sinePayload(0, f.kFramesPerBlock, 440.0, f.kSampleRate);
+    const auto h0 = sinePayload(0, f.kFramesPerBlock, 550.0, f.kSampleRate);
+    check(f.assembler.accept(f.ticket, f.domain, auth::TrackKind::Programme, p0, 0,
+                             f.kFramesPerBlock)
+              .ok,
+          "assembler-wav: abort fixture interval 0 Programme stored");
+    check(f.assembler.accept(f.ticket, f.domain, auth::TrackKind::Host, h0, 0,
+                             f.kFramesPerBlock)
+              .committed,
+          "assembler-wav: abort fixture interval 0 commits");
+    const mw::WriterResult pumped = f.writer.pumpOnce();
+    check(pumped.ok && pumped.hadBlock &&
+              f.programme.writtenFrames() == f.kFramesPerBlock &&
+              f.host.writtenFrames() == f.kFramesPerBlock,
+          "assembler-wav: abort fixture delivers one complete block");
+
+    const mt::TakeResult aborted =
+        f.take.abort(f.ticket, mt::AbortReason::interrupted);
+    check(!aborted.ok && aborted.error == auth::TakeError::fault,
+          "assembler-wav: current ticket abort fails the take explicitly");
+    const mt::CoordinatorStatus status = f.take.status();
+    check(status.phase == mt::CoordinatorPhase::failed &&
+              status.error == mt::CoordinatorError::interrupted &&
+              status.authorizationError == auth::TakeError::fault &&
+              status.acceptedFrames == 4 && status.committedFrames == 4 &&
+              status.multi.has_value() &&
+              status.multi->phase == MultiTrackPhase::cancelled &&
+              status.multi->accepted == 4 && status.multi->committed == 4 &&
+              status.multi->recovered,
+          "assembler-wav: aborted take seals the delivered 4-frame common prefix");
+
+    const auto programmeFile = readFile(f.programme.path());
+    const auto hostFile = readFile(f.host.path());
+    verifyWavHeaderWithOrigin(programmeFile, 1, f.kSampleRate, 4, f.kOriginFrame);
+    verifyWavHeaderWithOrigin(hostFile, 1, f.kSampleRate, 4, f.kOriginFrame);
+    check(std::vector<std::uint8_t>(programmeFile.begin() + 44,
+                                    programmeFile.begin() + 44 +
+                                        static_cast<std::ptrdiff_t>(p0.size())) == p0 &&
+              std::vector<std::uint8_t>(hostFile.begin() + 44,
+                                        hostFile.begin() + 44 +
+                                            static_cast<std::ptrdiff_t>(h0.size())) == h0,
+          "assembler-wav: aborted files hold exactly the delivered prefix samples");
+    const TakeReadbackResult takeReadback =
+        validateTakeArtifacts(status, programmeFile, hostFile, 541);
+    check(takeReadback.outcome == TakeReadbackOutcome::recovered_common_prefix &&
+              !takeReadback.complete && takeReadback.recoveredPrefix &&
+              takeReadback.artifactsValid && takeReadback.recovered &&
+              takeReadback.error == TakeReadbackError::none &&
+              takeReadback.acceptedFrames == 4 && takeReadback.committedFrames == 4,
+          "assembler-wav: structurally valid aborted artifacts never become complete");
+    checkOnlyExpectedWavFiles(f.dir.path);
+}
+
+void assemblerWriterMockSinkFailureRecoversCommonPrefix() {
+    using namespace assembler_test;
+    TempDir dir;
+    DisposableWavSink programme(dir.path, "programme.wav", 1, 48000);
+    DisposableWavSink host(dir.path, "host.wav", 1, 48000);
+    check(programme.ok() && host.ok(), "assembler-wav: mock-failure sinks created");
+    constexpr std::uint32_t kOrigin = 480;
+    programme.setOriginFrame(kOrigin);
+    host.setOriginFrame(kOrigin);
+    FailOnAppendSink programmeSink(programme);
+    FailOnAppendSink hostSink(host);
+    hostSink.failOnCall = 2;
+    mt::MultiTrackTakeCoordinator take(4);
+    const std::array<auth::TakeTrack, 2> roster{
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Host)};
+    const std::array<mt::SinkBinding, 2> bindings{{
+        mt::SinkBinding{auth::TrackKind::Programme, &programmeSink},
+        mt::SinkBinding{auth::TrackKind::Host, &hostSink}}};
+    constexpr char kDestination[] = "wav-mock-sink-failure";
+    check(take.arm(auth::ArmRequest{auth::TakeSource::LocalForeground, true, roster,
+                                    kDestination, 1})
+              .ok,
+          "assembler-wav: mock-failure take arms");
+    check(take.bindSinks(bindings, kDestination, 1).ok,
+          "assembler-wav: mock-failure take binds in plan order");
+    const auto [beginResult, ticketOpt] = take.begin(1);
+    check(beginResult.ok && ticketOpt.has_value(),
+          "assembler-wav: mock-failure take issues a ticket");
+
+    const auto p0 = sinePayload(0, 4, 440.0, 48000);
+    const auto h0 = sinePayload(0, 4, 550.0, 48000);
+    const auto p1 = sinePayload(4, 4, 440.0, 48000);
+    const auto h1 = sinePayload(4, 4, 550.0, 48000);
+    check(take.push(*ticketOpt, framesOf({&p0, &h0}), 4, 0).ok,
+          "assembler-wav: mock-failure first block succeeds");
+    const auth::TakeResult failed =
+        take.push(*ticketOpt, framesOf({&p1, &h1}), 4, 4);
+    check(!failed.ok && failed.error == auth::TakeError::fault,
+          "assembler-wav: mock host sink failure fails the second block");
+    const mt::CoordinatorStatus status = take.status();
+    check(status.phase == mt::CoordinatorPhase::failed &&
+              status.error == mt::CoordinatorError::sink &&
+              status.authorizationError == auth::TakeError::fault &&
+              status.acceptedFrames == 8 && status.committedFrames == 4 &&
+              status.multi.has_value() &&
+              status.multi->phase == MultiTrackPhase::failed &&
+              status.multi->reason == MultiTrackError::sink &&
+              status.multi->accepted == 4 && status.multi->committed == 4 &&
+              status.multi->recovered,
+          "assembler-wav: mock sink failure seals the 4-frame common prefix");
+
+    const auto programmeFile = readFile(programme.path());
+    const auto hostFile = readFile(host.path());
+    verifyWavHeaderWithOrigin(programmeFile, 1, 48000, 4, kOrigin);
+    verifyWavHeaderWithOrigin(hostFile, 1, 48000, 4, kOrigin);
+    check(std::vector<std::uint8_t>(programmeFile.begin() + 44,
+                                    programmeFile.begin() + 44 +
+                                        static_cast<std::ptrdiff_t>(p0.size())) == p0 &&
+              std::vector<std::uint8_t>(hostFile.begin() + 44,
+                                        hostFile.begin() + 44 +
+                                            static_cast<std::ptrdiff_t>(h0.size())) == h0,
+          "assembler-wav: mock-failure files hold only their recovered first block");
+    const TakeReadbackResult takeReadback =
+        validateTakeArtifacts(status, programmeFile, hostFile, 551);
+    check(takeReadback.outcome == TakeReadbackOutcome::recovered_common_prefix &&
+              !takeReadback.complete && takeReadback.recoveredPrefix &&
+              takeReadback.artifactsValid && takeReadback.recovered &&
+              takeReadback.error == TakeReadbackError::none &&
+              takeReadback.acceptedFrames == 8 && takeReadback.committedFrames == 4,
+          "assembler-wav: mock sink failure keeps accepted 8 distinct from prefix 4");
+    checkOnlyExpectedWavFiles(dir.path);
 }
 
 void happyPathThreeTracks() {
@@ -1261,6 +1456,8 @@ int main() {
     stereoSmoke();
     assemblerWriterDisposableWavEndToEnd();
     assemblerWriterShortWriteRejectsPartialAndKeepsCommonPrefix();
+    assemblerWriterAbortAfterDeliveredPrefixRecoversCommonPrefix();
+    assemblerWriterMockSinkFailureRecoversCommonPrefix();
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";
     return 0;
 }
