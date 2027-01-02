@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { studioMix } from '../packages/routes/studio.mjs';
 import { assignRacks, emptyGraph, withRecorder } from '../packages/routes/workflow.mjs';
 import {
-  MAX_STEM_SELECTION, STEM_SELECTION_ROLES, reviewStemSelection, stemSelectionReview
+  MAX_STEM_SELECTION, STEM_SELECTION_ROLES, diagnosticStemSelectionRecheck,
+  recheckStemSelection, reviewStemSelection, stemSelectionRecheck, stemSelectionReview
 } from '../apps/studio/stem-selection-review.mjs';
 
 const target = letter => 'o:' + letter.repeat(64);
@@ -24,18 +25,20 @@ function fixture() {
   const runtime = {
     local: true,
     run: 4,
+    revision: 2,
     phase: 'running',
     remote: false,
     live: false,
     switching: '',
     take: null,
+    queued: null,
     unavailable: new Set()
   };
   const selection = [
     { role: 'Programme', busId: 'bus.A1' },
     { role: 'Host', busId: 'bus.A2' }
   ];
-  return { mix, runtime, run: runtime.run, selection };
+  return { mix, runtime, run: runtime.run, revision: runtime.revision, selection };
 }
 
 function unchanged(input, check) {
@@ -45,15 +48,25 @@ function unchanged(input, check) {
   return result;
 }
 
+function assertFrozenReview(result, expected) {
+  assert.deepEqual(result, expected);
+  assert.ok(Object.isFrozen(result));
+  assert.ok(Object.isFrozen(result.tracks));
+  for (const track of result.tracks) assert.ok(Object.isFrozen(track));
+}
+
 test('review accepts explicit two- and three-stem selections without leaking targets or paths', () => {
   assert.deepEqual(STEM_SELECTION_ROLES, ['Programme', 'Host', 'Guest']);
   assert.equal(MAX_STEM_SELECTION, 3);
   assert.equal(stemSelectionReview, reviewStemSelection);
+  assert.equal(stemSelectionRecheck, recheckStemSelection);
+  assert.equal(diagnosticStemSelectionRecheck, recheckStemSelection);
 
   const two = fixture();
   const first = unchanged(two, reviewStemSelection);
-  assert.deepEqual(first, {
+  assertFrozenReview(first, {
     run: 4,
+    revision: 2,
     tracks: [
       { role: 'Programme', busId: 'bus.A1' },
       { role: 'Host', busId: 'bus.A2' }
@@ -67,8 +80,9 @@ test('review accepts explicit two- and three-stem selections without leaking tar
     { role: 'Programme', busId: 'bus.A1' },
     { role: 'Host', busId: 'bus.A2' }
   ];
-  assert.deepEqual(unchanged(three, reviewStemSelection), {
+  assertFrozenReview(unchanged(three, reviewStemSelection), {
     run: 4,
+    revision: 2,
     tracks: [
       { role: 'Guest', busId: 'bus.A3' },
       { role: 'Programme', busId: 'bus.A1' },
@@ -137,8 +151,9 @@ test('output targets follow Studio validTarget and reject duplicate outputs and 
 
   const unrelatedLoopback = fixture();
   unrelatedLoopback.mix.inputs[0].target = 'l:' + 'f'.repeat(64);
-  assert.deepEqual(unchanged(unrelatedLoopback, reviewStemSelection), {
+  assertFrozenReview(unchanged(unrelatedLoopback, reviewStemSelection), {
     run: 4,
+    revision: 2,
     tracks: [
       { role: 'Programme', busId: 'bus.A1' },
       { role: 'Host', busId: 'bus.A2' }
@@ -161,8 +176,9 @@ test('a valid muted selection with closed sends is still accepted without changi
     edge.gain = -60;
   }
   const result = unchanged(input, reviewStemSelection);
-  assert.deepEqual(result, {
+  assertFrozenReview(result, {
     run: 4,
+    revision: 2,
     tracks: [
       { role: 'Programme', busId: 'bus.A1' },
       { role: 'Host', busId: 'bus.A2' }
@@ -196,10 +212,16 @@ test('unallocated buses, missing topologies and missing recorder taps are reject
   assert.equal(unchanged(duplicateBus, reviewStemSelection), null);
 });
 
-test('runtime must be local, matching the current run, running, non-remote, not live, idle and take-free', () => {
+test('runtime must be local, matching the current run and revision, running, flushed and idle', () => {
   const cases = [
     input => { input.run = 3; },
     input => { input.runtime.run = 5; },
+    input => { delete input.run; },
+    input => { delete input.runtime.run; },
+    input => { input.revision = 3; },
+    input => { input.runtime.revision = 5; },
+    input => { delete input.revision; },
+    input => { delete input.runtime.revision; },
     input => { input.runtime.local = false; },
     input => { input.runtime.local = undefined; },
     input => { input.runtime.phase = 'opening'; },
@@ -221,6 +243,13 @@ test('runtime must be local, matching the current run, running, non-remote, not 
     input => { input.runtime.take = 'bus.A1'; },
     input => { input.runtime.take = 0; },
     input => { delete input.runtime.take; },
+    input => { input.runtime.queued = 1; },
+    input => { input.runtime.queued = true; },
+    input => { input.runtime.queued = 'queued'; },
+    input => { input.runtime.queued = 0; },
+    input => { input.runtime.queued = undefined; },
+    input => { input.runtime.queued = {}; },
+    input => { delete input.runtime.queued; },
     input => { input.runtime.unavailable = new Set(['bus.A2']); },
     input => { input.runtime.unavailable = ['bus.A1']; },
     input => { input.runtime.unavailable = ['bus.A2', 'bus.A3']; },
@@ -245,15 +274,106 @@ test('runtime must be local, matching the current run, running, non-remote, not 
     assert.equal(unchanged(input, reviewStemSelection), null, String(mutate));
   }
 
+  for (const revision of [0, 1, 2, Number.MAX_SAFE_INTEGER]) {
+    const input = fixture();
+    input.revision = revision;
+    input.runtime.revision = revision;
+    assert.ok(reviewStemSelection(input), String(revision));
+  }
+  for (const revision of [-1, 1.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, '2', null, true, {}, []]) {
+    const input = fixture();
+    input.revision = revision;
+    input.runtime.revision = revision;
+    assert.equal(unchanged(input, reviewStemSelection), null, String(revision));
+  }
+
   for (const switching of ['', false, null]) {
     for (const take of ['', false, null]) {
-      for (const unavailable of [new Set(), []]) {
-        const idle = fixture();
-        idle.runtime.switching = switching;
-        idle.runtime.take = take;
-        idle.runtime.unavailable = unavailable;
-        assert.ok(reviewStemSelection(idle), `${String(switching)}/${String(take)}`);
+      for (const queued of [false, null]) {
+        for (const unavailable of [new Set(), []]) {
+          const idle = fixture();
+          idle.runtime.switching = switching;
+          idle.runtime.take = take;
+          idle.runtime.queued = queued;
+          idle.runtime.unavailable = unavailable;
+          assert.ok(reviewStemSelection(idle),
+            `${String(switching)}/${String(take)}/${String(queued)}`);
+        }
       }
     }
+  }
+});
+
+test('recheck matches the current run, revision and ordered selection and returns a frozen review', () => {
+  const input = fixture();
+  const review = reviewStemSelection(input);
+  const rechecked = unchanged(input, current => recheckStemSelection(review, current));
+  assertFrozenReview(rechecked, review);
+  assert.deepEqual(recheckStemSelection(review, input), review);
+  assert.deepEqual(recheckStemSelection({ review, ...input }), review);
+  assert.equal(unchanged(input, current => recheckStemSelection({
+    run: review.run,
+    revision: review.revision,
+    tracks: [...review.tracks].reverse()
+  }, current)), null);
+  assert.equal(recheckStemSelection({ run: review.run, tracks: review.tracks }, input), null);
+  assert.equal(recheckStemSelection({ ...review, target: target('e') }, input), null);
+});
+
+test('recheck rejects old reviews after a same-run revision bump, output swap or selection change', () => {
+  const input = fixture();
+  const old = reviewStemSelection(input);
+
+  const bumped = structuredClone(input);
+  bumped.revision = 3;
+  bumped.runtime.revision = 3;
+  assert.equal(unchanged(bumped, current => recheckStemSelection(old, current)), null);
+  const newer = reviewStemSelection(bumped);
+  assert.equal(newer.revision, 3);
+  assert.deepEqual(recheckStemSelection(newer, bumped), newer);
+
+  const outputSwapped = fixture();
+  const beforeSwap = reviewStemSelection(outputSwapped);
+  outputSwapped.mix.buses[0].target = target('e');
+  outputSwapped.revision = 3;
+  outputSwapped.runtime.revision = 3;
+  assert.equal(unchanged(outputSwapped, current => recheckStemSelection(beforeSwap, current)), null);
+  assert.deepEqual(reviewStemSelection(outputSwapped).tracks, [
+    { role: 'Programme', busId: 'bus.A1' },
+    { role: 'Host', busId: 'bus.A2' }
+  ]);
+
+  const selectionChanged = fixture();
+  const beforeSelection = reviewStemSelection(selectionChanged);
+  selectionChanged.selection = [
+    { role: 'Programme', busId: 'bus.A1' },
+    { role: 'Guest', busId: 'bus.A3' }
+  ];
+  assert.equal(unchanged(selectionChanged, current => recheckStemSelection(beforeSelection, current)), null);
+});
+
+test('recheck fails closed for a pending queued plan or missing state', () => {
+  const pending = fixture();
+  const issued = reviewStemSelection(pending);
+  pending.runtime.queued = 7;
+  assert.equal(unchanged(pending, current => recheckStemSelection(issued, current)), null);
+  assert.equal(reviewStemSelection(pending), null);
+
+  const missing = fixture();
+  const current = reviewStemSelection(missing);
+  delete missing.runtime.queued;
+  assert.equal(unchanged(missing, input => recheckStemSelection(current, input)), null);
+
+  for (const mutate of [
+    input => { delete input.runtime.revision; },
+    input => { input.runtime.revision = 3; },
+    input => { input.runtime.phase = 'closing'; },
+    input => { input.runtime.live = true; },
+    input => { input.runtime.unavailable = ['bus.A1']; }
+  ]) {
+    const input = fixture();
+    const review = reviewStemSelection(input);
+    mutate(input);
+    assert.equal(unchanged(input, value => recheckStemSelection(review, value)), null, String(mutate));
   }
 });
