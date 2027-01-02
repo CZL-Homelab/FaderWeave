@@ -9,16 +9,24 @@
 // Studio's `revision` increments only when sendMix posts a mix plan. A queued
 // requestAnimationFrame (Studio's `queued`) may still hold an unflushed plan,
 // and a live hardware swap is not itself a revision bump. The revision is
-// therefore not an independent security identity: a trusted owner must first
-// flush pending work and confirm the actual device/routing state, then run
-// the diagnostic recheck immediately before any later decision. A stale or
-// pending review fails closed and is never a final recording authorization.
+// therefore not an independent security identity. Each issued review object
+// is bound in a private in-memory WeakMap to the opaque output targets that
+// were actually validated for its ordered selection; this proof is never
+// exposed in the result, JSON or persistent storage. A recheck requires the
+// original frozen review object and the same current run, revision, ordered
+// selection and exact targets, so clones, lookalikes, stale reviews and
+// same-bus target swaps fail closed. A trusted owner must still flush pending
+// work and confirm the actual device/routing state before any later decision;
+// the recheck stays diagnostic and is never final recording authorization.
 import { validateGraph } from '../../packages/routes/workflow.mjs';
 
 export const STEM_SELECTION_ROLES = Object.freeze(['Programme', 'Host', 'Guest']);
 export const MAX_STEM_SELECTION = STEM_SELECTION_ROLES.length;
 
 const roles = new Set(STEM_SELECTION_ROLES);
+// Private in-memory proof from the exact issued frozen review object to its
+// ordered opaque output targets. It is never attached to results or serialized.
+const reviewProofs = new WeakMap();
 const plain = value => !!value && typeof value === 'object' && !Array.isArray(value);
 // An explicitly supplied idle runtime field may use any of Studio's actual
 // representations, but an omitted or malformed field is not confirmed idle.
@@ -69,8 +77,9 @@ function validReview(review) {
 //   revision is Studio's current non-negative safe integer sendMix counter.
 // Returns null on any failure or when validation cannot be completed.
 // On success returns a deeply frozen { run, revision, tracks } copy in the
-// caller's selection order, with no device target or path.
-export function reviewStemSelection(input) {
+// caller's selection order, with no device target or path, and privately
+// binds that exact object in a WeakMap to its selected opaque targets.
+function buildReview(input) {
   try {
     if (!plain(input)) return null;
     const { mix, runtime, run, revision, selection } = input;
@@ -89,7 +98,7 @@ export function reviewStemSelection(input) {
     if (!Array.isArray(selection) || selection.length < 1 || selection.length > MAX_STEM_SELECTION) return null;
 
     const selectedRoles = new Set(), selectedBuses = new Set(), selectedTargets = new Set();
-    const tracks = [];
+    const tracks = [], targets = [];
     for (const item of selection) {
       if (!plain(item)) return null;
       const keys = Object.keys(item);
@@ -122,11 +131,22 @@ export function reviewStemSelection(input) {
       selectedBuses.add(busId);
       selectedTargets.add(bus.target);
       tracks.push(Object.freeze({ role, busId }));
+      targets.push(bus.target);
     }
-    return Object.freeze({ run, revision, tracks: Object.freeze(tracks) });
+    return {
+      review: Object.freeze({ run, revision, tracks: Object.freeze(tracks) }),
+      targets: Object.freeze(targets)
+    };
   } catch {
     return null;
   }
+}
+
+export function reviewStemSelection(input) {
+  const built = buildReview(input);
+  if (!built) return null;
+  reviewProofs.set(built.review, built.targets);
+  return built.review;
 }
 
 function recheckArgs(review, input) {
@@ -136,25 +156,35 @@ function recheckArgs(review, input) {
   return [prior, current];
 }
 
-// Diagnostic-only recheck against a fresh snapshot. It validates the current
-// review request (including the matching run/revision and explicit flush) and
-// requires the prior frozen-shape review to carry the same run, revision and
-// ordered role/bus pairs. Stale reviews, changed selections, missing fields or
-// a pending queued plan fail closed with null. This still cannot observe a
-// device target swap that did not bump Studio's revision, so a trusted owner
-// must confirm the real device state and use the result only as a diagnostic,
-// never as standalone authorization.
+// Diagnostic-only recheck against a fresh snapshot. It requires the exact
+// frozen review object issued by reviewStemSelection (verified through the
+// private WeakMap identity, not by shape), the current legal run/revision and
+// ordered selection, and an exact match for every selected opaque target.
+// Clones, forged lookalikes, stale reviews, target swaps even at the same
+// revision, changed selections, missing fields or a pending queued plan fail
+// closed with null. The proof stays only in module-private memory and never
+// appears in results or JSON. This remains a diagnostic and never standalone
+// recording authorization; a trusted owner must confirm device state.
 export function recheckStemSelection(priorReview, input) {
   try {
     const [review, request] = recheckArgs(priorReview, input);
-    const current = reviewStemSelection(request);
-    if (!current || !validReview(review)) return null;
+    if (!validReview(review)) return null;
+    if (!Object.isFrozen(review) || !Object.isFrozen(review.tracks) ||
+        !review.tracks.every(track => Object.isFrozen(track))) return null;
+    const proof = reviewProofs.get(review);
+    if (!Array.isArray(proof)) return null;
+    const built = buildReview(request);
+    if (!built) return null;
+    const { review: current, targets } = built;
     if (review.run !== current.run || review.revision !== current.revision) return null;
-    if (review.tracks.length !== current.tracks.length) return null;
+    if (review.tracks.length !== current.tracks.length ||
+        proof.length !== targets.length) return null;
     for (let index = 0; index < current.tracks.length; index++) {
       const prior = review.tracks[index], next = current.tracks[index];
       if (prior.role !== next.role || prior.busId !== next.busId) return null;
+      if (proof[index] !== targets[index]) return null;
     }
+    reviewProofs.set(current, targets);
     return current;
   } catch {
     return null;
