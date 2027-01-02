@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -100,7 +101,7 @@ void happyPathBindsAuthorizationAndCore() {
           "armed plan generation 1");
 
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                          SinkBinding{TrackKind::Host, &host}})).ok, "sink roster binds in plan order");
+                          SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "sink roster binds in plan order");
     const auto [beginResult, ticketOpt] = take.begin(1);
     check(beginResult.ok && ticketOpt.has_value(), "begin issues ticket");
     const TakeTicket ticket = *ticketOpt;
@@ -140,7 +141,7 @@ void unauthorizedOrUnconfirmedWritesNothing() {
     check(take.status().phase == CoordinatorPhase::idle, "rejected arms leave idle");
     check(!take.authorization().currentPlan().has_value(), "no plan after rejection");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                          SinkBinding{TrackKind::Host, &host}})).error == CoordinatorError::wrong_state,
+                          SinkBinding{TrackKind::Host, &host}}), "take-1", 1).error == CoordinatorError::wrong_state,
           "binding before arm refused");
     check(programme.appends.empty() && host.appends.empty() && programme.seals.empty(),
           "no sink touched by rejected approval or early bind");
@@ -154,27 +155,27 @@ void sinkRosterMustMatchPlanExactly() {
     // Wrong order, missing track, extra track, wrong kind, null and
     // duplicate sinks all fail closed and leave the gate Armed.
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Host, &host},
-                          SinkBinding{TrackKind::Programme, &programme}})).error ==
+                          SinkBinding{TrackKind::Programme, &programme}}), "take-1", 1).error ==
               CoordinatorError::roster_mismatch, "reversed roster refused");
-    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme}})).error ==
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme}}), "take-1", 1).error ==
               CoordinatorError::roster_mismatch, "short roster refused");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
                           SinkBinding{TrackKind::Host, &host},
-                          SinkBinding{TrackKind::Guest, &guest}})).error == CoordinatorError::roster_mismatch,
+                          SinkBinding{TrackKind::Guest, &guest}}), "take-1", 1).error == CoordinatorError::roster_mismatch,
           "extra track refused");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                          SinkBinding{TrackKind::Guest, &guest}})).error == CoordinatorError::roster_mismatch,
+                          SinkBinding{TrackKind::Guest, &guest}}), "take-1", 1).error == CoordinatorError::roster_mismatch,
           "wrong kind refused");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, nullptr},
-                          SinkBinding{TrackKind::Host, &host}})).error == CoordinatorError::sink_roster,
+                          SinkBinding{TrackKind::Host, &host}}), "take-1", 1).error == CoordinatorError::sink_roster,
           "null sink refused");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                          SinkBinding{TrackKind::Host, &programme}})).error == CoordinatorError::sink_roster,
+                          SinkBinding{TrackKind::Host, &programme}}), "take-1", 1).error == CoordinatorError::sink_roster,
           "duplicate sink refused");
     check(take.status().phase == CoordinatorPhase::armed, "failed binds leave gate armed");
     check(!take.status().multi.has_value(), "no frame core created by failed binds");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                          SinkBinding{TrackKind::Host, &host}})).ok, "correct roster binds after refusals");
+                          SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "correct roster binds after refusals");
     check(spare.appends.empty(), "spare sink never touched");
 }
 
@@ -184,7 +185,7 @@ void expiredOrWrongTicketWritesNothing() {
     const auto roster = programmeHost();
     check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                          SinkBinding{TrackKind::Host, &host}})).ok, "bind");
+                          SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
     check(take.begin(2).first.error == TakeError::wrong_generation, "begin with wrong generation refused");
     check(take.status().phase == CoordinatorPhase::bound, "wrong generation leaves bound");
     const auto [beginResult, ticketOpt] = take.begin(1);
@@ -212,7 +213,7 @@ void malformedFramesWriteNothingAndRunSurvives() {
     const auto roster = programmeHost();
     check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                          SinkBinding{TrackKind::Host, &host}})).ok, "bind");
+                          SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
     const auto ticket = take.begin(1).second.value();
     const auto good = batch(4, 2, 0x10), goodH = batch(4, 2, 0x20);
     const auto shortPayload = batch(4, 1, 0x10); // 4 bytes, need 8.
@@ -237,7 +238,7 @@ void singleTrackSinkFailureSealsCommonPrefixAndFails() {
     const auto roster = programmeHost();
     check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                          SinkBinding{TrackKind::Host, &host}})).ok, "bind");
+                          SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
     const auto ticket = take.begin(1).second.value();
     const auto p1 = batch(4, 2, 0x10), h1 = batch(4, 2, 0x20);
     check(take.push(ticket, framesOf({&p1, &h1}), 4, 0).ok, "first batch accepted");
@@ -265,7 +266,7 @@ void mutedTrackWritesZerosAndOthersKeepPayload() {
     check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
                           SinkBinding{TrackKind::Host, &host},
-                          SinkBinding{TrackKind::Guest, &guest}})).ok, "bind three");
+                          SinkBinding{TrackKind::Guest, &guest}}), "take-1", 1).ok, "bind three");
     const auto ticket = take.begin(1).second.value();
     check(take.setMuted(TrackKind::Host, true), "mute host by kind");
     const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20), g = batch(4, 2, 0x30);
@@ -285,7 +286,7 @@ void failedSealForbidsCompleteAndCancelSealsOnce() {
     const auto roster = programmeHost();
     check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                          SinkBinding{TrackKind::Host, &host}})).ok, "bind");
+                          SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
     const auto ticket = take.begin(1).second.value();
     const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20);
     check(take.push(ticket, framesOf({&p, &h}), 4, 0).ok, "push");
@@ -298,7 +299,7 @@ void failedSealForbidsCompleteAndCancelSealsOnce() {
     MultiTrackTakeCoordinator take2(2);
     check(take2.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-2", 1}).ok, "arm second");
     check(take2.bindSinks(bindings({SinkBinding{TrackKind::Programme, &p2},
-                           SinkBinding{TrackKind::Host, &h2}})).ok, "bind second");
+                           SinkBinding{TrackKind::Host, &h2}}), "take-2", 1).ok, "bind second");
     check(take2.begin(1).first.ok, "begin second");
     check(take2.cancel().ok, "cancel succeeds");
     check(take2.status().phase == CoordinatorPhase::cancelled, "cancelled phase");
@@ -312,7 +313,7 @@ void badBytesPerFrameBindsNothing() {
     const auto roster = programmeHost();
     check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                          SinkBinding{TrackKind::Host, &programme}})).error ==
+                          SinkBinding{TrackKind::Host, &programme}}), "take-1", 1).error ==
               CoordinatorError::frame_range, "bytesPerFrame 0 fails bind before any sink");
     check(programme.appends.empty() && programme.seals.empty(), "nothing written");
 }
@@ -324,7 +325,7 @@ void runningStopSealsCommonPrefixAndReopens() {
     const auto roster = programmeHost();
     check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                                   SinkBinding{TrackKind::Host, &host}})).ok, "bind");
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
     const auto ticket = take.begin(1).second.value();
     const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20);
     check(take.push(ticket, framesOf({&p, &h}), 4, 0).ok, "push before stop");
@@ -340,7 +341,7 @@ void runningStopSealsCommonPrefixAndReopens() {
     check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-2", 2}).ok,
           "re-arm after stop consumes generation 2");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                                   SinkBinding{TrackKind::Host, &host}})).ok, "re-bind");
+                                   SinkBinding{TrackKind::Host, &host}}), "take-2", 2).ok, "re-bind");
     check(take.begin(2).first.ok, "re-begin with generation 2");
     check(programme.seals.size() == 1, "reopening does not reseal old sinks");
 }
@@ -352,7 +353,7 @@ void stopSealFailureStaysFailedThenSecondStopConfirms() {
     const auto roster = programmeHost();
     check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                                   SinkBinding{TrackKind::Host, &host}})).ok, "bind");
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
     const auto ticket = take.begin(1).second.value();
     const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20);
     check(take.push(ticket, framesOf({&p, &h}), 4, 0).ok, "push before stop");
@@ -382,20 +383,21 @@ void stopFromArmedAndBoundWritesNothing() {
     check(programme.appends.empty() && programme.seals.empty(), "armed stop touches no sink");
     check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-2", 2}).ok, "re-arm");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                                   SinkBinding{TrackKind::Host, &host}})).ok, "bind");
+                                   SinkBinding{TrackKind::Host, &host}}), "take-2", 2).ok, "bind");
     check(take.stop().ok, "stop from bound");
     check(programme.appends.empty() && programme.seals.empty() && host.seals.empty(),
           "bound stop seals nothing: the core never ran");
 }
 
 void sinkFailureSeparatesGateAcceptedFromCommonPrefix() {
-    RecordingSink programme, host;
+    // Sinks are declared before the coordinator: they must outlive it.
+    RecordingSink programme, host, nextProgramme, nextHost;
     host.failOnCall = 2;
     MultiTrackTakeCoordinator take(2);
     const auto roster = programmeHost();
     check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
-                                   SinkBinding{TrackKind::Host, &host}})).ok, "bind");
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
     const auto ticket = take.begin(1).second.value();
     const auto p1 = batch(4, 2, 0x10), h1 = batch(4, 2, 0x20);
     check(take.push(ticket, framesOf({&p1, &h1}), 4, 0).ok, "first batch");
@@ -410,14 +412,101 @@ void sinkFailureSeparatesGateAcceptedFromCommonPrefix() {
     check(failed.multi.has_value() && failed.multi->committed == 4, "core committed 4");
     check(take.stop().ok, "stop resets the failed take");
     // Next generation: the old ticket must write nothing.
-    RecordingSink nextProgramme, nextHost;
     check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-2", 2}).ok, "re-arm");
     check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &nextProgramme},
-                                   SinkBinding{TrackKind::Host, &nextHost}})).ok, "re-bind");
+                                   SinkBinding{TrackKind::Host, &nextHost}}), "take-2", 2).ok, "re-bind");
     check(take.begin(2).first.ok, "re-begin");
     check(take.push(ticket, framesOf({&p1, &h1}), 4, 0).error == TakeError::stale_ticket,
           "previous generation ticket is stale");
     check(nextProgramme.appends.empty() && nextHost.appends.empty(), "old ticket writes no sink");
+}
+
+
+void wrongOrMissingDestinationRejectedBeforeBinding() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm take-1");
+    const auto sinks = bindings({SinkBinding{TrackKind::Programme, &programme},
+                                 SinkBinding{TrackKind::Host, &host}});
+    // Another take's identifier, an empty identifier and a suffix
+    // variant are all refused before any sink is registered.
+    check(take.bindSinks(sinks, "take-2", 1).error == CoordinatorError::destination_mismatch,
+          "another take's destination refused");
+    check(take.bindSinks(sinks, "", 1).error == CoordinatorError::destination_mismatch,
+          "missing destination refused");
+    check(take.bindSinks(sinks, "take-1x", 1).error == CoordinatorError::destination_mismatch,
+          "near-miss destination refused");
+    check(take.status().phase == CoordinatorPhase::armed, "failed destination binds leave gate armed");
+    check(!take.status().multi.has_value(), "no frame core created by destination mismatches");
+    check(programme.appends.empty() && programme.seals.empty() && host.appends.empty(),
+          "destination mismatches write no sink");
+    check(take.bindSinks(sinks, "take-1", 1).ok, "the plan's own destination binds");
+    check(take.status().boundDestination == "take-1", "bound destination reported from the plan");
+}
+
+void staleGenerationRejectedBeforeBinding() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm generation 1");
+    const auto sinks = bindings({SinkBinding{TrackKind::Programme, &programme},
+                                 SinkBinding{TrackKind::Host, &host}});
+    check(take.bindSinks(sinks, "take-1", 2).error == CoordinatorError::stale_generation,
+          "future generation refused");
+    check(take.bindSinks(sinks, "take-1", 0).error == CoordinatorError::stale_generation,
+          "zero generation refused");
+    check(take.status().phase == CoordinatorPhase::armed, "stale binds leave gate armed");
+    check(take.bindSinks(sinks, "take-1", 1).ok, "current generation binds");
+    check(take.stop().ok, "stop resets");
+    // After a stop, the old generation is stale even with its own
+    // destination; the next arm's generation is the only one that binds.
+    check(take.bindSinks(sinks, "take-1", 1).error == CoordinatorError::wrong_state,
+          "bind after stop refused");
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-2", 2}).ok, "re-arm generation 2");
+    check(take.bindSinks(sinks, "take-1", 1).error == CoordinatorError::stale_generation,
+          "previous generation refused after re-arm");
+    check(take.bindSinks(sinks, "take-2", 1).error == CoordinatorError::stale_generation,
+          "destination alone does not rescue a stale generation");
+    check(take.bindSinks(sinks, "take-2", 2).ok, "new generation with its destination binds");
+}
+
+void destructorSealsRunningTakeExactlyOnce() {
+    RecordingSink programme, host;
+    const auto roster = programmeHost();
+    {
+        auto take = std::make_unique<MultiTrackTakeCoordinator>(2);
+        check(take->arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
+        check(take->bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                        SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
+        const auto ticket = take->begin(1).second.value();
+        const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20);
+        check(take->push(ticket, framesOf({&p, &h}), 4, 0).ok, "push before destruction");
+        // No stop()/cancel()/finish(): destruction itself must seal.
+    }
+    check(programme.seals.size() == 1 && programme.seals[0] == 4 &&
+              host.seals.size() == 1 && host.seals[0] == 4,
+          "destructor seals a running take exactly once to 4");
+    // After finish or cancel the core has already sealed; destroying
+    // the coordinator must not seal a second time.
+    {
+        auto take = std::make_unique<MultiTrackTakeCoordinator>(2);
+        check(take->arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-2", 1}).ok, "arm second");
+        check(take->bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                        SinkBinding{TrackKind::Host, &host}}), "take-2", 1).ok, "bind second");
+        const auto ticket = take->begin(1).second.value();
+        const auto p = batch(2, 2, 0x10), h = batch(2, 2, 0x20);
+        check(take->push(ticket, framesOf({&p, &h}), 2, 0).ok, "push second");
+        check(take->finish().ok, "finish second");
+    }
+    check(programme.seals.size() == 2 && programme.seals[1] == 2,
+          "finished take sealed once by finish, not again by the destructor");
+    // An armed (never begun) coordinator touches no sink on destruction.
+    {
+        auto take = std::make_unique<MultiTrackTakeCoordinator>(2);
+        check(take->arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-3", 1}).ok, "arm third");
+    }
+    check(programme.seals.size() == 2, "armed destructor touches no sink");
 }
 
 } // namespace
@@ -437,6 +526,9 @@ int main() {
         stopSealFailureStaysFailedThenSecondStopConfirms();
         stopFromArmedAndBoundWritesNothing();
         sinkFailureSeparatesGateAcceptedFromCommonPrefix();
+        wrongOrMissingDestinationRejectedBeforeBinding();
+        staleGenerationRejectedBeforeBinding();
+        destructorSealsRunningTakeExactlyOnce();
         std::cout << "multitrack_take: authorization + common frame order + seal-prefix ok\n";
         return 0;
     } catch (const std::exception& error) {
