@@ -12,6 +12,7 @@
 #include "audio/multitrack_writer.hpp"
 #include "disposable_wav_sink.hpp"
 #include "multitrack_capture_seam.hpp"
+#include "multitrack_prepared_take.hpp"
 #include "multitrack_take_readback.hpp"
 #include "multitrack_wav_delivery.hpp"
 
@@ -1800,6 +1801,127 @@ void exclusiveCreateSealRoundTrip() {
 // boundary, tied to real tiny synthetic disposable WAV readback. The
 // clock domain and ordered roster remain caller-asserted metadata, not
 // a hardware clock or provenance proof.
+void preparedWavTakePreprovisionsAndRollsBackFailedCreation() {
+    using namespace assembler_test;
+    const std::array<auth::TakeTrack, 2> roster{
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Host)};
+    TempDir dir;
+    const auto directoryEmpty = [&] {
+        std::size_t count = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(dir.path)) {
+            (void)entry;
+            ++count;
+        }
+        return count == 0;
+    };
+    PreparedWavTakeRequest request;
+    request.directory = dir.path;
+    request.destination = "prepared-wav-take";
+    request.roster = roster;
+    request.channels = 1;
+    request.sampleRate = 48000;
+    request.bytesPerFrame = 4;
+    request.framesPerBlock = 4;
+    request.originFrame = 480;
+    request.capacityBlocks = 4;
+    request.generation = 1;
+    request.domain = ma::ClockDomain{101, true};
+
+    // Invalid geometry and roster constraints are rejected before any
+    // disposable sink exists, so the caller directory stays empty.
+    PreparedWavTakeRequest badGeometry = request;
+    badGeometry.bytesPerFrame = 8; // mono sink writes 4 bytes per frame.
+    const auto geometry = PreparedWavTake::create(badGeometry);
+    check(!geometry.ok && !geometry.take &&
+              geometry.error == PreparedTakeError::invalid_parameters &&
+              preparedTakeErrorName(geometry.error) == "invalid_parameters" && directoryEmpty(),
+          "prepared-wav: geometry constraint fails before creating any file");
+    const std::array<auth::TakeTrack, 2> duplicateRoster{
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+        auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme)};
+    PreparedWavTakeRequest badRoster = request;
+    badRoster.roster = duplicateRoster;
+    const auto duplicate = PreparedWavTake::create(badRoster);
+    check(!duplicate.ok && !duplicate.take &&
+              duplicate.error == PreparedTakeError::invalid_parameters && directoryEmpty(),
+          "prepared-wav: duplicate roster fails before creating any file");
+
+    // A pre-existing file is never overwritten, removed or counted as
+    // this attempt's artifact; only the earlier Programme file created
+    // by this failed attempt is rolled back.
+    const std::vector<std::uint8_t> sentinel{'K', 'E', 'E', 'P'};
+    {
+        std::ofstream existing(dir.path / "host.wav", std::ios::binary);
+        check(existing.good(), "prepared-wav: create pre-existing sentinel file");
+        existing.write(reinterpret_cast<const char*>(sentinel.data()),
+                       static_cast<std::streamsize>(sentinel.size()));
+    }
+    const auto collision = PreparedWavTake::create(request);
+    check(!collision.ok && !collision.take &&
+              collision.error == PreparedTakeError::sink_create_failed &&
+              collision.trackIndex == 1 && collision.filesCleaned &&
+              !std::filesystem::exists(dir.path / "programme.wav") &&
+              readFile(dir.path / "host.wav") == sentinel,
+          "prepared-wav: sink open failure rolls back only created files and preserves sentinel");
+    std::error_code removeError;
+    std::filesystem::remove(dir.path / "host.wav", removeError);
+    check(!removeError && directoryEmpty(), "prepared-wav: rollback leaves a clean directory");
+
+    auto created = PreparedWavTake::create(request);
+    check(created.ok && created.take &&
+              created.error == PreparedTakeError::none &&
+              created.take->generation() == 1 &&
+              created.take->originFrame() == request.originFrame &&
+              created.take->roster().size() == 2 &&
+              created.take->sinkCount() == 2 &&
+              created.take->sink(auth::TrackKind::Programme) &&
+              created.take->sink(auth::TrackKind::Host) &&
+              created.take->sink(auth::TrackKind::Guest) == nullptr &&
+              created.take->owner().status().phase == fw::block_owner::OwnerPhase::open &&
+              created.take->take().phase() == mt::CoordinatorPhase::running &&
+              created.take->staging().status().phase == st::StagingPhase::open &&
+              created.take->sink(auth::TrackKind::Programme)->path() ==
+                  dir.path / "programme.wav" &&
+              created.take->sink(auth::TrackKind::Host)->path() == dir.path / "host.wav",
+          "prepared-wav: accepted preparation publishes only the fully bound take and sinks");
+
+    std::array<std::uint8_t, 4 * 4> programmeBytes{};
+    std::array<std::uint8_t, 4 * 4> hostBytes{};
+    for (std::size_t i = 0; i < programmeBytes.size(); ++i) {
+        programmeBytes[i] = static_cast<std::uint8_t>(0x31u + i);
+        hostBytes[i] = static_cast<std::uint8_t>(0xA1u + i * 3u);
+    }
+    const std::array<fw::block_owner::OutputBlock, 2> outputs{{
+        fw::block_owner::OutputBlock{auth::TrackKind::Programme,
+                                     std::span<const std::uint8_t>(programmeBytes)},
+        fw::block_owner::OutputBlock{auth::TrackKind::Host,
+                                     std::span<const std::uint8_t>(hostBytes)}}};
+    const auto submitted = created.take->owner().submit(
+        created.take->ticket(), created.take->domain(), outputs, 0, 4);
+    check(submitted.ok && submitted.committed &&
+              created.take->writer().pumpOnce().hadBlock &&
+              created.take->owner().stop().ok &&
+              created.take->writer().drainAndFinish().ok &&
+              created.take->take().status().phase == mt::CoordinatorPhase::complete &&
+              created.take->take().status().committedFrames == 4,
+          "prepared-wav: the prepared take drives one complete synthetic block");
+    const auto programmeFile = readFile(dir.path / "programme.wav");
+    const auto hostFile = readFile(dir.path / "host.wav");
+    verifyWavHeaderWithOrigin(programmeFile, 1, 48000, 4, 480);
+    verifyWavHeaderWithOrigin(hostFile, 1, 48000, 4, 480);
+    check(std::vector<std::uint8_t>(programmeFile.begin() + 44,
+                                    programmeFile.begin() + 44 +
+                                        static_cast<std::ptrdiff_t>(programmeBytes.size())) ==
+                  std::vector<std::uint8_t>(programmeBytes.begin(), programmeBytes.end()) &&
+              std::vector<std::uint8_t>(hostFile.begin() + 44,
+                                        hostFile.begin() + 44 +
+                                            static_cast<std::ptrdiff_t>(hostBytes.size())) ==
+                  std::vector<std::uint8_t>(hostBytes.begin(), hostBytes.end()),
+          "prepared-wav: sealed files contain only their own ordered synthetic track");
+    checkOnlyExpectedWavFiles(dir.path);
+}
+
 void captureRelativeOffsetMapsToNearMaxWavOriginReadback() {
     using namespace assembler_test;
     constexpr std::uint32_t kBytesPerFrame = 8; // stereo float32
@@ -2183,6 +2305,7 @@ int main() {
     assemblerWriterMockSinkFailureRecoversCommonPrefix();
     captureSeamDisposableWavCompleteAndMetadataClassification();
     captureSeamDisposableWavShortWriteRecoversPrefix();
+    preparedWavTakePreprovisionsAndRollsBackFailedCreation();
     captureRelativeOffsetMapsToNearMaxWavOriginReadback();
     variedBlockSizesNearMaxOriginSealAndRejectOldToken();
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";
