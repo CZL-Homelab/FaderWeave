@@ -9,12 +9,15 @@ import { readFile } from 'node:fs/promises';
 
 const source = await readFile(new URL('./browser.mjs', import.meta.url), 'utf8');
 const checks = [
+  ['anchoredDraftChecks', 'anchored draft checks'],
+  ['resetViewChecks', 'reset view checks'],
+  ['moveSelectionChecks', 'move selection checks'],
   ['linkVisibilityChecks', 'link visibility checks'],
   ['linkVisibilityCountChecks', 'link visibility hidden-count checks'],
   ['linkRenderModesChecks', 'link render modes checks'],
 ];
 
-test('default studio browser suite runs link visibility and render-mode checks', () => {
+test('default studio browser suite runs canvas interaction regression checks', () => {
   const start = source.indexOf('async function run()');
   const end = source.indexOf("try {\n  if (process.argv.includes('--imports-only'))");
   assert.ok(start >= 0 && end > start, 'run() boundaries exist');

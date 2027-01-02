@@ -1737,6 +1737,15 @@ async function run() {
     console.log('PASS interrupted pointer gestures');
     await viewModeChecks(await create());
     console.log('PASS Select / Hand tools');
+    console.log('START anchored draft checks');
+    await anchoredDraftChecks(await create());
+    console.log('PASS anchored draft checks');
+    console.log('START reset view checks');
+    await resetViewChecks(await create());
+    console.log('PASS reset view checks');
+    console.log('START move selection checks');
+    await moveSelectionChecks(await create());
+    console.log('PASS move selection checks');
     console.log('START link visibility checks');
     await linkVisibilityChecks(await create());
     console.log('PASS link visibility checks');

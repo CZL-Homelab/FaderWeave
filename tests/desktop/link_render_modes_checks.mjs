@@ -203,6 +203,78 @@ export async function linkRenderModesChecks(page) {
   await assertSpline('n3', 'out');
   await noAudioTraffic();
 
+  // Anchored draft preview follows the current mode and repaints on a
+  // cycle without committing a wire or losing its anchor.
+  const anchored = get('.fx-anchored-draft-button');
+  await anchored.click();
+  assert.equal(await anchored.getAttribute('aria-pressed'), 'true');
+  const outBox = await get('.fx-card[data-fx-key$="/n1"] .fx-port[data-port="out"]').first().boundingBox();
+  assert.ok(outBox, 'n1 output port has a bounding box');
+  const port = { x: outBox.x + outBox.width / 2, y: outBox.y + outBox.height / 2 };
+  const free = await page.evaluate(port => {
+    const view = document.querySelector('.viewport').getBoundingClientRect();
+    const board = document.querySelector('.board').getBoundingClientRect();
+    const left = Math.max(view.left, board.left) + 24;
+    const right = Math.min(view.right, board.right) - 24;
+    const top = Math.max(view.top, board.top) + 24;
+    const bottom = Math.min(view.bottom, board.bottom) - 24;
+    for (let y = top; y <= bottom; y += 24)
+      for (let x = left; x <= right; x += 24) {
+        if (Math.abs(x - port.x) < 40 || Math.abs(y - port.y) < 40) continue;
+        const el = document.elementFromPoint(x, y);
+        if (el && el.closest('.viewport') &&
+            !el.closest('.fx-card,.fx-port,.fx-arc,.fx-sum,.fx-anchored-draft-layer,button,input,textarea,select'))
+          return { x, y };
+      }
+    return null;
+  }, port);
+  assert.ok(free, 'empty viewport point exists for a dangling draft');
+  await page.mouse.move(port.x, port.y);
+  await page.mouse.down();
+  await page.mouse.move(free.x, free.y, { steps: 6 });
+  await page.mouse.up();
+  const draftHandle = get('.fw-anchored-draft-handle');
+  await draftHandle.waitFor();
+  assert.ok(await draftHandle.isVisible());
+  const draftId = await draftHandle.getAttribute('data-draft-id');
+  const draftD = () => get('.fw-anchored-draft-preview').getAttribute('d');
+  const assertDraft = async kind => {
+    const d = await draftD();
+    assert.ok(d, 'anchored draft preview has a path');
+    const pts = coords(d);
+    if (kind === 'spline') {
+      assert.ok(d.includes(' C') && !d.includes(' L'), 'anchored spline preview: ' + d);
+    } else if (kind === 'straight') {
+      assert.ok(!d.includes(' C') && d.includes(' L'), 'anchored straight preview: ' + d);
+      assert.equal(pts.length, 2, 'anchored straight preview is one segment: ' + d);
+      assert.ok(pts[0][0] !== pts[1][0] && pts[0][1] !== pts[1][1],
+        'anchored straight preview is diagonal: ' + d);
+    } else {
+      assert.ok(!d.includes(' C') && d.includes(' L'), 'anchored linear preview: ' + d);
+      assert.equal(pts.length, 4, 'anchored linear preview is a box route: ' + d);
+      for (let i = 1; i < pts.length; i++)
+        assert.ok(pts[i][0] === pts[i - 1][0] || pts[i][1] === pts[i - 1][1],
+          'anchored linear leg ' + i + ' is axis-aligned: ' + d);
+    }
+  };
+  const arcsBeforeDraft = await get('.fx-arc').count();
+  await assertDraft('spline');
+  await cycleTo('straight');
+  await assertDraft('straight');
+  assert.equal(await draftHandle.getAttribute('data-draft-id'), draftId, 'draft survives straight cycle');
+  assert.equal(await get('.fx-anchored-draft-anchor').getAttribute('data-from'), 'n1');
+  assert.equal(await get('.fx-arc').count(), arcsBeforeDraft, 'mode cycle adds no wire');
+  await cycleTo('linear');
+  await assertDraft('linear');
+  assert.equal(await draftHandle.getAttribute('data-draft-id'), draftId, 'draft survives linear cycle');
+  assert.equal(await get('.fx-arc').count(), arcsBeforeDraft, 'mode cycle adds no wire');
+  await cycleTo('spline');
+  await assertDraft('spline');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.fw-anchored-draft-handle'));
+  assert.equal(await anchored.getAttribute('aria-pressed'), 'false');
+  await noAudioTraffic();
+
   // Narrow viewport: the control stays in flow, inside and uncovered.
   await page.setViewportSize({ width: 360, height: 640 });
   await button.waitFor();
