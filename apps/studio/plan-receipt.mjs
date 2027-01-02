@@ -11,20 +11,49 @@
 // one outstanding request. A response is accepted only when its echo,
 // run, revision and binding match both the outstanding request and the
 // caller's current running state (in use, phase 'running', no queued
-// plan). Old, reordered, duplicate, malformed, unknown or otherwise
-// unmatched responses never confirm anything: a matching `unknown`
-// withdraws any cached receipt, and a matching `pending` un-confirms.
-// Confirmation is only the native `applied` state for the exact
-// identity; it proves a Mixer apply completed, not hardware playback.
+// plan, no switching/unavailable port and no hold safety coverage).
+// Old, reordered, duplicate, malformed, unknown or otherwise unmatched
+// responses never confirm anything: a matching `unknown` withdraws any
+// cached receipt, and a matching `pending` un-confirms.
+//
+// Freshness is re-judged on every read, not only on delivery. `latest`
+// and `pending` re-check the live owner identity (run, revision,
+// binding) and eligibility each time; a stale cached receipt or
+// outstanding request is cleared and never revives when the owner
+// returns to the same identity — a new query (and a fresh native
+// response) is required. Issuing a new eligible query clears any prior
+// confirmation first, so no old `applied` is visible while waiting, and
+// a throwing post leaves nothing outstanding or cached. A response
+// matching the outstanding query but no longer matching the live owner
+// withdraws both slots; responses for other query numbers are ignored
+// and cannot pollute the new outstanding request. Confirmation is only
+// the native `applied` state for the exact identity; it proves a Mixer
+// apply completed, not hardware playback. The mount owner also calls
+// `invalidate()` on effective plan events (posted mixes, stop/start,
+// hold/hotkey and swap/portStatus admission) so transient safety
+// coverage that ends before the next read cannot resurrect a receipt.
 export const PLAN_RECEIPT_QUERY_MAX = 2147483647;
 
 const STATES = new Set(['pending', 'applied', 'unknown']);
 const FIELDS = new Set(['type', 'run', 'revision', 'state', 'query', 'binding']);
 const isSafeInteger = value => Number.isSafeInteger(value);
 
+// A safety-coverage flag is present when it is a non-empty string, a
+// positive number, `true`, or a non-empty Set/array. Absent means clear.
+function covered(value) {
+  if (value === true) return true;
+  if (typeof value === 'string') return value.length > 0;
+  if (typeof value === 'number') return value > 0;
+  if (value instanceof Set || Array.isArray(value)) return value.size > 0;
+  return false;
+}
+const sameIdentity = (a, b) => a && b &&
+  a.run === b.run && a.revision === b.revision && a.binding === b.binding;
+
 // Normalise the caller's live owner state, or null when the diagnostic
-// must not run: not in use, not running, unknown identity, or a plan
-// still queued to post. `binding` is optional and means 0 when absent.
+// must not run: not in use, not running, unknown identity, a plan still
+// queued to post, a swap in flight, an unavailable port, or hold safety
+// coverage. `binding` is optional and means 0 when absent.
 function currentSnapshot(current) {
   let value;
   try { value = current(); } catch { return null; }
@@ -35,6 +64,7 @@ function currentSnapshot(current) {
   const binding = value.binding ?? 0;
   if (!isSafeInteger(binding) || binding < 0) return null;
   if (value.queued !== false) return null;
+  if (covered(value.switching) || covered(value.unavailable) || covered(value.hold)) return null;
   return { run: value.run, revision: value.revision, binding };
 }
 
@@ -45,15 +75,28 @@ export function createPlanReceiptQuery({ post, current, firstQuery = 1 } = {}) {
   let nextQuery = firstQuery;
   let outstanding = null;
   let cached = null;
+  function invalidate() { outstanding = null; cached = null; }
+  // Re-judge eligibility and identity against the live owner. A
+  // snapshot that is missing or safety-covered clears both slots;
+  // a valid snapshot clears only the slot whose identity moved on.
+  function refresh() {
+    const snapshot = currentSnapshot(current);
+    if (!snapshot) { invalidate(); return null; }
+    if (cached && !sameIdentity(cached, snapshot)) cached = null;
+    if (outstanding && !sameIdentity(outstanding, snapshot)) outstanding = null;
+    return snapshot;
+  }
   function query() {
     const snapshot = currentSnapshot(current);
-    if (!snapshot) return null;
+    if (!snapshot) { invalidate(); return null; }
     if (nextQuery > PLAN_RECEIPT_QUERY_MAX) {
       // Exhausted: fail closed rather than reuse or wrap a sequence.
-      outstanding = null;
-      cached = null;
+      invalidate();
       return null;
     }
+    // Clear any prior confirmation before posting: while this query is
+    // outstanding there is no `applied` receipt to report.
+    cached = null;
     const issued = { query: nextQuery++, ...snapshot };
     outstanding = issued;
     try { post({ action: 'planReceipt', run: issued.run, revision: issued.revision, query: issued.query }); }
@@ -74,15 +117,14 @@ export function createPlanReceiptQuery({ post, current, firstQuery = 1 } = {}) {
     if (data.run !== outstanding.run || data.revision !== outstanding.revision || binding !== outstanding.binding) {
       // A response for another identity must not destroy the outstanding
       // request; only a response matching the outstanding request but
-      // no longer matching the live owner (below) withdraws it.
+      // no longer matching the live owner (below) withdraws it. A
+      // later `pending`/`latest` read re-judges against the live owner
+      // and clears the outstanding request if the identity has moved.
       return null;
     }
     const now = currentSnapshot(current);
-    if (!now) return null;
-    if (now.run !== data.run || now.revision !== data.revision || now.binding !== binding) {
-      outstanding = null;
-      return null;
-    }
+    if (!now) { invalidate(); return null; }
+    if (!sameIdentity(now, { run: data.run, revision: data.revision, binding })) { invalidate(); return null; }
     outstanding = null;
     if (data.state === 'unknown') {
       cached = null;
@@ -97,8 +139,8 @@ export function createPlanReceiptQuery({ post, current, firstQuery = 1 } = {}) {
   return {
     query,
     receive,
-    pending: () => outstanding ? Object.freeze({ ...outstanding }) : null,
-    latest: () => cached,
-    invalidate() { outstanding = null; cached = null; }
+    pending: () => { refresh(); return outstanding ? Object.freeze({ ...outstanding }) : null; },
+    latest: () => { refresh(); return cached; },
+    invalidate
   };
 }
