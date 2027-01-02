@@ -66,6 +66,14 @@ public:
 std::vector<std::uint8_t> batch(std::uint32_t count, std::size_t bytesPerFrame, std::uint8_t fill) {
     return std::vector<std::uint8_t>(static_cast<std::size_t>(count) * bytesPerFrame, fill);
 }
+// Per-byte pattern so the two sources are provably distinct at
+// every byte, not just by a uniform fill value.
+std::vector<std::uint8_t> pattern(std::uint32_t count, std::size_t bytesPerFrame, std::uint8_t seed) {
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(count) * bytesPerFrame);
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+        bytes[i] = static_cast<std::uint8_t>(seed ^ static_cast<std::uint8_t>(i & 0xFF));
+    return bytes;
+}
 bool allZero(const std::vector<std::uint8_t>& bytes) {
     return std::all_of(bytes.begin(), bytes.end(), [](std::uint8_t byte) { return byte == 0; });
 }
@@ -509,6 +517,190 @@ void destructorSealsRunningTakeExactlyOnce() {
     check(programme.seals.size() == 2, "armed destructor touches no sink");
 }
 
+void twoDistinguishableSourcesAndFirstBatchSinkFailure() {
+    // Two sources with distinct per-byte patterns; the host sink
+    // refuses its first append, so the common prefix is zero and
+    // the take must be visibly incomplete, never complete.
+    RecordingSink programme, host;
+    host.failOnCall = 1;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
+    const auto ticket = take.begin(1).second.value();
+    const auto p = pattern(4, 2, 0x11), h = pattern(4, 2, 0x77);
+    check(p != h, "source patterns are distinct");
+    check(!take.push(ticket, framesOf({&p, &h}), 4, 0).ok, "first batch refused by host sink");
+    const CoordinatorStatus failed = take.status();
+    check(failed.phase == CoordinatorPhase::failed, "first-batch sink failure reports failed");
+    check(failed.committedFrames == 0 && failed.multi.has_value() && failed.multi->committed == 0,
+          "common prefix is zero when the first batch fails");
+    check(programme.seals.size() == 1 && programme.seals[0] == 0 &&
+              host.seals.size() == 1 && host.seals[0] == 0,
+          "both sinks sealed exactly once to 0");
+    check(take.finish().error == TakeError::wrong_state, "failed take cannot finish complete");
+}
+
+void twoDistinguishableSourcesKeepPatternsSeparate() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
+    const auto ticket = take.begin(1).second.value();
+    const auto p1 = pattern(4, 2, 0x11), h1 = pattern(4, 2, 0x77);
+    const auto p2 = pattern(4, 2, 0x33), h2 = pattern(4, 2, 0x99);
+    check(take.push(ticket, framesOf({&p1, &h1}), 4, 0).ok, "push first batch");
+    check(take.push(ticket, framesOf({&p2, &h2}), 4, 4).ok, "push second batch");
+    check(programme.appends.size() == 2 && host.appends.size() == 2, "two batches per sink");
+    check(programme.appends[0].bytes == p1 && programme.appends[1].bytes == p2,
+          "programme sink saw only programme patterns");
+    check(host.appends[0].bytes == h1 && host.appends[1].bytes == h2,
+          "host sink saw only host patterns");
+    check(programme.appends[0].bytes != host.appends[0].bytes, "patterns never mixed between sinks");
+    check(take.finish().ok, "finish");
+    checkEq(take.status().committedFrames, 8, "committed 8");
+}
+
+void producerAbortSealsCommonPrefixAndFails() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
+    const auto ticket = take.begin(1).second.value();
+    const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20);
+    check(take.push(ticket, framesOf({&p, &h}), 4, 0).ok, "push before abort");
+    // A stale ticket must not abort: no state change, no seal.
+    check(take.abort(TakeTicket{ticket.generation, ticket.serial + 1}, AbortReason::overflow).error ==
+              TakeError::stale_ticket, "stale ticket cannot abort");
+    check(take.status().phase == CoordinatorPhase::running && programme.seals.empty(),
+          "stale abort leaves the run untouched");
+    check(!take.abort(ticket, AbortReason::overflow).ok, "current ticket aborts the take");
+    const CoordinatorStatus failed = take.status();
+    check(failed.phase == CoordinatorPhase::failed, "producer overflow reports failed");
+    check(failed.error == CoordinatorError::overflow, "abort reason preserved");
+    check(failed.authorizationError == TakeError::fault, "gate failed, not stopped");
+    check(failed.multi.has_value() && failed.multi->committed == 4 && failed.multi->recovered,
+          "abort seals to the committed prefix of 4");
+    check(programme.seals.size() == 1 && programme.seals[0] == 4 && host.seals.size() == 1 &&
+              host.seals[0] == 4, "abort seals each sink exactly once to 4");
+    check(take.finish().error == TakeError::wrong_state, "aborted take cannot finish complete");
+    check(take.abort(ticket, AbortReason::interrupted).error == TakeError::wrong_state,
+          "abort from failed is refused");
+    check(take.stop().ok, "stop resets an aborted take");
+    // A disconnect abort from the next generation behaves the same.
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-2", 2}).ok, "re-arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}}), "take-2", 2).ok, "re-bind");
+    const auto ticket2 = take.begin(2).second.value();
+    check(!take.abort(ticket2, AbortReason::interrupted).ok, "disconnect aborts with no frames");
+    check(take.status().error == CoordinatorError::interrupted, "disconnect reason preserved");
+    check(take.status().committedFrames == 0, "zero frames committed on immediate disconnect");
+}
+
+void abortSealFailureStaysFailedThenSecondStopConfirms() {
+    RecordingSink programme, host;
+    host.failSeal = true;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
+    const auto ticket = take.begin(1).second.value();
+    const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20);
+    check(take.push(ticket, framesOf({&p, &h}), 4, 0).ok, "push before abort");
+    check(!take.abort(ticket, AbortReason::overflow).ok, "abort with a failing seal reports failure");
+    const CoordinatorStatus failed = take.status();
+    check(failed.phase == CoordinatorPhase::failed && failed.error == CoordinatorError::seal,
+          "seal failure on abort stays failed with seal detail");
+    check(failed.multi.has_value() && failed.multi->committed == 4 && !failed.multi->recovered,
+          "core retained: committed 4, not recovered");
+    check(programme.seals.size() == 1 && host.seals.size() == 1, "seal attempted exactly once");
+    check(take.stop().ok, "second stop confirms the reset");
+    check(take.status().phase == CoordinatorPhase::idle, "idle after confirming stop");
+    check(programme.seals.size() == 1 && host.seals.size() == 1, "confirming stop does not reseal");
+}
+
+void preBeginAndPreBindPushesWriteNothing() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20);
+    check(take.push(TakeTicket{}, framesOf({&p, &h}), 4, 0).error == TakeError::wrong_state,
+          "push before arm refused");
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
+    check(take.push(TakeTicket{}, framesOf({&p, &h}), 4, 0).error == TakeError::wrong_state,
+          "push before bind refused");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
+    check(take.push(TakeTicket{}, framesOf({&p, &h}), 4, 0).error == TakeError::wrong_state,
+          "push before begin refused");
+    check(programme.appends.empty() && host.appends.empty() && programme.seals.empty(),
+          "no sink touched before begin");
+    const auto ticket = take.begin(1).second.value();
+    check(take.setMuted(TrackKind::Host, true), "mute host from the first batch");
+    check(take.push(ticket, framesOf({&p, &h}), 4, 0).ok, "push with muted host");
+    check(host.appends[0].bytes.size() == h.size() && allZero(host.appends[0].bytes),
+          "pre-begin mute applies from the first batch only");
+    check(take.finish().ok, "finish");
+}
+
+void muteAppliesFromNextBatchOnly() {
+    RecordingSink programme, host;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
+    const auto ticket = take.begin(1).second.value();
+    const auto p1 = batch(4, 2, 0x10), h1 = batch(4, 2, 0x20);
+    check(take.push(ticket, framesOf({&p1, &h1}), 4, 0).ok, "first batch unmuted");
+    check(host.appends[0].bytes == h1, "host kept real payload before mute");
+    check(take.setMuted(TrackKind::Host, true), "mute host mid-run");
+    const auto p2 = batch(4, 2, 0x11), h2 = batch(4, 2, 0x21);
+    check(take.push(ticket, framesOf({&p2, &h2}), 4, 4).ok, "second batch muted");
+    check(programme.appends[1].bytes == p2, "programme unaffected by host mute");
+    check(host.appends[1].bytes.size() == h2.size() && allZero(host.appends[1].bytes),
+          "muted host receives zeros from the next batch");
+    check(take.setMuted(TrackKind::Host, false), "unmute host");
+    const auto p3 = batch(4, 2, 0x12), h3 = batch(4, 2, 0x22);
+    check(take.push(ticket, framesOf({&p3, &h3}), 4, 8).ok, "third batch unmuted");
+    check(host.appends[2].bytes == h3, "host keeps payload again after unmute");
+    check(take.finish().ok, "finish");
+}
+
+void reopenRejectsOldTicketAndLateFrames() {
+    RecordingSink programme, host, nextProgramme, nextHost;
+    MultiTrackTakeCoordinator take(2);
+    const auto roster = programmeHost();
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-1", 1}).ok, "arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &programme},
+                                   SinkBinding{TrackKind::Host, &host}}), "take-1", 1).ok, "bind");
+    const auto oldTicket = take.begin(1).second.value();
+    const auto p = batch(4, 2, 0x10), h = batch(4, 2, 0x20);
+    check(take.push(oldTicket, framesOf({&p, &h}), 4, 0).ok, "push before stop");
+    check(take.stop().ok, "stop seals the first take");
+    check(take.arm(ArmRequest{TakeSource::LocalForeground, true, roster, "take-2", 2}).ok, "re-arm");
+    check(take.bindSinks(bindings({SinkBinding{TrackKind::Programme, &nextProgramme},
+                                   SinkBinding{TrackKind::Host, &nextHost}}), "take-2", 2).ok, "re-bind");
+    const auto newTicket = take.begin(2).second.value();
+    // Late frames from the old take: the old ticket is stale, and
+    // even the new ticket refuses a stale firstFrame.
+    check(take.push(oldTicket, framesOf({&p, &h}), 4, 0).error == TakeError::stale_ticket,
+          "old ticket rejected in the new take");
+    check(take.push(newTicket, framesOf({&p, &h}), 4, 4).error == TakeError::bad_frame_count,
+          "late firstFrame rejected in the new take");
+    check(take.push(newTicket, framesOf({&p, &h}), 4, 0).ok, "current ticket at frame 0 accepted");
+    check(nextProgramme.appends.size() == 1 && nextHost.appends.size() == 1,
+          "only the in-order batch reached the new sinks");
+    check(take.finish().ok, "finish new take");
+}
+
+
 } // namespace
 
 int main() {
@@ -528,6 +720,13 @@ int main() {
         sinkFailureSeparatesGateAcceptedFromCommonPrefix();
         wrongOrMissingDestinationRejectedBeforeBinding();
         staleGenerationRejectedBeforeBinding();
+        twoDistinguishableSourcesAndFirstBatchSinkFailure();
+        twoDistinguishableSourcesKeepPatternsSeparate();
+        producerAbortSealsCommonPrefixAndFails();
+        abortSealFailureStaysFailedThenSecondStopConfirms();
+        preBeginAndPreBindPushesWriteNothing();
+        muteAppliesFromNextBatchOnly();
+        reopenRejectsOldTicketAndLateFrames();
         destructorSealsRunningTakeExactlyOnce();
         std::cout << "multitrack_take: authorization + common frame order + seal-prefix ok\n";
         return 0;

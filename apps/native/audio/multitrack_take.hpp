@@ -59,6 +59,8 @@ enum class CoordinatorError {
     frame_range,     // Shape / ordering / capacity of a push is invalid.
     sink,            // A sink append failed; the run is failed.
     seal,            // A sink seal failed; completion is forbidden.
+    overflow,        // Producer reported an overrun; the take is failed.
+    interrupted,     // Producer reported a disconnect; the take is failed.
     wrong_state,     // Call not allowed from the current phase.
 };
 
@@ -75,6 +77,12 @@ struct BindResult {
     bool ok = false;
     CoordinatorError error = CoordinatorError::none;
 };
+
+// Why a producer aborted a running take. This is a report from
+// the capture side (overrun / disconnect), not an illegal request:
+// the coordinator does not decide whether the report is true, it
+// only seals what was already committed and marks the take failed.
+enum class AbortReason { overflow, interrupted };
 
 struct CoordinatorStatus {
     CoordinatorPhase phase = CoordinatorPhase::idle;
@@ -350,6 +358,36 @@ public:
         }
         resetToIdle();
         return {true, TakeError::none};
+    }
+
+    // Running only, with the current ticket. The producer reports
+    // an overrun or a disconnect; unlike an illegal push (rejected,
+    // run survives), an accepted abort seals every sink exactly
+    // once through the core to the common prefix committed so far
+    // and fails the take -- never complete. A stale ticket, or a
+    // call from any other phase, changes nothing. A seal failure
+    // keeps the core and the failed state as recovery evidence
+    // (error stays seal, committed prefix retained), exactly as
+    // in cancel()/stop(). The gate is failed, not stopped, so the
+    // failure is distinguishable from a clean cancel.
+    TakeResult abort(TakeTicket ticket, AbortReason reason) {
+        if (phase_ != CoordinatorPhase::running || !multi_.has_value())
+            return {false, TakeError::wrong_state};
+        if (ticket != authorization_.currentTicket())
+            return {false, TakeError::stale_ticket};
+        multi_->cancel();
+        ticket_ = TakeTicket{};
+        if (multi_->status().phase == MultiTrackPhase::cancelled) {
+            authorization_.fail(TakeError::fault);
+            error_ = reason == AbortReason::overflow ? CoordinatorError::overflow
+                                                     : CoordinatorError::interrupted;
+            phase_ = CoordinatorPhase::failed;
+            return {false, TakeError::fault};
+        }
+        error_ = CoordinatorError::seal;
+        authorization_.fail(TakeError::fault);
+        phase_ = CoordinatorPhase::failed;
+        return {false, TakeError::fault};
     }
 
     // Running only, by planned kind. Mute is a frame-core concern:
