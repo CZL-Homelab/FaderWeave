@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { inspect } from 'node:util';
 import { studioMix } from '../packages/routes/studio.mjs';
 import { assignRacks, emptyGraph, withRecorder } from '../packages/routes/workflow.mjs';
 import {
@@ -185,6 +186,7 @@ test('a valid muted selection with closed sends is still accepted without changi
     ]
   });
   assert.doesNotMatch(JSON.stringify(result), /[ol]:[a-f0-9]{64}|target|path|WAV/i);
+  assertFrozenReview(unchanged(input, current => recheckStemSelection(result, current)), result);
 });
 
 test('unallocated buses, missing topologies and missing recorder taps are rejected', () => {
@@ -318,6 +320,20 @@ test('recheck matches the current run, revision and ordered selection and return
   }, current)), null);
   assert.equal(recheckStemSelection({ run: review.run, tracks: review.tracks }, input), null);
   assert.equal(recheckStemSelection({ ...review, target: target('e') }, input), null);
+
+  const forged = Object.freeze({
+    run: review.run,
+    revision: review.revision,
+    tracks: Object.freeze(review.tracks.map(track => Object.freeze({ ...track })))
+  });
+  for (const fake of [
+    structuredClone(review),
+    { ...review },
+    forged,
+    { run: review.run, revision: review.revision, tracks: review.tracks }
+  ]) {
+    assert.equal(unchanged(input, current => recheckStemSelection(fake, current)), null);
+  }
 });
 
 test('recheck rejects old reviews after a same-run revision bump, output swap or selection change', () => {
@@ -350,6 +366,64 @@ test('recheck rejects old reviews after a same-run revision bump, output swap or
     { role: 'Guest', busId: 'bus.A3' }
   ];
   assert.equal(unchanged(selectionChanged, current => recheckStemSelection(beforeSelection, current)), null);
+});
+
+test('recheck rejects same-run same-revision target replacement and label-preserving swaps', () => {
+  const input = fixture();
+  const issued = reviewStemSelection(input);
+  const replaced = structuredClone(input);
+  replaced.mix.buses[0].target = target('e');
+  assert.equal(unchanged(replaced, current => recheckStemSelection(issued, current)), null);
+  assert.deepEqual(issued.tracks, [
+    { role: 'Programme', busId: 'bus.A1' },
+    { role: 'Host', busId: 'bus.A2' }
+  ]);
+  const refreshed = reviewStemSelection(replaced);
+  assert.ok(refreshed);
+  assert.deepEqual(recheckStemSelection(refreshed, replaced), refreshed);
+  assert.equal(recheckStemSelection(issued, replaced), null);
+
+  const swapped = fixture();
+  const beforeSwap = reviewStemSelection(swapped);
+  const programmeTarget = swapped.mix.buses[0].target;
+  swapped.mix.buses[0].target = swapped.mix.buses[1].target;
+  swapped.mix.buses[1].target = programmeTarget;
+  assert.equal(unchanged(swapped, current => recheckStemSelection(beforeSwap, current)), null);
+  const afterSwap = reviewStemSelection(swapped);
+  assert.ok(afterSwap);
+  assert.deepEqual(recheckStemSelection(afterSwap, swapped), afterSwap);
+
+  const three = fixture();
+  three.selection.push({ role: 'Guest', busId: 'bus.A3' });
+  const issuedThree = reviewStemSelection(three);
+  const guestReplaced = structuredClone(three);
+  guestReplaced.mix.buses[2].target = target('e');
+  assert.equal(unchanged(guestReplaced, current => recheckStemSelection(issuedThree, current)), null);
+  assert.ok(reviewStemSelection(guestReplaced));
+});
+
+test('review identity proof stays private in memory and recheck exposes no targets or paths', () => {
+  const input = fixture();
+  const review = reviewStemSelection(input);
+  const rechecked = recheckStemSelection(review, input);
+  for (const result of [review, rechecked]) {
+    assert.ok(result);
+    assert.deepEqual(Object.getOwnPropertyNames(result), ['run', 'revision', 'tracks']);
+    assert.equal(Object.getOwnPropertySymbols(result).length, 0);
+    assert.equal(Object.getOwnPropertySymbols(result.tracks).length, 0);
+    assert.ok(Object.isFrozen(result));
+    assert.ok(Object.isFrozen(result.tracks));
+    for (const track of result.tracks) {
+      assert.deepEqual(Object.getOwnPropertyNames(track), ['role', 'busId']);
+      assert.equal(Object.getOwnPropertySymbols(track).length, 0);
+      assert.ok(Object.isFrozen(track));
+    }
+    for (const leaked of [/[ol]:[a-f0-9]{64}/, /target|path|WAV|proof|weakmap/i]) {
+      assert.doesNotMatch(JSON.stringify(result), leaked);
+      assert.doesNotMatch(inspect(result, { showHidden: true }), leaked);
+    }
+  }
+  assert.deepEqual(rechecked, review);
 });
 
 test('recheck fails closed for a pending queued plan or missing state', () => {

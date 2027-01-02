@@ -233,6 +233,18 @@ target_include_directories(fw_multitrack_native_mixer_tests PRIVATE "${CMAKE_CUR
 target_link_libraries(fw_multitrack_native_mixer_tests PRIVATE fw_mix Threads::Threads)
 add_test(NAME multitrack-native-mixer COMMAND fw_multitrack_native_mixer_tests)
 set_tests_properties(multitrack-native-mixer PROPERTIES TIMEOUT 30)
+# Bounded same-clock stem assembler: header-only over the real
+# MultiTrackStaging and MultiTrackTakeCoordinator, so link the
+# coordinator implementation (multitrack.cpp) and Threads::Threads
+# like the other coordinator-backed test targets. Test-only, no host
+# linkage; the native-mixer target above already covers the real
+# Mixer path and is not duplicated here.
+add_executable(fw_multitrack_assembler_tests ../../tests/desktop/multitrack_assembler_tests.cpp
+    audio/multitrack.cpp)
+target_include_directories(fw_multitrack_assembler_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_multitrack_assembler_tests PRIVATE Threads::Threads)
+add_test(NAME multitrack-assembler COMMAND fw_multitrack_assembler_tests)
+set_tests_properties(multitrack-assembler PROPERTIES TIMEOUT 30)
 add_executable(fw_programme_bench EXCLUDE_FROM_ALL ../../tests/desktop/programme_bench.cpp)
 target_link_libraries(fw_programme_bench PRIVATE fw_mix)
 add_executable(fw_effects_tests ../../tests/desktop/effects_tests.cpp)
