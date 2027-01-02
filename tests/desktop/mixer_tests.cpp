@@ -334,6 +334,224 @@ void rndListenerFailuresPreserveNativeState() {
     check(!mixer->readMeters().resyncs, "native resync after R&D rejection");
 }
 
+// A structurally changed approved graph on one lane drives a swapped/limited
+// native output while the same input also feeds an independent unchanged
+// merge output (native + guest return) and a pure guest return output. Dense
+// binary-fraction samples are compared sample-for-sample against an explicit
+// reference, including the swapped limiter recurrence on the changed lane and
+// exact merged values on the untouched lane/outputs. The changed lane drops
+// its old delayed history and lands new frames at the replacement delay; the
+// untouched outputs remain bit-identical across the plan change.
+void plannedMergeSplitLimiterIsolation() {
+    using LA = LatencyAlignment;
+    using InputId = listener_provenance::InputId;
+    using Binding = ListenerDelaySession::EdgeSourceBinding;
+    using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+    const auto nd = [](unsigned id, LA::NodeClass kind, unsigned proc = 0) {
+        return LA::Node{id, kind, LA::Clock{48000, 1}, proc, 0, false};
+    };
+    const auto joinPlan = [&](unsigned join, unsigned proc) {
+        return LA::compute(
+            {nd(1, LA::NodeClass::passthrough),
+             nd(2, LA::NodeClass::processing, proc),
+             nd(join, LA::NodeClass::passthrough)},
+            {{1, join}, {2, join}});
+    };
+    const auto joinBindings = [&](unsigned join) {
+        return std::vector<Binding>{
+            {1, join, InputId::HostMic}, {2, join, InputId::HostMic}};
+    };
+    constexpr unsigned lane0Frames = 37;
+    constexpr unsigned lane1Frames = 13;
+    auto plan0 = joinPlan(3, lane0Frames);
+    auto plan1 = joinPlan(5, lane1Frames);
+    check(plan0.ok() && plan1.ok(), "merge split initial plans");
+
+    // Replacement graph changes topology (extra processing branch 4 merging
+    // at join 3) and yields 29 frames on edge 1->3, while legal zero/
+    // different compensations also exist on the new edges.
+    auto replacementPlan = LA::compute(
+        {nd(1, LA::NodeClass::passthrough),
+         nd(2, LA::NodeClass::processing, 29),
+         nd(3, LA::NodeClass::passthrough),
+         nd(4, LA::NodeClass::processing, 15)},
+        {{1, 3}, {2, 3}, {1, 4}, {4, 3}});
+    const std::vector<Binding> replacementBindings{
+        {1, 3, InputId::HostMic}, {2, 3, InputId::HostMic},
+        {1, 4, InputId::HostMic}, {4, 3, InputId::HostMic}};
+    unsigned replacementFrames = 0;
+    check(replacementPlan.ok() &&
+          replacementPlan.compensationFor(1, 3, replacementFrames) ==
+              LA::Plan::Lookup::legal &&
+          replacementFrames == 29,
+          "replacement merged graph delay");
+
+    // Same-input split plus real Mixer independent return: input 0 feeds
+    // output 0 (swapped/limited lane) and output 1 (unchanged lane merge with
+    // guest input 3); output 2 is a pure native guest-return path.
+    Matrix mix;
+    mix.inputs = 5;
+    mix.outputs = 4;
+    mix.sends[0][0] = {1.0f, 1.0f};
+    mix.sends[0][1] = {0.25f, 0.25f};
+    mix.sends[3][1] = {0.5f, 0.25f};
+    mix.sends[3][2] = {1.0f, 1.0f};
+    mix.modes[0] = BusMode::swap;
+
+    ObservedListenerDelaySession session;
+    Scope l1(1, session, 0), l2(2, session, 1);
+    check(l1.beginClock() && l2.beginClock(), "merge split clocks");
+    check(l1.configureApproved(1, mix, plan0, joinBindings(3)),
+          "merge split lane 0 plan");
+    check(l2.configureApproved(1, mix, plan1, joinBindings(5)),
+          "merge split lane 1 plan");
+    const auto receipt0 = l1.planReceipt();
+    const auto receipt1 = l2.planReceipt();
+    check(receipt0.valid() && receipt1.valid(), "merge split receipts");
+
+    auto bank0 = std::make_unique<SyncBank>();
+    auto bank1 = std::make_unique<SyncBank>();
+    check(l1.projectNativeAlignment(mix, receipt0, 0, 1, 3, bank0.get()),
+          "merge split native lane 0 projection");
+    check(l2.projectNativeAlignment(mix, receipt1, 1, 1, 5, bank1.get()),
+          "merge split native lane 1 projection");
+    mix.alignment[2] = {0, nullptr, false};
+    check(mix.alignment[0].frames == lane0Frames &&
+          mix.alignment[1].frames == lane1Frames,
+          "merge split native alignments");
+    auto mixer = std::make_unique<Mixer>();
+    mixer->apply(mix);
+    // Projection marks its output for one fresh history; a later apply of
+    // this Matrix must not clear the untouched peer/return outputs again.
+    for (auto& alignment : mix.alignment) alignment.reset = false;
+
+    constexpr unsigned lookahead = 2 * period;
+    constexpr float ceiling = 0.89125094f;
+    const auto hostAt = [](unsigned n) -> Frame {
+        const int l = static_cast<int>((n * 37u + 11u) % 251u) - 125;
+        const int r = static_cast<int>((n * 53u + 7u) % 241u) - 120;
+        return {static_cast<float>(l) / 512.0f,
+                static_cast<float>(r) / 512.0f};
+    };
+    const auto guestAt = [](unsigned n) -> Frame {
+        const int l = static_cast<int>((n * 29u + 3u) % 181u) - 90;
+        const int r = static_cast<int>((n * 17u + 5u) % 191u) - 95;
+        return {static_cast<float>(l) / 1024.0f,
+                static_cast<float>(r) / 1024.0f};
+    };
+
+    // Three full-period zero blocks finish the initial Timeline lookahead
+    // and slew ramp before any nonzero sample enters the reference stream.
+    constexpr unsigned preRoll = 3 * period;
+    std::vector<unsigned> schedule{480, 480, 480};
+    const unsigned pattern[] = {17, 127, 1, 233, 480, 61, 311, 7, 180, 43, 2, 480};
+    unsigned total = preRoll, nextPattern = 0;
+    while (total < 6500) {
+        const unsigned size = pattern[nextPattern++ % (sizeof(pattern) / sizeof(pattern[0]))];
+        schedule.push_back(size);
+        total += size;
+    }
+    unsigned changeFrame = 0;
+    for (unsigned base = 0, index = 0; index < schedule.size(); ++index) {
+        const unsigned next = base + schedule[index];
+        if (changeFrame == 0 && next >= 3000) {
+            changeFrame = next;
+            break;
+        }
+        base = next;
+    }
+    const unsigned spikeInput = changeFrame + period + 17;
+    const unsigned spikePos = spikeInput + lookahead + replacementFrames;
+    const auto hostInput = [&](unsigned n) -> Frame {
+        if (n == spikeInput) return {0.95f, 0.25f};
+        return n < preRoll ? Frame{} : hostAt(n);
+    };
+    const auto guestInput = [&](unsigned n) -> Frame {
+        return n < preRoll ? Frame{} : guestAt(n);
+    };
+    check(changeFrame > 2500 && changeFrame < spikeInput &&
+          total > spikePos + 200,
+          "merge split schedule bounds");
+
+    float limitedGain = 1.0f;
+    unsigned base = 0;
+    bool changed = false;
+    for (const unsigned size : schedule) {
+        std::vector<Frame> in0(size), in3(size);
+        for (unsigned k = 0; k < size; ++k) {
+            const unsigned n = base + k;
+            in0[k] = hostInput(n);
+            in3[k] = guestInput(n);
+        }
+        mixer->capture(0, in0);
+        mixer->capture(3, in3);
+        std::array<std::vector<Frame>, 3> outputs{
+            std::vector<Frame>(size), std::vector<Frame>(size), std::vector<Frame>(size)};
+        for (unsigned output = 0; output < 3; ++output)
+            mixer->render(output, outputs[output]);
+        for (unsigned k = 0; k < size; ++k) {
+            const unsigned pos = base + k;
+
+            // Output 0: split path, swapped then limited. Old 37-frame lane
+            // history must not replay after the 29-frame graph replacement.
+            Frame want0{};
+            if (!changed) {
+                if (pos >= lookahead + lane0Frames)
+                    want0 = hostInput(pos - lookahead - lane0Frames);
+            } else {
+                if (pos >= changeFrame + replacementFrames)
+                    want0 = hostInput(pos - lookahead - replacementFrames);
+            }
+            std::swap(want0.l, want0.r);
+            const float peak = std::max(std::abs(want0.l), std::abs(want0.r));
+            const float wanted = peak > ceiling ? ceiling / peak : 1.0f;
+            limitedGain = std::min(wanted, limitedGain + (1.0f - limitedGain) * 0.000208f);
+            want0.l *= limitedGain;
+            want0.r *= limitedGain;
+            check(outputs[0][k].l == want0.l && outputs[0][k].r == want0.r,
+                  "merge split changed lane frame and limited value");
+
+            // Output 1: unchanged lane 1 merged with the guest return.
+            Frame want1{};
+            if (pos >= lookahead + lane1Frames) {
+                const unsigned n = pos - lookahead - lane1Frames;
+                want1.add(hostInput(n), {0.25f, 0.25f});
+                want1.add(guestInput(n), {0.5f, 0.25f});
+            }
+            check(outputs[1][k].l == want1.l && outputs[1][k].r == want1.r,
+                  "merge split untouched lane and guest return bit-exact");
+
+            // Output 2: independent native guest return at zero alignment.
+            Frame want2{};
+            if (pos >= lookahead) want2 = guestInput(pos - lookahead);
+            check(outputs[2][k].l == want2.l && outputs[2][k].r == want2.r,
+                  "merge split pure guest return bit-exact");
+        }
+        base += size;
+        if (base == changeFrame && !changed) {
+            check(l1.configureApproved(2, mix, replacementPlan, replacementBindings),
+                  "merge split reconfiguration");
+            const auto receipt0b = l1.planReceipt();
+            const auto receipt1b = l2.planReceipt();
+            check(receipt0b.valid() && receipt0b.planOwner != receipt0.planOwner &&
+                  receipt1b == receipt1,
+                  "merge split lane 0 receipt replaced, lane 1 preserved");
+            check(l1.projectNativeAlignment(mix, receipt0b, 0, 1, 3, bank0.get()) &&
+                  mix.alignment[0].frames == replacementFrames &&
+                  mix.alignment[1].frames == lane1Frames &&
+                  mix.alignment[1].storage == bank1.get() &&
+                  !mix.alignment[1].reset && !mix.alignment[2].reset,
+                  "merge split native target-only update");
+            mixer->apply(mix);
+            for (auto& alignment : mix.alignment) alignment.reset = false;
+            changed = true;
+        }
+    }
+    check(changed && base == total && base > spikePos + 100,
+          "merge split coverage");
+    check(!mixer->readMeters().resyncs, "merge split no native resync");
+}
+
 void plannedOutputAlignment() {
     using LA = LatencyAlignment;
     const auto graph = [](unsigned first, unsigned second) {
@@ -1613,6 +1831,7 @@ int main(int argc, char** argv) {
     rndListenerFailuresPreserveNativeState();
     approvedNativeProjectionValidation();
     plannedOutputAlignment();
+    plannedMergeSplitLimiterIsolation();
     outputAlignment();
     replacementHistory();
     channelModes();
