@@ -28,6 +28,20 @@ static_assert([] {
 
 static void pause(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
+// Test-only seam over the bridge's private receipt update: feed a
+// synthetic Status exactly as poll() would, without touching audio.
+namespace fw {
+struct Simulation {
+    static std::uint64_t accepted(StudioBridge& host) {
+        std::lock_guard lock(host.audio.mutex);
+        return host.audio.pendingPlanSerial;
+    }
+    static void feedPlanReceipt(StudioBridge& host, const Status& status) {
+        host.updatePlanReceipt(status);
+    }
+};
+} // namespace fw
+
 static bool programmeControl() {
     using fw::json::Value;
     unsigned epoch = 0, messages = 0;
@@ -116,19 +130,26 @@ static bool compressorLevels() {
 static bool planReceiptDiagnostic() {
     using fw::json::Value;
     std::wstring receiptState, badReply;
+    unsigned echoedQuery = 0, querySequence = 0;
     int rejected = 0;
     fw::StudioBridge bridge([&](std::wstring_view text) {
         if (text.find(L"rejected") != text.npos) ++rejected;
         const auto data = Value::parse(text);
         if (data[L"type"].string() != L"planReceipt") return;
         receiptState = data[L"state"].string();
-        if (data.size() != 4 || receiptState != L"unknown" && receiptState != L"pending" &&
-            receiptState != L"applied" || text.find(L"serial") != text.npos) badReply = text;
+        echoedQuery = data.find(L"query") ? static_cast<unsigned>(data[L"query"].number()) : 0;
+        if ((data.size() != 4 && data.size() != 5 && data.size() != 6) || (receiptState != L"unknown" &&
+            receiptState != L"pending" && receiptState != L"applied") ||
+            text.find(L"serial") != text.npos) badReply = text;
     }, {}, true);
     auto query = [&](unsigned run, unsigned revision) {
         receiptState.clear();
+        echoedQuery = 0;
+        const unsigned sent = ++querySequence;
         bridge.request(L"{\"action\":\"planReceipt\",\"run\":" + std::to_wstring(run) +
-                       L",\"revision\":" + std::to_wstring(revision) + L"}");
+                       L",\"revision\":" + std::to_wstring(revision) +
+                       L",\"query\":" + std::to_wstring(sent) + L"}");
+        if (echoedQuery != sent) badReply = L"query echo mismatch";
         return receiptState;
     };
     auto startRun = [&](unsigned run) {
@@ -156,12 +177,17 @@ static bool planReceiptDiagnostic() {
     if (query(1, 0) != L"unknown" || query(1, 1) != L"unknown") return false;
     for (const auto* malformed : {
             L"{\"action\":\"planReceipt\",\"run\":1}",
-            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":\"bad\"}",
-            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1.5}",
-            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":-1}",
-            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1,\"slot\":1}",
-            L"{\"action\":\"planReceipt\",\"run\":2,\"revision\":1}",
-            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":99}"}) {
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":\"bad\",\"query\":7}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1.5,\"query\":7}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":-1,\"query\":7}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1,\"query\":0}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1,\"query\":\"bad\"}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1,\"query\":1.5}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1,\"query\":2147483648}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1,\"query\":7,\"slot\":1}",
+            L"{\"action\":\"planReceipt\",\"run\":2,\"revision\":1,\"query\":7}",
+            L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":99,\"query\":7}"}) {
         receiptState.clear();
         bridge.request(malformed);
         if (receiptState != L"unknown") return false;
@@ -186,6 +212,49 @@ static bool planReceiptDiagnostic() {
     if (query(1, 4) != L"unknown") return false;
     mix(1, 5, true);
     if (query(1, 5) != L"pending" || !waitApplied(1, 5)) return false;
+    // Non-sticky confirmation: feed synthetic statuses through the same
+    // updatePlanReceipt seam poll() uses. A prior `applied` must not
+    // survive a lagging applied receipt, a lost (0) receipt, a
+    // superseded accepted serial, or a phase change; opening stays
+    // pending even on exact receipts. Real polls re-confirm only when
+    // the live status is again exactly applied.
+    auto feed = [&](fw::Phase phase, std::uint64_t accepted, std::uint64_t applied) {
+        fw::Status status;
+        status.phase = phase;
+        status.planAccepted = accepted;
+        status.planApplied = applied;
+        fw::Simulation::feedPlanReceipt(bridge, status);
+    };
+    auto serial = fw::Simulation::accepted(bridge);
+    if (serial < 2) return false;
+    feed(fw::Phase::running, serial, serial - 1);
+    if (query(1, 5) != L"pending") return false;
+    if (!waitApplied(1, 5)) return false;
+    feed(fw::Phase::opening, serial, serial);
+    if (query(1, 5) != L"pending") return false;
+    if (!waitApplied(1, 5)) return false;
+    feed(fw::Phase::running, 0, 0);
+    if (query(1, 5) != L"unknown") return false;
+    mix(1, 6, true);
+    if (!waitApplied(1, 6)) return false;
+    serial = fw::Simulation::accepted(bridge);
+    feed(fw::Phase::running, serial + 1, serial + 1);
+    if (query(1, 6) != L"unknown") return false;
+    mix(1, 7, true);
+    if (!waitApplied(1, 7)) return false;
+    serial = fw::Simulation::accepted(bridge);
+    feed(fw::Phase::closing, serial, serial);
+    if (query(1, 7) != L"unknown") return false;
+    mix(1, 8, true);
+    if (!waitApplied(1, 8)) return false;
+    serial = fw::Simulation::accepted(bridge);
+    feed(fw::Phase::idle, serial, serial);
+    if (query(1, 8) != L"unknown") return false;
+    mix(1, 9, true);
+    if (!waitApplied(1, 9)) return false;
+    serial = fw::Simulation::accepted(bridge);
+    feed(fw::Phase::failed, serial, serial);
+    if (query(1, 9) != L"unknown") return false;
     bridge.stop();
     for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
     if (bridge.active() || query(1, 5) != L"unknown") return false;
