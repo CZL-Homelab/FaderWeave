@@ -132,6 +132,148 @@ void actualIsolationUsesInterviewMask() {
     check(!assess(matrix, 3)->isolated, "L3 forbidden phone route rejected");
 }
 
+void conservativeMaskRequiresTrustShapeAndIsolation() {
+    using fw::listener_provenance::ListenerConfig;
+    const auto configFor = [](unsigned listener, bool probe, bool rehearsal) {
+        return ListenerConfig{listener, probe, rehearsal};
+    };
+
+    // Every listener x all 32 open masks on a clean, isolated 5x4 probe.
+    for (unsigned listener = 1; listener <= 4; ++listener) {
+        const auto policy = policyFor(listener);
+        check(policy.has_value(), "policy present");
+        const unsigned bothAllowed =
+            ~policy->interviewMask & ~policy->rdMask & allInputs;
+        const auto trustedConfig = configFor(listener, true, true);
+        for (unsigned openMask = 0; openMask <= allInputs; ++openMask) {
+            const auto result =
+                conservativeAllowedMask(probeMatrix(), trustedConfig, openMask);
+            check(result.has_value(), "clean trusted probe returns conservative mask");
+            check(*result == (openMask & bothAllowed),
+                  "conservative mask is openMask intersected with both allowed sets");
+            check((*result & ~openMask) == 0, "conservative mask never adds inputs");
+            check((*result & policy->interviewMask) == 0,
+                  "conservative mask respects actual Interview exclusion");
+            check((*result & policy->rdMask) == 0,
+                  "conservative mask respects R&D exclusion");
+        }
+
+        // When the matrix itself uses every caller-open bit on this listener,
+        // actual Interview isolation decides whether a mask is returned at all.
+        for (unsigned openMask = 0; openMask <= allInputs; ++openMask) {
+            const auto result = conservativeAllowedMask(
+                withOpen(listener, openMask), trustedConfig, openMask);
+            if ((openMask & policy->interviewMask) == 0) {
+                check(result.has_value(), "isolated matrix returns conservative mask");
+                check(*result == (openMask & bothAllowed),
+                      "isolated matrix mask matches both allowed sets");
+            } else {
+                check(!result.has_value(),
+                      "non-isolated matrix fails closed despite valid mask");
+            }
+        }
+    }
+
+    // L3 self/phone and OBS are excluded by Interview; tablet/player by R&D.
+    {
+        const auto policy = policyFor(3);
+        check(policy.has_value(), "L3 policy present");
+        const auto config = configFor(3, true, true);
+        for (unsigned openMask = 0; openMask <= allInputs; ++openMask) {
+            const auto result = conservativeAllowedMask(probeMatrix(), config, openMask);
+            check(result.has_value(), "L3 clean probe returns mask");
+            check(*result == (openMask & bit(0)),
+                  "L3 only host mic can survive both rules");
+            if (openMask & (phone | obs)) {
+                check(!conservativeAllowedMask(withOpen(3, openMask), config, openMask),
+                      "L3 phone/OBS route fails actual isolation");
+            }
+        }
+        check(!conservativeAllowedMask(withOpen(3, phone), config, allInputs),
+              "L3 phone matrix rejected");
+        check(!conservativeAllowedMask(withOpen(3, obs), config, allInputs),
+              "L3 OBS matrix rejected");
+        const auto tabletOnly = conservativeAllowedMask(
+            withOpen(3, tablet), config, tablet | obs);
+        check(tabletOnly.has_value() && *tabletOnly == 0,
+              "L3 R&D-excluded tablet is not in conservative mask");
+    }
+
+    // L4 self/tablet and OBS are excluded by Interview; OBS/player by R&D.
+    {
+        const auto policy = policyFor(4);
+        check(policy.has_value(), "L4 policy present");
+        const auto config = configFor(4, true, true);
+        for (unsigned openMask = 0; openMask <= allInputs; ++openMask) {
+            const auto result = conservativeAllowedMask(probeMatrix(), config, openMask);
+            check(result.has_value(), "L4 clean probe returns mask");
+            check(*result == (openMask & (bit(0) | bit(1))),
+                  "L4 only host mic and phone survive both rules");
+            if (openMask & (tablet | obs)) {
+                check(!conservativeAllowedMask(withOpen(4, openMask), config, openMask),
+                      "L4 tablet/OBS route fails actual isolation");
+            }
+        }
+        check(!conservativeAllowedMask(withOpen(4, tablet), config, allInputs),
+              "L4 tablet matrix rejected");
+        check(!conservativeAllowedMask(withOpen(4, obs), config, allInputs),
+              "L4 OBS matrix rejected");
+        const auto obsOnly = conservativeAllowedMask(
+            withOpen(4, allInputs & ~policy->interviewMask), config, obs | player);
+        check(obsOnly.has_value() && *obsOnly == 0,
+              "L4 R&D-excluded OBS/player leave empty conservative mask");
+    }
+
+    // L2 Interview allows player but R&D excludes it: intersection drops it.
+    {
+        const auto config = configFor(2, true, true);
+        const auto result = conservativeAllowedMask(withOpen(2, player), config, allInputs);
+        check(result.has_value(), "L2 player matrix is actually isolated");
+        check(*result == (allInputs & ~player), "L2 conservative mask drops R&D player");
+    }
+
+    // Trust, listener, mask width and matrix shape all fail closed.
+    for (unsigned listener = 1; listener <= 4; ++listener) {
+        check(!conservativeAllowedMask(probeMatrix(), configFor(listener, false, true),
+                                       allInputs),
+              "probe=false rejected");
+        check(!conservativeAllowedMask(probeMatrix(), configFor(listener, true, false),
+                                       allInputs),
+              "rehearsal=false rejected");
+        check(!conservativeAllowedMask(probeMatrix(), configFor(listener, false, false),
+                                       allInputs),
+              "untrusted config rejected");
+    }
+    for (unsigned listener : {0u, 5u, 99u, ~0u}) {
+        const auto config = configFor(listener, true, true);
+        check(!conservativeAllowedMask(probeMatrix(), config, allInputs),
+              "unknown listener rejected by trusted gate");
+    }
+    for (unsigned mask : {allInputs + 1u, 0x20u, 0x3fu, 0xffu, ~0u}) {
+        check(!conservativeAllowedMask(probeMatrix(), configFor(3, true, true), mask),
+              "open mask wider than five inputs rejected");
+    }
+    struct Shape { unsigned inputs, outputs; };
+    const Shape bad[] = {{4, 4}, {5, 3}, {5, 5}, {6, 4}, {0, 0}, {8, 8}};
+    for (const auto& shape : bad) {
+        Matrix matrix;
+        matrix.inputs = shape.inputs;
+        matrix.outputs = shape.outputs;
+        check(!conservativeAllowedMask(matrix, configFor(3, true, true), allInputs),
+              "wrong matrix shape rejected even when trusted and isolated");
+    }
+    // A forbidden route into the target column fails closed even if another
+    // column is appropriately routed.
+    Matrix wrong = probeMatrix();
+    open(wrong, 1, 2); // phone to L3
+    check(!conservativeAllowedMask(wrong, configFor(3, true, true), phone),
+          "forbidden route into target column rejected");
+    Matrix other = probeMatrix();
+    open(other, 1, 0); // phone to L1, not L3
+    const auto otherResult = conservativeAllowedMask(other, configFor(3, true, true), allInputs);
+    check(otherResult.has_value(), "wrong listener column does not block L3 comparison");
+}
+
 void rejectsUnknownListenerAndShape() {
     check(assess(probeMatrix(), 1).has_value(), "valid 5x4 baseline accepted");
     check(!assess(probeMatrix(), 0).has_value(), "listener 0 rejected");
@@ -153,6 +295,7 @@ int main() {
     try {
         masksAndDifference();
         actualIsolationUsesInterviewMask();
+        conservativeMaskRequiresTrustShapeAndIsolation();
         rejectsUnknownListenerAndShape();
         std::cout << "listener policy parity: masks, difference, isolation, rejection ok\n";
     } catch (const std::exception& error) {
