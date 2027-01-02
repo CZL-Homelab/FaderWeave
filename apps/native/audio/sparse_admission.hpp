@@ -127,13 +127,13 @@ inline std::optional<TierBudget> tierBudget(int tier) {
     return std::nullopt;
 }
 
-struct Channel {
+struct SparseChannel {
     std::uint32_t id = 0; // Stable serial id (JS "c<id>"); never reused.
     ChannelKind kind = ChannelKind::Input;
     std::string label;
     std::string binding; // Synthetic binding text only; never a device identity.
     bool muted = false;
-    bool operator==(const Channel&) const = default;
+    bool operator==(const SparseChannel&) const = default;
 };
 
 struct Edge {
@@ -208,7 +208,7 @@ public:
     std::uint32_t nextSerial() const noexcept { return nextSerial_; }
     bool stopped() const noexcept { return stopped_; }
     std::size_t edgeCount() const noexcept { return edges_.size(); }
-    const std::vector<Channel>& channels() const noexcept { return channels_; }
+    const std::vector<SparseChannel>& channels() const noexcept { return channels_; }
     const std::vector<std::uint32_t>& display() const noexcept { return display_; }
     const std::vector<Edge>& edges() const noexcept { return edges_; }
     const std::vector<std::uint32_t>& retired() const noexcept { return retired_; }
@@ -246,8 +246,8 @@ private:
     friend AdmissionOutcome stop(const SparseState&);
     friend AdmissionOutcome start(const SparseState&);
 
-    const Channel* findChannel(std::uint32_t id) const noexcept;
-    Channel* findChannelMut(std::uint32_t id) noexcept;
+    const SparseChannel* findChannel(std::uint32_t id) const noexcept;
+    SparseChannel* findChannelMut(std::uint32_t id) noexcept;
     const Edge* findEdge(std::uint32_t from, std::uint32_t to) const noexcept;
     std::size_t fanInCount(std::uint32_t to) const noexcept;
     std::size_t countKind(ChannelKind kind) const noexcept;
@@ -256,7 +256,7 @@ private:
     std::uint32_t nextSerial_ = 1; // Monotonic; ids are never reused.
     bool stopped_ = true;          // A router starts stopped, as in Studio.
     std::uint64_t revision_ = 0;
-    std::vector<Channel> channels_;              // Bounded by inputs + outputs.
+    std::vector<SparseChannel> channels_;              // Bounded by inputs + outputs.
     std::vector<std::uint32_t> display_;         // Same ids as channels_, in display order.
     std::vector<Edge> edges_;                    // Bounded by budget_.edges.
     std::vector<std::uint32_t> retired_;         // Bounded by inputs + outputs.
@@ -313,10 +313,10 @@ inline AdmissionOutcome success(SparseState draft) {
 inline GateReason gateReasonFor(const SparseState& state, const Edge& edge) {
     if (state.stopped()) return GateReason::Stopped;
     if (!edge.enabled) return GateReason::Disconnected;
-    for (const Channel& channel : state.channels())
+    for (const SparseChannel& channel : state.channels())
         if (channel.id == edge.from && channel.muted) return GateReason::Muted;
     if (edge.gain <= -60.0) return GateReason::SendOff;
-    for (const Channel& channel : state.channels())
+    for (const SparseChannel& channel : state.channels())
         if (channel.id == edge.to && channel.muted) return GateReason::BusMuted;
     return GateReason::Open;
 }
@@ -475,7 +475,7 @@ inline Summary summarize(const SparseState& state) {
     summary.channels = state.channels().size();
     summary.edges = state.edgeCount();
     summary.revision = state.revision();
-    for (const Channel& channel : state.channels())
+    for (const SparseChannel& channel : state.channels())
         if (channel.kind == ChannelKind::Input) ++summary.inputs;
     summary.outputs = summary.channels - summary.inputs;
     for (const Edge& edge : state.edges()) {
@@ -488,14 +488,14 @@ inline Summary summarize(const SparseState& state) {
 
 // --- SparseState in-place draft helpers (free functions above own the
 // immutable boundary; these mutate a draft copy only). ---
-inline const Channel* SparseState::findChannel(std::uint32_t id) const noexcept {
-    for (const Channel& channel : channels_)
+inline const SparseChannel* SparseState::findChannel(std::uint32_t id) const noexcept {
+    for (const SparseChannel& channel : channels_)
         if (channel.id == id) return &channel;
     return nullptr;
 }
 
-inline Channel* SparseState::findChannelMut(std::uint32_t id) noexcept {
-    for (Channel& channel : channels_)
+inline SparseChannel* SparseState::findChannelMut(std::uint32_t id) noexcept {
+    for (SparseChannel& channel : channels_)
         if (channel.id == id) return &channel;
     return nullptr;
 }
@@ -515,7 +515,7 @@ inline std::size_t SparseState::fanInCount(std::uint32_t to) const noexcept {
 
 inline std::size_t SparseState::countKind(ChannelKind kind) const noexcept {
     std::size_t count = 0;
-    for (const Channel& channel : channels_)
+    for (const SparseChannel& channel : channels_)
         if (channel.kind == kind) ++count;
     return count;
 }
@@ -531,7 +531,7 @@ inline AdmissionError SparseState::addChannelInPlace(ChannelKind kind, std::stri
     if (nextSerial_ == 0) return AdmissionError::Serial; // Exhausted sentinel.
     const std::uint32_t id = nextSerial_;
     nextSerial_ = id == std::numeric_limits<std::uint32_t>::max() ? 0 : id + 1;
-    Channel channel;
+    SparseChannel channel;
     channel.id = id;
     channel.kind = kind;
     channel.label = detail::cleanText(std::move(label), 40);
@@ -551,7 +551,7 @@ inline AdmissionError SparseState::removeChannelInPlace(std::uint32_t id) {
                                 }),
                  edges_.end());
     channels_.erase(std::remove_if(channels_.begin(), channels_.end(),
-                                   [id](const Channel& channel) { return channel.id == id; }),
+                                   [id](const SparseChannel& channel) { return channel.id == id; }),
                     channels_.end());
     display_.erase(std::remove(display_.begin(), display_.end(), id), display_.end());
     // Bounded retired log: keep only the most recent inputs + outputs ids.
@@ -562,7 +562,7 @@ inline AdmissionError SparseState::removeChannelInPlace(std::uint32_t id) {
 }
 
 inline AdmissionError SparseState::renameChannelInPlace(std::uint32_t id, std::string label) {
-    Channel* channel = findChannelMut(id);
+    SparseChannel* channel = findChannelMut(id);
     if (!channel) return AdmissionError::UnknownChannel;
     channel->label = detail::cleanText(std::move(label), 40);
     ++revision_;
@@ -571,7 +571,7 @@ inline AdmissionError SparseState::renameChannelInPlace(std::uint32_t id, std::s
 
 inline AdmissionError SparseState::reassignChannelInPlace(std::uint32_t id,
                                                           const ChannelPatch& patch) {
-    Channel* channel = findChannelMut(id);
+    SparseChannel* channel = findChannelMut(id);
     if (!channel) return AdmissionError::UnknownChannel;
     if (patch.binding && patch.binding->size() > 260) return AdmissionError::Binding;
     if (patch.label) channel->label = detail::cleanText(*patch.label, 40);
@@ -595,8 +595,8 @@ inline AdmissionError SparseState::reorderChannelsInPlace(std::span<const std::u
 }
 
 inline AdmissionError SparseState::appendSendInPlace(const SendRequest& request) {
-    const Channel* source = findChannel(request.from);
-    const Channel* target = findChannel(request.to);
+    const SparseChannel* source = findChannel(request.from);
+    const SparseChannel* target = findChannel(request.to);
     if (!source || !target) return AdmissionError::UnknownChannel;
     if (source->kind != ChannelKind::Input || target->kind != ChannelKind::Output)
         return AdmissionError::Direction;
@@ -631,7 +631,7 @@ inline AdmissionError SparseState::setEdgeInPlace(std::uint32_t from, std::uint3
 }
 
 inline AdmissionError SparseState::setMutedInPlace(std::uint32_t id, bool muted) {
-    Channel* channel = findChannelMut(id);
+    SparseChannel* channel = findChannelMut(id);
     if (!channel) return AdmissionError::UnknownChannel;
     channel->muted = muted;
     ++revision_;

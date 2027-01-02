@@ -284,7 +284,7 @@ private:
         std::size_t outputCount = 0;
         const auto& channels = state.channels();
         if (channels.size() > budget->inputs + budget->outputs) return false;
-        for (const Channel& channel : channels) {
+        for (const SparseChannel& channel : channels) {
             if (channel.id == 0) return false;
             if (static_cast<std::uint8_t>(channel.kind) > static_cast<std::uint8_t>(ChannelKind::Output))
                 return false;

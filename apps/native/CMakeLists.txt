@@ -42,6 +42,12 @@ add_executable(fw_listener_provenance_tests ../../tests/desktop/listener_provena
 target_include_directories(fw_listener_provenance_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME listener-provenance COMMAND fw_listener_provenance_tests)
 set_tests_properties(listener-provenance PROPERTIES TIMEOUT 30)
+# Header-only listener policy parity comparison: test-only entry, linked
+# into no library or host, like listener-provenance above.
+add_executable(fw_listener_policy_parity_tests ../../tests/desktop/listener_policy_parity_tests.cpp)
+target_include_directories(fw_listener_policy_parity_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME listener-policy-parity COMMAND fw_listener_policy_parity_tests)
+set_tests_properties(listener-policy-parity PROPERTIES TIMEOUT 30)
 # Header-only latency alignment planner: test-only entry, linked into no
 # library or host, like listener-provenance above.
 add_executable(fw_latency_alignment_tests ../../tests/desktop/latency_alignment_tests.cpp)
@@ -66,12 +72,24 @@ add_executable(fw_listener_delay_session_tests ../../tests/desktop/listener_dela
 target_include_directories(fw_listener_delay_session_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME listener-delay-session COMMAND fw_listener_delay_session_tests)
 set_tests_properties(listener-delay-session PROPERTIES TIMEOUT 30)
+# Header-only observed listener delay adapter: test-only entry, linked into
+# no library or host, like listener-delay-session above.
+add_executable(fw_observed_listener_delay_session_tests ../../tests/desktop/observed_listener_delay_session_tests.cpp)
+target_include_directories(fw_observed_listener_delay_session_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME observed-listener-delay-session COMMAND fw_observed_listener_delay_session_tests)
+set_tests_properties(observed-listener-delay-session PROPERTIES TIMEOUT 30)
 # Header-only echo reference admission policy: test-only entry, linked into
 # no library or host, like listener-delay-session above.
 add_executable(fw_echo_reference_admission_tests ../../tests/desktop/echo_reference_admission_tests.cpp)
 target_include_directories(fw_echo_reference_admission_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME echo-reference-admission COMMAND fw_echo_reference_admission_tests)
 set_tests_properties(echo-reference-admission PROPERTIES TIMEOUT 30)
+# Header-only echo-reference capture timing check: test-only entry, linked
+# into no library or host, like echo-reference-admission above.
+add_executable(fw_echo_reference_capture_timing_tests ../../tests/desktop/echo_reference_capture_timing_tests.cpp)
+target_include_directories(fw_echo_reference_capture_timing_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME echo-reference-capture-timing COMMAND fw_echo_reference_capture_timing_tests)
+set_tests_properties(echo-reference-capture-timing PROPERTIES TIMEOUT 30)
 # Header-only take authorization gate: test-only entry, linked into no
 # library or host, like echo-reference-admission above.
 add_executable(fw_take_authorization_tests ../../tests/desktop/take_authorization_tests.cpp)
@@ -102,6 +120,35 @@ add_executable(fw_sparse_block_publisher_tests ../../tests/desktop/sparse_block_
 target_include_directories(fw_sparse_block_publisher_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME sparse-block-publisher COMMAND fw_sparse_block_publisher_tests)
 set_tests_properties(sparse-block-publisher PROPERTIES TIMEOUT 30)
+# Native Matrix -> SparseState shadow adapter: test-only entry. The rejection
+# fixture calls fx::Draft/Plan from fw_mix; it is never linked into fw_mix,
+# a host library or an application.
+add_executable(fw_sparse_matrix_shadow_tests ../../tests/desktop/sparse_matrix_shadow_tests.cpp)
+target_include_directories(fw_sparse_matrix_shadow_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_sparse_matrix_shadow_tests PRIVATE fw_mix)
+add_test(NAME sparse-matrix-shadow COMMAND fw_sparse_matrix_shadow_tests)
+set_tests_properties(sparse-matrix-shadow PROPERTIES TIMEOUT 30)
+# Single-owner shadow session over the shadow adapter and block publisher:
+# test-only entry, linked into no library or host.
+add_executable(fw_sparse_matrix_shadow_session_tests ../../tests/desktop/sparse_matrix_shadow_session_tests.cpp)
+target_include_directories(fw_sparse_matrix_shadow_session_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_sparse_matrix_shadow_session_tests PRIVATE fw_mix)
+add_test(NAME sparse-matrix-shadow-session COMMAND fw_sparse_matrix_shadow_session_tests)
+set_tests_properties(sparse-matrix-shadow-session PROPERTIES TIMEOUT 30)
+# Native Mixer vs shadow session steady-state parity: links the real fw_mix
+# library; device-free and host-free.
+add_executable(fw_sparse_matrix_native_parity_tests ../../tests/desktop/sparse_matrix_native_parity_tests.cpp)
+target_include_directories(fw_sparse_matrix_native_parity_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_sparse_matrix_native_parity_tests PRIVATE fw_mix)
+add_test(NAME sparse-matrix-native-parity COMMAND fw_sparse_matrix_native_parity_tests)
+set_tests_properties(sparse-matrix-native-parity PROPERTIES TIMEOUT 30)
+# Header-only reviewed Patch identity binding for the shadow roster: test-only
+# entry, linked into no library or host. Device-free synthetic data only.
+add_executable(fw_sparse_patch_identity_tests ../../tests/desktop/sparse_patch_identity_tests.cpp)
+target_include_directories(fw_sparse_patch_identity_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_sparse_patch_identity_tests PRIVATE fw_mix)
+add_test(NAME sparse-patch-identity COMMAND fw_sparse_patch_identity_tests)
+set_tests_properties(sparse-patch-identity PROPERTIES TIMEOUT 30)
 # Optional cost measurement for the sparse execution core. Excluded
 # from default builds and from CTest; build the named target on the
 # machine to be measured and run the binary directly (see its header).
@@ -109,6 +156,9 @@ add_executable(fw_sparse_execution_bench EXCLUDE_FROM_ALL ../../tests/desktop/sp
 target_include_directories(fw_sparse_execution_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(fw_sparse_execution_bench PRIVATE FW_BENCH_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
 
+# Existing synthetic ducking pressure target. Its guest shadow-boundary
+# checks use in-memory synthetic matrices only, so no duplicate CTest entry
+# or executable is registered.
 add_executable(fw_ducking_tests ../../tests/desktop/ducking_tests.cpp)
 target_link_libraries(fw_ducking_tests PRIVATE fw_mix Threads::Threads)
 add_test(NAME ducking COMMAND fw_ducking_tests)
@@ -133,6 +183,13 @@ add_executable(fw_true_peak_tests ../../tests/desktop/true_peak_tests.cpp)
 target_link_libraries(fw_true_peak_tests PRIVATE fw_mix)
 add_test(NAME true_peak COMMAND fw_true_peak_tests)
 set_tests_properties(true_peak PROPERTIES TIMEOUT 30)
+# Native denoise fixed-window probe: device-free synthetic test-only entry,
+# linked into no library or host.
+add_executable(fw_native_denoise_window_tests ../../tests/desktop/native_denoise_window_tests.cpp)
+target_include_directories(fw_native_denoise_window_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_native_denoise_window_tests PRIVATE fw_mix)
+add_test(NAME native-denoise-window COMMAND fw_native_denoise_window_tests)
+set_tests_properties(native-denoise-window PROPERTIES TIMEOUT 30)
 # R&D isolation: the multitrack core is not part of fw_mix or any host
 # library. Its test target compiles the core directly, so nothing in
 # production links it until a separate, reviewed integration lands.
@@ -168,6 +225,26 @@ target_include_directories(fw_multitrack_writer_tests PRIVATE "${CMAKE_CURRENT_S
 target_link_libraries(fw_multitrack_writer_tests PRIVATE Threads::Threads)
 add_test(NAME multitrack-writer COMMAND fw_multitrack_writer_tests)
 set_tests_properties(multitrack-writer PROPERTIES TIMEOUT 30)
+# Synthetic Mixer-to-multitrack acceptance: real fw_mix Mixer plus the
+# header-only staging/writer/coordinator path. Test-only, no host linkage.
+add_executable(fw_multitrack_native_mixer_tests ../../tests/desktop/multitrack_native_mixer_tests.cpp
+    audio/multitrack.cpp)
+target_include_directories(fw_multitrack_native_mixer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_multitrack_native_mixer_tests PRIVATE fw_mix Threads::Threads)
+add_test(NAME multitrack-native-mixer COMMAND fw_multitrack_native_mixer_tests)
+set_tests_properties(multitrack-native-mixer PROPERTIES TIMEOUT 30)
+# Bounded same-clock stem assembler: header-only over the real
+# MultiTrackStaging and MultiTrackTakeCoordinator, so link the
+# coordinator implementation (multitrack.cpp) and Threads::Threads
+# like the other coordinator-backed test targets. Test-only, no host
+# linkage; the native-mixer target above already covers the real
+# Mixer path and is not duplicated here.
+add_executable(fw_multitrack_assembler_tests ../../tests/desktop/multitrack_assembler_tests.cpp
+    audio/multitrack.cpp)
+target_include_directories(fw_multitrack_assembler_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_multitrack_assembler_tests PRIVATE Threads::Threads)
+add_test(NAME multitrack-assembler COMMAND fw_multitrack_assembler_tests)
+set_tests_properties(multitrack-assembler PROPERTIES TIMEOUT 30)
 add_executable(fw_programme_bench EXCLUDE_FROM_ALL ../../tests/desktop/programme_bench.cpp)
 target_link_libraries(fw_programme_bench PRIVATE fw_mix)
 add_executable(fw_effects_tests ../../tests/desktop/effects_tests.cpp)
