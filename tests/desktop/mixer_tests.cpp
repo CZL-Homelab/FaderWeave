@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "audio/mixer.hpp"
 #include "audio/latency_alignment.hpp"
+#include "audio/listener_delay_session.hpp"
+#include "audio/observed_listener_delay_session.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -91,6 +93,245 @@ void signalPaths() {
 // variable block sizes must land on their exact global frames. A lane change
 // clears only its own output alignment: the peer's pending delay ring and the
 // guest-return source queue survive and emit on their original frames.
+// Device-independent listener-delay R&D has no production wiring. When an
+// R&D attempt is unsupported, misbound or over budget, the existing native
+// Mixer control and both output delay histories stay authoritative and
+// untouched; the raw R&D session preserves its old lane history and the
+// observed adapter invalidates only its target lane. Existing synthetic
+// guest/return no-duck coverage remains in ducking_tests and is not duplicated.
+void rndListenerFailuresPreserveNativeState() {
+    using LA = LatencyAlignment;
+    using InputId = listener_provenance::InputId;
+    using Config = listener_provenance::ListenerConfig;
+    using Binding = ListenerDelaySession::EdgeSourceBinding;
+    const auto nd = [](unsigned id, LA::NodeClass kind, unsigned proc = 0) {
+        return LA::Node{id, kind, LA::Clock{48000, 1}, proc, 0, false};
+    };
+    const auto delayPlan = [&](unsigned proc) {
+        return LA::compute({nd(1, LA::NodeClass::passthrough),
+                            nd(2, LA::NodeClass::processing, proc),
+                            nd(3, LA::NodeClass::passthrough)},
+                           {{1, 3}, {2, 3}});
+    };
+    const auto bindBoth = [](InputId source) {
+        return std::vector<Binding>{{1, 3, source}, {2, 3, source}};
+    };
+    const auto fanPlan = [&](unsigned joins, unsigned proc) {
+        std::vector<LA::Node> nodes{nd(1, LA::NodeClass::passthrough)};
+        std::vector<LA::Edge> edges;
+        for (unsigned j = 0; j < joins; ++j) {
+            const unsigned src = 2 + j, join = 2 + joins + j;
+            nodes.push_back(nd(src, LA::NodeClass::processing, proc));
+            nodes.push_back(nd(join, LA::NodeClass::passthrough));
+            edges.push_back({1, join});
+            edges.push_back({src, join});
+        }
+        return LA::compute(nodes, edges);
+    };
+    const auto bindJoins = [&](unsigned joins, InputId source) {
+        std::vector<Binding> out;
+        for (unsigned j = 0; j < joins; ++j)
+            out.push_back({1, 2 + joins + j, source});
+        return out;
+    };
+
+    // Native Mixer: two independent aligned outputs hold pending pulses
+    // across the R&D attempts.
+    constexpr unsigned alignmentFrames = 37;
+    constexpr unsigned pulseInput = 1120;
+    constexpr unsigned pulseOutput = pulseInput + 2 * period + alignmentFrames;
+    auto mixer = std::make_unique<Mixer>();
+    auto bank0 = std::make_unique<SyncBank>();
+    auto bank1 = std::make_unique<SyncBank>();
+    Matrix native;
+    native.inputs = 5;
+    native.outputs = 4;
+    native.sends[0][0] = {1, 1};
+    native.sends[3][1] = {1, 1}; // Guest/return style native send.
+    native.alignment[0] = {alignmentFrames, bank0.get()};
+    native.alignment[1] = {alignmentFrames, bank1.get()};
+    mixer->apply(native);
+    const auto nativeUnchanged = [&]() {
+        if (native.inputs != 5 || native.outputs != 4) return false;
+        for (unsigned i = 0; i < maxInputs; ++i)
+            for (unsigned j = 0; j < maxOutputs; ++j) {
+                const Frame want = i == 0 && j == 0 ? Frame{1, 1} :
+                                   i == 3 && j == 1 ? Frame{1, 1} : Frame{};
+                if (native.sends[i][j].l != want.l ||
+                    native.sends[i][j].r != want.r)
+                    return false;
+            }
+        return native.alignment[0].frames == alignmentFrames &&
+               native.alignment[1].frames == alignmentFrames &&
+               native.alignment[0].storage == bank0.get() &&
+               native.alignment[1].storage == bank1.get() &&
+               !native.alignment[0].reset && !native.alignment[1].reset;
+    };
+
+    const auto runRndAttempts = [&]() {
+        // Raw R&D session with pending history on both lanes.
+        const Config trusted1{1, true, true}, trusted2{2, true, true};
+        ListenerDelaySession raw;
+        check(raw.configure(0, trusted1, 31, delayPlan(37), bindBoth(InputId::HostMic)) &&
+              raw.configure(1, trusted2, 31, delayPlan(11), bindBoth(InputId::HostMic)),
+              "raw R&D setup");
+        const auto rawT0 = raw.currentTicket(0);
+        const auto rawT1 = raw.currentTicket(1);
+        const auto rawEpoch0 = raw.epoch(0);
+        const auto rawEpoch1 = raw.epoch(1);
+        std::vector<Frame> rawPending0(20, Frame{});
+        rawPending0[0] = {1.0f, 0.5f};
+        check(raw.process(0, rawT0, InputId::HostMic, 1, 3,
+                          std::span<const Frame>(rawPending0.data(), rawPending0.size()),
+                          std::span<Frame>(rawPending0.data(), rawPending0.size())),
+              "raw pending lane 0");
+        std::vector<Frame> rawPending1(5, Frame{});
+        rawPending1[0] = {0.75f, -0.25f};
+        check(raw.process(1, rawT1, InputId::HostMic, 1, 3,
+                          std::span<const Frame>(rawPending1.data(), rawPending1.size()),
+                          std::span<Frame>(rawPending1.data(), rawPending1.size())),
+              "raw pending lane 1");
+
+        // Actual unsupported (mixed clock / compile latency overflow) plans.
+        const auto unsupported = LA::compute(
+            {LA::Node{1, LA::NodeClass::passthrough, LA::Clock{48000, 1}, 0, 0, false},
+             LA::Node{2, LA::NodeClass::passthrough, LA::Clock{44100, 1}, 0, 0, false}},
+            {{1, 2}});
+        check(!unsupported.ok() && unsupported.problem() == LA::Problem::clockMismatch,
+              "unsupported clock plan");
+        const auto latencyOverflow = LA::compute(
+            {nd(1, LA::NodeClass::processing, 48000),
+             nd(2, LA::NodeClass::processing, 48000)}, {{1, 2}});
+        check(!latencyOverflow.ok() &&
+              latencyOverflow.problem() == LA::Problem::invalidLatency,
+              "compile latency overflow");
+        // Actual misbound and budget-overflow candidates.
+        const std::vector<Binding> missingDelay = {{2, 3, InputId::HostMic}};
+        const auto overBudget = fanPlan(11, 10);
+        check(overBudget.ok(), "over-budget fixture compiles");
+
+        check(!raw.configure(0, trusted1, 31, unsupported, bindBoth(InputId::HostMic)),
+              "raw unsupported rejected");
+        check(!raw.configure(0, trusted1, 31, delayPlan(37), missingDelay),
+              "raw misbind rejected");
+        check(!raw.configure(0, trusted1, 31, overBudget,
+                             bindJoins(11, InputId::HostMic)),
+              "raw overflow rejected");
+        check(raw.configured(0) && raw.configured(1) &&
+              raw.epoch(0) == rawEpoch0 && raw.epoch(1) == rawEpoch1 &&
+              raw.currentTicket(0) == rawT0 && raw.currentTicket(1) == rawT1,
+              "raw fallback keeps lane control");
+        std::vector<Frame> rawTail0(32, Frame{});
+        std::vector<Frame> rawTail0Out(32, Frame{});
+        check(raw.process(0, rawT0, InputId::HostMic, 1, 3, rawTail0, rawTail0Out) &&
+              rawTail0Out[17].l == 1.0f && rawTail0Out[17].r == 0.5f,
+              "raw lane 0 history preserved");
+        std::vector<Frame> rawTail1(64, Frame{});
+        std::vector<Frame> rawTail1Out(64, Frame{});
+        check(raw.process(1, rawT1, InputId::HostMic, 1, 3, rawTail1, rawTail1Out) &&
+              rawTail1Out[6].l == 0.75f && rawTail1Out[6].r == -0.25f,
+              "raw lane 1 history preserved");
+
+        // Observed adapter: failures consume the new control versions and
+        // invalidate only lane 0; lane 1's ticket/history stays untouched.
+        Matrix probe;
+        probe.inputs = 5;
+        probe.outputs = 4;
+        probe.sends[0][0] = {1, 1};
+        probe.sends[0][1] = {1, 1};
+        ObservedListenerDelaySession observed;
+        check(observed.configure(0, 1, probe, trusted1, delayPlan(37),
+                                 bindBoth(InputId::HostMic)),
+              "observed lane 0 setup");
+        check(observed.configure(1, 1, probe, trusted2, delayPlan(11),
+                                 bindBoth(InputId::HostMic)),
+              "observed lane 1 setup");
+        const auto obsT0 = observed.currentTicket(0);
+        const auto obsT1 = observed.currentTicket(1);
+        const auto obsEpoch1 = observed.epoch(1);
+        std::vector<Frame> obsPending0(20, Frame{});
+        obsPending0[0] = {1.0f, 0.5f};
+        check(observed.process(0, obsT0, InputId::HostMic, 1, 3,
+                               std::span<const Frame>(obsPending0.data(), obsPending0.size()),
+                               std::span<Frame>(obsPending0.data(), obsPending0.size())),
+              "observed pending lane 0");
+        std::vector<Frame> obsPending1(5, Frame{});
+        obsPending1[0] = {0.75f, -0.25f};
+        check(observed.process(1, obsT1, InputId::HostMic, 1, 3,
+                               std::span<const Frame>(obsPending1.data(), obsPending1.size()),
+                               std::span<Frame>(obsPending1.data(), obsPending1.size())),
+              "observed pending lane 1");
+        check(!observed.configure(0, 2, probe, trusted1, unsupported,
+                                  bindBoth(InputId::HostMic)),
+              "observed unsupported rejected");
+        check(!observed.configure(0, 3, probe, trusted1, delayPlan(37), missingDelay),
+              "observed misbind rejected");
+        check(!observed.configure(0, 4, probe, trusted1, overBudget,
+                                  bindJoins(11, InputId::HostMic)),
+              "observed overflow rejected");
+        check(!observed.configured(0) && observed.highestControlVersion(0) == 4,
+              "observed target lane invalidated");
+        check(observed.configured(1) && observed.currentTicket(1) == obsT1 &&
+              observed.epoch(1) == obsEpoch1,
+              "observed peer lane preserved");
+        std::vector<Frame> obsRefused(8, Frame{9.0f, 9.0f});
+        std::vector<Frame> obsImpulse(8, Frame{});
+        obsImpulse[0] = {1.0f, 0.5f};
+        check(!observed.process(0, obsT0, InputId::HostMic, 1, 3,
+                                obsImpulse, obsRefused) &&
+              obsRefused[0].l == 9.0f && obsRefused[7].r == 9.0f,
+              "observed old lane refused");
+        std::vector<Frame> obsTail1(64, Frame{});
+        std::vector<Frame> obsTail1Out(64, Frame{});
+        check(observed.process(1, obsT1, InputId::HostMic, 1, 3, obsTail1, obsTail1Out) &&
+              obsTail1Out[6].l == 0.75f && obsTail1Out[6].r == -0.25f,
+              "observed peer history preserved");
+        check(nativeUnchanged(), "R&D attempts left native control untouched");
+
+    };
+
+    // Native Mixer output histories survive all R&D attempts and still
+    // emit both pending pulses on the exact frame.
+    std::vector<unsigned> schedule{480, 480};
+    unsigned total = 960;
+    while (total < 2300) {
+        schedule.push_back(16);
+        total += 16;
+    }
+    unsigned base = 0;
+    bool injectedFailures = false;
+    for (const unsigned size : schedule) {
+        std::vector<Frame> in0(size), in3(size);
+        if (pulseInput >= base && pulseInput < base + size) {
+            in0[pulseInput - base] = {0.25f, -0.125f};
+            in3[pulseInput - base] = {0.5f, 0.25f};
+        }
+        mixer->capture(0, in0);
+        mixer->capture(3, in3);
+        std::vector<Frame> out0(size), out1(size);
+        mixer->render(0, out0);
+        mixer->render(1, out1);
+        for (unsigned k = 0; k < size; ++k) {
+            const unsigned pos = base + k;
+            const Frame want0 = pos == pulseOutput ? Frame{0.25f, -0.125f} : Frame{};
+            const Frame want1 = pos == pulseOutput ? Frame{0.5f, 0.25f} : Frame{};
+            check(out0[k].l == want0.l && out0[k].r == want0.r, "native lane 0 pulse");
+            check(out1[k].l == want1.l && out1[k].r == want1.r, "native lane 1 pulse");
+        }
+        base += size;
+        if (!injectedFailures && base == pulseInput + 2 * period + 16) {
+            check(base < pulseOutput, "failure window before emission");
+            runRndAttempts();
+            check(base < pulseOutput, "R&D attempts did not advance native frames");
+            injectedFailures = true;
+        }
+    }
+    check(injectedFailures && base > pulseOutput,
+          "native history crossed rejection window");
+    check(nativeUnchanged(), "native control still unchanged");
+    check(!mixer->readMeters().resyncs, "native resync after R&D rejection");
+}
+
 void plannedOutputAlignment() {
     using LA = LatencyAlignment;
     const auto graph = [](unsigned first, unsigned second) {
@@ -860,6 +1101,7 @@ void compressorReductionReading() {
 
 int main(int argc, char** argv) {
     signalPaths();
+    rndListenerFailuresPreserveNativeState();
     plannedOutputAlignment();
     outputAlignment();
     replacementHistory();
