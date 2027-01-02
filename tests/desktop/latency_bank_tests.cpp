@@ -9,6 +9,7 @@
 #include <iostream>
 #include <new>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #if defined(__linux__)
 #include <sys/mman.h>
@@ -167,6 +168,34 @@ int main() {
         CHECK(b.prepare(fanPlan(1, 10))); // Same edges, new delay.
         CHECK(b.generation() == 2);
         CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(64, 0))) == 10); // Not stale 17.
+    }
+    // A moved-from Plan is rejected by prepare() and preserves the bank's
+    // prior plan, ticket, generation and pending history; the move
+    // destination stays a complete legal plan and installs normally.
+    {
+        LatencyCompensatorBank b;
+        CHECK(b.prepare(fanPlan(1, 37))); // join 3, edge 1->3 delay 37.
+        const auto ticket = b.currentTicket();
+        CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(20, 0))) == -1);
+        auto source = fanPlan(1, 10); // Legal replacement, same edge delay 10.
+        CHECK(source.ok());
+        LA::Plan destination(std::move(source));
+        CHECK(!source.ok() && source.problem() == LA::Problem::empty);
+        CHECK(source.compensations().empty() && source.maxArrival() == 0 &&
+              !source.hasLegalEdge(1, 3));
+        CHECK(!b.prepare(source));
+        CHECK(b.generation() == 1 && b.nonZeroEdgeCount() == 1);
+        CHECK(b.currentTicket() == ticket);
+        CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(50, 999))) == 17);
+        CHECK(destination.ok() && destination.hasLegalEdge(1, 3));
+        CHECK(b.prepare(destination));
+        CHECK(b.generation() == 2);
+        const auto fresh = b.currentTicket();
+        CHECK(fresh != ticket && fresh.owner == ticket.owner);
+        std::vector<Frame> stale(8, Frame{9.0f, 9.0f});
+        CHECK(!b.process(ticket, 1, 3, impulseBlock(8, 0), stale));
+        CHECK(stale[0].l == 9.0f && stale[7].r == 9.0f);
+        CHECK(firstNonzeroL(run(b, 1, 3, impulseBlock(64, 0))) == 10);
     }
     // reset() clears history but keeps the configuration, generation and
     // current owner-bound ticket.

@@ -63,6 +63,31 @@ public:
     // Callers read it through the getters below and compensationFor().
     struct Plan {
         enum class Lookup { legal, unknownEdge, invalidPlan };
+        // Copying keeps an immutable snapshot of a legal plan. Moving
+        // transfers that snapshot and explicitly leaves the source
+        // fail-closed (empty, invalidPlan) so a moved-from plan can never
+        // pass ok() and clear a bank's previous configuration.
+        Plan(const Plan&) = default;
+        Plan& operator=(const Plan&) = default;
+        Plan(Plan&& other) noexcept
+            : problem_(other.problem_),
+              compensations_(std::move(other.compensations_)),
+              maxArrival_(other.maxArrival_),
+              fromCompute_(other.fromCompute_),
+              legalEdges_(std::move(other.legalEdges_)) {
+            other.failClosedAfterMove();
+        }
+        Plan& operator=(Plan&& other) noexcept {
+            if (this != &other) {
+                problem_ = other.problem_;
+                compensations_ = std::move(other.compensations_);
+                maxArrival_ = other.maxArrival_;
+                fromCompute_ = other.fromCompute_;
+                legalEdges_ = std::move(other.legalEdges_);
+                other.failClosedAfterMove();
+            }
+            return *this;
+        }
         bool ok() const noexcept { return problem_ == Problem::none && fromCompute_; }
         Problem problem() const noexcept { return problem_; }
         std::span<const Compensation> compensations() const noexcept { return compensations_; }
@@ -95,6 +120,13 @@ public:
     private:
         friend class LatencyAlignment;
         Plan() = default;
+        void failClosedAfterMove() noexcept {
+            problem_ = Problem::empty;
+            compensations_.clear();
+            maxArrival_ = 0;
+            fromCompute_ = false;
+            legalEdges_.clear();
+        }
         Problem problem_ = Problem::none;
         std::vector<Compensation> compensations_;
         unsigned maxArrival_ = 0;
