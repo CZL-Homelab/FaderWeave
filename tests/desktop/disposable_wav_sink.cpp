@@ -2,18 +2,19 @@
 #include "disposable_wav_sink.hpp"
 
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <system_error>
 
 #ifdef _WIN32
 #include <fcntl.h> // _O_BINARY for _open_osfhandle
-#include <io.h>    // _open_osfhandle, _close
+#include <io.h>    // _open_osfhandle, _close, _get_osfhandle, _fileno, _chsize_s
 #include <windows.h> // CreateFileW, CloseHandle
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -67,9 +68,27 @@ void putU32LE(std::uint8_t* at, std::uint32_t value) {
     at[3] = static_cast<std::uint8_t>((value >> 24) & 0xff);
 }
 
+bool seekStream(std::FILE* stream, std::uint64_t offset) {
+#ifdef _WIN32
+    return ::_fseeki64(stream, static_cast<__int64>(offset), SEEK_SET) == 0;
+#else
+    return ::fseeko(stream, static_cast<off_t>(offset), SEEK_SET) == 0;
+#endif
+}
+
+bool truncateStream(std::FILE* stream, std::uint64_t bytes) {
+#ifdef _WIN32
+    return ::_chsize_s(::_fileno(stream), static_cast<__int64>(bytes)) == 0;
+#else
+    return ::ftruncate(::fileno(stream), static_cast<off_t>(bytes)) == 0;
+#endif
+}
+
 // Atomic exclusive create: fails if any file, symlink or dangling
 // symlink already exists at `path`, so creation can never overwrite
-// something the caller did not create.
+// something the caller did not create. The returned stream stays the
+// sole handle used for append/seal/patch/cleanup; paths are never
+// reopened for mutation.
 std::FILE* openExclusive(const std::filesystem::path& path) {
 #ifdef _WIN32
     // Win32 exclusive create: CREATE_NEW fails if any file, symlink
@@ -98,14 +117,6 @@ std::FILE* openExclusive(const std::filesystem::path& path) {
 #endif
 }
 
-std::FILE* openReadWrite(const std::filesystem::path& path) {
-#ifdef _WIN32
-    return ::_wfopen(path.c_str(), L"r+b");
-#else
-    return std::fopen(path.c_str(), "r+b");
-#endif
-}
-
 } // namespace
 
 DisposableWavSink::DisposableWavSink(std::filesystem::path directory, std::string_view basename,
@@ -117,9 +128,12 @@ DisposableWavSink::DisposableWavSink(std::filesystem::path directory, std::strin
     std::error_code ec;
     if (!std::filesystem::is_directory(directory, ec) || ec) return;
     path_ = directory / std::filesystem::path(std::string(basename));
-    // The file must stay inside the caller's directory. Check both
-    // canonicalization errors and empty results explicitly; comparing
-    // two failed empty paths must never be treated as containment.
+    // Best-effort pre-open containment guard for accidental escapes:
+    // reject normalization errors and any path whose normalized parent
+    // differs from the normalized caller directory. Any path can be
+    // swapped after this check, so the actual non-overwrite guarantee
+    // is exclusive creation below plus keeping mutation/cleanup on the
+    // owned handle, not this canonical comparison.
     std::error_code dirError;
     std::error_code fileError;
     const std::filesystem::path canonicalDir =
@@ -132,13 +146,23 @@ DisposableWavSink::DisposableWavSink(std::filesystem::path directory, std::strin
     stream_ = openExclusive(path_);
     if (!stream_) return; // Already exists (or cannot create): never overwrite.
     streamOpen_ = true;
-    if (!writeHeader()) {
-        // Only a file we just exclusively created exists here.
+    if (!captureFileIdentity()) {
         std::fclose(stream_);
         stream_ = nullptr;
         streamOpen_ = false;
-        std::error_code rm;
-        std::filesystem::remove(path_, rm);
+        // No identity means cleanup cannot verify; avoid deleting a
+        // path that may have been swapped, accepting a possible leak.
+        return;
+    }
+    if (!writeHeader()) {
+        // Only a file we just exclusively created and still own is
+        // removed, after closing the handle, and only if the path still
+        // names that exact file.
+        std::fclose(stream_);
+        stream_ = nullptr;
+        streamOpen_ = false;
+        (void)removeOwnedPath();
+        hasFileIdentity_ = false;
         return;
     }
     ok_ = true;
@@ -146,6 +170,75 @@ DisposableWavSink::DisposableWavSink(std::filesystem::path directory, std::strin
 
 DisposableWavSink::~DisposableWavSink() {
     if (stream_) std::fclose(stream_);
+}
+
+bool DisposableWavSink::captureFileIdentity() noexcept {
+    if (!stream_ || !streamOpen_) return false;
+#ifdef _WIN32
+    const int fd = ::_fileno(stream_);
+    if (fd < 0) return false;
+    const intptr_t raw = ::_get_osfhandle(fd);
+    if (raw == -1) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(reinterpret_cast<HANDLE>(raw), &info)) return false;
+    volumeSerial_ = info.dwVolumeSerialNumber;
+    fileIndex_ = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) |
+                 static_cast<std::uint64_t>(info.nFileIndexLow);
+#else
+    struct stat info {};
+    if (::fstat(::fileno(stream_), &info) != 0) return false;
+    device_ = static_cast<std::uint64_t>(info.st_dev);
+    inode_ = static_cast<std::uint64_t>(info.st_ino);
+#endif
+    hasFileIdentity_ = true;
+    return true;
+}
+
+bool DisposableWavSink::removeOwnedPath() noexcept {
+    if (!hasFileIdentity_) return false;
+#ifdef _WIN32
+    const DWORD attributes = ::GetFileAttributesW(path_.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const DWORD error = ::GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+    const HANDLE handle = ::CreateFileW(
+        path_.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool got = ::GetFileInformationByHandle(handle, &info) != 0;
+    ::CloseHandle(handle);
+    if (!got || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        info.dwVolumeSerialNumber != volumeSerial_ ||
+        ((static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) |
+         static_cast<std::uint64_t>(info.nFileIndexLow)) != fileIndex_)
+        return false;
+    return ::DeleteFileW(path_.c_str()) != 0;
+#else
+    struct stat info {};
+    if (::lstat(path_.c_str(), &info) != 0)
+        return errno == ENOENT || errno == ENOTDIR;
+    if (!S_ISREG(info.st_mode)) return false;
+    if (static_cast<std::uint64_t>(info.st_dev) != device_ ||
+        static_cast<std::uint64_t>(info.st_ino) != inode_)
+        return false;
+    return ::unlink(path_.c_str()) == 0;
+#endif
+}
+
+bool DisposableWavSink::removeCreatedFile() noexcept {
+    if (stream_) {
+        std::fclose(stream_);
+        stream_ = nullptr;
+        streamOpen_ = false;
+    }
+    if (!hasFileIdentity_) return false;
+    const bool removed = removeOwnedPath();
+    if (removed) hasFileIdentity_ = false;
+    return removed;
 }
 
 bool DisposableWavSink::writeHeader() {
@@ -174,14 +267,13 @@ void DisposableWavSink::setOriginFrame(std::uint32_t firstFrame) {
     originFrame_ = firstFrame;
 }
 
-bool DisposableWavSink::patchHeader(std::uint64_t dataBytes, std::uint32_t committed) {
+bool DisposableWavSink::patchHeader(std::FILE* stream, std::uint64_t dataBytes,
+                                    std::uint32_t committed) {
     // fwck chunk: 8-byte chunk header + 16-byte payload.
     static constexpr std::uint64_t kFwckChunkBytes = 24;
     const std::uint64_t extraBytes = hasOrigin_ ? kFwckChunkBytes : 0;
     if (dataBytes > static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) - 36 - extraBytes)
         return false;
-    std::FILE* stream = openReadWrite(path_);
-    if (!stream) return false;
     bool ok = true;
     if (hasOrigin_) {
         std::uint8_t chunk[kFwckChunkBytes] = {};
@@ -191,7 +283,7 @@ bool DisposableWavSink::patchHeader(std::uint64_t dataBytes, std::uint32_t commi
         putU32LE(chunk + 12, sampleRate_);
         putU32LE(chunk + 16, bytesPerFrame());
         putU32LE(chunk + 20, committed);
-        ok = std::fseek(stream, static_cast<long>(kHeaderBytes + dataBytes), SEEK_SET) == 0 &&
+        ok = seekStream(stream, kHeaderBytes + dataBytes) &&
              std::fwrite(chunk, 1, kFwckChunkBytes, stream) == kFwckChunkBytes;
     }
     // Simulated partial patch: the optional fwck bytes were written but
@@ -202,25 +294,23 @@ bool DisposableWavSink::patchHeader(std::uint64_t dataBytes, std::uint32_t commi
         36U + static_cast<std::uint32_t>(dataBytes) + static_cast<std::uint32_t>(extraBytes);
     std::uint8_t field[4];
     putU32LE(field, riffSize);
-    ok = ok && std::fseek(stream, 4, SEEK_SET) == 0 && std::fwrite(field, 1, 4, stream) == 4;
+    ok = ok && seekStream(stream, 4) && std::fwrite(field, 1, 4, stream) == 4;
     putU32LE(field, static_cast<std::uint32_t>(dataBytes));
-    ok = ok && std::fseek(stream, 40, SEEK_SET) == 0 && std::fwrite(field, 1, 4, stream) == 4;
+    ok = ok && seekStream(stream, 40) && std::fwrite(field, 1, 4, stream) == 4;
     ok = ok && std::fflush(stream) == 0;
-    ok = ok && std::fclose(stream) == 0;
     if (ok) return true;
     // Patch failure must leave no fwck chunk and no patched header,
-    // exactly as if seal had never reached the patch: truncate any
-    // fwck bytes back off and restore the placeholder header sizes.
-    std::error_code ec;
-    std::filesystem::resize_file(path_, kHeaderBytes + dataBytes, ec);
-    if (std::FILE* fix = openReadWrite(path_)) {
-        putU32LE(field, 36);
-        const bool riff = std::fseek(fix, 4, SEEK_SET) == 0 && std::fwrite(field, 1, 4, fix) == 4;
-        putU32LE(field, 0);
-        const bool data = std::fseek(fix, 40, SEEK_SET) == 0 && std::fwrite(field, 1, 4, fix) == 4;
-        std::fclose(fix);
-        (void)(riff && data);
-    }
+    // exactly as if seal had never reached the patch: flush any buffered
+    // fwck bytes, truncate them back off and restore the placeholder
+    // header sizes on the same already-owned handle.
+    (void)std::fflush(stream);
+    (void)truncateStream(stream, kHeaderBytes + dataBytes);
+    putU32LE(field, 36);
+    const bool riff = seekStream(stream, 4) && std::fwrite(field, 1, 4, stream) == 4;
+    putU32LE(field, 0);
+    const bool data = seekStream(stream, 40) && std::fwrite(field, 1, 4, stream) == 4;
+    (void)std::fflush(stream);
+    (void)(riff && data);
     return false;
 }
 
@@ -243,41 +333,50 @@ bool DisposableWavSink::append(std::span<const std::uint8_t> bytes, std::uint32_
 
 bool DisposableWavSink::seal(std::uint32_t committed) noexcept {
     if (!ok_ || sealed_ || sealFailed_) return false;
-    // Flush and close, checking both: a failed finalization means the
-    // sink could not truncate or patch, not that written bytes are
-    // lost, and never counts as recovered.
-    if (streamOpen_) {
-        const bool flushed = std::fflush(stream_) == 0;
-        const bool closed = std::fclose(stream_) == 0 && !failClose_;
-        stream_ = nullptr;
-        streamOpen_ = false;
-        if (!flushed || !closed || failFlush_) {
-            sealFailed_ = true;
-            return false;
-        }
-    }
     // A rejected prefix/range is a validation refusal, not a failed
     // finalization: no frame is fabricated and a corrected seal() may
-    // still patch the already written bytes. It leaves the header
-    // unpatched exactly as a failed seal does.
+    // still patch the already written bytes. It leaves the stream open
+    // and the header unpatched exactly as a failed seal does.
     const std::uint64_t dataBytes =
         static_cast<std::uint64_t>(committed) * bytesPerFrame();
-    if (dataBytes > writtenBytes_) return false; // Never fabricate frames.
-    if (dataBytes > std::numeric_limits<std::uint32_t>::max() - 36 - (hasOrigin_ ? 24 : 0))
+    if (dataBytes > writtenBytes_) {
+        if (stream_) (void)std::fflush(stream_); // Keep written bytes visible; stream stays open.
+        return false; // Never fabricate frames.
+    }
+    if (dataBytes > std::numeric_limits<std::uint32_t>::max() - 36 - (hasOrigin_ ? 24 : 0)) {
+        if (stream_) (void)std::fflush(stream_);
         return false; // RIFF range, including any fwck chunk.
-    // From here the sink is terminal on failure: a repeated seal can
-    // neither claim completion nor patch the file a second time.
-    if (failSeal_) {
+    }
+    // Flush and close checks: a failed finalization means the sink
+    // could not truncate or patch, not that written bytes are lost,
+    // and never counts as recovered. All later mutation stays on the
+    // same exclusive-creation handle; the path is never reopened.
+    if (std::fflush(stream_) != 0 || failFlush_) {
+        std::fclose(stream_);
+        stream_ = nullptr;
+        streamOpen_ = false;
         sealFailed_ = true;
         return false;
     }
-    std::error_code ec;
-    std::filesystem::resize_file(path_, kHeaderBytes + dataBytes, ec);
-    if (ec) {
+    if (failClose_ || failSeal_) {
+        std::fclose(stream_);
+        stream_ = nullptr;
+        streamOpen_ = false;
         sealFailed_ = true;
         return false;
     }
-    if (!patchHeader(dataBytes, committed)) {
+    if (!truncateStream(stream_, kHeaderBytes + dataBytes)) {
+        std::fclose(stream_);
+        stream_ = nullptr;
+        streamOpen_ = false;
+        sealFailed_ = true;
+        return false;
+    }
+    const bool patched = patchHeader(stream_, dataBytes, committed);
+    const bool closed = std::fclose(stream_) == 0;
+    stream_ = nullptr;
+    streamOpen_ = false;
+    if (!patched || !closed) {
         sealFailed_ = true;
         return false;
     }

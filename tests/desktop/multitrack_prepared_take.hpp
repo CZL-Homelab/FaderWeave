@@ -5,9 +5,11 @@
 // any external file exists, creates the disposable WAV sinks, and
 // registers them only after every construction/allocation succeeds.
 // A failed preparation publishes no Partial take object and removes
-// only the files created by that same attempt (a pre-existing file is
-// never overwritten or removed). It opens files only inside the
-// caller-supplied temporary directory through DisposableWavSink and is
+// only the files created by that same attempt through each sink's
+// owned-handle identity check, so a pre-existing file, symlink or
+// unrelated hardlink is never overwritten or removed. It opens files
+// only inside the caller-supplied temporary directory through
+// DisposableWavSink (exclusive create + same-handle mutation) and is
 // never linked into fw_mix, Recorder or any host.
 //
 // Clock domain, origin frame, generation and roster remain caller
@@ -192,19 +194,11 @@ inline PreparedTakeResult PreparedWavTake::create(const PreparedWavTakeRequest& 
         *prepared->staging_, *prepared->take_);
 
     const auto cleanup = [&](PreparedTakeError error, std::size_t trackIndex) {
-        std::array<std::filesystem::path, take_authorization::kMaxTakeTracks> created{};
-        for (std::size_t i = 0; i < prepared->sinkCount_; ++i)
-            if (prepared->sinks_[i]) created[i] = prepared->sinks_[i]->path();
-        prepared.reset();
         bool allRemoved = true;
-        for (const auto& path : created) {
-            if (path.empty()) continue;
-            std::error_code removeError;
-            std::filesystem::remove(path, removeError);
-            std::error_code existsError;
-            if (removeError || std::filesystem::exists(path, existsError))
-                allRemoved = false;
-        }
+        for (std::size_t i = 0; i < prepared->sinkCount_; ++i)
+            if (prepared->sinks_[i])
+                allRemoved = prepared->sinks_[i]->removeCreatedFile() && allRemoved;
+        prepared.reset();
         PreparedTakeResult result =
             prepared_take_detail::failure(error, trackIndex);
         result.filesCleaned = allRemoved;

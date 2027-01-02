@@ -17,15 +17,23 @@ namespace fw::test {
 // separators, ADS colons, trailing dots, or Windows reserved device
 // names), refuses missing directories and byte-rate overflow, and
 // creates the file exclusively (O_CREAT|O_EXCL / CreateFileW CREATE_NEW) so it can never
-// overwrite an existing file, symlink or dangling symlink. It is
-// linked only from test targets and is never part of fw_mix, Recorder
-// or any host. append() rejects out-of-order or duplicate frame ranges
-// and may be made to short-write via a byte budget; seal() returns
-// false on any flush, close, truncate or header-patch failure and
-// never claims success it did not achieve. When setOriginFrame() has
-// been called before the first append, a successful seal() also
-// appends an fwck clock-origin chunk after the data chunk; without
-// an origin, seal() writes no extra chunk and the file ends at data.
+// overwrite an existing file, symlink or dangling symlink. The path
+// containment check through weakly_canonical is only a best-effort
+// guard against accidental escapes and fails closed on normalization
+// errors; it is not a TOCTOU security boundary. Exclusive creation and
+// keeping all later truncate/header-patch/cleanup work on the same
+// opened file handle are the actual no-overwrite/handle-ownership
+// contract. This is a test-only disposable sink for caller-created
+// temp directories and makes no general filesystem-security claim. It
+// is linked only from test targets and is never part of fw_mix,
+// Recorder or any host. append() rejects out-of-order or duplicate
+// frame ranges and may be made to short-write via a byte budget;
+// seal() returns false on any flush, close, truncate or header-patch
+// failure and never claims success it did not achieve. When
+// setOriginFrame() has been called before the first append, a
+// successful seal() also appends an fwck clock-origin chunk after the
+// data chunk; without an origin, seal() writes no extra chunk and the
+// file ends at data.
 class DisposableWavSink final : public MultiTrackSink {
 public:
     // channels must be 1 or 2 (bytesPerFrame = channels * 4) and
@@ -72,15 +80,26 @@ public:
     // truncate/patch fails, or when committed exceeds what was written.
     bool seal(std::uint32_t committed) noexcept override;
 
+    // Explicit failed-creation cleanup: close the owned handle and
+    // remove only the path if it still names the exact file this sink
+    // exclusively created (checked by the OS file identity). A replaced
+    // path, symlink, dangling symlink or unrelated hardlink is left in
+    // place and reported as not removed. Test-only and bounded; the
+    // identity check is not a claim of general atomic security.
+    bool removeCreatedFile() noexcept;
+
 private:
     static constexpr std::size_t kHeaderBytes = 44;
     bool writeHeader();
+    bool captureFileIdentity() noexcept;
+    bool removeOwnedPath() noexcept;
     // Patch the RIFF/data sizes for `dataBytes` of data, and, when an
     // origin was set, append the fwck chunk (originFrame, sampleRate,
-    // bytesPerFrame, committed frames) after the data. On any failure
-    // the file is left without the fwck chunk and without a patched
-    // header.
-    bool patchHeader(std::uint64_t dataBytes, std::uint32_t committed);
+    // bytesPerFrame, committed frames) after the data. Uses the same
+    // already-owned stream handle as append/seal, never reopens by path.
+    // On any failure the file is left without the fwck chunk and
+    // without a patched header.
+    bool patchHeader(std::FILE* stream, std::uint64_t dataBytes, std::uint32_t committed);
 
     std::filesystem::path path_;
     std::uint32_t channels_ = 0;
@@ -99,6 +118,14 @@ private:
     std::uint32_t nextFirstFrame_ = 0; // Appends must be contiguous and in order.
     bool hasOrigin_ = false;
     std::uint32_t originFrame_ = 0;
+    bool hasFileIdentity_ = false;
+#ifdef _WIN32
+    std::uint32_t volumeSerial_ = 0;
+    std::uint64_t fileIndex_ = 0;
+#else
+    std::uint64_t device_ = 0;
+    std::uint64_t inode_ = 0;
+#endif
 };
 
 } // namespace fw::test

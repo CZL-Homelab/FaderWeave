@@ -2647,6 +2647,169 @@ void fileFinalizationFaultsAreTerminalAndPreserveExistingArtifacts() {
           "file-fault: pre-existing artifact is never overwritten or removed");
 }
 
+void disposableSinkAndPreparedCleanupRespectOwnedFilesAndPaths() {
+    using namespace assembler_test;
+    const std::vector<std::uint8_t> sentinel{'S', 'E', 'N', 'T', 'I', 'N', 'E', 'L'};
+    const auto writeSentinel = [&](const std::filesystem::path& path) {
+        std::ofstream out(path, std::ios::binary);
+        check(out.good(), "sink-safety: create synthetic sentinel file");
+        out.write(reinterpret_cast<const char*>(sentinel.data()),
+                  static_cast<std::streamsize>(sentinel.size()));
+    };
+    TempDir outside;
+    writeSentinel(outside.path / "sentinel.bin");
+    const auto sentinelBytes = readFile(outside.path / "sentinel.bin");
+
+    // Existing symlink target, dangling symlink and unrelated hardlink
+    // in the restricted temp target must never be overwritten.
+    {
+        TempDir dir;
+        std::error_code ec;
+        std::filesystem::create_symlink(outside.path / "sentinel.bin", dir.path / "link.wav", ec);
+        if (!ec) {
+            DisposableWavSink sink(dir.path, "link.wav", 1, 48000);
+            check(!sink.ok(), "sink-safety: existing symlink target is refused");
+            check(std::filesystem::is_symlink(dir.path / "link.wav") &&
+                      readFile(outside.path / "sentinel.bin") == sentinelBytes,
+                  "sink-safety: refused symlink target and sentinel stay unchanged");
+            std::error_code rm;
+            std::filesystem::remove(dir.path / "link.wav", rm);
+        }
+        std::error_code danglingEc;
+        std::filesystem::create_symlink(outside.path / "missing.bin", dir.path / "dangling.wav",
+                                        danglingEc);
+        if (!danglingEc) {
+            DisposableWavSink sink(dir.path, "dangling.wav", 1, 48000);
+            check(!sink.ok(), "sink-safety: dangling symlink is refused");
+            check(std::filesystem::is_symlink(dir.path / "dangling.wav"),
+                  "sink-safety: dangling symlink is preserved");
+            std::error_code rm;
+            std::filesystem::remove(dir.path / "dangling.wav", rm);
+        }
+        std::error_code hardEc;
+        std::filesystem::create_hard_link(outside.path / "sentinel.bin", dir.path / "hard.wav",
+                                          hardEc);
+        if (!hardEc) {
+            DisposableWavSink sink(dir.path, "hard.wav", 1, 48000);
+            check(!sink.ok(), "sink-safety: pre-existing hardlink is refused");
+            check(readFile(outside.path / "sentinel.bin") == sentinelBytes &&
+                      std::filesystem::exists(dir.path / "hard.wav"),
+                  "sink-safety: refused hardlink and sentinel stay unchanged");
+            std::error_code rm;
+            std::filesystem::remove(dir.path / "hard.wav", rm);
+        }
+        // A directory normalization failure (self-referential symlink
+        // loop) and a non-directory target must fail before creating any
+        // file in the caller's directory or elsewhere.
+        std::error_code loopEc;
+        std::filesystem::create_symlink("loop", dir.path / "loop", loopEc);
+        if (!loopEc) {
+            DisposableWavSink sink(dir.path / "loop", "bad.wav", 1, 48000);
+            check(!sink.ok(), "sink-safety: path normalization loop fails closed");
+        }
+        writeSentinel(dir.path / "not-a-directory");
+        DisposableWavSink notDir(dir.path / "not-a-directory", "bad.wav", 1, 48000);
+        check(!notDir.ok() && readFile(dir.path / "not-a-directory") == sentinelBytes,
+              "sink-safety: non-directory parent fails without touching its contents");
+    }
+
+    // Failure cleanup removes only a path that still names the exact
+    // file created by that sink.
+    {
+        TempDir dir;
+        DisposableWavSink owned(dir.path, "cleanup-owned.wav", 1, 48000);
+        check(owned.ok() && owned.removeCreatedFile() &&
+                  !std::filesystem::exists(dir.path / "cleanup-owned.wav"),
+              "sink-safety: owned failed-creation cleanup removes the created file");
+    }
+#ifndef _WIN32
+    {
+        TempDir dir;
+        const std::vector<std::uint8_t> payload(8, 0x5A); // 2 mono frames
+        DisposableWavSink sink(dir.path, "handle-owned.wav", 1, 48000);
+        check(sink.ok() && sink.append(payload, 0),
+              "sink-safety: owned-handle sink accepts synthetic data");
+        std::error_code ec;
+        std::filesystem::rename(dir.path / "handle-owned.wav",
+                                dir.path / "handle-original.wav", ec);
+        check(!ec, "sink-safety: move created file aside inside temp dir");
+        std::filesystem::create_symlink(outside.path / "sentinel.bin",
+                                        dir.path / "handle-owned.wav", ec);
+        check(!ec, "sink-safety: replace path with symlink to sentinel");
+        check(sink.seal(2), "sink-safety: seal keeps using the owned handle");
+        check(readFile(outside.path / "sentinel.bin") == sentinelBytes &&
+                  std::filesystem::is_symlink(dir.path / "handle-owned.wav"),
+              "sink-safety: seal never follows a replacement path symlink");
+        const auto sealed = readFile(dir.path / "handle-original.wav");
+        verifyWavHeader(sealed, 1, 48000, 2);
+        check(sealed.size() == 44 + payload.size() &&
+                  std::equal(payload.begin(), payload.end(), sealed.begin() + 44),
+              "sink-safety: sealed original file carries the expected samples");
+
+        DisposableWavSink replaced(dir.path, "cleanup-replaced.wav", 1, 48000);
+        check(replaced.ok(), "sink-safety: second owned sink created");
+        std::filesystem::rename(dir.path / "cleanup-replaced.wav",
+                                dir.path / "cleanup-replaced-original.wav", ec);
+        check(!ec, "sink-safety: move second created file aside");
+        std::filesystem::create_symlink(outside.path / "sentinel.bin",
+                                        dir.path / "cleanup-replaced.wav", ec);
+        check(!ec, "sink-safety: replace cleanup path with symlink");
+        check(!replaced.removeCreatedFile(), "sink-safety: cleanup refuses a replaced path");
+        check(std::filesystem::is_symlink(dir.path / "cleanup-replaced.wav") &&
+                  readFile(outside.path / "sentinel.bin") == sentinelBytes,
+              "sink-safety: refused cleanup leaves replacement symlink and sentinel intact");
+    }
+#endif
+
+    // Prepared creation rolls back only its own earlier sink when the
+    // next target is an existing symlink or unrelated hardlink.
+    {
+        const std::array<auth::TakeTrack, 2> roster{
+            auth::TakeTrack::reviewedTrack(auth::TrackKind::Programme),
+            auth::TakeTrack::reviewedTrack(auth::TrackKind::Host)};
+        TempDir prepDir;
+        PreparedWavTakeRequest request;
+        request.directory = prepDir.path;
+        request.destination = "prepared-owned-cleanup";
+        request.roster = roster;
+        request.channels = 1;
+        request.sampleRate = 48000;
+        request.bytesPerFrame = 4;
+        request.framesPerBlock = 4;
+        request.capacityBlocks = 4;
+        request.generation = 1;
+        request.domain = ma::ClockDomain{161, true};
+        std::error_code ec;
+        std::filesystem::create_symlink(outside.path / "sentinel.bin",
+                                        prepDir.path / "host.wav", ec);
+        if (!ec) {
+            const auto blocked = PreparedWavTake::create(request);
+            check(!blocked.ok && !blocked.take &&
+                      blocked.error == PreparedTakeError::sink_create_failed &&
+                      blocked.trackIndex == 1 && blocked.filesCleaned &&
+                      !std::filesystem::exists(prepDir.path / "programme.wav") &&
+                      std::filesystem::is_symlink(prepDir.path / "host.wav") &&
+                      readFile(outside.path / "sentinel.bin") == sentinelBytes,
+                  "prepared-cleanup: existing symlink blocks second sink and only created file rolls back");
+            std::error_code rm;
+            std::filesystem::remove(prepDir.path / "host.wav", rm);
+        }
+        std::error_code hardEc;
+        std::filesystem::create_hard_link(outside.path / "sentinel.bin",
+                                          prepDir.path / "host.wav", hardEc);
+        if (!hardEc) {
+            const auto blocked = PreparedWavTake::create(request);
+            check(!blocked.ok && !blocked.take &&
+                      blocked.error == PreparedTakeError::sink_create_failed &&
+                      blocked.trackIndex == 1 && blocked.filesCleaned &&
+                      !std::filesystem::exists(prepDir.path / "programme.wav") &&
+                      std::filesystem::exists(prepDir.path / "host.wav") &&
+                      readFile(outside.path / "sentinel.bin") == sentinelBytes,
+                  "prepared-cleanup: existing hardlink blocks second sink and sentinel is preserved");
+        }
+    }
+}
+
 void preparedTakeFailedCreatePreservesExistingCompletedArtifacts() {
     using namespace assembler_test;
     const std::array<auth::TakeTrack, 2> roster{
@@ -2724,6 +2887,7 @@ int main() {
     preparedTakeManifestRequiresSameOwnerGenerationAndLayout();
     fileFinalizationFaultsAreTerminalAndPreserveExistingArtifacts();
     preparedTakeFailedCreatePreservesExistingCompletedArtifacts();
+    disposableSinkAndPreparedCleanupRespectOwnedFilesAndPaths();
     captureRelativeOffsetMapsToNearMaxWavOriginReadback();
     variedBlockSizesNearMaxOriginSealAndRejectOldToken();
     std::cout << "Multitrack WAV passed (disposable synthetic sinks)\n";
