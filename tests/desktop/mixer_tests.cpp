@@ -821,6 +821,166 @@ void isolatedRouteBitExact() {
     for (unsigned i = 12; i < 20; ++i) tick(i);
 }
 
+// Two distinct real mixer sources: a native channel gate on input 0 and an
+// FX gate -> compressor -> voiceColor rack on input 1. Native gate shape and
+// restart edits must leave route 1's hold tail, output and diagnostics
+// bit-identical to an untouched reference. VoiceColor neutral edits on route 1
+// must leave route 0's running gate tail bit-identical, then resume route 1's
+// filter history continuously.
+void gateAndVoiceColorRouteIsolation() {
+    const auto same = [](Frame a, Frame b) {
+        return std::bit_cast<std::uint32_t>(a.l) == std::bit_cast<std::uint32_t>(b.l) &&
+               std::bit_cast<std::uint32_t>(a.r) == std::bit_cast<std::uint32_t>(b.r);
+    };
+    const auto gateProcessing = [](bool on, double threshold, double hold, bool usePeak) {
+        Processing p;
+        p.gate = on;
+        p.shape = Gate::fromSettings(threshold, 0, hold, 20, -20);
+        p.shape.usePeak = usePeak;
+        return p;
+    };
+    const auto makePlan = [&](Processing a, bool neutralColor, double bHold) {
+        Matrix m;
+        m.inputs = m.outputs = 2;
+        m.sends[0][0] = {1, 1};
+        m.sends[1][1] = {1, 1};
+        m.processing[0] = a;
+        m.processing[1].compressor = true;
+        fx::Draft b;
+        const std::array gate{-20., 0., bHold, 5., -60.};
+        const std::array comp{-12., 2., 5., 120., 2., 4.};
+        const std::array color = neutralColor ? std::array{0., 0.} : std::array{0.25, 0.75};
+        check(b.append(L"gate", 0, 0, gate), "valid B FX gate");
+        check(b.append(L"compressor", 1, 0, comp), "valid B FX compressor");
+        check(b.append(L"voiceColor", 2, 0, color), "valid B voiceColor");
+        check(m.effects.attach(1, 1, b), "attach B FX combination");
+        return m;
+    };
+    const auto applyNext = [](Mixer& mixer, Matrix& control, const Matrix& next) {
+        Matrix pending = control;
+        pending.replace(next);
+        mixer.apply(pending);
+        control = pending;
+        control.restart = {};
+    };
+    const auto fillA = [](Block& block, unsigned index) {
+        const float amp = index < 8 ? 0.4f : 0.02f;
+        for (unsigned n = 0; n < period; ++n) {
+            const auto t = static_cast<double>(index * period + n);
+            block[n] = {static_cast<float>(std::sin(t * 0.017) * amp),
+                        static_cast<float>(std::cos(t * 0.031) * amp)};
+        }
+    };
+    const auto fillB = [](Block& block, unsigned index, unsigned loud, float quiet) {
+        const float amp = index < loud ? 0.4f : quiet;
+        for (unsigned n = 0; n < period; ++n) {
+            const auto t = static_cast<double>(index * period + n);
+            block[n] = {static_cast<float>(std::sin(t * 0.023) * amp),
+                        static_cast<float>(std::cos(t * 0.037) * amp)};
+        }
+    };
+
+    {
+        const Processing initialA = gateProcessing(true, -20, 500, false);
+        Matrix initial = makePlan(initialA, false, 100);
+        const auto rack = initial.effects.rack(1, 1);
+        check(rack.size() == 3 && rack[1].kind == fx::Kind::compressor, "B compressor slot present");
+        const unsigned bComp = rack[1].slot;
+        auto mixed = std::make_unique<Mixer>();
+        auto reference = std::make_unique<Mixer>();
+        mixed->apply(initial);
+        reference->apply(initial);
+        Matrix control = initial;
+        Block inA, inB, outA, outB, refA, refB;
+        bool tail = false, changed = false;
+        for (unsigned i = 0; i < 28; ++i) {
+            if (i == 10) applyNext(*mixed, control, makePlan(gateProcessing(true, -20, 0, false), false, 100));
+            if (i == 13) applyNext(*mixed, control, makePlan(gateProcessing(true, -10, 0, true), false, 100));
+            if (i == 16) applyNext(*mixed, control, makePlan(gateProcessing(false, -10, 0, true), false, 100));
+            if (i == 18) applyNext(*mixed, control, makePlan(gateProcessing(true, -20, 0, false), false, 100));
+            if (i == 20) {
+                applyNext(*mixed, control, makePlan(gateProcessing(false, -20, 0, false), false, 100));
+                applyNext(*mixed, control, makePlan(gateProcessing(true, -20, 0, false), false, 100));
+            }
+            fillA(inA, i);
+            fillB(inB, i, 10, 0.05f);
+            mixed->capture(0, inA);
+            mixed->capture(1, inB);
+            mixed->render(0, outA);
+            mixed->render(1, outB);
+            reference->capture(0, inA);
+            reference->capture(1, inB);
+            reference->render(0, refA);
+            reference->render(1, refB);
+            for (unsigned n = 0; n < period; ++n)
+                check(same(outB[n], refB[n]), "route B tail stayed bit-exact across native gate edits");
+            const auto m = mixed->readMeters();
+            const auto r = reference->readMeters();
+            check(m.compressorLive[1] == r.compressorLive[1] &&
+                  std::bit_cast<std::uint32_t>(m.compressorGain[1]) ==
+                      std::bit_cast<std::uint32_t>(r.compressorGain[1]),
+                  "route B channel compressor diagnostic unchanged");
+            check(m.fxCompressor[bComp].live == r.fxCompressor[bComp].live &&
+                  std::bit_cast<std::uint32_t>(m.fxCompressor[bComp].gain) ==
+                      std::bit_cast<std::uint32_t>(r.fxCompressor[bComp].gain),
+                  "route B FX compressor diagnostic unchanged");
+            check(same(m.outputs[1], r.outputs[1]), "route B output peak unchanged");
+            if (i >= 12 && i <= 22 && std::abs(outB.back().l) > 0.001f) tail = true;
+            for (unsigned n = 0; n < period; ++n)
+                if (!same(outA[n], refA[n])) changed = true;
+        }
+        check(tail, "route B hold tail was observable during A edits");
+        check(changed, "native gate edits actually changed route A");
+    }
+
+    {
+        const Processing initialA = gateProcessing(true, -20, 500, false);
+        Matrix initial = makePlan(initialA, false, 200);
+        auto mixed = std::make_unique<Mixer>();
+        auto refA = std::make_unique<Mixer>();
+        auto refB = std::make_unique<Mixer>();
+        mixed->apply(initial);
+        refA->apply(initial);
+        refB->apply(initial);
+        Matrix control = initial, controlB = initial;
+        Block inA, inB, outA, outB, refOutA, refAOutB, refBOut, refBOutA;
+        bool aTail = false, bChanged = false;
+        for (unsigned i = 0; i < 32; ++i) {
+            const Matrix hold = makePlan(initialA, false, 20);
+            const Matrix neutral = makePlan(initialA, true, 20);
+            if (i == 10) {
+                applyNext(*mixed, control, hold);
+                applyNext(*refB, controlB, hold);
+            }
+            if (i == 13) applyNext(*mixed, control, neutral);
+            if (i == 16) applyNext(*mixed, control, hold);
+            fillA(inA, i);
+            fillB(inB, i, 20, 0.08f);
+            for (auto* m : {mixed.get(), refA.get(), refB.get()}) {
+                m->capture(0, inA);
+                m->capture(1, inB);
+            }
+            mixed->render(0, outA);
+            mixed->render(1, outB);
+            refA->render(0, refOutA);
+            refA->render(1, refAOutB);
+            refB->render(0, refBOutA);
+            refB->render(1, refBOut);
+            for (unsigned n = 0; n < period; ++n)
+                check(same(outA[n], refOutA[n]), "route A native gate tail stayed bit-exact across B edits");
+            bool bExact = true;
+            for (unsigned n = 0; n < period; ++n)
+                bExact = bExact && same(outB[n], refBOut[n]);
+            if (i < 13) check(bExact, "route B remains exact through its own gate edit");
+            if (i >= 13 && i < 16 && !bExact) bChanged = true;
+            if (i >= 21) check(bExact, "route B filter history resumes continuously after neutral");
+            if (i >= 12 && std::abs(outA.back().l) > 0.001f) aTail = true;
+        }
+        check(aTail, "route A native gate tail was observable during B edits");
+        check(bChanged, "route B neutral voiceColor edit actually changed route B");
+    }
+}
+
 void compressorReductionReading() {
     constexpr float threshold = 0.12589254f; // The channel compressor's -18 dBFS knee.
     const auto steady = [threshold](float level) {
@@ -923,6 +1083,7 @@ int main(int argc, char** argv) {
     gateShapeContinuity();
     gateRestartRecovery();
     isolatedRouteBitExact();
+    gateAndVoiceColorRouteIsolation();
     compressorReductionReading();
     protection();
     midBlockPeak();
