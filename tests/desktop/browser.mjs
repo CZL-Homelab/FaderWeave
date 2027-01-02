@@ -11,8 +11,10 @@ import { fitMotionChecks } from './fit_motion_checks.mjs';
 import { sizingChecks } from './sizing_checks.mjs';
 import { interactionChecks } from './interaction_checks.mjs';
 import { canvasToolsChecks } from './canvas_tools_checks.mjs';
+import { templateRevisionChecks } from './template_revision_checks.mjs';
 import { frameMembersChecks } from './frame_members_checks.mjs';
 import { canvasBudgetChecks } from './canvas_budget_checks.mjs';
+import { largeGraphChecks } from './large_graph_checks.mjs';
 import { comfyNextChecks } from './comfy_next_checks.mjs';
 import { checkImeKey, gestureChecks } from './gesture_checks.mjs';
 import { pointerLossChecks } from './pointer_loss_checks.mjs';
@@ -34,7 +36,13 @@ import { mediaChecks } from './media_checks.mjs';
 import { muteIdentityChecks } from './mute_identity_checks.mjs';
 import { libraryChecks } from './library_checks.mjs';
 import { findChecks } from './find_checks.mjs';
+import { anchoredDraftChecks } from './anchored_draft_checks.mjs';
+import { resetViewChecks } from './reset_view_checks.mjs';
+import { moveSelectionChecks } from './move_selection_checks.mjs';
+import { linkVisibilityChecks } from './link_visibility_checks.mjs';
+import { linkVisibilityCountChecks } from './link_visibility_count_checks.mjs';
 import { swapChecks } from './swap_checks.mjs';
+import { listenerAllChecks } from './listener_all_checks.mjs';
 
 const output = new URL('../../.private/desktop-review/', import.meta.url);
 await mkdir(output, { recursive:true });
@@ -1610,6 +1618,12 @@ async function studioTail() {
 }
 
 async function run() {
+  if (process.argv.includes('--listener-all-only')) {
+    console.log('START all-listeners checks');
+    await listenerAllChecks(create);
+    console.log('PASS all-listeners checks');
+    return;
+  }
   if (process.argv.includes('--version-only')) return buildIdentity();
   if (process.argv.includes('--send-only')) return sendChecks(await create(),dev);
   if (process.argv.includes('--camera-only')) {
@@ -1634,6 +1648,16 @@ async function run() {
     console.log('PASS canvas render budget (browser)');
     return;
   }
+  // Explicit opt-in large-graph minimap measurement, never part of the
+  // default suite: one fresh synthetic page, closed even when a stage asserts.
+  if (process.argv.includes('--large-graph-only')) {
+    console.log('START large graph (minimap zoom/pan layout reads)');
+    const page = await create();
+    try { await largeGraphChecks(page); }
+    finally { await page.close(); }
+    console.log('PASS large graph (minimap zoom/pan layout reads)');
+    return;
+  }
   if (process.argv.includes('--interactions-only')) return interactionChecks(create);
   if (process.argv.includes('--sizing-only')) return sizingChecks(await create());
   if (process.argv.includes('--canvas-tools-only')) {
@@ -1648,6 +1672,19 @@ async function run() {
   if (process.argv.includes('--view-mode-only')) return viewModeChecks(await create());
   if (process.argv.includes('--library-only')) return libraryChecks(await create());
   if (process.argv.includes('--find-only')) return findChecks(await create());
+  if (process.argv.includes('--anchored-draft-only')) return anchoredDraftChecks(await create());
+  if (process.argv.includes('--reset-view-only')) return resetViewChecks(await create());
+  if (process.argv.includes('--move-selection-only')) return moveSelectionChecks(await create());
+  if (process.argv.includes('--link-visibility-only')) {
+    await linkVisibilityChecks(await create());
+    console.log('PASS link visibility checks');
+    return;
+  }
+  if (process.argv.includes('--link-visibility-count-only')) {
+    await linkVisibilityCountChecks(await create());
+    console.log('PASS link visibility hidden-count checks');
+    return;
+  }
   if (process.argv.includes('--signal-previews')) return signalPreviews(await create(),output,dev);
   if (process.argv.includes('--meter-bench')) return meterChecks(await create(),true);
   if (process.argv.includes('--studio-tail-only')) return studioTail();
@@ -1704,6 +1741,9 @@ async function run() {
     await canvasToolsChecks(await create());
     await frameMembersChecks(await create());
     console.log('PASS canvas tools checks');
+    console.log('START template revision checks');
+    await templateRevisionChecks(await create());
+    console.log('PASS template revision checks');
     console.log('START comfy next checks');
     await comfyNextChecks(create);
     console.log('PASS comfy next checks');
@@ -1744,11 +1784,13 @@ try {
   else if (process.argv.includes('--programme-only')) await programmeChecks(await create(),screenshot);
   else await run();
   assert.deepEqual(errors,[]);
-  if (process.argv.includes('--version-only')) console.log('Studio build identity passed in both languages.');
+  if (process.argv.includes('--listener-all-only')) console.log('All-listeners UI passed. Trial diff, picker preservation, diff filter, non-Interview honesty, keyboard, 360px viewport and no side effects.');
+  else if (process.argv.includes('--version-only')) console.log('Studio build identity passed in both languages.');
   else if (process.argv.includes('--audition-only')) console.log('Interview audition UI passed.');
   else if (process.argv.includes('--programme-only')) console.log('Interview programme meter UI passed.');
   else if (process.argv.includes('--strips-only')) console.log('Studio channel layout and navigation passed.');
   else if (process.argv.includes('--canvas-render-budget-browser')) console.log('Canvas render budget benchmark passed. Observational wall times and next-animation-frame waits on one headless software-rendered machine, candidate checkout only; no hardware fps, DPI, GPU or audio acceptance claim and no speedup comparison.');
+  else if (process.argv.includes('--large-graph-only')) console.log('Large-graph minimap check passed: 256 cards / 80 wires, zoom and pan keep minimap layout reads O(1) with identical minimap, wire, card and focus state.');
   else if (process.argv.includes('--studio-tail-only')) console.log('Studio tail segment passed. Meter, programme and audition checks, Linux and macOS host wording, Linux shortcuts, Voicemeeter imports, channel strips and the closing exercise.');
   else if (!process.argv.includes('--meter-bench')) console.log('Studio UI passed. Offline boot, bilingual sizing, devices, scenes, gating, start, stop, read-only Hydra, Linux and macOS wording.');
 } catch (error) {

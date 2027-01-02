@@ -39,6 +39,12 @@
 .listener-pair thead th:is(:nth-child(2),:nth-child(3)) { width:36%; }
 .listener-pair td { vertical-align:top; }
 .listener-pair small.blocked { color:var(--warn); }
+.listener-all { table-layout:auto; }
+.listener-all th:first-child { min-width:110px; }
+.listener-all td { vertical-align:top; }
+.listener-all td:not(.blocked):nth-child(3) { color:inherit; }
+.listener-pairs { margin:10px 0; padding-left:18px; }
+.listener-pairs li { margin:4px 0; }
 @media(min-width:620px) {
   .signal-fields.listener-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }

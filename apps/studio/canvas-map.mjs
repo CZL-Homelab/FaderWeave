@@ -714,9 +714,14 @@ export function canvasMap({ board, viewport, zh, navigate, prefs={} } = {}) {
 
     const logicalW = board.offsetWidth || br.width;
     const logicalH = board.offsetHeight || br.height;
+    // Item and group coordinates are fractions of the board rect, so camera
+    // scale and scroll cancel out of them: a zoom or pan alone cannot move
+    // any fraction, and remeasuring every item would read layout for
+    // results identical to the last paint. Only a change in the board's
+    // logical size (or the first update) can move a fraction.
     if (!lastLayout) {
       geometryAll = true;
-    } else if (Math.abs(br.width - lastLayout.w) > 0.01 || Math.abs(br.height - lastLayout.h) > 0.01) {
+    } else if (Math.abs(logicalW - lastLayout.lw) > 0.01 || Math.abs(logicalH - lastLayout.lh) > 0.01) {
       geometryAll = true;
     }
     lastLayout = { w: br.width, h: br.height, lw: logicalW, lh: logicalH };

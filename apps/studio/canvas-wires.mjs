@@ -2,6 +2,7 @@
 import { canvasId } from '../../packages/routes/workflow.mjs';
 import { edgePan, lostPrimaryButton, withinClickDrift } from './canvas-camera.mjs';
 import { MAX_POINTS, insertKnot, wirePath, wireSegment } from './canvas-knots.mjs';
+import { shouldHideWire, wireEndpointHidden } from './canvas-link-visibility.mjs';
 
 // Like canvasId, unique for this editor lifetime. Store the number on each
 // branch so independently cloned journal deltas retain the same identity.
@@ -152,16 +153,41 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,selectKno
     cache.set(key,at);
     return at;
   };
-  function measure(row,cache) {
+  // Endpoint card state for the global link-visibility mode, read once
+  // per paint pass. A missing card (src/out without a feed) is ordinary.
+  const cardDataset=(hidden,key)=>{
+    if (hidden.has(key)) return hidden.get(key);
+    let dataset=null;
+    try {
+      const selector='.fx-card[data-fx-key="'+(typeof CSS!=='undefined' && CSS.escape?CSS.escape(key):key)+'"]';
+      const el=board.querySelector(selector);
+      // Merge the element's real `hidden` flag into the dataset view:
+      // hideHidden hides only genuinely hidden cards, never muted or
+      // bypassed ones (their signal still flows).
+      dataset=el?{...el.dataset, hidden:el.hidden===true}:null;
+    } catch { dataset=null; }
+    hidden.set(key,dataset);
+    return dataset;
+  };
+  function measure(row,cache,hidden) {
     const {link,scope}=row;
     const a=end(row,cache,true), b=end(row,cache,false);
     const knots=points(row);
+    // This is the only place `fx-lines-hidden` is applied, so the global
+    // mode must be decided here: a redraw (bend, move, remount) then
+    // repaints the same visibility instead of resurrecting hidden wires.
+    // Per-scope `lines` hide wins over every global mode (see
+    // canvas-link-visibility.mjs); showAll reveals bypassed/muted cards.
+    const scopeHidden=[link.from,link.to].some(id=>visual.get(scope+'/'+id).lines) ||
+      !!(row.feed && visual.get(row.feed.scope+'/'+row.feed.from).lines);
+    const endpointHidden=wireEndpointHidden({scope,from:link.from,to:link.to,feed:row.feed},
+      key=>cardDataset(hidden,key));
+    const mode=typeof visual.linkVisibility==='function'?visual.linkVisibility():visual.linkVisibility;
     return {
       row,a,b,
       d:wirePath(a,b,knots),
       knots,
-      hide:[link.from,link.to].some(id=>visual.get(scope+'/'+id).lines) ||
-        !!(row.feed && visual.get(row.feed.scope+'/'+row.feed.from).lines)
+      hide:shouldHideWire({mode,scopeHidden,endpointHidden})
     };
   }
   function apply({row,a,b,d,knots,hide}) {
@@ -248,8 +274,8 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,selectKno
   }
   function refresh(rows) {
     if (!rows.length) return;
-    const cache=new Map();
-    const plans=rows.map(row=>measure(row,cache));
+    const cache=new Map(), hidden=new Map();
+    const plans=rows.map(row=>measure(row,cache,hidden));
     for (const plan of plans) apply(plan);
   }
   function includePeers(rows,updates) {

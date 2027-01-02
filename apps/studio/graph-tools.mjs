@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { tag } from '../console/ui.mjs';
+import { icon, tag } from '../console/ui.mjs';
 import { platform } from './host.mjs';
 import { affectedOutputs, canvasId, catalog, editGraph, presets, processorId } from '../../packages/routes/workflow.mjs';
 import { patchMenu, ALIASES } from './patch-menu.mjs';
@@ -16,8 +16,23 @@ import { templateDialog } from './template-dialog.mjs';
 import { canvasDialog } from './canvas-style.mjs';
 import { canvasLibrary } from './canvas-library.mjs';
 import { canvasFindDialog } from './canvas-find-dialog.mjs';
+import { anchoredDraftButton, mountAnchoredDraftLayer } from './canvas-anchored-draft.mjs';
+import { countHiddenWires, hiddenWiresLabel, linkVisibilityLabel, nextLinkVisibilityMode, parseLinkVisibilityMode } from './canvas-link-visibility.mjs';
 
 const preferenceKey='fw.studio.navigation.v1';
+// Global link-visibility mode is a view preference like navigation, not
+// scene data: stored locally, never sent to the audio engine.
+const linkVisibilityKey='fw.studio.link-visibility.v1';
+function linkVisibilitySettings() {
+  try {
+    const value=JSON.parse(localStorage.getItem(linkVisibilityKey));
+    return parseLinkVisibilityMode(typeof value==='string'?value:value?.mode);
+  } catch { return parseLinkVisibilityMode(); }
+}
+function persistLinkVisibility(mode) {
+  try { localStorage.setItem(linkVisibilityKey,JSON.stringify({mode})); }
+  catch { /* Private browsing or quota: keep the in-memory mode only. */ }
+}
 function navigationSettings() {
   try {
     const value=JSON.parse(localStorage.getItem(preferenceKey));
@@ -29,6 +44,7 @@ export function graphTools(options) {
   const {model,action,drawer,render}=options;
   const edits=canvasModel(options);
   const navigation=navigationSettings();
+  let linkVisibilityMode=linkVisibilitySettings();
   let lastClick, mounted, arcClick, copied, hand=false;
   model.layoutBusy=()=>mounted?.busy();
   function renderSelection(ids) {
@@ -186,6 +202,11 @@ export function graphTools(options) {
     for (const {feed} of racks.values()) if (feed && !racks.has(feed.scope))
       racks.set(feed.scope,mix.racks[feed.scope]);
     const visual=appearance(state,racks);
+    // Read live by canvas-wires measure(), the only place fx-lines-hidden
+    // is applied, so every redraw repaints the current mode. Cycling the
+    // button only advances this value and redraws wires: no model, edits,
+    // selection, focus or card-position change.
+    visual.linkVisibility=()=>linkVisibilityMode;
     const slot=mix.probe?'':[mix.layout || 'local',mix.inputs.length,mix.buses.length].join('.');
     const layout=state.canvasLayout??=canvasLayout(slot);
     layout.retarget(slot);
@@ -269,6 +290,24 @@ export function graphTools(options) {
       frames.reproject();
       updateMap();
     }});
+    // ComfyUI_frontend f139c90 `Comfy.Canvas.ResetView`, view state only:
+    // 100% zoom at the origin. In-flow beside the zoom/Fit cluster, before
+    // the non-shrinking `.actions` so it stays inside a narrow viewport.
+    // No `data-action`: the global click dispatch must never see it. The
+    // handler only calls the camera, so selection and focus stay where
+    // the activator left them (a clicked button keeps its own focus).
+    const resetViewLabel=tr('复位视图','Reset view');
+    const resetViewButton=document.createElement('button');
+    resetViewButton.type='button';
+    resetViewButton.className='tool fx-reset-view-button';
+    resetViewButton.dataset.resetView='';
+    resetViewButton.title=resetViewLabel;
+    resetViewButton.setAttribute('aria-label',resetViewLabel);
+    resetViewButton.innerHTML=icon('reset',16)+resetViewLabel;
+    resetViewButton.addEventListener('click',()=>camera.reset());
+    const resetViewActions=viewport.parentElement.querySelector('.graph-tools .actions');
+    if (resetViewActions?.parentNode) resetViewActions.parentNode.insertBefore(resetViewButton,resetViewActions);
+    else viewport.parentElement.querySelector('.graph-tools')?.append(resetViewButton);
     // The persistent node library only ever adds detached drafts through
     // the same command('add') path as the background search menu. A drop
     // on a rack or card stays detached too: the draft scope mechanism
@@ -399,6 +438,137 @@ export function graphTools(options) {
     // commit, and a stale commit never reaches reveal. A hit reveals
     // with no index (select + fit + focus card) exactly as before.
     const findDialog=canvasFindDialog({viewport,zh,getSnapshot:findSnapshot,onLocate:key=>reveal(key)});
+    // Anchored reroute drafts: session-only, one end on an existing output
+    // port, free end unconnected. The standalone layer intercepts port
+    // presses in capture phase only while armed (see the audit note in
+    // canvas-anchored-draft.mjs); a commit still goes through the
+    // validated command('link') path below, gated by a fresh snapshot.
+    let anchoredButton;
+    const anchoredDrafts=mountAnchoredDraftLayer(board,{zh,editable:canEdit,
+      onStateChange:()=>anchoredButton?.sync(),
+      anchor:(scope,id)=>{ try { return view.anchor(scope,id,true,0); } catch { return null; } },
+      getSnapshot:scope=>{ const graph=racks.get(scope); return graph ?
+        {nodes:graph.nodes.map(n=>({id:n.id,kind:n.kind})),links:graph.links} : undefined; },
+      onCommit:plan=>command('link',[plan.scope],{from:plan.from,to:plan.to,port:plan.port})});
+    anchoredButton=anchoredDraftButton({viewport,zh,
+      isArmed:()=>anchoredDrafts.armed(),onToggle:()=>anchoredDrafts.toggle()});
+    // Global link-visibility cycle (ComfyUI f139c90 linkVisibilityMode).
+    // In-flow toolbar button, before the non-shrinking .actions cluster
+    // so it stays inside a narrow viewport. Cycling only advances the
+    // view mode and redraws wires; it never commands, edits or focuses.
+    // The hidden-count chip sits beside it, in the same flow, and is
+    // present only while the global mode actually hides a wire. Both
+    // controls cycle through the one `cycle` below; neither ever
+    // touches audio, mutes, bypass states, routes or scenes.
+    let linkVisibilityCleanup=null;
+    {
+      const workspace=viewport.closest?.('.graph-workspace');
+      const toolsEl=workspace?.querySelector?.('.graph-tools');
+      const doc=viewport.ownerDocument || document;
+      if (toolsEl && doc?.createElement) {
+        const lifetime=new AbortController();
+        const button=doc.createElement('button');
+        button.type='button';
+        button.className='tool fx-link-visibility-button';
+        button.dataset.linkVisibilityButton='';
+        const chip=doc.createElement('button');
+        chip.type='button';
+        chip.className='tool fx-link-visibility-count';
+        chip.dataset.linkVisibilityCount='';
+        let previousFocus=null;
+        let originalRedraw=null, wrappedRedraw=null;
+        const sync=()=>{
+          button.dataset.linkVisibility=linkVisibilityMode;
+          const label=linkVisibilityLabel(linkVisibilityMode,zh);
+          button.textContent=label;
+          button.title=tr('点击切换连线显示：全部 / 隐藏隐藏节点 / 全部隐藏（仅外观）',
+            'Click to cycle link visibility: all / hide hidden nodes / all hidden (view only)');
+          button.setAttribute('aria-label',label+' · '+tr('点击切换连线显示','Click to cycle link visibility'));
+        };
+        // Recompute from live board state only: `.fx-arc` wire elements
+        // for the descriptors and `.fx-card` datasets for endpoint
+        // hiddenness. No cached snapshot is kept between redraws.
+        const refreshChip=()=>{
+          const endpointStates=new Map();
+          for (const card of board.querySelectorAll?.('.fx-card') ?? []) {
+            const key=card.dataset?.fxKey;
+            if (key) endpointStates.set(key,{...card.dataset, hidden:card.hidden===true});
+          }
+          const wires=[];
+          for (const arc of board.querySelectorAll?.('.fx-arc') ?? []) {
+            const {scope,from,to,feed}=arc.dataset ?? {};
+            if (!scope || !from || !to) continue;
+            let wire={scope,from,to};
+            if (feed) {
+              const slash=feed.lastIndexOf('/');
+              if (slash>0) wire={...wire,feed:{scope:feed.slice(0,slash),from:feed.slice(slash+1)}};
+            }
+            wires.push(wire);
+          }
+          const count=countHiddenWires(wires,linkVisibilityMode,endpointStates);
+          if (!count) {
+            if (chip.isConnected) {
+              const hadFocus=doc.activeElement===chip;
+              chip.remove();
+              // Appearing/disappearing must not strand keyboard focus
+              // on <body>; hand it to the neighbouring cycle control.
+              if (hadFocus) button.focus({preventScroll:true});
+            }
+            return;
+          }
+          if (!chip.isConnected) {
+            const parent=button.parentNode;
+            if (parent) parent.insertBefore(chip,button.nextSibling);
+            else toolsEl.append(chip);
+          }
+          chip.dataset.linkVisibility=linkVisibilityMode;
+          chip.dataset.hiddenCount=String(count);
+          const label=hiddenWiresLabel(count,zh);
+          if (chip.textContent!==label) chip.textContent=label;
+          chip.title=tr('点击切换连线显示：全部 / 隐藏隐藏节点 / 全部隐藏（仅外观）— 连线仅因视图隐藏，未移除、未静音',
+            'Click to cycle link visibility: all / hide hidden nodes / all hidden (view only) — wires are hidden by view, not removed or muted');
+          chip.setAttribute('aria-label',label+' · '+tr('点击切换连线显示','Click to cycle link visibility'));
+        };
+        // Single source of truth for cycling, shared by button and chip.
+        // The redraw goes through the wrapped `view.wires.redraw`, which
+        // refreshes the chip from live state after repainting the wires.
+        const cycle=()=>{
+          linkVisibilityMode=nextLinkVisibilityMode(linkVisibilityMode);
+          persistLinkVisibility(linkVisibilityMode);
+          sync();
+          view.wires.redraw();
+          // A pointer cycle must not steal focus from the card or viewport
+          // that had it; keyboard activation keeps focus on the control
+          // used (or, if the chip vanished, on the visibility button).
+          if (previousFocus && previousFocus!==button && previousFocus!==chip &&
+              previousFocus.isConnected && previousFocus!==doc.body)
+            previousFocus.focus({preventScroll:true});
+          previousFocus=null;
+        };
+        for (const control of [button,chip]) {
+          control.addEventListener('pointerdown',()=>{ previousFocus=doc.activeElement; },{signal:lifetime.signal});
+          control.addEventListener('click',cycle,{signal:lifetime.signal});
+        }
+        const actions=toolsEl.querySelector('.actions');
+        if (actions && actions.parentNode===toolsEl) actions.parentNode.insertBefore(button,actions);
+        else toolsEl.append(button);
+        // Hook the existing redraw point only: every wires redraw
+        // (mode cycle, bend, move, frame change) repaints visibility
+        // and then refreshes the chip from the fresh DOM state.
+        if (typeof view.wires?.redraw==='function') {
+          originalRedraw=view.wires.redraw;
+          wrappedRedraw=(...args)=>{ const result=originalRedraw(...args); refreshChip(); return result; };
+          view.wires.redraw=wrappedRedraw;
+        }
+        sync();
+        refreshChip();
+        linkVisibilityCleanup=()=>{
+          lifetime.abort();
+          if (wrappedRedraw && view.wires?.redraw===wrappedRedraw) view.wires.redraw=originalRedraw;
+          button.remove(); chip.remove();
+        };
+      }
+    }
     function library(scope,draft=false) {
       nav.select();
       if (!scope && !draft) return model.strips.open();
@@ -636,6 +806,7 @@ export function graphTools(options) {
       },
       dispose() {
         if (mounted?.viewport===viewport) mounted=null;
+        resetViewButton.remove();
         menu.close();
         nav.dispose();
         camera.dispose();
@@ -644,6 +815,9 @@ export function graphTools(options) {
         cables.dispose();
         libraryPanel.dispose();
         findDialog.dispose();
+        anchoredDrafts.dispose();
+        anchoredButton.dispose();
+        linkVisibilityCleanup?.();
         frames.dispose();
         cancelAnimationFrame(updateFrame);
         map.dispose();
