@@ -273,4 +273,10 @@ private:
     std::uint64_t planOwner_ = 0;
 };
 
+static_assert(!std::is_copy_constructible_v<ListenerPlanScope> &&
+              !std::is_copy_assignable_v<ListenerPlanScope> &&
+              !std::is_move_constructible_v<ListenerPlanScope> &&
+              !std::is_move_assignable_v<ListenerPlanScope>);
+static_assert(std::is_trivially_copyable_v<ListenerPlanScope::PlanReceipt>);
+
 } // namespace fw::listener_rnd
