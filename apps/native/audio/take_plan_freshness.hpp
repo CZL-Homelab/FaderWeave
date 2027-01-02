@@ -56,7 +56,16 @@
 // assertions checked against a fresh poll; they are not proof
 // that a real foreground window owner approved the take. No
 // real host authorization is wired to this R&D gate, and that
-// owner proof remains pending. A capture is an opaque,
+// owner proof remains pending. There is exactly one foreground
+// owner review at a time: a successful capture supersedes every
+// earlier unused capture, owner cancelReview() /
+// revokeAllCaptures() revoke unused captures, and finish() /
+// cancel() / stop() revoke every unused capture and drop any
+// active approval. A failed capture changes nothing, so it
+// never swallows the current review. A handle's destructor
+// intentionally does nothing -- it stores no pointer -- so a
+// dropped handle simply stays in the registry until the
+// owner supersedes, cancels, revokes or stops it. A capture is an opaque,
 // move-only handle to an entry in the issuing gate's own
 // bounded registry: it carries no epoch, serial, issuer,
 // identity or approval fields of its own, so a caller cannot
@@ -91,12 +100,16 @@ using take_authorization::TakeTicket;
 // Caller-owned bounded query sequence, mirroring the JS
 // plan-receipt cache (PLAN_RECEIPT_QUERY_MAX). 0 is "unknown".
 inline constexpr std::uint64_t kMaxQuery = 2147483647;
-// Bound on outstanding issued captures per gate. No map, no
-// heap, no unbounded history: a fixed array, scanned linearly.
-// A capture is refused (fail closed) when every slot holds a
-// still-live capture; dead (consumed / poisoned) slots may be
-// reclaimed by a later capture, but capture tokens are never
-// reused, so a reclaimed handle still fails closed.
+// Bound on the gate's capture registry. No map, no heap, no
+// unbounded history: a fixed array, scanned linearly. At most
+// one capture is live (unused) per gate at a time -- a new
+// successful capture supersedes the previous unused one, so
+// repeated open/close cycles cannot fill the registry with
+// live entries. Dead (consumed / poisoned / superseded /
+// revoked) slots may be reclaimed by a later capture, but
+// capture tokens are never reused, so a reclaimed handle
+// still fails closed. The all-slots-live refusal in capture()
+// is kept as a fail-closed defensive bound only.
 inline constexpr std::size_t kMaxIssuedCaptures = 32;
 
 enum class FreshnessError {
@@ -104,6 +117,8 @@ enum class FreshnessError {
     no_capture,        // No active approval (bind/begin before a fresh arm).
     consumed,          // This capture already armed a take.
     poisoned,          // This capture was invalidated by a freshness failure.
+    superseded,        // A newer valid capture replaced this unused review.
+    revoked,           // Owner cancel/revoke, or finish/cancel/stop, ended this unused review.
     unknown_capture,   // Handle is moved-from, never issued by this gate,
                        // or its registry slot was reclaimed after death.
     wrong_issuer,      // Capture was issued by a different coordinator's gate.
@@ -166,6 +181,10 @@ public:
         }
         return *this;
     }
+    // Intentionally default: the handle stores only ids, never
+    // a pointer into a gate, so destroying or dropping it can
+    // never touch (or resurrect) a registry entry. Only the
+    // issuing gate may supersede, revoke, consume or poison it.
     ~FreshCapture() = default;
 
     bool issued() const noexcept { return gateId_ != 0 && token_ != 0; }
@@ -217,11 +236,53 @@ public:
     const MultiTrackTakeCoordinator& coordinator() const noexcept { return coordinator_; }
     bool hasFreshApproval() const noexcept { return active_.has_value(); }
 
+    // True while exactly one unused capture awaits an arm. An
+    // armed approval (hasFreshApproval) implies no live capture.
+    bool hasLiveCapture() const noexcept {
+        for (const IssuedCapture& entry : issued_)
+            if (entry.occupied && entry.state == IssuedCapture::State::live) return true;
+        return false;
+    }
+
+    // Owner cancel of exactly one unused review. Returns true
+    // only when a live entry for this handle became revoked.
+    // Foreign, moved-from, unknown, consumed, poisoned,
+    // superseded or already-revoked handles return false and
+    // change nothing; in particular, cancelling the consumed
+    // handle of an armed take does not expire its approval.
+    bool cancelReview(const FreshCapture& capture) noexcept {
+        if (capture.gateId_ != gateId_) return false;
+        IssuedCapture* entry = findIssued(capture);
+        if (entry == nullptr || entry->state != IssuedCapture::State::live) return false;
+        entry->state = IssuedCapture::State::revoked;
+        return true;
+    }
+
+    // Owner revoke/expire of every unused review on this gate:
+    // all live entries become revoked, and the number revoked
+    // is returned. This recovers slots held by dropped handles
+    // without a replacement capture. It does not touch consumed
+    // entries or an already-armed approval; use stop()/cancel()
+    // to end an armed take.
+    std::size_t revokeAllCaptures() noexcept {
+        std::size_t revoked = 0;
+        for (IssuedCapture& entry : issued_) {
+            if (entry.occupied && entry.state == IssuedCapture::State::live) {
+                entry.state = IssuedCapture::State::revoked;
+                ++revoked;
+            }
+        }
+        return revoked;
+    }
+
     // Capture a review, polling once. Returns nullopt unless the
-    // identity is valid, a never-reused capture token is
-    // available, a registry slot is free (or a dead entry can be
-    // reclaimed) and the fresh poll is running with a non-zero
-    // epoch and accepted == applied != 0. The approval facts are
+    // identity is valid, a registry slot is free (or a dead entry
+    // can be reclaimed), a never-reused capture token is
+    // available and the fresh poll is running with a non-zero
+    // epoch and accepted == applied != 0. Only a successful
+    // capture supersedes earlier unused captures: every failed
+    // attempt returns before touching the registry, so it can
+    // never swallow the current review. The approval facts are
     // recorded only in this gate's registry; the returned handle
     // is an opaque token for that entry. Capturing changes
     // nothing in the coordinator and never touches a sink.
@@ -233,10 +294,17 @@ public:
             status.planAccepted == 0 || status.planApplied == 0 ||
             status.planAccepted != status.planApplied)
             return std::nullopt;
-        const std::uint64_t token = nextCaptureToken();
-        if (token == 0) return std::nullopt; // Capture token space exhausted.
         IssuedCapture* slot = findFreeSlot();
         if (slot == nullptr) return std::nullopt; // All slots live: fail closed.
+        const std::uint64_t token = nextCaptureToken();
+        if (token == 0) return std::nullopt; // Capture token space exhausted.
+        // Success only from here: this review is now the single
+        // owner review, so every earlier unused capture dies.
+        for (IssuedCapture& entry : issued_) {
+            if (&entry != slot && entry.occupied &&
+                entry.state == IssuedCapture::State::live)
+                entry.state = IssuedCapture::State::superseded;
+        }
         *slot = IssuedCapture{};
         slot->occupied = true;
         slot->gateId = gateId_;
@@ -276,6 +344,10 @@ public:
             return {false, TakeError::none, FreshnessError::consumed};
         if (entry->state == IssuedCapture::State::poisoned)
             return {false, TakeError::none, FreshnessError::poisoned};
+        if (entry->state == IssuedCapture::State::superseded)
+            return {false, TakeError::none, FreshnessError::superseded};
+        if (entry->state == IssuedCapture::State::revoked)
+            return {false, TakeError::none, FreshnessError::revoked};
         if (entry->issuer != coordinator_.authorization().issuer()) {
             entry->state = IssuedCapture::State::poisoned;
             return {false, TakeError::none, FreshnessError::wrong_issuer};
@@ -297,6 +369,13 @@ public:
         }
         const TakeResult result = coordinator_.arm(request);
         if (!result.ok) return {false, result.error, FreshnessError::none};
+        // The armed review is the only live one; revoke any other
+        // unused entry defensively so it cannot arm after stop.
+        for (IssuedCapture& other : issued_) {
+            if (&other != entry && other.occupied &&
+                other.state == IssuedCapture::State::live)
+                other.state = IssuedCapture::State::revoked;
+        }
         entry->state = IssuedCapture::State::consumed;
         active_ = ActiveApproval{entry->identity, entry->epoch, entry->serial, entry->issuer,
                                  entry->source, entry->foregroundConfirmed};
@@ -348,33 +427,42 @@ public:
         return {begun.first.ok, begun.first.error, FreshnessError::none, begun.second};
     }
 
-    // Forward terminal transitions and drop the active approval:
-    // a finished, cancelled or stopped take keeps no freshness
-    // that a later call could replay.
+    // Forward terminal transitions, drop the active approval and
+    // revoke every unused capture: a finished, cancelled or
+    // stopped take keeps no freshness that a later call could
+    // replay, even when the Session still polls the same epoch
+    // and serial. The revocation happens whether or not the
+    // coordinator transition itself succeeded (for example,
+    // cancel()/finish() from idle report wrong_state, but the
+    // owner's review is over either way).
     TakeResult finish() {
         const TakeResult result = coordinator_.finish();
         active_.reset();
+        revokeAllCaptures();
         return result;
     }
     TakeResult cancel() {
         const TakeResult result = coordinator_.cancel();
         active_.reset();
+        revokeAllCaptures();
         return result;
     }
     TakeResult stop() {
         const TakeResult result = coordinator_.stop();
         active_.reset();
+        revokeAllCaptures();
         return result;
     }
 
 private:
     // Gate-owned record of one issued capture. This, not the
     // handle, is the authority on usability: live entries may
-    // arm once, consumed entries never arm again, and poisoned
-    // entries never revive. Slots are reclaimed only after the
-    // entry is dead, and only when no free slot remains.
+    // arm once, consumed entries never arm again, and poisoned,
+    // superseded and revoked entries never revive. Slots are
+    // reclaimed only after the entry is dead, and only when no
+    // free slot remains.
     struct IssuedCapture {
-        enum class State { live, consumed, poisoned };
+        enum class State { live, consumed, poisoned, superseded, revoked };
         bool occupied = false;
         std::uint64_t gateId = 0;
         std::uint64_t token = 0;
@@ -418,6 +506,10 @@ private:
         return nullptr;
     }
 
+    // Prefer an unoccupied slot; otherwise reclaim the first
+    // dead entry (anything not live). Never returns a live
+    // entry, so capture() can safely supersede the old live
+    // entry only after the new slot and token are secured.
     IssuedCapture* findFreeSlot() noexcept {
         for (IssuedCapture& entry : issued_) {
             if (!entry.occupied) return &entry;

@@ -619,41 +619,315 @@ void queryChangeAtArmPoisonsCapture() {
     untilStopped(session);
 }
 
-// The registry is bounded: with every slot holding a live
-// capture, capture() fails closed instead of growing. Poisoning
-// one entry lets a later capture reclaim its slot (tokens are
-// never reused), and the reclaimed handle still fails closed.
-void captureRegistryExhaustionFailsClosed() {
+// The registry is bounded and single-live: repeated successful
+// captures supersede (then reclaim) earlier entries instead of
+// filling the registry with live captures, and tokens are never
+// reused, so a reclaimed handle fails closed as unknown while a
+// merely superseded handle reports superseded.
+void captureRegistryIsSingleLiveAndReclaimsDeadSlots() {
     Session session;
     session.start({}, baseMatrix(), true);
     untilApplied(session, 1, "initial plan not applied");
     MultiTrackTakeCoordinator take(2);
     FreshTakeGate gate(take, session);
-    std::vector<FreshCapture> live;
-    live.reserve(kMaxIssuedCaptures);
-    for (std::size_t i = 0; i < kMaxIssuedCaptures; ++i) {
+    std::vector<FreshCapture> handles;
+    handles.reserve(kMaxIssuedCaptures + 8);
+    for (std::size_t i = 0; i < kMaxIssuedCaptures + 8; ++i) {
         auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
-        check(captured.has_value(), "capture within registry capacity");
-        live.push_back(std::move(*captured));
-        check(live.back().issued(), "registry capture issued");
+        check(captured.has_value(), "capture beyond the old live capacity still succeeds");
+        handles.push_back(std::move(*captured));
+        check(handles.back().issued(), "registry capture issued");
     }
-    check(!gate.capture(identity(), TakeSource::LocalForeground, true).has_value(),
-          "capture beyond registry capacity fails closed");
-    check(take.status().phase == CoordinatorPhase::idle, "exhaustion armed nothing");
-    const auto poison = gate.armFresh(
-        live.front(), identity(1, 1, 7, 2),
-        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-exhausted", 1});
-    check(!poison.ok && poison.freshness == FreshnessError::query_mismatch, "one entry poisoned");
-    auto reclaimed = gate.capture(identity(), TakeSource::LocalForeground, true);
-    check(reclaimed.has_value() && reclaimed->issued(), "dead slot is reclaimable");
-    check(gate.armFresh(live.front(), identity(),
-                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-exhausted", 1})
+    check(gate.hasLiveCapture(), "exactly the newest capture is live");
+    check(gate.armFresh(handles.front(), identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-reclaimed", 1})
                   .freshness == FreshnessError::unknown_capture,
-          "reclaimed handle fails closed");
-    check(gate.armFresh(*reclaimed, identity(),
-                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-reclaimed", 1}).ok,
-          "reclaimed-slot capture arms");
-    check(gate.stop().ok, "stop reclaimed capture take");
+          "first handle's slot was reclaimed by a later capture");
+    check(gate.armFresh(handles[kMaxIssuedCaptures / 2], identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-superseded", 1})
+                  .freshness == FreshnessError::superseded,
+          "retained superseded handle reports superseded");
+    check(gate.armFresh(handles.back(), identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-newest", 1}).ok,
+          "newest capture arms");
+    check(!gate.hasLiveCapture(), "arming leaves no live capture");
+    check(gate.stop().ok, "stop single-live registry scenario");
+    session.stop();
+    untilStopped(session);
+}
+
+
+// A second valid capture supersedes the first unused review:
+// the first unused review, so the stale handle can still arm.
+void newCaptureSupersedesUnusedCapture() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto first = gate.capture(identity(), TakeSource::LocalForeground, true);
+    auto second = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(first.has_value() && second.has_value(), "both captures issued");
+    const auto stale = gate.armFresh(
+        *first, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-superseded", 1});
+    check(!stale.ok && stale.freshness == FreshnessError::superseded,
+          "older unused capture is superseded by the newer review");
+    check(take.authorization().nextGeneration() == 1, "superseded attempt consumed no generation");
+    check(gate.armFresh(*second, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-current", 1}).ok,
+          "current capture arms after superseding the older one");
+    check(gate.stop().ok, "stop supersede scenario");
+    session.stop();
+    untilStopped(session);
+}
+
+// gate.stop() revokes an unused capture even though the
+// Session still polls the same epoch and serial.
+void gateStopRevokesUnusedCaptureSameEpochSerial() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(captured.has_value(), "capture before gate stop");
+    check(gate.stop().ok, "gate stop from idle");
+    check(session.poll().phase == Phase::running && session.poll().planApplied == 1,
+          "Session epoch and serial are unchanged by gate stop");
+    const auto replay = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-after-stop", 1});
+    check(!replay.ok && replay.freshness == FreshnessError::revoked,
+          "capture revoked by gate stop must not arm under same epoch/serial");
+    check(take.status().phase == CoordinatorPhase::idle &&
+              take.authorization().nextGeneration() == 1,
+          "revoked capture consumed nothing");
+    auto fresh = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(gate.armFresh(*fresh, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-after-stop-2", 1}).ok,
+          "new capture arms after gate stop");
+    check(gate.stop().ok, "stop after gate-stop scenario");
+    session.stop();
+    untilStopped(session);
+}
+
+// gate.cancel() from idle revokes an unused capture even
+// though the coordinator reports wrong_state.
+void gateCancelRevokesUnusedCaptureSameEpochSerial() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(captured.has_value(), "capture before gate cancel");
+    gate.cancel(); // Coordinator is idle: wrong_state, but the review is over.
+    const auto replay = gate.armFresh(
+        *captured, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-after-cancel", 1});
+    check(!replay.ok && replay.freshness == FreshnessError::revoked,
+          "capture revoked by gate cancel must not arm");
+    auto fresh = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(gate.armFresh(*fresh, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-after-cancel-2", 1}).ok,
+          "new capture arms after gate cancel");
+    check(gate.stop().ok, "stop after gate-cancel scenario");
+    session.stop();
+    untilStopped(session);
+}
+
+// 32+ open/close cycles with dropped handles do not fill
+// the registry with live entries: each new capture supersedes
+// the previous one and dead slots are reclaimed.
+void repeatedCapturesDoNotExhaustRegistry() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    std::optional<FreshCapture> kept;
+    for (std::size_t i = 0; i < kMaxIssuedCaptures + 8; ++i) {
+        auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+        check(captured.has_value(), "repeated capture must not exhaust the registry");
+        if (i == 0) kept = std::move(*captured);
+        // All other handles are dropped without ever arming.
+    }
+    check(kept.has_value(), "first capture retained for the supersede check");
+    const auto stale = gate.armFresh(
+        *kept, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-repeated-first", 1});
+    check(!stale.ok && stale.freshness == FreshnessError::unknown_capture,
+          "first capture is dead (its slot reclaimed by the repeated reviews)");
+    session.stop();
+    untilStopped(session);
+}
+
+// A failed capture attempt (invalid identity) must not swallow the
+// legitimate current review: the current handle still arms.
+void failedCapturePreservesCurrentReview() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto current = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(current.has_value(), "current capture issued");
+    check(!gate.capture(PlanIdentity{1, 1, 7, 0}, TakeSource::LocalForeground, true).has_value(),
+          "unknown-query capture fails");
+    check(!gate.capture(PlanIdentity{0, 1, 7, 1}, TakeSource::LocalForeground, true).has_value(),
+          "unknown-run capture fails");
+    const auto wrongGen = gate.armFresh(
+        *current, identity(),
+        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-preserved", 99});
+    check(!wrongGen.ok && wrongGen.authorization == TakeError::wrong_generation &&
+              wrongGen.freshness == FreshnessError::none,
+          "wrong-generation rejection still does not burn the preserved review");
+    check(gate.armFresh(*current, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-preserved", 1}).ok,
+          "current review survives failed capture attempts");
+    check(gate.stop().ok, "stop failed-capture scenario");
+    session.stop();
+    untilStopped(session);
+}
+
+// Owner cancel revokes exactly one unused review. Foreign and
+// moved-from handles cancel nothing, a second cancel is a no-op,
+// and cancelling a consumed handle does not expire an armed
+// approval.
+void ownerCancelRevokesOnlyThatReview() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2), otherTake(2);
+    FreshTakeGate gate(take, session);
+    FreshTakeGate otherGate(otherTake, session);
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(captured.has_value() && gate.hasLiveCapture(), "capture live before cancel");
+    check(!otherGate.cancelReview(*captured), "foreign gate cannot cancel this review");
+    check(gate.hasLiveCapture(), "foreign cancel attempt changed nothing");
+    FreshCapture moved = std::move(*captured);
+    check(!gate.cancelReview(*captured), "moved-from handle cannot cancel");
+    check(gate.cancelReview(moved), "owner cancels the live review");
+    check(!gate.hasLiveCapture() && !gate.cancelReview(moved), "second cancel is a no-op");
+    check(gate.armFresh(moved, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-cancelled", 1})
+                  .freshness == FreshnessError::revoked,
+          "cancelled capture is revoked, not merely unknown");
+    check(take.authorization().nextGeneration() == 1, "cancelled capture consumed nothing");
+    // Cancel on a consumed handle must not expire the approval.
+    auto armed = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(gate.armFresh(*armed, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-cancel-armed", 1}).ok,
+          "fresh capture arms after a cancel");
+    check(!gate.cancelReview(*armed), "consumed handle cannot be cancelled");
+    check(gate.hasFreshApproval(), "cancel attempt on consumed handle keeps the approval");
+    check(gate.stop().ok, "stop owner-cancel scenario");
+    session.stop();
+    untilStopped(session);
+}
+
+// revokeAllCaptures recovers slots held by dropped handles --
+// the handle destructor deliberately does nothing, so only an
+// explicit owner revoke (or a superseding capture / stop) frees
+// them. A consumed entry is untouched by the revoke.
+void revokeAllRecoversDroppedHandles() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    {
+        auto dropped = gate.capture(identity(), TakeSource::LocalForeground, true);
+        check(dropped.has_value(), "capture before drop");
+    } // Handle destroyed; entry must stay live until owner acts.
+    check(gate.hasLiveCapture(), "dropped handle still occupies a live entry");
+    check(gate.revokeAllCaptures() == 1, "revoke recovers the dropped handle's slot");
+    check(!gate.hasLiveCapture() && gate.revokeAllCaptures() == 0, "second revoke is a no-op");
+    auto fresh = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(gate.armFresh(*fresh, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-revoked", 1}).ok,
+          "new capture arms after revokeAll");
+    check(gate.revokeAllCaptures() == 0 && gate.hasFreshApproval(),
+          "revokeAll leaves the armed approval alone");
+    check(gate.stop().ok, "stop revokeAll scenario");
+    session.stop();
+    untilStopped(session);
+}
+
+// >=32 open/close cycles recover through explicit owner cancel,
+// and through revokeAll after dropping each handle, without
+// exhausting the registry; a normal approval still arms after.
+void repeatedExplicitCancelRecoversRegistry() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    for (std::size_t i = 0; i < kMaxIssuedCaptures + 8; ++i) {
+        auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+        check(captured.has_value(), "capture in explicit-cancel loop");
+        check(gate.cancelReview(*captured), "explicit cancel in loop");
+        check(!gate.hasLiveCapture(), "no live capture after explicit cancel");
+    }
+    for (std::size_t i = 0; i < kMaxIssuedCaptures + 8; ++i) {
+        auto dropped = gate.capture(identity(), TakeSource::LocalForeground, true);
+        check(dropped.has_value(), "capture in drop/revoke loop");
+        check(gate.revokeAllCaptures() == 1, "revoke after drop in loop");
+    }
+    auto fresh = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(gate.armFresh(*fresh, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-recovered", 1}).ok,
+          "normal new approval arms after repeated cancel/revoke cycles");
+    check(gate.stop().ok, "stop repeated-cancel scenario");
+    session.stop();
+    untilStopped(session);
+}
+
+// finish() is a terminal owner action too: it revokes an unused
+// capture even though the idle coordinator reports wrong_state.
+void gateFinishRevokesUnusedCapture() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto captured = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(captured.has_value(), "capture before gate finish");
+    gate.finish();
+    check(gate.armFresh(*captured, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-after-finish", 1})
+                  .freshness == FreshnessError::revoked,
+          "capture revoked by gate finish");
+    auto fresh = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(gate.armFresh(*fresh, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-after-finish-2", 1}).ok,
+          "new capture arms after gate finish");
+    check(gate.stop().ok, "stop after gate-finish scenario");
+    session.stop();
+    untilStopped(session);
+}
+
+// An unauthorized capture that is superseded or cancelled can
+// never be edited into a foreground approval: the replacement
+// foreground capture is the only one that can arm.
+void supersededUnauthorizedCaptureCannotBecomeForeground() {
+    Session session;
+    session.start({}, baseMatrix(), true);
+    untilApplied(session, 1, "initial plan not applied");
+    MultiTrackTakeCoordinator take(2);
+    FreshTakeGate gate(take, session);
+    auto phone = gate.capture(identity(), TakeSource::Phone, false);
+    auto foreground = gate.capture(identity(), TakeSource::LocalForeground, true);
+    check(phone.has_value() && foreground.has_value(), "phone and foreground captures issued");
+    check(gate.armFresh(*phone, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-phone-edit", 1})
+                  .freshness == FreshnessError::superseded,
+          "superseded Phone capture cannot be edited into foreground");
+    check(gate.armFresh(*foreground, identity(),
+                        ArmRequest{TakeSource::LocalForeground, true, roster(), "fresh-foreground", 1}).ok,
+          "replacement foreground capture arms");
+    check(gate.stop().ok, "stop superseded-unauthorized scenario");
     session.stop();
     untilStopped(session);
 }
@@ -674,7 +948,17 @@ int main() try {
     recordedApprovalCannotBeEditedIntoForeground();
     consumedCaptureCannotRearmAfterStop();
     queryChangeAtArmPoisonsCapture();
-    captureRegistryExhaustionFailsClosed();
+    captureRegistryIsSingleLiveAndReclaimsDeadSlots();
+    newCaptureSupersedesUnusedCapture();
+    gateStopRevokesUnusedCaptureSameEpochSerial();
+    gateCancelRevokesUnusedCaptureSameEpochSerial();
+    repeatedCapturesDoNotExhaustRegistry();
+    failedCapturePreservesCurrentReview();
+    ownerCancelRevokesOnlyThatReview();
+    revokeAllRecoversDroppedHandles();
+    repeatedExplicitCancelRecoversRegistry();
+    gateFinishRevokesUnusedCapture();
+    supersededUnauthorizedCaptureCannotBecomeForeground();
     std::cout << "take_plan_freshness: foreground approval freshness over real Session receipts ok\n";
     return 0;
 } catch (const std::exception& error) {
