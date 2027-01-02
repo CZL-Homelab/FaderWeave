@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Standalone synthetic tests for fw::sparse_shadow_session::MatrixShadowSession.
-// Device-free, offline, synthetic signals only. Not a production check
-// and deliberately not registered in CMake: compile directly with
+// Device-free, offline, synthetic signals only. Not a production check.
+// Built by the portable native CTest target; can also be compiled
+// directly with:
 //   g++ -std=c++20 -Wall -Wextra -Wpedantic -I apps/native
 //       tests/desktop/sparse_matrix_shadow_session_tests.cpp apps/native/audio/effects.cpp -o shadow_session_tests
-// and run the binary.
 #include "audio/sparse_matrix_shadow_session.hpp"
 
 #include <cmath>

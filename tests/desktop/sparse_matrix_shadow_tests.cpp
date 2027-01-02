@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Standalone synthetic tests for fw::sparse_shadow::convertShadow.
-// Device-free, offline, synthetic signals only. Not a production check
-// and deliberately not registered in CMake: compile directly with
+// Device-free, offline, synthetic signals only. Not a production check.
+// Built by the portable native CTest target (linking fw_mix for the FX
+// draft/plan calls in the rejection fixture); can also be compiled
+// directly with:
 //   g++ -std=c++20 -Wall -Wextra -Wpedantic -I apps/native
 //       tests/desktop/sparse_matrix_shadow_tests.cpp apps/native/audio/effects.cpp -o shadow_tests
-// and run the binary.
 #include "audio/sparse_matrix_shadow.hpp"
 #include "audio/sparse_block_publisher.hpp"
 

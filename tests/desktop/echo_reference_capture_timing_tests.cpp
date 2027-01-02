@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Standalone synthetic tests for fw::echo_reference_capture_timing. No
-// devices, samples, files or DSP:
+// devices, samples, files or DSP. Built by the portable native CTest
+// target; can also be compiled directly with:
 // g++ -std=c++20 -Iapps/native tests/desktop/echo_reference_capture_timing_tests.cpp
 #include "audio/echo_reference_capture_timing.hpp"
 

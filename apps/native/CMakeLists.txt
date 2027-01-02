@@ -42,6 +42,12 @@ add_executable(fw_listener_provenance_tests ../../tests/desktop/listener_provena
 target_include_directories(fw_listener_provenance_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME listener-provenance COMMAND fw_listener_provenance_tests)
 set_tests_properties(listener-provenance PROPERTIES TIMEOUT 30)
+# Header-only listener policy parity comparison: test-only entry, linked
+# into no library or host, like listener-provenance above.
+add_executable(fw_listener_policy_parity_tests ../../tests/desktop/listener_policy_parity_tests.cpp)
+target_include_directories(fw_listener_policy_parity_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME listener-policy-parity COMMAND fw_listener_policy_parity_tests)
+set_tests_properties(listener-policy-parity PROPERTIES TIMEOUT 30)
 # Header-only latency alignment planner: test-only entry, linked into no
 # library or host, like listener-provenance above.
 add_executable(fw_latency_alignment_tests ../../tests/desktop/latency_alignment_tests.cpp)
@@ -72,6 +78,12 @@ add_executable(fw_echo_reference_admission_tests ../../tests/desktop/echo_refere
 target_include_directories(fw_echo_reference_admission_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME echo-reference-admission COMMAND fw_echo_reference_admission_tests)
 set_tests_properties(echo-reference-admission PROPERTIES TIMEOUT 30)
+# Header-only echo-reference capture timing check: test-only entry, linked
+# into no library or host, like echo-reference-admission above.
+add_executable(fw_echo_reference_capture_timing_tests ../../tests/desktop/echo_reference_capture_timing_tests.cpp)
+target_include_directories(fw_echo_reference_capture_timing_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME echo-reference-capture-timing COMMAND fw_echo_reference_capture_timing_tests)
+set_tests_properties(echo-reference-capture-timing PROPERTIES TIMEOUT 30)
 # Header-only take authorization gate: test-only entry, linked into no
 # library or host, like echo-reference-admission above.
 add_executable(fw_take_authorization_tests ../../tests/desktop/take_authorization_tests.cpp)
@@ -102,6 +114,28 @@ add_executable(fw_sparse_block_publisher_tests ../../tests/desktop/sparse_block_
 target_include_directories(fw_sparse_block_publisher_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME sparse-block-publisher COMMAND fw_sparse_block_publisher_tests)
 set_tests_properties(sparse-block-publisher PROPERTIES TIMEOUT 30)
+# Native Matrix -> SparseState shadow adapter: test-only entry. The rejection
+# fixture calls fx::Draft/Plan from fw_mix; it is never linked into fw_mix,
+# a host library or an application.
+add_executable(fw_sparse_matrix_shadow_tests ../../tests/desktop/sparse_matrix_shadow_tests.cpp)
+target_include_directories(fw_sparse_matrix_shadow_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_sparse_matrix_shadow_tests PRIVATE fw_mix)
+add_test(NAME sparse-matrix-shadow COMMAND fw_sparse_matrix_shadow_tests)
+set_tests_properties(sparse-matrix-shadow PROPERTIES TIMEOUT 30)
+# Single-owner shadow session over the shadow adapter and block publisher:
+# test-only entry, linked into no library or host.
+add_executable(fw_sparse_matrix_shadow_session_tests ../../tests/desktop/sparse_matrix_shadow_session_tests.cpp)
+target_include_directories(fw_sparse_matrix_shadow_session_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_sparse_matrix_shadow_session_tests PRIVATE fw_mix)
+add_test(NAME sparse-matrix-shadow-session COMMAND fw_sparse_matrix_shadow_session_tests)
+set_tests_properties(sparse-matrix-shadow-session PROPERTIES TIMEOUT 30)
+# Native Mixer vs shadow session steady-state parity: links the real fw_mix
+# library; device-free and host-free.
+add_executable(fw_sparse_matrix_native_parity_tests ../../tests/desktop/sparse_matrix_native_parity_tests.cpp)
+target_include_directories(fw_sparse_matrix_native_parity_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fw_sparse_matrix_native_parity_tests PRIVATE fw_mix)
+add_test(NAME sparse-matrix-native-parity COMMAND fw_sparse_matrix_native_parity_tests)
+set_tests_properties(sparse-matrix-native-parity PROPERTIES TIMEOUT 30)
 # Optional cost measurement for the sparse execution core. Excluded
 # from default builds and from CTest; build the named target on the
 # machine to be measured and run the binary directly (see its header).

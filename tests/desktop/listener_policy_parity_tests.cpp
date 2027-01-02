@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Standalone synthetic tests for fw::listener_policy_parity. No devices,
-// permissions, files or audio: compile directly with g++ -std=c++20.
+// permissions, files or audio. Built by the portable native CTest target;
+// can also be compiled directly with g++ -std=c++20.
 #include "audio/listener_policy_parity.hpp"
 
 #include <iostream>

@@ -2,9 +2,9 @@
 // Standalone synthetic parity check: production fw::Mixer
 // (apps/native/audio/mixer.cpp) vs fw::sparse_shadow_session::
 // MatrixShadowSession. Device-free, offline, synthetic signals only.
-// Not a production check and deliberately not registered in CMake:
-// compile directly with the real Mixer/FX sources (the fw_mix set)
-// and run the binary:
+// Not a production check. Built by the portable native CTest target,
+// linked against the real fw_mix library (never a host or device path);
+// it can also be compiled directly with the real Mixer/FX sources:
 //   g++ -std=c++20 -Wall -Wextra -Wpedantic -I apps/native
 //       tests/desktop/sparse_matrix_native_parity_tests.cpp
 //       apps/native/audio/mixer.cpp apps/native/audio/effects.cpp
@@ -52,6 +52,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -69,6 +70,11 @@ void check(bool ok, const char* message) {
 bool near(float a, float b, float tol = 1e-6f) { return std::abs(a - b) <= tol; }
 
 using Block = std::array<Frame, period>;
+
+// fw::Mixer owns ~3.5 MiB of timelines/scratch, so keep it on the heap:
+// stack instances overflow MSVC's default 1 MiB stack reserve. This is
+// test-fixture storage only; Mixer and its audio path are unchanged.
+std::unique_ptr<Mixer> makeMixer() { return std::make_unique<Mixer>(); }
 
 // Expressible parity plan: gains (0,0)=0.5, (0,1)=0.25, (1,0)=0.5,
 // (1,1)=0.5. Every gain round-trips exactly through the shadow's
@@ -177,8 +183,8 @@ void tickBoth(Mixer& mixer, sparse_shadow_session::MatrixShadowSession& session,
 // of that same source block, frame for frame, on both outputs.
 void steadyStateParity() {
     Matrix m = parityMatrix();
-    Mixer mixer;
-    mixer.apply(m);
+    auto mixer = makeMixer();
+    mixer->apply(m);
     sparse_shadow_session::MatrixShadowSession session;
     RecordingSink sink;
     check(session.bind(requestFor(m), 1, period).ok, "shadow binds parity plan at version 1");
@@ -188,7 +194,7 @@ void steadyStateParity() {
     for (unsigned tick = 0; tick < 8; ++tick) {
         const Block in0 = sourceBlock(0, tick);
         const Block in1 = sourceBlock(1, tick);
-        tickBoth(mixer, session, sink, in0, in1, out0, out1);
+        tickBoth(*mixer, session, sink, in0, in1, out0, out1);
         check(sink.history.size() == tick + 1, "one shadow publish per tick");
         if (tick < kLagBlocks) {
             // Priming: the Mixer is still silent while the shadow
@@ -237,7 +243,7 @@ void steadyStateParity() {
                   "steady Mixer output 1 matches shadow render of source block");
         }
     }
-    const Meters meters = mixer.readMeters();
+    const Meters meters = mixer->readMeters();
     check(!meters.limited[0] && !meters.limited[1], "steady parity stayed below the limiter ceiling");
     std::cout << "steadyStateParity: max |Mixer - reference| = " << maxDiff << "\n";
 }
@@ -249,8 +255,8 @@ void steadyStateParity() {
 // untouched -- on both engines, in the same steady tick.
 void hardCloseIndependence() {
     Matrix m = parityMatrix();
-    Mixer mixer;
-    mixer.apply(m);
+    auto mixer = makeMixer();
+    mixer->apply(m);
     sparse_shadow_session::MatrixShadowSession session;
     RecordingSink sink;
     check(session.bind(requestFor(m), 1, period).ok, "hard-close: shadow binds version 1");
@@ -261,7 +267,7 @@ void hardCloseIndependence() {
         Block in0c = in0, in1c = in1;
         in0c.fill(in0[0]);
         in1c.fill(in1[0]);
-        tickBoth(mixer, session, sink, in0c, in1c, warm0, warm1);
+        tickBoth(*mixer, session, sink, in0c, in1c, warm0, warm1);
     }
     check(near(warm0[0].l, 0.25f) && near(warm0[0].r, 0.025f) &&
               near(warm1[0].l, 0.2f) && near(warm1[0].r, 0.05f),
@@ -277,12 +283,12 @@ void hardCloseIndependence() {
     Matrix closedIn = m;
     closedIn.sends[0][0] = {};
     closedIn.sends[0][1] = {};
-    mixer.apply(closedIn);
+    mixer->apply(closedIn);
     Block out0{}, out1{};
     Block in0c, in1c;
     in0c.fill(in0[0]);
     in1c.fill(in1[0]);
-    tickBoth(mixer, session, sink, in0c, in1c, out0, out1);
+    tickBoth(*mixer, session, sink, in0c, in1c, out0, out1);
     for (const Frame f : out0)
         check(near(f.l, 0.15f) && near(f.r, 0.075f), "hard-close: Mixer output 0 keeps input 1 only");
     for (const Frame f : out1)
@@ -300,8 +306,8 @@ void hardCloseIndependence() {
           "hard-close: shadow output-mute rebind at version 3");
     Matrix closedOut = closedIn;
     closedOut.sends[1][1] = {};
-    mixer.apply(closedOut);
-    tickBoth(mixer, session, sink, in0c, in1c, out0, out1);
+    mixer->apply(closedOut);
+    tickBoth(*mixer, session, sink, in0c, in1c, out0, out1);
     for (const Frame f : out1) check(f.l == 0 && f.r == 0, "hard-close: Mixer output 1 is silent");
     for (const Frame f : sink.history.back()[1])
         check(f.l == 0 && f.r == 0, "hard-close: shadow output 1 is silent");
@@ -338,15 +344,15 @@ void startupAndOverCeilingAreNotParity() {
     for (unsigned i = 0; i < 2; ++i)
         for (unsigned j = 0; j < 2; ++j)
             loud.sends[i][j] = {1.0f, 1.0f};
-    Mixer mixer;
-    mixer.apply(loud);
+    auto mixer = makeMixer();
+    mixer->apply(loud);
     sparse_shadow_session::MatrixShadowSession shadow;
     check(shadow.bind(requestFor(loud), 1, period).ok, "divergence: loud shadow binds");
     Block hot;
     hot.fill({0.9f, 0.9f});
     Block out0{}, out1{};
     for (unsigned tick = 0; tick < 4; ++tick) {
-        tickBoth(mixer, shadow, sink, hot, hot, out0, out1);
+        tickBoth(*mixer, shadow, sink, hot, hot, out0, out1);
         if (tick == 0)
             for (const Frame f : sink.history.back()[0])
                 check(near(f.l, 1.8f) && near(f.r, 1.8f),
@@ -357,7 +363,7 @@ void startupAndOverCeilingAreNotParity() {
     for (const Frame f : out1) peak = std::max({peak, std::abs(f.l), std::abs(f.r)});
     check(peak <= kCeiling + 1e-6f, "divergence: Mixer output stays at or below the ceiling");
     check(peak < 1.8f, "divergence: Mixer actually limited the loud block");
-    const Meters meters = mixer.readMeters();
+    const Meters meters = mixer->readMeters();
     check(meters.limited[0] && meters.limited[1], "divergence: Mixer limiter flags both outputs");
     std::cout << "startupAndOverCeilingAreNotParity: Mixer peak " << peak
               << " <= ceiling " << kCeiling << " while shadow passed 1.8\n";
