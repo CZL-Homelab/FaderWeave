@@ -1813,6 +1813,133 @@ int main() {
             native, receipt, std::span<const Scope::NativeAlignmentTarget>{}));
     }
 
+    // A small multi-output graph commits all targets from one approved plan
+    // in a single staged projection; duplicate/conflicting same-output or a
+    // bad last target leaves every previous native alignment untouched.
+    // Later target-plan rejection invalidates its old receipt so the old
+    // batch cannot republish, while the peer lane's ticket, receipt, epoch
+    // and pending delayed history remain usable and exact.
+    {
+        using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+        const auto dualJoin = LA::compute(
+            {nd(1, NodeClass::passthrough), nd(2, NodeClass::processing, 37),
+             nd(3, NodeClass::passthrough), nd(4, NodeClass::processing, 11),
+             nd(5, NodeClass::passthrough)},
+            {{1, 3}, {2, 3}, {1, 5}, {4, 5}});
+        const std::vector<Binding> bindings{
+            {1, 3, InputId::HostMic}, {2, 3, InputId::HostMic},
+            {1, 5, InputId::HostMic}, {4, 5, InputId::HostMic}};
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        open(matrix, InputId::HostMic, 2);
+        ObservedListenerDelaySession dual;
+        Scope target(1, dual, 0), peer(2, dual, 1);
+        CHECK(target.beginClock() && peer.beginClock());
+        CHECK(target.configureApproved(1, matrix, dualJoin, bindings));
+        CHECK(peer.configureApproved(1, matrix, delayPlan(13),
+                                     bindBoth(InputId::HostMic)));
+        const auto targetReceipt = target.planReceipt();
+        const auto peerReceipt = peer.planReceipt();
+        const auto peerTicket = peer.laneTicket();
+        const auto peerEpoch = dual.epoch(1);
+        CHECK(targetReceipt.valid() && peerReceipt.valid());
+
+        // Stage a delayed peer pulse before target projection or rejection.
+        std::vector<Frame> peerPending(5, Frame{0.0f, 0.0f});
+        peerPending[0] = Frame{0.75f, -0.25f};
+        CHECK(peer.processPlanned(
+            peerReceipt, InputId::HostMic, 1, 3,
+            std::span<const Frame>(peerPending.data(), peerPending.size()),
+            std::span<Frame>(peerPending.data(), peerPending.size())));
+        CHECK(firstNonzero(peerPending) == -1);
+
+        auto bank0 = std::make_unique<SyncBank>();
+        auto bank1 = std::make_unique<SyncBank>();
+        auto old0 = std::make_unique<SyncBank>();
+        auto old1 = std::make_unique<SyncBank>();
+        auto old2 = std::make_unique<SyncBank>();
+        Matrix native = matrix;
+        native.alignment[0] = {5, old0.get(), false};
+        native.alignment[1] = {7, old1.get(), false};
+        native.alignment[2] = {9, old2.get(), false};
+        const Scope::NativeAlignmentTarget valid[]{
+            {0, 1, 3, bank0.get()}, {1, 1, 5, bank1.get()},
+            {2, 2, 3, old2.get()}}; // Legal zero edge clears storage.
+        CHECK(target.projectNativeAlignments(native, targetReceipt, valid));
+        CHECK(native.alignment[0].frames == 37 &&
+              native.alignment[0].storage == bank0.get() &&
+              native.alignment[0].reset &&
+              native.alignment[1].frames == 11 &&
+              native.alignment[1].storage == bank1.get() &&
+              native.alignment[1].reset &&
+              native.alignment[2].frames == 0 &&
+              native.alignment[2].storage == nullptr &&
+              native.alignment[2].reset &&
+              native.alignment[3].frames == 0 &&
+              native.alignment[3].storage == nullptr &&
+              !native.alignment[3].reset);
+        const auto committed = native.alignment;
+
+        const Scope::NativeAlignmentTarget duplicate[]{
+            {0, 1, 3, bank0.get()}, {1, 1, 5, bank1.get()},
+            {1, 1, 5, bank1.get()}};
+        const Scope::NativeAlignmentTarget conflicting[]{
+            {0, 1, 3, bank0.get()}, {1, 1, 5, bank1.get()},
+            {1, 1, 3, bank0.get()}};
+        const Scope::NativeAlignmentTarget badLast[]{
+            {0, 1, 5, bank0.get()}, {1, 1, 3, bank1.get()},
+            {3, 3, 5, nullptr}};
+        const Scope::NativeAlignmentTarget outOfShape[]{
+            {0, 1, 3, bank0.get()}, {maxOutputs, 1, 5, bank1.get()}};
+        Matrix twoOutputs = native;
+        twoOutputs.outputs = 2;
+        const Scope::NativeAlignmentTarget inactiveOutput[]{
+            {0, 1, 3, bank0.get()}, {2, 1, 5, bank1.get()}};
+        const auto twoBefore = twoOutputs.alignment;
+        CHECK(!target.projectNativeAlignments(native, targetReceipt, duplicate));
+        CHECK(!target.projectNativeAlignments(native, targetReceipt, conflicting));
+        CHECK(!target.projectNativeAlignments(native, targetReceipt, badLast));
+        CHECK(!target.projectNativeAlignments(native, targetReceipt, outOfShape));
+        CHECK(!target.projectNativeAlignments(twoOutputs, targetReceipt,
+                                              inactiveOutput));
+        for (unsigned i = 0; i < maxOutputs; ++i) {
+            CHECK(native.alignment[i].frames == committed[i].frames &&
+                  native.alignment[i].storage == committed[i].storage &&
+                  native.alignment[i].reset == committed[i].reset);
+            CHECK(twoOutputs.alignment[i].frames == twoBefore[i].frames &&
+                  twoOutputs.alignment[i].storage == twoBefore[i].storage &&
+                  twoOutputs.alignment[i].reset == twoBefore[i].reset);
+        }
+
+        // A rejected target update consumes its version, invalidates its
+        // receipt and cannot republish the old batch; native alignments and
+        // the peer lane survive.
+        const auto invalid = LA::compute(
+            {nd(1, NodeClass::passthrough), nd(2, NodeClass::passthrough)},
+            {{1, 2}, {2, 1}});
+        CHECK(!target.configureApproved(2, matrix, invalid, bindings));
+        CHECK(!target.planReceipt().valid() && !dual.configured(0) &&
+              dual.highestControlVersion(0) == 2);
+        CHECK(!target.projectNativeAlignments(native, targetReceipt, valid));
+        for (unsigned i = 0; i < maxOutputs; ++i) {
+            CHECK(native.alignment[i].frames == committed[i].frames &&
+                  native.alignment[i].storage == committed[i].storage &&
+                  native.alignment[i].reset == committed[i].reset);
+        }
+        CHECK(peer.planReceipt() == peerReceipt &&
+              peer.laneTicket() == peerTicket && dual.epoch(1) == peerEpoch &&
+              dual.configured(1) && dual.currentTicket(1) == peerTicket);
+
+        // The peer's pre-staged delayed pulse still emerges at delay 13
+        // minus 5 staged frames, unaffected by target invalidation.
+        std::vector<Frame> peerTail(32, Frame{0.0f, 0.0f});
+        std::vector<Frame> peerTailOut(32, Frame{0.0f, 0.0f});
+        CHECK(peer.processPlanned(peerReceipt, InputId::HostMic, 1, 3,
+                                  peerTail, peerTailOut));
+        CHECK(firstNonzero(peerTailOut) == 8);
+        CHECK(peerTailOut[8].l == 0.75f && peerTailOut[8].r == -0.25f);
+    }
+
     // Bounded control/projection path: read-only receipt/budget queries,
     // compensation lookup, approved projection and one planned edge process
     // perform no heap allocation (assertion uses the same counting operator
