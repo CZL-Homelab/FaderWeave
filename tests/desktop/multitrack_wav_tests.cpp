@@ -11,6 +11,7 @@
 #include "audio/multitrack_assembler.hpp"
 #include "audio/multitrack_writer.hpp"
 #include "disposable_wav_sink.hpp"
+#include "multitrack_wav_delivery.hpp"
 
 #include <algorithm>
 #include <array>
@@ -72,6 +73,18 @@ std::uint32_t readU32LE(const std::vector<std::uint8_t>& bytes, std::size_t offs
 std::uint16_t readU16LE(const std::vector<std::uint8_t>& bytes, std::size_t offset) {
     return static_cast<std::uint16_t>(bytes[offset]) |
            (static_cast<std::uint16_t>(bytes[offset + 1]) << 8);
+}
+
+void writeU16LE(std::vector<std::uint8_t>& bytes, std::size_t offset, std::uint16_t value) {
+    bytes[offset] = static_cast<std::uint8_t>(value & 0xff);
+    bytes[offset + 1] = static_cast<std::uint8_t>((value >> 8) & 0xff);
+}
+
+void writeU32LE(std::vector<std::uint8_t>& bytes, std::size_t offset, std::uint32_t value) {
+    bytes[offset] = static_cast<std::uint8_t>(value & 0xff);
+    bytes[offset + 1] = static_cast<std::uint8_t>((value >> 8) & 0xff);
+    bytes[offset + 2] = static_cast<std::uint8_t>((value >> 16) & 0xff);
+    bytes[offset + 3] = static_cast<std::uint8_t>((value >> 24) & 0xff);
 }
 
 bool tagIs(const std::vector<std::uint8_t>& bytes, std::size_t offset, const char* tag) {
@@ -230,6 +243,93 @@ void checkOnlyExpectedWavFiles(const std::filesystem::path& dir) {
     }
     check(count == 2, "assembler-wav: temp dir holds exactly the two expected wav files");
 }
+
+void checkDeliveryRejections(const std::vector<std::uint8_t>& programme,
+                             const std::vector<std::uint8_t>& host, std::uint32_t origin,
+                             std::uint32_t sampleRate, std::uint32_t bytesPerFrame,
+                             std::uint32_t committedFrames) {
+    const std::size_t dataBytes =
+        static_cast<std::size_t>(committedFrames) * bytesPerFrame;
+    const std::size_t fwck = 44 + dataBytes;
+    check(programme.size() == fwck + 24 && host.size() == fwck + 24,
+          "delivery-gate: expected header + data + fwck artifacts");
+    check(readU32LE(host, fwck + 8) == origin,
+          "delivery-gate: source artifact carries the declared origin");
+
+    const auto expectFailure = [&](const std::vector<std::uint8_t>& bad,
+                                   WavDeliveryError expected, const char* message) {
+        const std::vector<std::uint8_t> snapshot = bad;
+        const std::array<std::span<const std::uint8_t>, 2> tracks{
+            std::span<const std::uint8_t>(programme), std::span<const std::uint8_t>(bad)};
+        const WavDeliveryResult result = validateWavDelivery(tracks);
+        check(!result.ok && result.error == expected && result.trackIndex == 1, message);
+        check(wavDeliveryErrorName(result.error) != "none",
+              "delivery-gate: failure reason has a printable name");
+        check(bad == snapshot, "delivery-gate: rejected artifact is not repaired or written");
+    };
+
+    auto differentOrigin = host;
+    differentOrigin[fwck + 8] ^= 1;
+    expectFailure(differentOrigin, WavDeliveryError::origin_mismatch,
+                  "delivery-gate: different fwck origin is rejected");
+
+    auto differentRate = host;
+    const std::uint32_t otherRate = sampleRate + 1;
+    writeU32LE(differentRate, 24, otherRate);
+    writeU32LE(differentRate, 28, otherRate * bytesPerFrame);
+    writeU32LE(differentRate, fwck + 12, otherRate);
+    expectFailure(differentRate, WavDeliveryError::rate_mismatch,
+                  "delivery-gate: different sample rate is rejected");
+
+    auto differentBpf = host;
+    writeU16LE(differentBpf, 22, 2);
+    writeU32LE(differentBpf, 28, sampleRate * 8);
+    writeU16LE(differentBpf, 32, 8);
+    writeU32LE(differentBpf, fwck + 16, 8);
+    writeU32LE(differentBpf, fwck + 20, static_cast<std::uint32_t>(dataBytes / 8));
+    expectFailure(differentBpf, WavDeliveryError::bytes_per_frame_mismatch,
+                  "delivery-gate: different bytesPerFrame is rejected");
+
+    const std::size_t shortDataBytes = dataBytes / 2;
+    std::vector<std::uint8_t> differentFrames;
+    differentFrames.reserve(44 + shortDataBytes + 24);
+    differentFrames.insert(differentFrames.end(), host.begin(), host.begin() + 44);
+    differentFrames.insert(differentFrames.end(), host.begin() + 44,
+                           host.begin() + 44 + shortDataBytes);
+    differentFrames.insert(differentFrames.end(), host.begin() + fwck, host.end());
+    writeU32LE(differentFrames, 4, static_cast<std::uint32_t>(36 + shortDataBytes + 24));
+    writeU32LE(differentFrames, 40, static_cast<std::uint32_t>(shortDataBytes));
+    writeU32LE(differentFrames, 44 + shortDataBytes + 20, committedFrames / 2);
+    expectFailure(differentFrames, WavDeliveryError::committed_frames_mismatch,
+                  "delivery-gate: different committedFrames is rejected");
+
+    auto missingFwck = host;
+    missingFwck.resize(44 + dataBytes);
+    writeU32LE(missingFwck, 4, static_cast<std::uint32_t>(36 + dataBytes));
+    expectFailure(missingFwck, WavDeliveryError::fwck_missing,
+                  "delivery-gate: missing fwck is rejected");
+
+    auto truncated = host;
+    truncated.pop_back();
+    expectFailure(truncated, WavDeliveryError::truncated,
+                  "delivery-gate: truncated file is rejected");
+
+    auto badFwckSize = host;
+    writeU32LE(badFwckSize, fwck + 4, 20);
+    expectFailure(badFwckSize, WavDeliveryError::fwck_size,
+                  "delivery-gate: illegal fwck chunk length is rejected");
+
+    auto badDataSize = host;
+    writeU32LE(badDataSize, 40, static_cast<std::uint32_t>(dataBytes + 1));
+    expectFailure(badDataSize, WavDeliveryError::data_size,
+                  "delivery-gate: illegal data chunk length is rejected");
+
+    const std::array<std::span<const std::uint8_t>, 1> single{
+        std::span<const std::uint8_t>(programme)};
+    const WavDeliveryResult tooFew = validateWavDelivery(single);
+    check(!tooFew.ok && tooFew.error == WavDeliveryError::too_few_tracks,
+          "delivery-gate: a single track is not a common delivery result");
+}
 } // namespace assembler_test
 
 void assemblerWriterDisposableWavEndToEnd() {
@@ -317,6 +417,23 @@ void assemblerWriterDisposableWavEndToEnd() {
     check(std::memcmp(programmeFile.data() + 44, hostFile.data() + 44, expectedProgramme.size()) !=
               0,
           "assembler-wav: two sources remain visibly distinct in the wav data");
+
+    const std::array<std::span<const std::uint8_t>, 2> delivered{
+        std::span<const std::uint8_t>(programmeFile),
+        std::span<const std::uint8_t>(hostFile)};
+    const WavDeliveryResult delivery = validateWavDelivery(delivered);
+    check(delivery.ok && delivery.error == WavDeliveryError::none &&
+              delivery.info.originFrame == f.kOriginFrame &&
+              delivery.info.sampleRate == f.kSampleRate &&
+              delivery.info.bytesPerFrame == f.kBytesPerFrame &&
+              delivery.info.committedFrames == 8 && delivery.info.dataBytes == 32 &&
+              delivery.info.riffSize == 36 + 32 + 24,
+          "assembler-wav: delivery gate accepts the shared origin/rate/bytes/frames/lengths");
+    checkDeliveryRejections(programmeFile, hostFile, f.kOriginFrame, f.kSampleRate,
+                            f.kBytesPerFrame, 8);
+    check(readFile(f.programme.path()) == programmeFile &&
+              readFile(f.host.path()) == hostFile,
+          "assembler-wav: delivery gate leaves both temporary wav files byte-for-byte unchanged");
     checkOnlyExpectedWavFiles(f.dir.path);
 }
 
