@@ -2,6 +2,7 @@
 // Single-TU, synthetic, device-free checks for fw::ObservedListenerDelaySession.
 // Compile directly with g++ -std=c++20 -Iapps/native.
 #include "audio/observed_listener_delay_session.hpp"
+#include "synthetic_listener_lane_scope.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -992,6 +993,157 @@ int main() {
               ObservedListenerDelaySession::EstimateProblem::staleControlVersion);
         CHECK(session.configured(0) && session.currentTicket(0) == newTicket0 &&
               session.epoch(0) == epoch0 + 2);
+    }
+
+    // Test-only narrow seam adapter: two trusted ListenerClock owners start
+    // at the same generation count and drive the two observed lanes of one
+    // dual-listener observed session. Legal listener roles/edges process
+    // normally; a foreign clock owner with the same generation, a foreign
+    // session owner/lane ticket, or a cross-lane ticket is refused without
+    // publishing output or polluting either lane's pending history or the
+    // peer's tickets. Resetting one scope advances only its clock/lane
+    // generation pair; its old paired tickets fail closed while the peer
+    // keeps its own ticket and pending history.
+    {
+        using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+        static_assert(!std::is_copy_constructible_v<Scope>);
+        static_assert(!std::is_move_constructible_v<Scope>);
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        open(matrix, InputId::HostMic, 2);
+        ObservedListenerDelaySession dual;
+        Scope l1(1, dual, 0);
+        Scope l2(2, dual, 1);
+        CHECK(l1.beginClock() && l2.beginClock());
+        const auto clock1 = l1.clockTicket();
+        const auto clock2 = l2.clockTicket();
+        CHECK(clock1.valid() && clock2.valid());
+        CHECK(clock1.generation == 1 && clock2.generation == 1);
+        CHECK(clock1.owner != 0 && clock2.owner != 0 &&
+              clock1.owner != clock2.owner);
+        CHECK(clock1 != clock2);
+        CHECK(l1.listener() == 1 && l2.listener() == 2);
+        CHECK(!l1.acceptFrames(clock2, 0, 4, 31)); // Foreign clock owner.
+        CHECK(l1.acceptFrames(clock1, 0, 4, 31));
+        CHECK(l1.acceptFrames(clock1, 4, 3, 31));
+        CHECK(!l1.acceptFrames(clock1, 8, 2, 31)); // Gap refused.
+        CHECK(l1.acceptFrames(clock1, 7, 2, 7));
+        CHECK(l2.acceptFrames(clock2, 0, 5, 31));
+
+        CHECK(l1.configure(1, matrix, delayPlan(37),
+                           bindBoth(InputId::HostMic)));
+        CHECK(l2.configure(1, matrix, delayPlan(11),
+                           bindBoth(InputId::HostMic)));
+        const auto lane1 = l1.laneTicket();
+        const auto lane2 = l2.laneTicket();
+        CHECK(lane1.valid() && lane2.valid());
+        CHECK(lane1.epoch == 1 && lane2.epoch == 1);
+        CHECK(lane1.lane == 0 && lane2.lane == 1);
+        CHECK(lane1.owner == lane2.owner); // Same session, distinct lanes.
+        CHECK(dual.epoch(0) == 1 && dual.epoch(1) == 1);
+
+        // Stage independent pending pulses in both lanes through the scope.
+        std::vector<Frame> pending1(10, Frame{0.0f, 0.0f});
+        pending1[0] = Frame{1.0f, 0.5f};
+        CHECK(l1.process(clock1, lane1, InputId::HostMic, 1, 3,
+                         std::span<const Frame>(pending1.data(), pending1.size()),
+                         std::span<Frame>(pending1.data(), pending1.size())));
+        std::vector<Frame> pending2(5, Frame{0.0f, 0.0f});
+        pending2[0] = Frame{-0.75f, 0.25f};
+        CHECK(l2.process(clock2, lane2, InputId::HostMic, 1, 3,
+                         std::span<const Frame>(pending2.data(), pending2.size()),
+                         std::span<Frame>(pending2.data(), pending2.size())));
+        CHECK(firstNonzero(pending1) == -1 && firstNonzero(pending2) == -1);
+
+        // Independent second session/clock owner, also generation 1.
+        ObservedListenerDelaySession foreign;
+        Scope foreignScope(1, foreign, 0);
+        CHECK(foreignScope.beginClock());
+        CHECK(foreignScope.configure(1, matrix, delayPlan(5),
+                                     bindBoth(InputId::HostMic)));
+        const auto foreignClock = foreignScope.clockTicket();
+        const auto foreignLane = foreignScope.laneTicket();
+        CHECK(foreignClock.valid() && foreignLane.valid());
+        CHECK(foreignClock.generation == 1 && foreignLane.epoch == 1);
+        CHECK(foreignClock.owner != clock1.owner &&
+              foreignClock.owner != clock2.owner);
+        CHECK(foreignLane.owner != lane1.owner &&
+              foreignLane.owner != lane2.owner);
+
+        // Wrong clock owner (same generation), foreign session/lane ticket
+        // and cross-lane tickets all fail closed with untouched output and
+        // no history drained from either lane.
+        std::vector<Frame> refused(16, Frame{9.0f, 9.0f});
+        CHECK(!l1.process(clock2, lane1, InputId::HostMic, 1, 3,
+                          impulse(16), refused));
+        CHECK(!l1.process(foreignClock, lane1, InputId::HostMic, 1, 3,
+                          impulse(16), refused));
+        CHECK(!l1.process(clock1, lane2, InputId::HostMic, 1, 3,
+                          impulse(16), refused));
+        CHECK(!l1.process(clock1, foreignLane, InputId::HostMic, 1, 3,
+                          impulse(16), refused));
+        CHECK(!l1.process(foreignClock, foreignLane, InputId::HostMic, 1, 3,
+                          impulse(16), refused));
+        CHECK(!l2.process(clock1, lane2, InputId::HostMic, 1, 3,
+                          impulse(16), refused));
+        CHECK(!l2.process(clock2, lane1, InputId::HostMic, 1, 3,
+                          impulse(16), refused));
+        CHECK(!l2.process(foreignClock, foreignLane, InputId::HostMic, 1, 3,
+                          impulse(16), refused));
+        CHECK(refused.front().l == 9.0f && refused.back().r == 9.0f);
+
+        // Own paired tickets work and expose exactly the pending tails.
+        auto tail1 = std::vector<Frame>(40, Frame{0.0f, 0.0f});
+        std::vector<Frame> tail1Out(40, Frame{0.0f, 0.0f});
+        CHECK(l1.process(clock1, lane1, InputId::HostMic, 1, 3,
+                         tail1, tail1Out));
+        CHECK(firstNonzero(tail1Out) == 27);
+        CHECK(tail1Out[27].l == 1.0f && tail1Out[27].r == 0.5f);
+        auto tail2 = std::vector<Frame>(64, Frame{0.0f, 0.0f});
+        std::vector<Frame> tail2Out(64, Frame{0.0f, 0.0f});
+        CHECK(l2.process(clock2, lane2, InputId::HostMic, 1, 3,
+                         tail2, tail2Out));
+        CHECK(firstNonzero(tail2Out) == 6);
+        CHECK(tail2Out[6].l == -0.75f && tail2Out[6].r == 0.25f);
+
+        // Stage fresh pending history, then reset only scope 1's paired
+        // generation. Its old clock/lane pair is refused and its old tail
+        // is gone; scope 2 keeps its exact ticket and pending history.
+        std::vector<Frame> again1(5, Frame{0.0f, 0.0f});
+        again1[0] = Frame{0.5f, -0.5f};
+        CHECK(l1.process(clock1, lane1, InputId::HostMic, 1, 3,
+                         std::span<const Frame>(again1.data(), again1.size()),
+                         std::span<Frame>(again1.data(), again1.size())));
+        std::vector<Frame> again2(5, Frame{0.0f, 0.0f});
+        again2[0] = Frame{-0.75f, 0.25f};
+        CHECK(l2.process(clock2, lane2, InputId::HostMic, 1, 3,
+                         std::span<const Frame>(again2.data(), again2.size()),
+                         std::span<Frame>(again2.data(), again2.size())));
+        const auto lane1EpochBefore = dual.epoch(0);
+        const auto lane2EpochBefore = dual.epoch(1);
+        CHECK(l1.beginClock());
+        const auto clock1b = l1.clockTicket();
+        const auto lane1b = l1.laneTicket();
+        CHECK(clock1b.valid() && lane1b.valid());
+        CHECK(clock1b.generation == clock1.generation + 1);
+        CHECK(lane1b.epoch == lane1EpochBefore + 1);
+        CHECK(dual.epoch(1) == lane2EpochBefore);
+        CHECK(dual.currentTicket(1) == lane2);
+        refused = std::vector<Frame>(16, Frame{9.0f, 9.0f});
+        CHECK(!l1.process(clock1, lane1, InputId::HostMic, 1, 3,
+                          impulse(16), refused));
+        CHECK(!l1.process(clock1b, lane1, InputId::HostMic, 1, 3,
+                          impulse(16), refused));
+        CHECK(!l1.process(clock1, lane1b, InputId::HostMic, 1, 3,
+                          impulse(16), refused));
+        CHECK(refused.front().l == 9.0f && refused.back().r == 9.0f);
+        const auto fresh = run(dual, 0, lane1b, InputId::HostMic, impulse(64));
+        CHECK(firstNonzero(fresh) == 37);
+        auto peerTail = std::vector<Frame>(64, Frame{0.0f, 0.0f});
+        std::vector<Frame> peerTailOut(64, Frame{0.0f, 0.0f});
+        CHECK(l2.process(clock2, lane2, InputId::HostMic, 1, 3,
+                         peerTail, peerTailOut));
+        CHECK(firstNonzero(peerTailOut) == 6);
     }
 
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
