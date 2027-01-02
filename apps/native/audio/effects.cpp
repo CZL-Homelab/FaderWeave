@@ -421,6 +421,21 @@ void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
         for (const auto& n : rack) {
             Frame s = values[n.a];
             auto& state = memory[n.slot];
+            if (hasWetControl(n.kind)) {
+                if (wetness(n) == 0) {
+                    // A zero-wet node is a local bypass boundary even when the
+                    // portable Engine is called without Mixer::apply. Clear
+                    // this node's state and history once, then leave the dry
+                    // sample untouched until wet processing resumes.
+                    if (state.wetActive) {
+                        if (n.history < maxDelays) histories[n.history].clear();
+                        state = {};
+                    }
+                    values[++count] = {bounded(s.l), bounded(s.r)};
+                    continue;
+                }
+                state.wetActive = true;
+            }
             switch (n.kind) {
             case Kind::silence: s = {}; break;
             case Kind::gain: s = scale(s, n.basic.x); break;
@@ -517,10 +532,10 @@ void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
                 break;
             }
             case Kind::dualEcho:
-                if (n.dual.wet) s = blend(s, dualEcho(n.dual, histories[n.history], s), n.dual.wet);
+                s = blend(s, dualEcho(n.dual, histories[n.history], s), n.dual.wet);
                 break;
             case Kind::shortIR:
-                if (n.irWet) s = blend(s, earlyRoom(histories[n.history], s), n.irWet);
+                s = blend(s, earlyRoom(histories[n.history], s), n.irWet);
                 break;
             case Kind::reverb: s = reverb(n, state, histories[n.history], s); break;
             case Kind::chorus:
@@ -529,15 +544,6 @@ void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
                 s = scale(s, 1 - advance(state.phase, n.mod.step) * n.mod.depth);
                 break;
             case Kind::phaser: {
-                if (n.mod.wet == 0) {
-                    if (state.phaserActive) {
-                        state.phase = 0;
-                        state.filters = {};
-                        state.phaserActive = false;
-                    }
-                    break;
-                }
-                state.phaserActive = true;
                 const float a = 0.97f - 0.48f * n.mod.depth * advance(state.phase, n.mod.step);
                 Frame wet = s;
                 for (auto& z : state.filters) {

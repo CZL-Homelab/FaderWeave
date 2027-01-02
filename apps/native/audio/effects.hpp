@@ -109,7 +109,7 @@ class Engine {
         float gain = 1;
         unsigned hold = 0, learned = 0;
         bool active = false; // Denoise has processed audio since clear or bypass.
-        bool phaserActive = false; // Phaser has processed audio since clear or zero-wet bypass.
+        bool wetActive = false; // Wet effect processed since clear or zero-wet bypass.
     };
     // All long histories are allocated with the mixer before streaming.
     // A reset invalidates every sample in O(1), including wrapped readers.
