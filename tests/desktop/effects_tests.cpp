@@ -659,6 +659,106 @@ void phaserWetBoundary() {
     check(isolated, "editing route A phaser does not reset route B state");
 }
 
+// The portable Engine entry receives racks directly, without Mixer::apply or
+// fx::rewired. Its zero-wet phaser path must still clear its own state and
+// restart from a fresh baseline without touching neighboring processors.
+void phaserEngineBypass() {
+    const auto route = [](double wet) {
+        Matrix m;
+        m.inputs = m.outputs = 1;
+        m.sends[0][0] = {1, 1};
+        fx::Draft draft;
+        check(append(draft, {L"phaser", 0, 0, {5, 100, wet}}), "valid direct phaser instruction");
+        check(m.effects.attach(0, 0, draft), "attach direct phaser rack");
+        return m;
+    };
+    const auto dry = route(0), wet = route(50), wider = route(70);
+    const auto dryRack = dry.effects.rack(0, 0), wetRack = wet.effects.rack(0, 0);
+    const auto widerRack = wider.effects.rack(0, 0);
+    Block input, output;
+    for (unsigned k = 0; k < period; ++k)
+        input[k] = {float((k % 17) + 1) / 64, -float((k % 13) + 1) / 64};
+
+    auto engine = std::make_unique<fx::Engine>();
+    bool exact = true;
+    for (int n = 0; n < 8; ++n) {
+        output = input;
+        engine->process(dryRack, output);
+        for (unsigned k = 0; k < period; ++k)
+            exact = exact && output[k].l == input[k].l && output[k].r == input[k].r;
+    }
+    check(exact, "direct engine zero-wet phaser bypass is bit-exact");
+
+    auto fresh = std::make_unique<fx::Engine>();
+    bool matchesFresh = true;
+    float stale = 0;
+    for (int n = 0; n < 8; ++n) {
+        Block staleBlock{}, freshBlock{};
+        engine->process(wetRack, staleBlock);
+        fresh->process(wetRack, freshBlock);
+        for (unsigned k = 0; k < period; ++k) {
+            matchesFresh = matchesFresh &&
+                staleBlock[k].l == freshBlock[k].l && staleBlock[k].r == freshBlock[k].r;
+            stale = std::max(stale, std::max(std::abs(staleBlock[k].l), std::abs(staleBlock[k].r)));
+        }
+    }
+    check(stale == 0, "direct engine enabling phaser wet emits no stale all-pass tail");
+    check(matchesFresh, "direct engine phaser reopen matches a fresh baseline");
+
+    for (int n = 0; n < 3; ++n) {
+        output = input;
+        engine->process(wetRack, output);
+    }
+    for (int n = 0; n < 4; ++n) {
+        output = input;
+        engine->process(dryRack, output);
+        for (unsigned k = 0; k < period; ++k)
+            check(output[k].l == input[k].l && output[k].r == input[k].r,
+                  "direct engine active phaser zero-wet bypass is bit-exact");
+    }
+    auto reopened = std::make_unique<fx::Engine>();
+    matchesFresh = true;
+    for (int n = 0; n < 8; ++n) {
+        Block liveBlock{}, freshBlock{};
+        engine->process(wetRack, liveBlock);
+        reopened->process(wetRack, freshBlock);
+        for (unsigned k = 0; k < period; ++k)
+            matchesFresh = matchesFresh &&
+                liveBlock[k].l == freshBlock[k].l && liveBlock[k].r == freshBlock[k].r;
+    }
+    check(matchesFresh, "direct engine active phaser bypass clears before reopening");
+
+    auto continuous = std::make_unique<fx::Engine>();
+    for (int n = 0; n < 3; ++n) {
+        output = input;
+        continuous->process(wetRack, output);
+    }
+    Block tail{};
+    continuous->process(widerRack, tail);
+    float tailPeak = 0;
+    for (const auto s : tail) {
+        check(std::isfinite(s.l) && std::isfinite(s.r), "direct engine nonzero phaser edit finite");
+        tailPeak = std::max(tailPeak, std::max(std::abs(s.l), std::abs(s.r)));
+    }
+    check(tailPeak > 0, "direct engine nonzero phaser wet edit keeps running all-pass state");
+
+    Matrix hp, hpPhaser;
+    attach(hp, 0, 0, {{L"highpass", 0, 0, {1000}}});
+    attach(hpPhaser, 0, 0, {{L"highpass", 0, 0, {1000}},
+                            {L"phaser", 1, 0, {5, 100, 0}}});
+    auto reference = std::make_unique<fx::Engine>(), neighbor = std::make_unique<fx::Engine>();
+    bool neighborExact = true;
+    for (int n = 0; n < 4; ++n) {
+        Block referenceBlock = input, neighborBlock = input;
+        reference->process(hp.effects.rack(0, 0), referenceBlock);
+        neighbor->process(hpPhaser.effects.rack(0, 0), neighborBlock);
+        for (unsigned k = 0; k < period; ++k)
+            neighborExact = neighborExact &&
+                referenceBlock[k].l == neighborBlock[k].l && referenceBlock[k].r == neighborBlock[k].r;
+    }
+    check(neighborExact, "zero-wet phaser bypass preserves neighboring node state");
+}
+
 // FX compressor gain reduction is read-only state from the smoothed gain
 // the engine actually applies, keyed by stable DSP slot. It is unavailable
 // before processing, after clear/plan change, and for racks never rendered;
@@ -733,6 +833,7 @@ int main() {
     routing();
     privacy();
     phaserWetBoundary();
+    phaserEngineBypass();
     compressorReadings();
     std::cout << "Bounded stereo racks, topology, sample accuracy, privacy resets and limiting passed. Matrix "
               << sizeof(Matrix) << " bytes.\n";
