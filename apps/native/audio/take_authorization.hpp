@@ -251,6 +251,19 @@ inline bool isSafeDestinationId(std::string_view destination, TakeError& error) 
 class TakeAuthorization {
 public:
     TakeAuthorization() : issuerId_(nextIssuerId()) {}
+    // Exclusive ownership of one issuer identity. Copying or
+    // moving a gate would duplicate issuerId_ (and the live ticket,
+    // armed plan and destination history it names), so two
+    // supposedly independent gates would issue tickets that are
+    // indistinguishable from one another and the issuer uniqueness
+    // above would silently fail. No caller copies or moves a gate:
+    // the coordinator holds one in place and tests default-construct
+    // their own. A replacement gate must be freshly constructed, so
+    // it gets a new issuer and starts Stopped with no authorization.
+    TakeAuthorization(const TakeAuthorization&) = delete;
+    TakeAuthorization& operator=(const TakeAuthorization&) = delete;
+    TakeAuthorization(TakeAuthorization&&) = delete;
+    TakeAuthorization& operator=(TakeAuthorization&&) = delete;
 
     TakeState state() const noexcept { return state_; }
     TakeStatus status() const noexcept {
@@ -418,13 +431,17 @@ private:
     }
 
     static std::uint64_t nextIssuerId() noexcept {
-        // Process-wide, never reused: the first gate gets 1. On
-        // exhaustion returns 0 (unissued), and begin() refuses.
+        // Process-wide, never reused: the first gate gets 1. The
+        // counter stops at numeric_limits::max() without issuing
+        // it, so it can never wrap into an id already in use. On
+        // exhaustion returns 0 (unissued, never issued to a gate),
+        // and begin() refuses for such a gate.
         static std::atomic<std::uint64_t> counter{1};
         std::uint64_t current = counter.load(std::memory_order_relaxed);
         while (current != std::numeric_limits<std::uint64_t>::max()) {
             if (counter.compare_exchange_weak(current, current + 1, std::memory_order_relaxed))
                 return current;
+            // `current` now holds the freshly observed value; retry.
         }
         return 0;
     }
