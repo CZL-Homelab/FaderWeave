@@ -33,13 +33,19 @@ const renderModeOf = mode => mode === 'straight' || mode === 'linear' ? mode : '
 
 // The one legal knot list every geometry consumer sees: non-finite
 // entries dropped, capped at MAX_POINTS - 2, order and object identity
-// (including a shared `p.shared` anchor id) preserved. wirePath,
-// wireSegment and insertKnot all go through this so picking indexes
-// the same points the path draws; canvas-wires points() uses it too
-// so knot handles are built for exactly the rendered points. A
-// non-array input is an empty list rather than a throw.
-export const normalizeKnots = knots => (Array.isArray(knots) ? knots : [])
-  .filter(isPoint).slice(0, MAX_POINTS - 2);
+// (including a shared `p.shared` anchor id) preserved. An already legal
+// array is returned by reference so capture/undo identity comparisons
+// in canvas-wires keep working; an illegal or over-cap list gets a new
+// filtered/capped array. wirePath, wireSegment and insertKnot all go
+// through this so picking indexes the same points the path draws;
+// canvas-wires points() uses it too so knot handles are built for
+// exactly the rendered points. A non-array input is an empty list
+// rather than a throw.
+export function normalizeKnots(knots) {
+  if (!Array.isArray(knots)) return [];
+  if (knots.length <= MAX_POINTS - 2 && knots.every(isPoint)) return knots;
+  return knots.filter(isPoint).slice(0, MAX_POINTS - 2);
+}
 
 // The rendered polyline points of one segment, endpoints included.
 // 'straight' is the segment itself; 'linear' turns once at the midpoint
@@ -172,7 +178,9 @@ export function wireSegment(a, b, knots, point, mode = 'spline') {
 export function insertKnot(a, b, knots, point, mode = 'spline') {
   requirePoint(a, 'insertKnot start');
   requirePoint(b, 'insertKnot end');
-  const list = normalizeKnots(knots);
+  // Copy even a legal normalized array: insertKnot always returns a
+  // fresh list and never mutates the caller's knots.
+  const list = normalizeKnots(knots).slice();
   if (!isPoint(point) || list.length >= MAX_POINTS - 2) return list;
   list.splice(wireSegment(a, b, list, point, mode), 0, point);
   return list;

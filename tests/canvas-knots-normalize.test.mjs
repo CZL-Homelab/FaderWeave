@@ -25,6 +25,17 @@ test('normalizeKnots keeps only finite points, in order, capped, by reference', 
   assert.equal(normalizeKnots(many)[MAX_POINTS - 3], many[MAX_POINTS - 3]);
 });
 
+test('an already legal list keeps its array identity for wire captures and undo', () => {
+  const legal = [k1, k2], empty = [];
+  assert.equal(normalizeKnots(legal), legal);
+  assert.equal(normalizeKnots(empty), empty);
+  const messy = [null, k1, k2];
+  assert.notEqual(normalizeKnots(messy), messy);
+  const out = insertKnot(a, b, legal, { x: 30, y: 20 }, 'straight');
+  assert.notEqual(out, legal);
+  assert.deepEqual(legal, [k1, k2], 'insertKnot never mutates a legal input array');
+});
+
 test('wirePath and wireSegment agree on the normalized list in all three modes', () => {
   for (const mode of ['spline', 'straight', 'linear']) {
     assert.equal(wirePath(a, b, messy, mode), wirePath(a, b, [k1, k2], mode), mode);
