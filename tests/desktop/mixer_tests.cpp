@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "audio/mixer.hpp"
+#include "audio/interview.hpp"
 #include "audio/latency_alignment.hpp"
 #include "audio/listener_delay_session.hpp"
 #include "audio/observed_listener_delay_session.hpp"
@@ -916,6 +917,184 @@ void approvedPlanFailureKeepsNativeFallback() {
     check(nativeUnchanged(), "fallback final native control");
 }
 
+// One approved small graph is staged atomically onto three active native
+// outputs from a single receipt: two independent joins with different hard
+// delays (37 and 11 frames) plus a downstream zero edge whose upstream join
+// is already compensated, so it must not delay twice. A fourth output stays
+// an unaligned guest-return path. Arbitrary continuous block sizes drive
+// real Mixer playback with impulses and dense host voices; the listener
+// guest monitor is exercised through renderDucked, where a strong self
+// phone input and the untrusted OBS return are absent from its isolated
+// column and therefore cannot self-duck or leak into the guest return.
+void plannedStagedMultiOutputPlayback() {
+    using LA = LatencyAlignment;
+    using InputId = listener_provenance::InputId;
+    using Binding = ListenerDelaySession::EdgeSourceBinding;
+    using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+    const auto nd = [](unsigned id, LA::NodeClass kind, unsigned proc = 0) {
+        return LA::Node{id, kind, LA::Clock{48000, 1}, proc, 0, false};
+    };
+    const auto plan = LA::compute(
+        {nd(1, LA::NodeClass::passthrough),
+         nd(2, LA::NodeClass::processing, 37),
+         nd(3, LA::NodeClass::passthrough),
+         nd(4, LA::NodeClass::processing, 11),
+         nd(5, LA::NodeClass::passthrough),
+         nd(6, LA::NodeClass::passthrough)},
+        {{1, 3}, {2, 3}, {1, 5}, {4, 5}, {3, 6}, {4, 6}});
+    unsigned frames = 0;
+    check(plan.ok() &&
+          plan.compensationFor(1, 3, frames) == LA::Plan::Lookup::legal &&
+          frames == 37, "staged playback first independent join");
+    check(plan.compensationFor(1, 5, frames) == LA::Plan::Lookup::legal &&
+          frames == 11, "staged playback second independent join");
+    check(plan.compensationFor(3, 6, frames) == LA::Plan::Lookup::legal &&
+          frames == 0, "staged playback chained join does not repeat delay");
+    check(plan.compensationFor(4, 6, frames) == LA::Plan::Lookup::legal &&
+          frames == 26, "staged playback chained sibling compensation");
+    const std::vector<Binding> bindings{
+        {1, 3, InputId::HostMic}, {2, 3, InputId::HostMic},
+        {1, 5, InputId::HostMic}, {4, 5, InputId::HostMic},
+        {3, 6, InputId::HostMic}, {4, 6, InputId::HostMic}};
+
+    Matrix mix;
+    mix.inputs = 5;
+    mix.outputs = 4;
+    mix.sends[0][0] = {1, 1};       // Host voice -> delayed output 0.
+    mix.sends[0][1] = {1, 1};       // Host voice -> delayed output 1.
+    mix.sends[1][1] = {1, 1};       // Phone guest appears on host/peer mix.
+    mix.sends[0][2] = {1, 1};       // Listener 3 monitor: host voice key.
+    mix.sends[4][2] = {1, 1};       // Listener 3 monitor: player.
+    mix.sends[3][3] = {1, 1};       // Native unaligned guest/OBS return.
+
+    ObservedListenerDelaySession session;
+    Scope lane(3, session, 0);
+    check(lane.beginClock() && lane.configureApproved(1, mix, plan, bindings),
+          "staged playback approved listener plan");
+    const auto receipt = lane.planReceipt();
+    auto bank0 = std::make_unique<SyncBank>();
+    auto bank1 = std::make_unique<SyncBank>();
+    const Scope::NativeAlignmentTarget targets[]{
+        {0, 1, 3, bank0.get()},
+        {1, 1, 5, bank1.get()},
+        {2, 3, 6, nullptr}};
+    check(receipt.valid() &&
+          lane.projectNativeAlignments(mix, receipt, targets),
+          "staged playback commits all plan targets together");
+    check(mix.alignment[0].frames == 37 &&
+          mix.alignment[0].storage == bank0.get() &&
+          mix.alignment[0].reset &&
+          mix.alignment[1].frames == 11 &&
+          mix.alignment[1].storage == bank1.get() &&
+          mix.alignment[1].reset &&
+          mix.alignment[2].frames == 0 &&
+          mix.alignment[2].storage == nullptr &&
+          mix.alignment[2].reset &&
+          mix.alignment[3].frames == 0 &&
+          mix.alignment[3].storage == nullptr &&
+          !mix.alignment[3].reset,
+          "staged playback native alignments match plan targets");
+    auto mixer = std::make_unique<Mixer>();
+    mixer->apply(mix);
+    for (auto& alignment : mix.alignment) alignment.reset = false;
+
+    constexpr unsigned lookahead = 2 * period;
+    constexpr unsigned hostStart = 4 * period + 100;
+    constexpr unsigned hostBurst = 700;
+    constexpr unsigned playerPulse = hostStart + 600;
+    constexpr unsigned selfPulse = hostStart + 850;
+    constexpr unsigned obsPulse = 5 * period + 73;
+    const auto hostAt = [&](unsigned n) -> Frame {
+        if (n < hostStart || n >= hostStart + hostBurst) return {};
+        return (n & 1u) ? Frame{0.25f, -0.125f} : Frame{-0.25f, 0.125f};
+    };
+    const auto selfAt = [&](unsigned n) -> Frame {
+        return n == selfPulse ? Frame{0.75f, 0.25f} : Frame{};
+    };
+    const auto obsAt = [&](unsigned n) -> Frame {
+        return n == obsPulse ? Frame{-0.5f, 0.75f} : Frame{};
+    };
+    const auto playerAt = [&](unsigned n) -> Frame {
+        return n == playerPulse ? Frame{0.5f, -0.25f} : Frame{};
+    };
+
+    std::vector<unsigned> schedule{480, 480};
+    const unsigned pattern[]{17, 127, 1, 233, 480, 61, 311, 7, 180, 43, 2, 480};
+    unsigned total = 960;
+    for (unsigned index = 0; total < 5000; ++index) {
+        const unsigned size = pattern[index % (sizeof(pattern) / sizeof(pattern[0]))];
+        schedule.push_back(size);
+        total += size;
+    }
+    check(total > selfPulse + lookahead + 11 + period &&
+          total > playerPulse + lookahead + period,
+          "staged playback segmented schedule coverage");
+
+    audition::MusicDuck duck(3);
+    unsigned base = 0;
+    for (const unsigned size : schedule) {
+        std::vector<Frame> in0(size), in1(size), in3(size), in4(size);
+        for (unsigned k = 0; k < size; ++k) {
+            const unsigned n = base + k;
+            in0[k] = hostAt(n);
+            in1[k] = selfAt(n);
+            in3[k] = obsAt(n);
+            in4[k] = playerAt(n);
+        }
+        mixer->capture(0, in0);
+        mixer->capture(1, in1);
+        mixer->capture(3, in3);
+        mixer->capture(4, in4);
+        std::array<std::vector<Frame>, 4> outputs{
+            std::vector<Frame>(size), std::vector<Frame>(size),
+            std::vector<Frame>(size), std::vector<Frame>(size)};
+        mixer->render(0, outputs[0]);
+        mixer->render(1, outputs[1]);
+        check(mixer->renderDucked(2, outputs[2], duck),
+              "staged playback guest monitor duck render");
+        mixer->render(3, outputs[3]);
+        for (unsigned k = 0; k < size; ++k) {
+            const unsigned pos = base + k;
+            Frame want0{}, want1{}, want2{}, want3{};
+            if (pos >= lookahead + 37)
+                want0 = hostAt(pos - lookahead - 37);
+            if (pos >= lookahead + 11) {
+                const unsigned n = pos - lookahead - 11;
+                want1.add(hostAt(n), {1, 1});
+                want1.add(selfAt(n), {1, 1});
+            }
+            if (pos >= lookahead) {
+                const unsigned n = pos - lookahead;
+                want2 = hostAt(n);
+                want3 = obsAt(n);
+                if (n == playerPulse) {
+                    const Frame extra{outputs[2][k].l - want2.l,
+                                      outputs[2][k].r - want2.r};
+                    const float gainL = extra.l / 0.5f;
+                    const float gainR = extra.r / -0.25f;
+                    check(extra.l > 0.1f && extra.l < 0.4f &&
+                          std::abs(gainL - gainR) < 1e-5f &&
+                          gainL > 0.25f && gainL < 0.8f,
+                          "ducked player pulse scaled by active sidechain");
+                    want2 = outputs[2][k];
+                }
+            }
+            check(outputs[0][k].l == want0.l && outputs[0][k].r == want0.r,
+                  "staged playback output 0 37-frame delay exact");
+            check(outputs[1][k].l == want1.l && outputs[1][k].r == want1.r,
+                  "staged playback output 1 11-frame delay exact");
+            check(outputs[2][k].l == want2.l && outputs[2][k].r == want2.r,
+                  "staged playback guest monitor non-self exact");
+            check(outputs[3][k].l == want3.l && outputs[3][k].r == want3.r,
+                  "staged playback native guest return exact");
+        }
+        base += size;
+    }
+    check(base == total && duck.reduction() > 1.0,
+          "staged playback active isolation and sidechain");
+    check(!mixer->readMeters().resyncs, "staged playback no resync");
+}
+
 void plannedOutputAlignment() {
     using LA = LatencyAlignment;
     const auto graph = [](unsigned first, unsigned second) {
@@ -1808,6 +1987,7 @@ int main(int argc, char** argv) {
     plannedOutputAlignment();
     plannedMergeSplitLimiterIsolation();
     plannedNativeMaxAndChainedScope();
+    plannedStagedMultiOutputPlayback();
     approvedPlanFailureKeepsNativeFallback();
     outputAlignment();
     replacementHistory();
