@@ -180,7 +180,8 @@ inline PreparedControlResult activatePreparedTake(
     if (activation.roster.empty() || activation.roster.size() != activation.bindings.size() ||
         activation.roster.size() > take_authorization::kMaxTakeTracks ||
         activation.generation == 0)
-        return {false, PreparedTakeError::invalid_parameters, 0, true};
+        return prepared_control_detail::rollback(
+            take, nullptr, TakeTicket{}, PreparedTakeError::invalid_parameters, 0);
     const auto bind = take.bindSinks(activation.bindings, activation.destination,
                                      activation.generation);
     if (!bind.ok) {
