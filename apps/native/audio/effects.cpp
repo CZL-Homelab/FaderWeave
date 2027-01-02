@@ -293,10 +293,25 @@ bool rewired(Rack before, Rack after) noexcept {
     return structural(before, after) || localBypassChanges(before, after) != 0;
 }
 
+namespace {
+bool validRack(Rack rack) noexcept {
+    if (rack.size() > maxLength) return false;
+    for (std::size_t i = 0; i < rack.size(); ++i) {
+        const auto& n = rack[i];
+        if (static_cast<unsigned>(n.kind) > static_cast<unsigned>(Kind::voiceColor) ||
+            n.slot >= maxNodes || n.a > i || n.b > i) return false;
+        if (usesHistory(n.kind) && n.history >= maxDelays) return false;
+    }
+    return true;
+}
+} // namespace
+
 void Engine::clear(Rack rack) noexcept {
     for (const auto& n : rack) {
-        memory[n.slot] = {};
-        if (n.slot < maxNodes) compressor[n.slot] = {};
+        if (n.slot < maxNodes) {
+            memory[n.slot] = {};
+            compressor[n.slot] = {};
+        }
         if (n.history < maxDelays) histories[n.history].clear();
     }
 }
@@ -429,6 +444,11 @@ Frame Engine::modulate(const Node& n, State& state, History& h, Frame s) noexcep
 }
 
 void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
+    if (!validRack(rack)) {
+        for (auto& sample : frames)
+            sample = {bounded(sample.l), bounded(sample.r)};
+        return;
+    }
     std::array<Frame, maxLength + 1> values;
     for (auto& sample : frames) {
         // The mixer sanitizes captured frames, but the portable engine can be
