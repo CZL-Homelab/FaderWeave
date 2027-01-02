@@ -11,8 +11,9 @@
 // writer (consumer) side of that handshake:
 //
 //   * bind() verifies the current ticket against the coordinator,
-//     the staging generation, and the plan roster, and freezes the
-//     track-kind order for the take. It accepts no ticket the
+//     the staging generation and bound ticket serial, and the plan
+//     roster, and freezes the track-kind order for the take. It
+//     accepts no ticket the
 //     coordinator has not already issued for a running take.
 //   * pumpOnce() dequeues at most one StagedBlockView, applies its
 //     per-block mute snapshot (by planned kind, before the push,
@@ -138,7 +139,8 @@ public:
         if (stagingStatus.phase != StagingPhase::open && stagingStatus.phase != StagingPhase::draining)
             return fail(WriterError::wrong_state);
         if (!coordStatus.plan.has_value() || coordStatus.plan->generation != ticket.generation ||
-            stagingStatus.generation != ticket.generation)
+            stagingStatus.generation != ticket.generation ||
+            stagingStatus.boundSerial != ticket.serial)
             return fail(WriterError::stale_ticket);
         if (stagingStatus.abortRequested || stagingStatus.abortReason.has_value())
             return fail(WriterError::wrong_state);

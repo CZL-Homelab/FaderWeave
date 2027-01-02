@@ -92,6 +92,7 @@ struct StagedBlockView {
 struct StagingStatus {
     StagingPhase phase = StagingPhase::idle;
     std::uint64_t generation = 0;
+    std::uint64_t boundSerial = 0; // Ticket serial bound by start().
     std::uint32_t nextFrame = 0; // Producer's expected next firstFrame.
     std::uint64_t enqueued = 0;
     std::uint64_t dequeued = 0;
@@ -414,6 +415,7 @@ public:
         StagingStatus out;
         out.phase = phase_.load(std::memory_order_acquire);
         out.generation = boundGeneration_.load(std::memory_order_acquire);
+        out.boundSerial = boundSerial_.load(std::memory_order_acquire);
         out.nextFrame = nextFrame_.load(std::memory_order_acquire);
         out.enqueued = enqueued_.load(std::memory_order_acquire);
         out.dequeued = dequeued_.load(std::memory_order_acquire);
