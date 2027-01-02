@@ -56,6 +56,14 @@ test('summarizes medians, silent counts and invalid reasons without ranking', ()
   assert.equal(result.ok, true);
   assert.ok(Object.isFrozen(result) && Object.isFrozen(result.windows));
   assert.ok(Object.isFrozen(result.candidates) && Object.isFrozen(result.candidates[0]));
+  assert.ok(Object.isFrozen(result.coverage));
+  assert.deepEqual(result.coverage, {
+    totalCount: 4,
+    validCount: 3,
+    invalidCount: 1,
+    hasComparableCandidates: true,
+    allInvalid: false
+  });
   assert.deepEqual(Object.keys(result.windows), ['onset', 'tail', 'noise']);
   assert.deepEqual(result.candidates.map(entry => entry.label),
     ['quiet-onset', 'loud-onset', 'silent-onset', 'invalid']);
@@ -217,6 +225,13 @@ test('keeps zero-energy candidates valid and all-invalid groups null', () => {
     assert.deepEqual(summary.invalidReasons, []);
   }
   assert.equal(silent.candidates[1].label, null);
+  assert.deepEqual(silent.coverage, {
+    totalCount: 2,
+    validCount: 2,
+    invalidCount: 0,
+    hasComparableCandidates: true,
+    allInvalid: false
+  });
   expectJsonSafe(silent);
 
   // A zero-energy reference window rejects each candidate as silentWindow.
@@ -232,6 +247,13 @@ test('keeps zero-energy candidates valid and all-invalid groups null', () => {
     sampleRate: SAMPLE_RATE
   });
   assert.equal(noneValid.ok, true);
+  assert.deepEqual(noneValid.coverage, {
+    totalCount: 3,
+    validCount: 0,
+    invalidCount: 3,
+    hasComparableCandidates: false,
+    allInvalid: true
+  });
   for (const name of ['onset', 'tail', 'noise']) {
     const summary = noneValid.windows[name];
     assert.equal(summary.validCount, 0);
@@ -312,16 +334,30 @@ test('bounds aggregate batch work at the exact sample budget boundary', () => {
   assert.ok(exact.candidates.every(entry =>
     !entry.ok && entry.rejected[0].code === 'nonFiniteSample'));
 
+  // Guarded sparse arrays expose no sample storage until an index is read.
+  let sampleReads = 0;
+  const guardedSamples = length => {
+    const samples = new Array(length);
+    Object.defineProperty(samples, '0', {
+      enumerable: true,
+      get() {
+        sampleReads += 1;
+        return 0.1;
+      }
+    });
+    return samples;
+  };
   const over = compareSpeechProxyBatch({
-    reference: sparseReference,
+    reference: guardedSamples(half),
     candidates: [
       ...Array.from({ length: maxCandidates - 1 },
         () => ({ candidate: sparseCandidate })),
-      { label: 'one-sample-over', candidate: new Array(half + 1) }
+      { label: 'one-sample-over', candidate: guardedSamples(half + 1) }
     ],
     sampleRate: SAMPLE_RATE,
     windows
   });
   expectRejected(over, 'batchWorkLimit');
+  assert.equal(sampleReads, 0);
   expectJsonSafe(over);
 });
