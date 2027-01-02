@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Standalone synthetic tests for fw::echo_reference_capture_timing. No
-// devices, samples, files or DSP. Built by the portable native CTest
-// target; can also be compiled directly with:
+// devices, samples, files or DSP:
 // g++ -std=c++20 -Iapps/native tests/desktop/echo_reference_capture_timing_tests.cpp
 #include "audio/echo_reference_capture_timing.hpp"
 
@@ -93,6 +92,80 @@ void identityMustMatch() {
         const auto other = check(a, ref, cap, offset(0));
         check(!other.bypass && other.reason == Reason::None,
               "capture speaker id is a separate device and is not compared");
+    }
+}
+
+void explicitCaptureBindingIdentity() {
+    // Same clock, different capture speaker ID from the reference is valid.
+    {
+        auto a = boundAdmission();
+        const Binding capBinding{22, 3, format(), clock()};
+        Block ref = block(128);
+        Block cap = block(256);
+        cap.speakerId = 22;
+        const auto ok = check(a, ref, cap, capBinding, offset(128));
+        check(!ok.bypass && ok.reason == Reason::None && ok.alignedTimestamp == 256,
+              "different capture id aligns with matching capture binding");
+    }
+
+    // A capture block whose speaker ID differs from its binding, or a zero
+    // binding ID, is rejected while the submitted reference stays active.
+    {
+        auto a = boundAdmission();
+        const Binding capBinding{22, 3, format(), clock()};
+        Block cap = block(0);
+        cap.speakerId = 33;
+        const auto wrong = check(a, block(0), cap, capBinding, offset(0));
+        check(wrong.bypass && wrong.reason == Reason::CaptureSpeakerMismatch && !wrong,
+              "wrong capture id rejected");
+        check(a.state() == State::Active, "wrong capture id keeps reference active");
+
+        Binding zero = capBinding;
+        zero.speakerId = 0;
+        Block zeroCap = block(128);
+        zeroCap.speakerId = 0;
+        const auto invalid = check(a, block(128), zeroCap, zero, offset(0));
+        check(invalid.bypass && invalid.reason == Reason::CaptureBindingInvalid,
+              "zero capture binding id rejected");
+        check(a.state() == State::Active, "invalid capture binding keeps reference active");
+
+        Block next = block(256);
+        Block nextCap = block(256);
+        nextCap.speakerId = 22;
+        const auto recovered = check(a, next, nextCap, capBinding, offset(0));
+        check(!recovered.bypass && recovered.reason == Reason::None
+                  && recovered.alignedTimestamp == 256,
+              "reference continuity survives capture binding rejection");
+    }
+
+    // After a generation switch, an old capture Binding is rejected.
+    {
+        auto a = boundAdmission();
+        Binding newer = binding();
+        newer.generation = 4;
+        check(a.bind(newer) == Reject::None, "newer generation bind for capture test");
+
+        const Binding oldCapture{22, 3, format(), clock()};
+        Block ref = block(0);
+        ref.generation = 4;
+        Block cap = block(0);
+        cap.speakerId = 22;
+        cap.generation = 4;
+        const auto stale = check(a, ref, cap, oldCapture, offset(0));
+        check(stale.bypass && stale.reason == Reason::GenerationMismatch && !stale,
+              "old capture binding rejected after generation switch");
+        check(a.state() == State::Active, "stale capture binding keeps new reference active");
+
+        const Binding newCapture{22, 4, format(), clock()};
+        Block next = block(128);
+        next.generation = 4;
+        Block nextCap = block(128);
+        nextCap.speakerId = 22;
+        nextCap.generation = 4;
+        const auto recovered = check(a, next, nextCap, newCapture, offset(0));
+        check(!recovered.bypass && recovered.reason == Reason::None
+                  && recovered.alignedTimestamp == 128,
+              "new capture binding aligns after generation switch");
     }
 }
 
@@ -252,11 +325,98 @@ void normalAlignmentThroughAdmission() {
           "normal alignment through admission");
     check(a.state() == State::Active, "admission active after alignment");
 }
+
+void continuousExplicitCaptureRegression() {
+    const Binding captureBinding{22, 3, format(), clock()};
+    auto capture = [](std::uint64_t timestamp) {
+        Block cap = block(timestamp);
+        cap.speakerId = 22;
+        return cap;
+    };
+    auto makeBlock = [](std::uint64_t timestamp, std::uint32_t speaker,
+                        std::uint32_t generation, const Clock& clk) {
+        return Block{true, speaker, generation, format(), clk, timestamp, clk.blockFrames};
+    };
+
+    auto a = boundAdmission();
+
+    // Four contiguous reference blocks across one explicit capture owner.
+    // 1. Domain 7 / generation 3 / offset 128 aligns.
+    const auto first = check(a, block(0), capture(128), captureBinding, offset(128));
+    check(!first.bypass && first.reason == Reason::None && first.alignedTimestamp == 128,
+          "continuous explicit block 1 aligns");
+
+    // 2. One-frame capture deviation rejects without rolling back reference.
+    const auto deviation = check(a, block(128), capture(257), captureBinding, offset(128));
+    check(deviation.bypass && deviation.reason == Reason::TimestampMismatch && !deviation,
+          "continuous explicit one-frame deviation rejects");
+    check(a.state() == State::Active, "one-frame deviation keeps reference active");
+
+    // Duplicate and discontinuous references reject without advancing either.
+    const auto duplicate = check(a, block(128), capture(256), captureBinding, offset(128));
+    check(duplicate.bypass && duplicate.reason == Reason::AdmissionDenied && !duplicate,
+          "continuous explicit duplicate reference rejects");
+    const auto gap = check(a, block(512), capture(640), captureBinding, offset(128));
+    check(gap.bypass && gap.reason == Reason::AdmissionDenied && !gap,
+          "continuous explicit discontinuous reference rejects");
+    check(a.state() == State::Active, "duplicate and gap keep reference active");
+
+    // 3. A capture binding in a synthetic domain 8 rejects, but the reference
+    // block is still admitted so continuity advances to timestamp 384.
+    Binding otherDomain = captureBinding;
+    otherDomain.clock.domain = 8;
+    const auto domain = check(a, block(256), capture(384), otherDomain, offset(128));
+    check(domain.bypass && domain.reason == Reason::ClockMismatch && !domain,
+          "continuous explicit wrong-domain capture rejects");
+    check(a.state() == State::Active, "wrong-domain capture keeps reference active");
+
+    // 4. Normal reference continues after bad captures.
+    const auto fourth = check(a, block(384), capture(512), captureBinding, offset(128));
+    check(!fourth.bypass && fourth.reason == Reason::None && fourth.alignedTimestamp == 512,
+          "continuous explicit block 4 continues after bad captures");
+
+    // Disconnected reference faults admission. No capture binding or same
+    // generation rebind may reopen it; only a strictly newer explicit bind can.
+    Block lost = block(512);
+    lost.connected = false;
+    const auto lostResult = check(a, lost, capture(640), captureBinding, offset(128));
+    check(lostResult.bypass && lostResult.reason == Reason::AdmissionDenied && !lostResult,
+          "disconnected reference rejects");
+    check(a.state() == State::Faulted, "disconnected reference faults admission");
+
+    const Binding newerCapture{22, 4, format(), Clock{8, 64}};
+    const auto stillFaulted = check(a, makeBlock(0, 11, 4, Clock{8, 64}),
+                                   makeBlock(64, 22, 4, Clock{8, 64}), newerCapture,
+                                   offset(64));
+    check(stillFaulted.bypass && stillFaulted.reason == Reason::AdmissionDenied
+              && !stillFaulted,
+          "capture binding cannot recover disconnected reference");
+    check(a.bind(binding()) == Reject::GenerationChanged && a.state() == State::Faulted,
+          "same generation cannot recover disconnected reference");
+
+    const Binding newerReference{11, 4, format(), Clock{8, 64}};
+    check(a.bind(newerReference) == Reject::None && a.state() == State::Bound,
+          "explicit newer bind recovers disconnected reference");
+
+    // The old capture binding is rejected after the rebind, while the new
+    // reference already submitted continues into the next block.
+    const auto stale = check(a, makeBlock(0, 11, 4, Clock{8, 64}),
+                             makeBlock(64, 22, 3, clock()), captureBinding, offset(64));
+    check(stale.bypass && stale.reason == Reason::GenerationMismatch && !stale,
+          "old capture binding rejects after explicit rebind");
+    const auto recovered = check(a, makeBlock(64, 11, 4, Clock{8, 64}),
+                                 makeBlock(128, 22, 4, Clock{8, 64}), newerCapture,
+                                 offset(64));
+    check(!recovered.bypass && recovered.reason == Reason::None
+              && recovered.alignedTimestamp == 128,
+          "new capture binding aligns after explicit rebind");
+}
 } // namespace
 
 int main() {
     defaultsAndAdmissionGate();
     identityMustMatch();
+    explicitCaptureBindingIdentity();
     offsetMustBeKnownNonNegativeBounded();
     timestampsMustMatchWithoutOverflow();
     oldDecisionReplayCannotAuthorize();
@@ -264,6 +424,7 @@ int main() {
     disconnectedCaptureKeepsSubmittedReference();
     duplicateTimestampFailsClosed();
     normalAlignmentThroughAdmission();
+    continuousExplicitCaptureRegression();
     std::cout << "echo_reference_capture_timing_tests: ok\n";
     return 0;
 }

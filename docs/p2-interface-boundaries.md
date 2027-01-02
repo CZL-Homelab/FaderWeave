@@ -6,6 +6,12 @@ Studio still starts stopped, uses [8 inputs and 8 outputs](../packages/routes/st
 
 生产仍为 8 入 8 出，本地确认后一次只录一条限幅后总线。V1 修订对比与 Windows 媒体入口说明已接入 Studio。离线实验用合成数据检查来源、控制权限、路由和帧号。它们不会打开设备、访问媒体、写录音或启动监听服务。场景载入后仍须复核设备再启动。
 
+## Formal main baseline · main 正式基线
+
+The promotion at `main` commit `054bb316` (P2 R&D aggregates #124 and #127) is validated only by the offline R&D checks on this page. Production remains 8 inputs × 8 outputs and records one post-limiter bus after local confirmation. These checks use synthetic data, public interfaces and portable native tests; they do not open devices, capture real audio, write recordings, authorize remote operation or verify actual devices or receiving endpoints. This record excludes local build paths, private device details and model logs.
+
+`main` 提交 `054bb316`（P2 R&D 批次 #124 与 #127）只按本页的离线 R&D 检查验证。生产仍为 8 入 8 出，本地确认后一次只录一条限幅后总线。检查使用合成数据、公开接口和可移植原生测试，不打开设备、不采集真实音频、不写录音、不授权远程操作，也不验证真实设备或接收端。此记录不包含本机构建路径、私有设备信息或模型日志。
+
 ## Reproduce · 复现
 
 Use Node 24 from the checkout. The first command checks the existing interfaces together with the proposed constraints. The second measures only synthetic configuration work.
