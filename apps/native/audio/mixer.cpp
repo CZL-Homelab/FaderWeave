@@ -338,10 +338,14 @@ void Mixer::apply(const Matrix& next) noexcept {
     // only the slots they actually process.
     meters.fxCompressor.fill({});
     std::array<bool, maxOutputs> resetBus{};
+    std::array<bool, maxOutputs> localBus{};
     for (unsigned j = 0; j < next.outputs; ++j) {
         const auto before = mix.effects.rack(fx::bus, j), after = next.effects.rack(fx::bus, j);
-        resetBus[j] = fx::rewired(before, after);
+        resetBus[j] = fx::structural(before, after);
         if (resetBus[j]) effects.clear(before);
+        const auto local = fx::localBypassChanges(before, after);
+        localBus[j] = !resetBus[j] && local != 0;
+        if (localBus[j]) clearLocal(before, after, local);
         if (relocated(before, after) || mix.modes[j] != next.modes[j]) effects.clear(after);
     }
     auto clearBus = resetBus;
@@ -354,18 +358,25 @@ void Mixer::apply(const Matrix& next) noexcept {
             const bool wasOpen = open(mix.sends[i][j]);
             if (next.alignment[j].reset || next.alignment[j].frames != mix.alignment[j].frames)
                 path.clearDelay();
-            const bool changed = fx::rewired(before, after);
-            if (next.restart[i][j] || !open(next.sends[i][j]) || !wasOpen ||
-                resetBus[j] || changed) {
+            const bool structural = fx::structural(before, after);
+            const auto local = fx::localBypassChanges(before, after);
+            const bool localOnly = !structural && local != 0;
+            // A local wet/bypass change must not cut the route path or reset
+            // neighboring processors. Coalesced route restarts still flush.
+            const bool ignoreRestart = localOnly || (localBus[j] && !structural);
+            if ((next.restart[i][j] && !ignoreRestart) || !open(next.sends[i][j]) || !wasOpen ||
+                resetBus[j] || structural) {
                 path.gain = {};
                 path.cursor.skip(sources[i].end());
                 path.clearDelay();
                 if (open(next.sends[i][j])) fresh|=1u<<j;
-                if (changed) effects.clear(before);
+                if (fx::rewired(before, after)) effects.clear(before);
                 effects.clear(after);
                 // Do not keep flushing a shared return just because some
                 // unrelated send on this bus was already closed.
                 if (wasOpen) clearBus[j] = true;
+            } else if (localOnly) {
+                clearLocal(before, after, local);
             } else if (relocated(before, after)) effects.clear(after);
         }
         if (fresh || activeBranches[i]) separate(i,next,fresh);
@@ -439,6 +450,19 @@ void Mixer::recordFxCompressor(fx::Rack rack) noexcept {
 void Mixer::clearFxCompressor(fx::Rack rack) noexcept {
     for (const auto& n : rack)
         if (n.slot < fx::maxNodes) meters.fxCompressor[n.slot] = {};
+}
+
+void Mixer::clearLocal(fx::Rack before, fx::Rack after, std::uint16_t mask) noexcept {
+    const auto count = std::min(before.size(), after.size());
+    for (std::size_t k = 0; k < count && k < 16; ++k) {
+        if (!(mask & (std::uint16_t{1} << k))) continue;
+        const auto oldNode = std::span<const fx::Node>(&before[k], 1);
+        const auto newNode = std::span<const fx::Node>(&after[k], 1);
+        effects.clear(oldNode);
+        clearFxCompressor(oldNode);
+        effects.clear(newNode);
+        clearFxCompressor(newNode);
+    }
 }
 
 void Mixer::resetInput(unsigned input, bool clearBus) noexcept {

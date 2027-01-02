@@ -90,6 +90,15 @@ public:
     }
 };
 
+// True when the node currently selects its documented dry/bypass path.
+bool bypassed(const Node& node) noexcept;
+// True when rack topology, wiring, history ownership or branch muting changed.
+// Local per-node dry/bypass boundaries are reported separately.
+bool structural(Rack before, Rack after) noexcept;
+// Bit for each node whose local dry/bypass state changed. Zero for structural
+// changes or when the local boundary is unchanged.
+std::uint16_t localBypassChanges(Rack before, Rack after) noexcept;
+// Any structural change or local dry/bypass boundary transition.
 bool rewired(Rack before, Rack after) noexcept;
 
 // Read-only gain reduction for one DSP slot. `live` marks a compressor

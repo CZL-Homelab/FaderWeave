@@ -659,6 +659,12 @@ void phaserWetBoundary() {
         exact = exact && output[k].l == input[k].l && output[k].r == input[k].r;
     check(exact, "zero-wet phaser bypass is bit-exact");
 
+    // Drain the source lookahead while still dry so the next check observes
+    // phaser state rather than unrendered source frames crossing the edit.
+    for (int n = 0; n < 4; ++n) {
+        mixer->capture(0, zero);
+        mixer->render(0, output);
+    }
     mixer->apply(wet);
     float stale = 0;
     for (int n = 0; n < 8; ++n) {
@@ -710,8 +716,16 @@ void phaserWetBoundary() {
             run->render(1, outB);
         }
     }
-    live->apply(routes(50, 50));
     inA.fill({});
+    for (int n = 0; n < 4; ++n) {
+        for (auto* run : {live.get(), reference.get()}) {
+            run->capture(0, inA);
+            run->capture(1, inB);
+            run->render(0, outA);
+            run->render(1, outB);
+        }
+    }
+    live->apply(routes(50, 50));
     stale = 0;
     bool isolated = true;
     for (int n = 0; n < 8; ++n) {
