@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "audio/mixer.hpp"
 #include "audio/early_reflections.hpp"
+#include <bit>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -114,6 +115,32 @@ void processors() {
         for (auto frame : sample) check(near(frame, {}), "voice color reset");
     }
     run({{L"width", 0, 0, {200}}}, {0.7f, -0.5f});
+    {
+        Matrix identity, narrowed;
+        attach(identity, 0, 0, {{L"width", 0, 0, {100}}});
+        attach(narrowed, 0, 0, {{L"width", 0, 0, {60}}});
+        const auto idRack = identity.effects.rack(0, 0);
+        const auto narrowRack = narrowed.effects.rack(0, 0);
+        const Frame edge[]{{-0.f, 1.f}, {std::numeric_limits<float>::denorm_min(), -2.5f},
+                           {65536.f, -65536.f}, {-0.25f, 0.125f}};
+        for (const auto in : edge) {
+            Frame out = in;
+            engine->process(idRack, {&out, 1});
+            check(std::bit_cast<std::uint32_t>(out.l) == std::bit_cast<std::uint32_t>(in.l) &&
+                  std::bit_cast<std::uint32_t>(out.r) == std::bit_cast<std::uint32_t>(in.r),
+                  "100% width preserves finite samples bit-for-bit");
+        }
+        bool exact = true, changed = false;
+        for (unsigned n = 0; n < 2 * period; ++n) {
+            Frame in{std::sin(n * 0.017f) * 0.7f, std::cos(n * 0.031f) * 0.4f}, out = in, narrow = in;
+            engine->process(idRack, {&out, 1});
+            engine->process(narrowRack, {&narrow, 1});
+            exact = exact && out.l == in.l && out.r == in.r;
+            changed = changed || narrow.l != in.l || narrow.r != in.r;
+        }
+        check(exact, "100% width matches the source without rounding");
+        check(changed, "non-neutral width still scales the side signal");
+    }
     run({{L"softclip", 0, 0, {20}}}, {std::tanh(4.f), -std::tanh(2.f)});
     run({{L"silence"}, {L"mix", 1, 0, {0, -60}}}, {});
     run({{L"swap"}, {L"invert"}, {L"mix", 1, 2, {-20, 0}}}, {-0.42f, 0.24f});
