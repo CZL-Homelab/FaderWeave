@@ -154,7 +154,7 @@ void checkNoSnapshot(const MatrixShadowSession& session, const char* message) {
 void checkUnboundRender(MatrixShadowSession& session, SpySink& sink, const char* message) {
     const int callsBefore = sink.calls;
     Inputs inputs = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
-    check(session.render(inputs.blocks, sink).status == PublishStatus::unbound &&
+    check(session.render(session.currentTicket(), inputs.blocks, sink).status == PublishStatus::unbound &&
           sink.calls == callsBefore, message);
 }
 Matrix denseFixture() {
@@ -190,10 +190,13 @@ void bindsAndPublishesDenseReference() {
           "lookups resolve against the bound snapshot");
     check(session.inputIds().size() == 2 && session.inputIds()[0] == 1 &&
           session.outputIds().size() == 2 && session.outputIds()[1] == 4, "publisher roster is local ids");
+    const MatrixShadowSession::Ticket ticket = session.currentTicket();
+    check(ticket.valid(), "successful bind issues an owner-bound ticket");
     const Frame in0{0.25f, -0.5f}, in1{0.75f, 0.125f};
     Inputs inputs = makeInputs({*session.localInputIdFor(1001), *session.localInputIdFor(1002)},
                                {in0, in1}, 4);
-    check(session.render(inputs.blocks, sink).published() && sink.calls == 1, "bound render publishes once");
+    check(session.render(ticket, inputs.blocks, sink).published() && sink.calls == 1,
+          "bound render publishes once");
     checkDenseBlock(sink, 0, in0, in1, "published block matches dense reference");
 }
 
@@ -202,19 +205,33 @@ void reshuffleRebindsUnderNewLocalIds() {
     MatrixShadowSession session;
     SpySink sink;
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind before reshuffle");
+    const MatrixShadowSession::Ticket oldTicket = session.currentTicket();
+    // Local id 1/2 name external 1001/1002 in the old mapping.
+    Inputs oldInputs = makeInputs({*session.localInputIdFor(1001), *session.localInputIdFor(1002)},
+                                  {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(oldTicket, oldInputs.blocks, sink).published() && sink.calls == 1,
+          "old binding publishes before reshuffle");
     // Reorder: external ids 1001/1002 swap slots. Local ids follow slots,
-    // so 1001 moves from local 1 to local 2. Only a new-version bind with
-    // a fresh explicit mapping may rebind; the old mapping must not apply.
+    // so 1001 moves from local 1 to local 2 while the local id set {1,2}
+    // stays identical. A stale caller presenting the old local-id-keyed
+    // inputs is rejected by its old binding ticket, not accepted as fresh.
     SessionBindResult r = session.bind(requestFor(m, identityFor(1002, 1001, 2001, 2002)), 2, 4);
     check(r.ok && session.highestControlVersion() == 2, "reshuffled bind v2");
     check(session.localInputIdFor(1001) == std::optional<std::uint32_t>{2} &&
           session.localInputIdFor(1002) == std::optional<std::uint32_t>{1},
           "reshuffle remaps external ids to new local ids");
+    const MatrixShadowSession::Ticket newTicket = session.currentTicket();
+    check(newTicket.valid() && newTicket != oldTicket, "reshuffle issues a fresh binding ticket");
+    check(oldInputs.blocks[0].id == *session.localInputIdFor(1002) &&
+          oldInputs.blocks[1].id == *session.localInputIdFor(1001),
+          "old local ids still match the new roster set by value");
+    check(session.render(oldTicket, oldInputs.blocks, sink).status == PublishStatus::stale_ticket &&
+          sink.calls == 1, "stale ticket rejects old local-id inputs after external roster swap");
     const Frame slot0{0.25f, -0.5f}, slot1{0.75f, 0.125f}; // By slot, not by external id.
     Inputs inputs = makeInputs({*session.localInputIdFor(1002), *session.localInputIdFor(1001)},
                                {slot0, slot1}, 4);
-    check(session.render(inputs.blocks, sink).published(), "reshuffled render publishes");
-    checkDenseBlock(sink, 0, slot0, slot1, "reshuffled block follows slots via new mapping");
+    check(session.render(newTicket, inputs.blocks, sink).published(), "fresh ticket render publishes");
+    checkDenseBlock(sink, 1, slot0, slot1, "reshuffled block follows slots via new mapping");
 }
 
 void missingExternalIdentityFailsClosed() {
@@ -222,8 +239,9 @@ void missingExternalIdentityFailsClosed() {
     MatrixShadowSession session;
     SpySink sink;
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind v1 with roster");
+    MatrixShadowSession::Ticket ticket = session.currentTicket();
     Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
-    check(session.render(good.blocks, sink).published(), "v1 publishes before missing-roster attempt");
+    check(session.render(ticket, good.blocks, sink).published(), "v1 publishes before missing-roster attempt");
     // The unmapped request would convert fine on its own; the session
     // must refuse it and fail closed instead of falling back to local ids.
     SessionBindResult r = session.bind(unmappedRequest(m), 2, 4);
@@ -237,7 +255,8 @@ void missingExternalIdentityFailsClosed() {
               SessionError::stale_control,
           "consumed v2 is stale for the corrected request");
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "recovery bind v3");
-    check(session.render(good.blocks, sink).published(), "recovered bind publishes again");
+    ticket = session.currentTicket();
+    check(session.render(ticket, good.blocks, sink).published(), "recovered bind publishes again");
 }
 
 void conversionFailureFailsClosedAndConsumesVersion() {
@@ -245,8 +264,9 @@ void conversionFailureFailsClosedAndConsumesVersion() {
     MatrixShadowSession session;
     SpySink sink;
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind v1");
+    MatrixShadowSession::Ticket ticket = session.currentTicket();
     Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
-    check(session.render(good.blocks, sink).published(), "v1 publishes");
+    check(session.render(ticket, good.blocks, sink).published(), "v1 publishes");
 
     Matrix bad = m;
     bad.sends[0][0] = {1.0f, 0.5f}; // Asymmetric: convertShadow rejects it.
@@ -260,7 +280,8 @@ void conversionFailureFailsClosedAndConsumesVersion() {
               SessionError::stale_control,
           "failed conversion cannot be retried at v2");
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "recovery bind v3");
-    check(session.render(good.blocks, sink).published(), "recovered bind publishes again");
+    ticket = session.currentTicket();
+    check(session.render(ticket, good.blocks, sink).published(), "recovered bind publishes again");
 
     // A duplicate external id is a conversion failure too.
     ExternalRosterIdentity dup = identityFor(1001, 1001, 2001, 2002);
@@ -291,8 +312,9 @@ void staleAndDuplicateCommandsFailClosed() {
               SessionError::stale_control,
           "lower version is stale too");
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).ok, "new version re-authorises");
+    const MatrixShadowSession::Ticket ticket = session.currentTicket();
     Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
-    check(session.render(good.blocks, sink).published(), "re-authorised bind publishes again");
+    check(session.render(ticket, good.blocks, sink).published(), "re-authorised bind publishes again");
 }
 
 void unknownSourceChangesNothing() {
@@ -300,14 +322,16 @@ void unknownSourceChangesNothing() {
     MatrixShadowSession session;
     SpySink sink;
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind v1");
+    MatrixShadowSession::Ticket ticket = session.currentTicket();
     Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
-    check(session.render(good.blocks, sink).published(), "v1 publishes");
+    check(session.render(ticket, good.blocks, sink).published(), "v1 publishes");
     SessionBindResult r = session.bind(requestFor(m, identityFor(3001, 1002, 2001, 2002)), 99, 4,
                                        static_cast<ControlSource>(99));
     check(!r.ok && r.error == SessionError::unknown_source &&
           session.highestControlVersion() == 1 && session.bound(), "unknown source neither consumes nor unbinds");
     check(session.localInputIdFor(1001) == std::optional<std::uint32_t>{1}, "snapshot untouched by unknown source");
-    check(session.render(good.blocks, sink).published(), "binding still publishes after unknown source");
+    check(session.currentTicket() == ticket, "unknown source keeps the current binding ticket");
+    check(session.render(ticket, good.blocks, sink).published(), "binding still publishes after unknown source");
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).ok, "next trusted version works");
 }
 
@@ -325,8 +349,9 @@ void publisherShapeFailureFailsClosed() {
               SessionError::stale_control,
           "shape failure cannot be retried at v2");
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "recovery bind v3 frames 4");
+    const MatrixShadowSession::Ticket ticket = session.currentTicket();
     Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
-    check(session.render(good.blocks, sink).published(), "recovered bind publishes again");
+    check(session.render(ticket, good.blocks, sink).published(), "recovered bind publishes again");
 }
 
 void stoppedRebindPublishesSilence() {
@@ -334,10 +359,15 @@ void stoppedRebindPublishesSilence() {
     MatrixShadowSession session;
     SpySink sink;
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind running v1");
+    const MatrixShadowSession::Ticket running = session.currentTicket();
     Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
-    check(session.render(good.blocks, sink).published(), "running bind publishes");
+    check(session.render(running, good.blocks, sink).published(), "running bind publishes");
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002), true), 2, 4).ok, "bind stopped v2");
-    check(session.render(good.blocks, sink).published() && sink.history.back().size() == 2 &&
+    const MatrixShadowSession::Ticket stopped = session.currentTicket();
+    check(stopped.valid() && stopped != running, "stopped bind issues a new ticket");
+    check(session.render(running, good.blocks, sink).status == PublishStatus::stale_ticket &&
+          sink.calls == 1, "pre-stop ticket rejected, publishes nothing");
+    check(session.render(stopped, good.blocks, sink).published() && sink.history.back().size() == 2 &&
           sink.history.back()[0][0].l == 0.0f && sink.history.back()[1][0].r == 0.0f,
           "stopped rebind publishes silence, not a rejection");
 }
@@ -347,11 +377,19 @@ void explicitUnbindDropsSnapshotWithoutConsuming() {
     MatrixShadowSession session;
     SpySink sink;
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind v1");
+    const MatrixShadowSession::Ticket oldTicket = session.currentTicket();
     session.unbind();
     check(session.highestControlVersion() == 1, "explicit unbind does not move the high-water mark");
+    check(!session.currentTicket().valid(), "explicit unbind invalidates the current ticket");
     checkNoSnapshot(session, "explicit unbind drops binding and snapshot");
-    checkUnboundRender(session, sink, "render after explicit unbind publishes nothing");
+    Inputs inputs = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(oldTicket, inputs.blocks, sink).status == PublishStatus::unbound &&
+          sink.calls == 0, "render after explicit unbind publishes nothing");
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).ok, "bind v2 after unbind");
+    const MatrixShadowSession::Ticket newTicket = session.currentTicket();
+    check(newTicket.valid() && newTicket != oldTicket, "rebind after unbind issues a fresh ticket");
+    check(session.render(oldTicket, inputs.blocks, sink).status == PublishStatus::stale_ticket &&
+          sink.calls == 0, "old ticket still rejected after fresh bind");
 }
 
 void conversionAllocationFailureFailsClosed() {
@@ -359,8 +397,9 @@ void conversionAllocationFailureFailsClosed() {
     MatrixShadowSession session;
     SpySink sink;
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "alloc: bind v1");
+    MatrixShadowSession::Ticket ticket = session.currentTicket();
     Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
-    check(session.render(good.blocks, sink).published(), "alloc: v1 publishes before conversion fault");
+    check(session.render(ticket, good.blocks, sink).published(), "alloc: v1 publishes before conversion fault");
 
     // convertShadow's first allocation is requests.reserve(inputs *
     // outputs): 4 SendRequests. Faulting exactly that size must not
@@ -391,7 +430,8 @@ void conversionAllocationFailureFailsClosed() {
               SessionError::stale_control,
           "alloc: consumed v2 is stale for the corrected request");
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "alloc: recovery bind v3");
-    check(session.render(good.blocks, sink).published(), "alloc: recovered bind publishes again");
+    ticket = session.currentTicket();
+    check(session.render(ticket, good.blocks, sink).published(), "alloc: recovered bind publishes again");
 }
 
 void publisherAllocationFailureFailsClosed() {
@@ -399,8 +439,9 @@ void publisherAllocationFailureFailsClosed() {
     MatrixShadowSession session;
     SpySink sink;
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "alloc: bind v1 frames 4");
+    MatrixShadowSession::Ticket ticket = session.currentTicket();
     Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
-    check(session.render(good.blocks, sink).published(), "alloc: v1 publishes before publisher fault");
+    check(session.render(ticket, good.blocks, sink).published(), "alloc: v1 publishes before publisher fault");
 
     // A 8192-frame rebind grows the publisher scratch to
     // 2 outputs * 8192 frames * sizeof(Frame) bytes (128 KiB). That is
@@ -440,7 +481,8 @@ void publisherAllocationFailureFailsClosed() {
               SessionError::stale_control,
           "alloc: consumed v2 is stale for the corrected request");
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "alloc: recovery bind v3");
-    check(session.render(good.blocks, sink).published(), "alloc: recovered bind publishes again");
+    ticket = session.currentTicket();
+    check(session.render(ticket, good.blocks, sink).published(), "alloc: recovered bind publishes again");
 }
 void zeroVersionIsNeverAnEpoch() {
     Matrix m = denseFixture();
@@ -461,9 +503,10 @@ void zeroVersionIsNeverAnEpoch() {
     // Version 1 is still the first valid epoch after the rejected zero.
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok,
           "version 1 is first accepted session epoch");
+    MatrixShadowSession::Ticket ticket = session.currentTicket();
     Inputs good = makeInputs({*session.localInputIdFor(1001), *session.localInputIdFor(1002)},
                              {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
-    check(session.render(good.blocks, sink).published() && sink.calls == 1,
+    check(session.render(ticket, good.blocks, sink).published() && sink.calls == 1,
           "v1 session publishes after zero-version rejection");
 
     // On a bound session zero is stale like any other lower version:
@@ -479,9 +522,10 @@ void zeroVersionIsNeverAnEpoch() {
 
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).ok,
           "recovery bind v2 after stale zero-version proposal");
+    ticket = session.currentTicket();
     Inputs recovered = makeInputs({*session.localInputIdFor(1001), *session.localInputIdFor(1002)},
                                   {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
-    check(session.render(recovered.blocks, sink).published() && sink.calls == 2,
+    check(session.render(ticket, recovered.blocks, sink).published() && sink.calls == 2,
           "recovered v2 session publishes again");
 }
 } // namespace

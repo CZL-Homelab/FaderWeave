@@ -160,6 +160,7 @@ void checkBlockNear(const Block& got, const std::vector<Frame>& want, const char
 // (capture then render) and the shadow (immediate render). The
 // caller owns `in0`/`in1` for the duration of the shadow render.
 void tickBoth(Mixer& mixer, sparse_shadow_session::MatrixShadowSession& session,
+              const sparse_shadow_session::MatrixShadowSession::Ticket& ticket,
               RecordingSink& sink, const Block& in0, const Block& in1,
               Block& out0, Block& out1) {
     mixer.capture(0, in0);
@@ -174,7 +175,7 @@ void tickBoth(Mixer& mixer, sparse_shadow_session::MatrixShadowSession& session,
         sparse_exec::ConstChannelBlock{session.inputIds()[1],
                                        std::span<const Frame>(b)},
     }};
-    check(session.render(blocks, sink).published(), "shadow publishes every parity tick");
+    check(session.render(ticket, blocks, sink).published(), "shadow publishes every parity tick");
 }
 
 // Steady-state parity: warm-up and slew are asserted as Mixer-only
@@ -188,13 +189,15 @@ void steadyStateParity() {
     sparse_shadow_session::MatrixShadowSession session;
     RecordingSink sink;
     check(session.bind(requestFor(m), 1, period).ok, "shadow binds parity plan at version 1");
+    const auto ticket = session.currentTicket();
+    check(ticket.valid(), "parity bind issues a binding ticket");
 
     Block out0{}, out1{};
     float maxDiff = 0;
     for (unsigned tick = 0; tick < 8; ++tick) {
         const Block in0 = sourceBlock(0, tick);
         const Block in1 = sourceBlock(1, tick);
-        tickBoth(*mixer, session, sink, in0, in1, out0, out1);
+        tickBoth(*mixer, session, ticket, sink, in0, in1, out0, out1);
         check(sink.history.size() == tick + 1, "one shadow publish per tick");
         if (tick < kLagBlocks) {
             // Priming: the Mixer is still silent while the shadow
@@ -260,6 +263,8 @@ void hardCloseIndependence() {
     sparse_shadow_session::MatrixShadowSession session;
     RecordingSink sink;
     check(session.bind(requestFor(m), 1, period).ok, "hard-close: shadow binds version 1");
+    auto ticket = session.currentTicket();
+    check(ticket.valid(), "hard-close: v1 bind issues a ticket");
 
     const Block in0{{0.2f, -0.1f}}, in1{{0.3f, 0.15f}};
     Block warm0{}, warm1{};
@@ -267,7 +272,7 @@ void hardCloseIndependence() {
         Block in0c = in0, in1c = in1;
         in0c.fill(in0[0]);
         in1c.fill(in1[0]);
-        tickBoth(*mixer, session, sink, in0c, in1c, warm0, warm1);
+        tickBoth(*mixer, session, ticket, sink, in0c, in1c, warm0, warm1);
     }
     check(near(warm0[0].l, 0.25f) && near(warm0[0].r, 0.025f) &&
               near(warm1[0].l, 0.2f) && near(warm1[0].r, 0.05f),
@@ -276,8 +281,11 @@ void hardCloseIndependence() {
     // Close input 0: shadow mute gate (v2), Mixer zeroed sends.
     std::array<bool, maxInputs> muteIn{};
     muteIn[0] = true;
+    const auto preMuteTicket = ticket;
     check(session.bind(requestFor(m, false, muteIn), 2, period).ok,
           "hard-close: shadow input-mute rebind at version 2");
+    ticket = session.currentTicket();
+    check(ticket.valid() && ticket != preMuteTicket, "hard-close: mute bind issues a new ticket");
     check(session.currentSnapshot() != nullptr && session.currentSnapshot()->edges == 4,
           "hard-close: shadow mute gates the send without removing the edge");
     Matrix closedIn = m;
@@ -288,7 +296,7 @@ void hardCloseIndependence() {
     Block in0c, in1c;
     in0c.fill(in0[0]);
     in1c.fill(in1[0]);
-    tickBoth(*mixer, session, sink, in0c, in1c, out0, out1);
+    tickBoth(*mixer, session, ticket, sink, in0c, in1c, out0, out1);
     for (const Frame f : out0)
         check(near(f.l, 0.15f) && near(f.r, 0.075f), "hard-close: Mixer output 0 keeps input 1 only");
     for (const Frame f : out1)
@@ -302,12 +310,15 @@ void hardCloseIndependence() {
     // Output 0 must be undisturbed on both engines.
     std::array<bool, maxOutputs> muteOut{};
     muteOut[1] = true;
+    const auto postMuteTicket = ticket;
     check(session.bind(requestFor(m, false, muteIn, muteOut), 3, period).ok,
           "hard-close: shadow output-mute rebind at version 3");
+    ticket = session.currentTicket();
+    check(ticket.valid() && ticket != postMuteTicket, "hard-close: output-mute bind issues a new ticket");
     Matrix closedOut = closedIn;
     closedOut.sends[1][1] = {};
     mixer->apply(closedOut);
-    tickBoth(*mixer, session, sink, in0c, in1c, out0, out1);
+    tickBoth(*mixer, session, ticket, sink, in0c, in1c, out0, out1);
     for (const Frame f : out1) check(f.l == 0 && f.r == 0, "hard-close: Mixer output 1 is silent");
     for (const Frame f : sink.history.back()[1])
         check(f.l == 0 && f.r == 0, "hard-close: shadow output 1 is silent");
@@ -326,6 +337,8 @@ void startupAndOverCeilingAreNotParity() {
     sparse_shadow_session::MatrixShadowSession stopped;
     RecordingSink sink;
     check(stopped.bind(requestFor(m, true), 1, period).ok, "divergence: stopped shadow binds");
+    const auto stoppedTicket = stopped.currentTicket();
+    check(stoppedTicket.valid(), "divergence: stopped bind issues a ticket");
     Block loud0, loud1;
     loud0.fill({0.2f, -0.1f});
     loud1.fill({0.3f, 0.15f});
@@ -335,7 +348,8 @@ void startupAndOverCeilingAreNotParity() {
         sparse_exec::ConstChannelBlock{stopped.inputIds()[1],
                                        std::span<const Frame>(loud1)},
     }};
-    check(stopped.render(blocks, sink).published(), "divergence: stopped shadow publishes silence");
+    check(stopped.render(stoppedTicket, blocks, sink).published(),
+          "divergence: stopped shadow publishes silence");
     for (const Frame f : sink.history.back()[0]) check(f.l == 0 && f.r == 0, "divergence: stopped shadow is silent");
     for (const Frame f : sink.history.back()[1]) check(f.l == 0 && f.r == 0, "divergence: stopped shadow is silent");
 
@@ -348,11 +362,13 @@ void startupAndOverCeilingAreNotParity() {
     mixer->apply(loud);
     sparse_shadow_session::MatrixShadowSession shadow;
     check(shadow.bind(requestFor(loud), 1, period).ok, "divergence: loud shadow binds");
+    const auto loudTicket = shadow.currentTicket();
+    check(loudTicket.valid(), "divergence: loud bind issues a ticket");
     Block hot;
     hot.fill({0.9f, 0.9f});
     Block out0{}, out1{};
     for (unsigned tick = 0; tick < 4; ++tick) {
-        tickBoth(*mixer, shadow, sink, hot, hot, out0, out1);
+        tickBoth(*mixer, shadow, loudTicket, sink, hot, hot, out0, out1);
         if (tick == 0)
             for (const Frame f : sink.history.back()[0])
                 check(near(f.l, 1.8f) && near(f.r, 1.8f),
