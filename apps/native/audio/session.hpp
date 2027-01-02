@@ -51,6 +51,12 @@ struct Status {
     Fault swapFault = Fault::none;
     ProgrammeReading programme{};
     std::uint32_t detail = 0; // Native error code, for diagnostics only.
+    // Plan receipt for the current run only. accepted is the serial of the
+    // latest pending Matrix submission; applied is the serial whose
+    // Mixer::apply has actually completed on the worker. 0 means none
+    // yet (unknown). Applied may skip intermediate serials when
+    // submissions coalesce. Terminal and start reset both to 0.
+    std::uint64_t planAccepted = 0, planApplied = 0;
 };
 
 class Session {
@@ -67,6 +73,12 @@ class Session {
     std::thread worker;
     std::mutex mutex;
     Matrix pending{};
+    // Plan receipt state, all under mutex. issued is the last serial
+    // handed out this run; pending is the serial of `pending`; applied
+    // is the last serial the worker finished applying. Never copy the
+    // serial separately from the Matrix it describes.
+    std::uint64_t issuedPlanSerial = 0, pendingPlanSerial = 0, appliedPlanSerial = 0;
+    std::uint64_t issuePlanSerial() noexcept; // Caller holds mutex.
     std::array<std::unique_ptr<SyncBank>,maxOutputs> syncStorage;
     InputBranches branchStorage;
     void prepareStorage(const Matrix&);
@@ -96,7 +108,7 @@ public:
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
     void start(const Patch& patch, const Matrix& matrix, bool probe);
-    void apply(const Matrix& matrix);
+    std::uint64_t apply(const Matrix& matrix); // Issued receipt serial.
     // The effective plan, with DSP slots retained by replace(). Read-only
     // consumers (meter mapping) must use this, never the raw request.
     Matrix effectivePlan();
