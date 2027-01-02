@@ -22,12 +22,18 @@
 //
 // Native projection remains an explicit, narrow handoff: it checks the
 // current receipt (owner/plan/lane/listener), the approved legal edge and
-// the native maxSyncFrames bound before replacing one active matrix output.
-// A stale, foreign, tampered or invalid-change receipt leaves the original
-// Matrix untouched, so the previous native configuration stays authoritative.
+// the native maxSyncFrames bound before replacing active matrix output
+// alignments. The single-output form updates one output; the staged batch
+// form validates every distinct target first, builds one fixed-size local
+// Matrix candidate without allocation, and commits all targets with one
+// assignment. Any stale, foreign, tampered, invalid, duplicate or conflicting
+// target leaves the original Matrix untouched, so the previous native
+// configuration stays authoritative.
 #include "mixer.hpp"
 #include "observed_listener_delay_session.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -43,6 +49,19 @@ public:
     using LaneTicket = ObservedListenerDelaySession::Ticket;
     using ControlVersion = ObservedListenerDelaySession::ControlVersion;
     using EdgeSourceBinding = ObservedListenerDelaySession::EdgeSourceBinding;
+
+    // Explicit native target for one approved plan edge. Distinct outputs
+    // are required within one staged batch; storage is caller-owned and is
+    // checked only for non-zero delays. The descriptor is plain fixed data so
+    // a batch span never allocates and could be copied as plain bytes.
+    struct NativeAlignmentTarget {
+        unsigned output = 0;
+        unsigned from = 0;
+        unsigned to = 0;
+        fw::SyncBank* storage = nullptr;
+    };
+    static constexpr std::size_t maxNativeTargets = fw::maxOutputs;
+    static constexpr std::size_t stagedMatrixBytes = sizeof(fw::Matrix);
 
     // Receipt for one accepted approved-plan installation on this lane. The
     // plan owner is a process-wide never-reused id, so equal numeric clock
@@ -198,6 +217,46 @@ public:
         return true;
     }
 
+    // Transactional multi-output form for one approved plan and receipt.
+    // Every target maps a distinct active output to a legal plan edge within
+    // maxSyncFrames with storage present for a non-zero delay. Duplicate or
+    // conflicting targets for the same output reject the whole batch. After
+    // all targets validate, one local fixed-size Matrix candidate is copied
+    // and updated, then assigned once to the caller's Matrix; validation and
+    // the commit never allocate. This is control-thread staging only, not an
+    // audio-thread guarantee and not production wiring. Any rejection leaves
+    // the original Matrix, previous native alignment and history untouched.
+    bool projectNativeAlignments(
+        fw::Matrix& matrix, const PlanReceipt& receipt,
+        std::span<const NativeAlignmentTarget> targets) const noexcept {
+        if (targets.empty() || targets.size() > maxNativeTargets) return false;
+        if (matrix.outputs > fw::maxOutputs) return false;
+        const PlanReceipt current = planReceipt();
+        if (!current.valid() || receipt != current) return false;
+        std::array<fw::Alignment, fw::maxOutputs> accepted{};
+        unsigned seenOutputs = 0;
+        for (const auto& target : targets) {
+            if (target.output >= fw::maxOutputs || target.output >= matrix.outputs)
+                return false;
+            const unsigned bit = 1u << target.output;
+            if (seenOutputs & bit) return false; // Duplicate/conflicting output.
+            seenOutputs |= bit;
+            unsigned frames = 0;
+            if (plan_->compensationFor(target.from, target.to, frames) !=
+                LatencyAlignment::Plan::Lookup::legal)
+                return false;
+            if (frames > fw::maxSyncFrames) return false;
+            if (frames != 0 && target.storage == nullptr) return false;
+            accepted[target.output] =
+                fw::Alignment{frames, frames ? target.storage : nullptr, true};
+        }
+        fw::Matrix candidate = matrix;
+        for (const auto& target : targets)
+            candidate.alignment[target.output] = accepted[target.output];
+        matrix = candidate;
+        return true;
+    }
+
     PlanReceipt planReceipt() const noexcept {
         if (!clockTicket_.valid() || !laneTicket_.valid() || planOwner_ == 0 ||
             !plan_.has_value())
@@ -278,5 +337,9 @@ static_assert(!std::is_copy_constructible_v<ListenerPlanScope> &&
               !std::is_move_constructible_v<ListenerPlanScope> &&
               !std::is_move_assignable_v<ListenerPlanScope>);
 static_assert(std::is_trivially_copyable_v<ListenerPlanScope::PlanReceipt>);
+static_assert(std::is_trivially_copyable_v<ListenerPlanScope::NativeAlignmentTarget>);
+static_assert(std::is_trivially_copyable_v<fw::Matrix>);
+static_assert(std::is_nothrow_copy_assignable_v<fw::Matrix>);
+static_assert(ListenerPlanScope::stagedMatrixBytes > 0);
 
 } // namespace fw::listener_rnd
