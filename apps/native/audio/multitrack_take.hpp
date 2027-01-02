@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
 
 #include "multitrack.hpp"
@@ -52,6 +53,8 @@ enum class CoordinatorError {
     none,
     authorization,   // The authorization gate rejected the call.
     roster_mismatch, // Sink roster does not match the armed plan exactly.
+    destination_mismatch, // Caller destination is missing or not the plan's.
+    stale_generation, // Expected generation is not the armed plan's.
     sink_roster,     // Null or duplicate sink in the sink roster.
     frame_range,     // Shape / ordering / capacity of a push is invalid.
     sink,            // A sink append failed; the run is failed.
@@ -85,6 +88,10 @@ struct CoordinatorStatus {
     std::uint64_t acceptedFrames = 0;
     // Common prefix actually sealed by the core; 0 until sealed.
     std::uint32_t committedFrames = 0;
+    // The destination identifier of the armed plan, once sinks are
+    // bound. Caller metadata only: it proves nothing about a real
+    // file path or device permission (see bindSinks).
+    std::string boundDestination;
     std::optional<TakePlan> plan; // Armed / bound / running only.
     std::optional<MultiTrackStatus> multi; // Present once sinks are bound.
     TakeTicket ticket; // Current ticket; valid only while running.
@@ -112,6 +119,18 @@ public:
     MultiTrackTakeCoordinator& operator=(const MultiTrackTakeCoordinator&) = delete;
     MultiTrackTakeCoordinator(MultiTrackTakeCoordinator&&) = delete;
     MultiTrackTakeCoordinator& operator=(MultiTrackTakeCoordinator&&) = delete;
+    // Sinks are caller-owned raw pointers, exactly as in MultiTrack:
+    // they must outlive this coordinator. A running take is
+    // cancelled through the core here, so sinks are sealed exactly
+    // once to the common prefix even if stop() is forgotten. Any
+    // other phase has already sealed (finish/cancel/fail) or never
+    // wrote (idle/armed/bound), so no sink is touched twice. A seal
+    // failure inside a destructor cannot be reported: check
+    // status() before destroying. Destroying a sink first is a
+    // caller contract violation, as with MultiTrack::finish().
+    ~MultiTrackTakeCoordinator() {
+        if (phase_ == CoordinatorPhase::running && multi_.has_value()) multi_->cancel();
+    }
 
     const TakeAuthorization& authorization() const noexcept { return authorization_; }
     std::uint32_t bytesPerFrame() const noexcept { return bytesPerFrame_; }
@@ -131,6 +150,7 @@ public:
         if (multi_.has_value()) {
             out.multi = multi_->status();
             out.committedFrames = out.multi->committed;
+            out.boundDestination = boundDestination_;
         }
         out.ticket = phase_ == CoordinatorPhase::running ? authorization_.currentTicket() : TakeTicket{};
         return out;
@@ -146,15 +166,28 @@ public:
         return result;
     }
 
-    // Armed -> Bound. The sink roster must match the armed plan's
-    // roster exactly: same count, same kinds in the same order,
-    // non-null distinct sinks. Any mismatch leaves the gate Armed
-    // and no MultiTrack (and therefore no sink) is created. The
-    // per-track id handed to MultiTrack is derived from the kind.
-    BindResult bindSinks(std::span<const SinkBinding> bindings) {
+    // Armed -> Bound. The caller must present, before any sink is
+    // registered, the destination identifier and generation of the
+    // reviewed plan; a missing/wrong destination or a stale
+    // generation is refused and the gate stays Armed. The destination
+    // is an opaque caller-supplied identifier only: matching it
+    // proves nothing about a real file path or device authorization,
+    // and this layer never opens either. The sink roster must also
+    // match the plan's roster exactly: same count, same kinds in the
+    // same order, non-null distinct sinks. Any mismatch leaves the
+    // gate Armed and no MultiTrack (and therefore no sink) is
+    // created. The per-track id handed to MultiTrack is derived
+    // from the kind.
+    BindResult bindSinks(std::span<const SinkBinding> bindings,
+                         std::string_view expectedDestination,
+                         std::uint64_t expectedGeneration) {
         if (phase_ != CoordinatorPhase::armed) return {false, CoordinatorError::wrong_state};
         const std::optional<TakePlan> plan = authorization_.armedPlan();
         if (!plan.has_value()) return {false, CoordinatorError::wrong_state};
+        if (expectedGeneration != plan->generation)
+            return {false, CoordinatorError::stale_generation};
+        if (expectedDestination.empty() || expectedDestination != plan->destination)
+            return {false, CoordinatorError::destination_mismatch};
         if (bytesPerFrame_ == 0 || bytesPerFrame_ > kMaxBytesPerFrame)
             return {false, CoordinatorError::frame_range};
         if (bindings.size() != plan->trackCount)
@@ -175,6 +208,7 @@ public:
             if (!multi.addTrack(trackId(binding.kind), binding.sink))
                 return {false, CoordinatorError::sink_roster};
         boundGeneration_ = plan->generation;
+        boundDestination_ = plan->destination;
         boundKinds_ = plan->tracks;
         boundCount_ = plan->trackCount;
         multi_ = std::move(multi);
@@ -338,6 +372,7 @@ private:
     std::array<TakeTrack, take_authorization::kMaxTakeTracks> boundKinds_{};
     std::size_t boundCount_ = 0;
     std::uint64_t boundGeneration_ = 0;
+    std::string boundDestination_;
     TakeTicket ticket_{};
     CoordinatorPhase phase_ = CoordinatorPhase::idle;
     CoordinatorError error_ = CoordinatorError::none;
@@ -350,6 +385,7 @@ private:
         multi_.reset();
         ticket_ = TakeTicket{};
         boundGeneration_ = 0;
+        boundDestination_ = {};
         boundKinds_ = {};
         boundCount_ = 0;
         error_ = CoordinatorError::none;
