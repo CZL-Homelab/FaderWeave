@@ -528,6 +528,98 @@ void zeroVersionIsNeverAnEpoch() {
     check(session.render(ticket, recovered.blocks, sink).published() && sink.calls == 2,
           "recovered v2 session publishes again");
 }
+void foreignOwnerTicketsAndMuteTransitionDoNotPublishUnexpectedly() {
+    Matrix m = denseFixture();
+    MatrixShadowSession a;
+    MatrixShadowSession b;
+    SpySink sinkA;
+    SpySink sinkB;
+    ShadowRequest request = requestFor(m, identityFor(1001, 1002, 2001, 2002));
+    check(a.bind(request, 1, 4).ok && b.bind(request, 1, 4).ok,
+          "two sessions bind the same version independently");
+    const MatrixShadowSession::Ticket ticketA = a.currentTicket();
+    const MatrixShadowSession::Ticket ticketB = b.currentTicket();
+    check(ticketA.valid() && ticketB.valid() && ticketA != ticketB &&
+          ticketA.version == 1 && ticketB.version == 1 && ticketA.owner != ticketB.owner,
+          "same version on different owners issues distinct owner-bound tickets");
+
+    Inputs inputs = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(a.render(ticketB, inputs.blocks, sinkA).status == PublishStatus::stale_ticket &&
+          sinkA.calls == 0 && sinkA.history.empty(), "foreign owner ticket rejected on session a");
+    check(b.render(ticketA, inputs.blocks, sinkB).status == PublishStatus::stale_ticket &&
+          sinkB.calls == 0 && sinkB.history.empty(), "foreign owner ticket rejected on session b");
+    check(a.render(ticketA, inputs.blocks, sinkA).published() && sinkA.calls == 1,
+          "session a publishes with its own ticket");
+    checkDenseBlock(sinkA, 0, {0.25f, -0.5f}, {0.75f, 0.125f}, "session a output matches dense reference");
+    check(b.render(ticketB, inputs.blocks, sinkB).published() && sinkB.calls == 1,
+          "session b publishes with its own ticket");
+
+    // Mute under a new version on owner a: the old ticket publishes
+    // nothing, the new ticket publishes the legal partial block, and
+    // owner b's binding/ticket stay untouched.
+    ShadowRequest muted = request;
+    muted.inputMuted[0] = true;
+    SessionBindResult rm = a.bind(muted, 2, 4);
+    check(rm.ok, "muted rebind v2 on owner a");
+    const MatrixShadowSession::Ticket mutedTicket = a.currentTicket();
+    check(mutedTicket.valid() && mutedTicket != ticketA && mutedTicket.owner == ticketA.owner &&
+          mutedTicket.version == 2, "mute rebind issues a fresh version ticket");
+    check(a.render(ticketA, inputs.blocks, sinkA).status == PublishStatus::stale_ticket &&
+          sinkA.calls == 1, "pre-mute ticket rejected, publishes nothing");
+    check(a.render(mutedTicket, inputs.blocks, sinkA).published() && sinkA.calls == 2 &&
+          sinkA.history.back().size() == 2, "muted ticket publishes one partial block");
+    checkFrame(sinkA.history.back()[0][0], {0.0f, 0.0f}, "muted input 0 contributes nothing to output 0");
+    checkFrame(sinkA.history.back()[1][0], {1.5f, 0.25f}, "output 1 keeps 2 * input 1 after muting input 0");
+    check(b.currentTicket() == ticketB && b.render(ticketB, inputs.blocks, sinkB).published() &&
+          sinkB.calls == 2, "owner b binding and ticket unaffected by owner a mute");
+}
+
+void failedBindRejectsOldTicketAndPreservesHighWater() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok,
+          "failed-bind case binds v1");
+    const MatrixShadowSession::Ticket oldTicket = session.currentTicket();
+    Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(oldTicket, good.blocks, sink).published() && sink.calls == 1,
+          "v1 publishes before failure cases");
+
+    // Unknown source changes nothing and publishes nothing.
+    SessionBindResult unknown = session.bind(requestFor(m, identityFor(3001, 1002, 2001, 2002)),
+                                             99, 4, static_cast<ControlSource>(99));
+    check(!unknown.ok && unknown.error == SessionError::unknown_source &&
+          session.currentTicket() == oldTicket && session.highestControlVersion() == 1 &&
+          sink.calls == 1, "unknown source keeps ticket, high-water and sink untouched");
+    check(session.render(oldTicket, good.blocks, sink).published() && sink.calls == 2,
+          "current ticket still publishes after unknown source");
+
+    // Failed conversion consumes v2, fails closed, and leaves the old
+    // ticket unable to publish anything.
+    Matrix bad = m;
+    bad.sends[0][0] = {1.0f, 0.5f};
+    SessionBindResult failed = session.bind(requestFor(bad, identityFor(1001, 1002, 2001, 2002)), 2, 4);
+    check(!failed.ok && failed.error == SessionError::conversion &&
+          failed.shadowError == ShadowError::asymmetric && session.highestControlVersion() == 2 &&
+          !session.bound() && !session.authorized() && !session.currentTicket().valid(),
+          "failed conversion consumes v2 and drops binding");
+    check(session.render(oldTicket, good.blocks, sink).status == PublishStatus::unbound &&
+          sink.calls == 2, "old ticket publishes nothing after failed bind");
+
+    // Fresh recovery version v3 issues a new ticket; the old ticket
+    // stays stale and the fresh one publishes.
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok,
+          "recovery bind v3 after failed bind");
+    const MatrixShadowSession::Ticket fresh = session.currentTicket();
+    check(fresh.valid() && fresh != oldTicket && fresh.owner == oldTicket.owner &&
+          fresh.version == 3 && session.highestControlVersion() == 3,
+          "recovery issues a fresh version-3 ticket");
+    check(session.render(oldTicket, good.blocks, sink).status == PublishStatus::stale_ticket &&
+          sink.calls == 2, "old ticket stays stale after recovery");
+    check(session.render(fresh, good.blocks, sink).published() && sink.calls == 3,
+          "fresh recovery ticket publishes");
+}
+
 } // namespace
 
 int main() {
@@ -544,6 +636,8 @@ int main() {
     conversionAllocationFailureFailsClosed();
     publisherAllocationFailureFailsClosed();
     zeroVersionIsNeverAnEpoch();
+    foreignOwnerTicketsAndMuteTransitionDoNotPublishUnexpectedly();
+    failedBindRejectsOldTicketAndPreservesHighWater();
     std::cout << "sparse_matrix_shadow_session_tests: all checks passed\n";
     return 0;
 }
