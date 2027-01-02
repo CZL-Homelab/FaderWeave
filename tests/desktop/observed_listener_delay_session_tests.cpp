@@ -1373,6 +1373,82 @@ int main() {
         CHECK(peerTailOut[1].l == 0.75f && peerTailOut[1].r == -0.25f);
     }
 
+    // Approved-plan failure is a real new command: an invalid or moved-from
+    // plan consumes the control version and fails the target lane closed,
+    // clearing its receipt and pending history while the peer lane's
+    // receipt, ticket and pending history stay untouched. Recovery requires
+    // a strictly newer version and a fresh approved plan snapshot.
+    {
+        using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        open(matrix, InputId::HostMic, 2);
+        ObservedListenerDelaySession dual;
+        Scope l1(1, dual, 0), l2(2, dual, 1);
+        CHECK(l1.beginClock() && l2.beginClock());
+        const auto plan = delayPlan(37);
+        const auto bind = bindBoth(InputId::HostMic);
+        CHECK(l1.configureApproved(1, matrix, plan, bind));
+        CHECK(l2.configureApproved(1, matrix, delayPlan(11), bind));
+        const auto oldReceipt = l1.planReceipt();
+        const auto peerReceipt = l2.planReceipt();
+        const auto peerTicket = l2.laneTicket();
+        const auto peerEpoch = dual.epoch(1);
+        CHECK(oldReceipt.valid() && peerReceipt.valid());
+
+        std::vector<Frame> pending0(20, Frame{0.0f, 0.0f});
+        pending0[0] = Frame{1.0f, 0.5f};
+        CHECK(l1.processPlanned(oldReceipt, InputId::HostMic, 1, 3,
+                                std::span<const Frame>(pending0.data(), pending0.size()),
+                                std::span<Frame>(pending0.data(), pending0.size())));
+        CHECK(firstNonzero(pending0) == -1);
+        std::vector<Frame> pending1(5, Frame{0.0f, 0.0f});
+        pending1[0] = Frame{-0.75f, 0.25f};
+        CHECK(l2.processPlanned(peerReceipt, InputId::HostMic, 1, 3,
+                                std::span<const Frame>(pending1.data(), pending1.size()),
+                                std::span<Frame>(pending1.data(), pending1.size())));
+        CHECK(firstNonzero(pending1) == -1);
+
+        auto movedSource = delayPlan(19);
+        LA::Plan movedDestination(std::move(movedSource));
+        CHECK(!movedSource.ok());
+        CHECK(!l1.configureApproved(2, matrix, movedSource, bind));
+        CHECK(!dual.configured(0));
+        CHECK(dual.highestControlVersion(0) == 2);
+        CHECK(!l1.planReceipt().valid() && !l1.hasLaneTicket());
+        unsigned frames = 999;
+        CHECK(!l1.compensation(oldReceipt, 1, 3, frames));
+        std::vector<Frame> untouched(16, Frame{9.0f, 9.0f});
+        CHECK(!l1.processPlanned(oldReceipt, InputId::HostMic, 1, 3,
+                                 impulse(16), untouched));
+        CHECK(untouched.front().l == 9.0f && untouched.back().r == 9.0f);
+
+        // Peer lane keeps its exact ticket, epoch, receipt and pending tail.
+        CHECK(l2.planReceipt() == peerReceipt);
+        CHECK(dual.configured(1) && dual.currentTicket(1) == peerTicket &&
+              dual.epoch(1) == peerEpoch);
+        std::vector<Frame> tail1(64, Frame{0.0f, 0.0f});
+        std::vector<Frame> tail1Out(64, Frame{0.0f, 0.0f});
+        CHECK(l2.processPlanned(peerReceipt, InputId::HostMic, 1, 3,
+                                tail1, tail1Out));
+        CHECK(firstNonzero(tail1Out) == 6);
+        CHECK(tail1Out[6].l == -0.75f && tail1Out[6].r == 0.25f);
+
+        // Consumed version 2 cannot be replayed; version 3 installs a fresh
+        // plan, refuses the old receipt and leaks no old 37-frame tail.
+        CHECK(!l1.configureApproved(2, matrix, delayPlan(37), bind));
+        CHECK(!dual.configured(0));
+        CHECK(l1.configureApproved(3, matrix, delayPlan(23), bind));
+        const auto newReceipt = l1.planReceipt();
+        CHECK(newReceipt.valid() && newReceipt.planOwner != oldReceipt.planOwner);
+        CHECK(l1.compensation(newReceipt, 1, 3, frames) && frames == 23);
+        CHECK(!l1.compensation(oldReceipt, 1, 3, frames));
+        auto fresh = run(dual, 0, newReceipt.lane, InputId::HostMic, impulse(64));
+        CHECK(firstNonzero(fresh) == 23);
+        CHECK(fresh[17].l == 0.0f && fresh[17].r == 0.0f);
+        CHECK(l2.planReceipt() == peerReceipt);
+    }
+
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "observed_listener_delay_session_tests: ok\n";
     return 0;

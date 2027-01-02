@@ -3,6 +3,7 @@
 #include "audio/latency_alignment.hpp"
 #include "audio/listener_delay_session.hpp"
 #include "audio/observed_listener_delay_session.hpp"
+#include "synthetic_listener_lane_scope.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -465,6 +466,112 @@ void plannedOutputAlignment() {
     check(base == total && base > freshPulse + 2 * period + newLane0Frames,
           "planned alignment coverage");
     check(!mixer->readMeters().resyncs, "planned alignment resync");
+}
+
+// Approved-plan native projection is bound to the explicit receipt and
+// output/edge mapping. A stale, foreign, illegal, missing-storage or
+// too-large native delay projection leaves the current native Matrix
+// alignment untouched; the native Mixer remains authoritative and keeps
+// its existing delay configuration until a matching approved plan arrives.
+void approvedNativeProjectionValidation() {
+    using LA = LatencyAlignment;
+    using InputId = listener_provenance::InputId;
+    using Config = listener_provenance::ListenerConfig;
+    using Binding = ListenerDelaySession::EdgeSourceBinding;
+    using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+    const auto nd = [](unsigned id, LA::NodeClass kind, unsigned proc = 0) {
+        return LA::Node{id, kind, LA::Clock{48000, 1}, proc, 0, false};
+    };
+    const auto plan = [&](unsigned proc) {
+        return LA::compute(
+            {nd(1, LA::NodeClass::passthrough),
+             nd(2, LA::NodeClass::processing, proc),
+             nd(3, LA::NodeClass::passthrough)},
+            {{1, 3}, {2, 3}});
+    };
+    const auto bind = [](InputId source = InputId::HostMic) {
+        return std::vector<Binding>{{1, 3, source}, {2, 3, source}};
+    };
+    Matrix probe;
+    probe.inputs = 5;
+    probe.outputs = 4;
+    probe.sends[0][0] = probe.sends[0][1] = {1, 1};
+    ObservedListenerDelaySession session;
+    Scope l1(1, session, 0), l2(2, session, 1);
+    check(l1.beginClock() && l2.beginClock(), "projection scope clocks");
+    check(l1.configureApproved(1, probe, plan(37), bind()),
+          "projection lane 0 plan");
+    check(l2.configureApproved(1, probe, plan(13), bind()),
+          "projection lane 1 plan");
+    const auto r1 = l1.planReceipt();
+    const auto r2 = l2.planReceipt();
+    check(r1.valid() && r2.valid(), "projection receipts");
+
+    auto bank0 = std::make_unique<SyncBank>();
+    auto bank1 = std::make_unique<SyncBank>();
+    Matrix native = probe;
+    native.alignment[0] = {5, bank0.get(), false};
+    const auto before = native;
+    check(l1.projectNativeAlignment(native, r1, 0, 1, 3, bank0.get()),
+          "native projection installs lane 0");
+    check(native.alignment[0].frames == 37 &&
+          native.alignment[0].storage == bank0.get() &&
+          native.alignment[0].reset &&
+          native.alignment[1].frames == before.alignment[1].frames &&
+          native.alignment[1].storage == before.alignment[1].storage &&
+          !native.alignment[1].reset,
+          "native projection updates only target output");
+    check(l1.projectNativeAlignment(native, r1, 0, 2, 3, bank0.get()),
+          "native zero-edge projection");
+    check(native.alignment[0].frames == 0 &&
+          native.alignment[0].storage == nullptr &&
+          native.alignment[0].reset,
+          "native zero-edge projection transparent");
+
+    // Stale/foreign/tampered receipt and invalid target leave the Matrix
+    // untouched, including a previously installed valid native delay.
+    check(!l1.projectNativeAlignment(native, r2, 0, 1, 3, bank0.get()),
+          "cross-lane receipt refused");
+    check(native.alignment[0].frames == 0 &&
+          native.alignment[0].storage == nullptr,
+          "cross-lane projection untouched");
+    auto tampered = r1;
+    tampered.planOwner = r2.planOwner;
+    check(!l1.projectNativeAlignment(native, tampered, 0, 1, 3, bank0.get()),
+          "tampered projection receipt refused");
+    check(!l1.projectNativeAlignment(native, r1, maxOutputs, 1, 3, bank0.get()),
+          "out-of-range output refused");
+    check(!l1.projectNativeAlignment(native, r1, 0, 3, 5, bank0.get()),
+          "illegal edge refused");
+    check(!l1.projectNativeAlignment(native, r1, 0, 1, 3, nullptr),
+          "missing storage refused");
+    check(native.alignment[0].frames == 0 &&
+          native.alignment[0].storage == nullptr,
+          "rejected projection left native untouched");
+
+    // A plan whose compensation exceeds the native 250 ms/12000-frame bound
+    // is approved by the R&D lane but cannot be projected into Mixer; the
+    // previous valid native delay and history stay configured.
+    auto longBank = std::make_unique<SyncBank>();
+    const auto longPlan = plan(48000);
+    const auto longBindings = bind();
+    const auto longEstimate = session.estimateConfigure(
+        0, 9, probe, Config{1, true, true}, longPlan, longBindings);
+    check(longPlan.ok() && longEstimate.ok(), "long plan fits R&D budget");
+    check(l1.configureApproved(9, probe, longPlan, longBindings),
+          "long plan approved");
+    const auto longReceipt = l1.planReceipt();
+    native.alignment[0] = {37, longBank.get(), false};
+    const auto nativeBeforeLong = native;
+    unsigned frames = 0;
+    check(l1.compensation(longReceipt, 1, 3, frames) && frames == 48000,
+          "long plan compensation readable");
+    check(!l1.projectNativeAlignment(native, longReceipt, 0, 1, 3, longBank.get()),
+          "long native projection rejected");
+    check(native.alignment[0].frames == nativeBeforeLong.alignment[0].frames &&
+          native.alignment[0].storage == longBank.get() &&
+          !native.alignment[0].reset,
+          "long rejection kept native delay");
 }
 
 void outputAlignment() {
@@ -1102,6 +1209,7 @@ void compressorReductionReading() {
 int main(int argc, char** argv) {
     signalPaths();
     rndListenerFailuresPreserveNativeState();
+    approvedNativeProjectionValidation();
     plannedOutputAlignment();
     outputAlignment();
     replacementHistory();
