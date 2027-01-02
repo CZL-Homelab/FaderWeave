@@ -2,7 +2,7 @@
 // Global link-visibility cycle: synthetic stopped Studio only, no device
 // access and no audio traffic. The toolbar button cycles
 // hideHidden -> showAll -> hideAll -> hideHidden, repainting wire
-// visibility only: a bypassed card's wires hide in hideHidden and
+// visibility only: a hidden card's wires hide in hideHidden and
 // reappear in showAll, hideAll hides every wire, a per-scope `lines`
 // hide still wins in showAll, and selection, focus, card positions and
 // the route snapshot stay put across cycles.
@@ -85,17 +85,21 @@ export async function linkVisibilityChecks(page) {
   assert.deepEqual(await snapshot(), before.snapshot);
   await noAudioTraffic();
 
-  // Bypass n2: its two wires hide in hideHidden, return in showAll.
-  await card(2).locator('[data-fx-action="bypass"]').click();
-  await page.waitForFunction(() =>
-    document.querySelector('.fx-card[data-fx-key$="/n2"]')?.dataset.bypass === 'true');
+  // Hide n2 via the board's hidden flag: its two wires hide in
+  // hideHidden and return in showAll. (Bypassed/muted cards keep their
+  // wires visible: their signal still flows.) Cycle twice to force a
+  // redraw that re-reads the flag.
+  await page.evaluate(() => {
+    document.querySelector('.fx-card[data-fx-key$="/n2"]').hidden = true;
+  });
+  await cycleTo('showAll');
   await cycleTo('hideHidden');
   assert.equal(await visibleCount(), 2);
   assert.equal(await arcHidden('n1', 'n2'), true);
   assert.equal(await arcHidden('n2', 'n3'), true);
   assert.equal(await arcHidden('src', 'n1'), false);
   assert.equal(await arcHidden('n3', 'out'), false);
-  const bypassed = await snapshot();
+  const hiddenCard = await snapshot();
   await button.click();
   assert.equal(await mode(), 'showAll');
   assert.equal(await visibleCount(), 4);
@@ -107,11 +111,16 @@ export async function linkVisibilityChecks(page) {
   await button.click();
   assert.equal(await mode(), 'hideHidden');
   assert.equal(await visibleCount(), 2);
-  assert.deepEqual(await snapshot(), bypassed);
+  assert.deepEqual(await snapshot(), hiddenCard);
   await noAudioTraffic();
 
+  await page.evaluate(() => {
+    document.querySelector('.fx-card[data-fx-key$="/n2"]').hidden = false;
+  });
+  await cycleTo('hideHidden');
+  assert.equal(await visibleCount(), 4);
   // Per-scope `lines` on n1 (L) hides src>n1 and n1>n2 in every mode,
-  // including showAll, where the bypassed n2 wires reappear.
+  // including showAll, where the hidden n2 wires reappear.
   await title(1).click();
   assert.equal(await selectedCount(), 1);
   await get('.viewport').focus();
@@ -127,12 +136,12 @@ export async function linkVisibilityChecks(page) {
   await cycleTo('hideAll');
   assert.equal(await visibleCount(), 0);
   await cycleTo('hideHidden');
-  assert.equal(await visibleCount(), 1);
+  assert.equal(await visibleCount(), 2, 'n2>n3 and n3>out remain');
   // Clearing the per-scope hide restores hideHidden behaviour.
   await title(1).click();
   await get('.viewport').focus();
   await page.keyboard.press('l');
-  assert.equal(await visibleCount(), 2);
+  assert.equal(await visibleCount(), 4);
   await noAudioTraffic();
 
   // Narrow viewport: the control stays in flow, inside the window and
@@ -151,7 +160,7 @@ export async function linkVisibilityChecks(page) {
   await cycleTo('showAll');
   assert.equal(await visibleCount(), 4);
   await cycleTo('hideHidden');
-  assert.equal(await visibleCount(), 2);
+  assert.equal(await visibleCount(), 4);
   await page.setViewportSize({ width: 1440, height: 900 });
 
   // The choice is a local view preference: it survives a reload.

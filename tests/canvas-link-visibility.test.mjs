@@ -59,24 +59,27 @@ test('per-scope lines hide wins over every global mode', () => {
   assert.equal(shouldHideWire({ mode: 'showAll', scopeHidden: false, endpointHidden: true }), false);
 });
 
-test('endpointIsHidden reads muted, node bypass and rack bypass', () => {
+test('endpointIsHidden reads only the real hidden flag, never mute/bypass', () => {
   assert.equal(endpointIsHidden(null), false);
   assert.equal(endpointIsHidden(undefined), false);
   assert.equal(endpointIsHidden({}), false);
-  assert.equal(endpointIsHidden({ muted: 'true' }), true);
-  assert.equal(endpointIsHidden({ muted: 'false' }), false);
-  assert.equal(endpointIsHidden({ bypass: 'true' }), true);
-  assert.equal(endpointIsHidden({ bypassed: 'true' }), true);
-  assert.equal(endpointIsHidden({ chainBypass: 'true' }), true);
-  assert.equal(endpointIsHidden({ chainBypass: 'false', bypass: 'false', muted: 'false' }), false);
-  assert.equal(endpointIsHidden({ muted: true }), true);
+  assert.equal(endpointIsHidden({ hidden: true }), true);
+  assert.equal(endpointIsHidden({ hidden: 'true' }), true);
+  assert.equal(endpointIsHidden({ hidden: false }), false);
+  // Muted and bypassed cards still carry signal: their wires stay
+  // visible in hideHidden, or the route would look disconnected.
+  assert.equal(endpointIsHidden({ muted: 'true' }), false);
+  assert.equal(endpointIsHidden({ bypass: 'true' }), false);
+  assert.equal(endpointIsHidden({ bypassed: 'true' }), false);
+  assert.equal(endpointIsHidden({ chainBypass: 'true' }), false);
+  assert.equal(endpointIsHidden({ hidden: false, muted: 'true', bypass: 'true' }), false);
 });
 
 test('wireEndpointHidden resolves src through the feed card', () => {
   const cards = new Map([
-    ['in1:A1/n1', { muted: 'false', bypass: 'false', chainBypass: 'false' }],
-    ['in1:A1/n2', { muted: 'false', bypass: 'true', chainBypass: 'false' }],
-    ['in1:A2/n9', { muted: 'true', bypass: 'false', chainBypass: 'false' }],
+    ['in1:A1/n1', { hidden: false }],
+    ['in1:A1/n2', { hidden: true }],
+    ['in1:A2/n9', { hidden: true }],
   ]);
   const lookup = key => cards.get(key) ?? null;
   assert.equal(wireEndpointHidden({ scope: 'in1:A1', from: 'n1', to: 'n2' }, lookup), true);
@@ -118,9 +121,9 @@ test('countHiddenWires: per-scope hide precedence does not double-count or infla
 
 test('countHiddenWires resolves raw descriptors through endpointStates', () => {
   const cards = new Map([
-    ['in1:A1/n1', { muted: 'false', bypass: 'false', chainBypass: 'false' }],
-    ['in1:A1/n2', { muted: 'false', bypass: 'true', chainBypass: 'false' }],
-    ['in1:A2/n9', { muted: 'true', bypass: 'false', chainBypass: 'false' }],
+    ['in1:A1/n1', { hidden: false }],
+    ['in1:A1/n2', { hidden: true }],
+    ['in1:A2/n9', { hidden: true }],
   ]);
   const wires = [
     { scope: 'in1:A1', from: 'src', to: 'n1' },

@@ -72,12 +72,15 @@ export async function linkVisibilityCountChecks(page) {
   assert.equal(await visibleCount(), 4);
   assert.equal(await chip.count(), 0, 'all cards normal in hideHidden: chip absent');
 
-  // Bypass n2: its two wires hide in hideHidden and the chip reports 2.
-  await card(2).locator('[data-fx-action="bypass"]').click();
-  await page.waitForFunction(() =>
-    document.querySelector('.fx-card[data-fx-key$="/n2"]')?.dataset.bypass === 'true');
+  // Hide n2 via the board's hidden flag: its two wires hide in
+  // hideHidden and the chip reports 2. Cycle twice to force a redraw
+  // that re-reads the flag.
+  await page.evaluate(() => {
+    document.querySelector('.fx-card[data-fx-key$="/n2"]').hidden = true;
+  });
   await page.waitForFunction(() => document.querySelectorAll('.fx-arc').length === 4);
-  assert.equal(await mode(), 'hideHidden');
+  await cycleTo('showAll');
+  await cycleTo('hideHidden');
   assert.equal(await visibleCount(), 2);
   assert.equal(await arcHidden('n1', 'n2'), true);
   assert.equal(await arcHidden('n2', 'n3'), true);
@@ -118,7 +121,7 @@ export async function linkVisibilityCountChecks(page) {
   assert.equal(await focusedIsViewport(), true);
   assert.equal(JSON.stringify(await snapshot()), bypassed, 'route snapshot byte-identical in hideAll');
 
-  // Back to hideHidden: chip reports the two bypassed wires again.
+  // Back to hideHidden: chip reports the two hidden-card wires again.
   await button.click();
   assert.equal(await mode(), 'hideHidden');
   assert.deepEqual(await chipState(), {

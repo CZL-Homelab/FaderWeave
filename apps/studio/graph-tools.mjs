@@ -492,7 +492,7 @@ export function graphTools(options) {
           const endpointStates=new Map();
           for (const card of board.querySelectorAll?.('.fx-card') ?? []) {
             const key=card.dataset?.fxKey;
-            if (key) endpointStates.set(key,card.dataset);
+            if (key) endpointStates.set(key,{...card.dataset, hidden:card.hidden===true});
           }
           const wires=[];
           for (const arc of board.querySelectorAll?.('.fx-arc') ?? []) {

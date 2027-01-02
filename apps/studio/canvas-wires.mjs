@@ -160,7 +160,11 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,selectKno
     let dataset=null;
     try {
       const selector='.fx-card[data-fx-key="'+(typeof CSS!=='undefined' && CSS.escape?CSS.escape(key):key)+'"]';
-      dataset=board.querySelector(selector)?.dataset ?? null;
+      const el=board.querySelector(selector);
+      // Merge the element's real `hidden` flag into the dataset view:
+      // hideHidden hides only genuinely hidden cards, never muted or
+      // bypassed ones (their signal still flows).
+      dataset=el?{...el.dataset, hidden:el.hidden===true}:null;
     } catch { dataset=null; }
     hidden.set(key,dataset);
     return dataset;

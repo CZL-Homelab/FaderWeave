@@ -18,10 +18,12 @@
 // Endpoints: a wire's endpoints are its `data-from` / `data-to` cards
 // (the `src` pseudo-endpoint resolves through the wire's `data-feed`
 // card, if any; `src`/`out` with no card are ordinary endpoints).
-// A card counts as hidden when its DOM state says muted, node-bypassed
-// (`dataset.bypass`) or rack-bypassed (`dataset.chainBypass`). The
-// task's `dataset.bypassed` spelling is also accepted, so the decision
-// does not depend on which name a host sets.
+// A card counts as hidden only when it is actually hidden (the board's
+// `hidden` flag, surfaced as `dataset.hidden` by the call sites).
+// Bypassed and muted cards are NOT hidden: their signal still flows,
+// so hiding their wires would misrepresent an active route as
+// disconnected. This matches upstream hideHidden, which hides links
+// of hidden nodes only.
 export const LINK_VISIBILITY_MODES = ['hideHidden', 'showAll', 'hideAll'];
 export const DEFAULT_LINK_VISIBILITY = 'hideHidden';
 
@@ -42,13 +44,12 @@ const truthy = value => value === true || value === 'true';
 // Whether a card's dataset marks it hidden for link purposes.
 export function endpointIsHidden(dataset) {
   if (!dataset || typeof dataset !== 'object') return false;
-  return truthy(dataset.muted) || truthy(dataset.bypass) ||
-    truthy(dataset.bypassed) || truthy(dataset.chainBypass);
+  return truthy(dataset.hidden);
 }
 
 // Decide whether one wire is hidden. `scopeHidden` is the per-scope
 // `lines` flag on either endpoint (or the feed source); `endpointHidden`
-// is whether either resolved endpoint card is muted/bypassed.
+// is whether either resolved endpoint card is actually hidden.
 export function shouldHideWire({ mode = DEFAULT_LINK_VISIBILITY, scopeHidden = false, endpointHidden = false } = {}) {
   if (scopeHidden) return true;
   switch (parseLinkVisibilityMode(mode)) {
