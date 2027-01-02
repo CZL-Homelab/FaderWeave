@@ -38,6 +38,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string_view>
 
@@ -393,11 +394,12 @@ namespace wav_delivery_detail {
 inline bool spansAlias(std::span<const std::uint8_t> left,
                        std::span<const std::uint8_t> right) noexcept {
     if (left.empty() || right.empty()) return false;
-    const auto leftBegin = reinterpret_cast<std::uintptr_t>(left.data());
-    const auto leftEnd = leftBegin + left.size();
-    const auto rightBegin = reinterpret_cast<std::uintptr_t>(right.data());
-    const auto rightEnd = rightBegin + right.size();
-    return leftBegin < rightEnd && rightBegin < leftEnd;
+    // Compare half-open byte ranges with std::less's strict total order
+    // rather than integer address addition, so a pointer near the top of
+    // the address space cannot wrap and hide an overlap.
+    const std::less<const std::uint8_t*> less;
+    return less(left.data(), right.data() + right.size()) &&
+           less(right.data(), left.data() + left.size());
 }
 
 } // namespace wav_delivery_detail

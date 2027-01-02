@@ -56,6 +56,7 @@
 #include <functional>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #include "multitrack_assembler.hpp"
@@ -97,7 +98,7 @@ enum class OwnerError {
     abort_pending, // Producer abort quiesce only; writer must finish.
 };
 
-inline const char* ownerErrorName(OwnerError error) noexcept {
+inline constexpr std::string_view ownerErrorName(OwnerError error) noexcept {
     switch (error) {
         case OwnerError::none: return "none";
         case OwnerError::wrong_state: return "wrong_state";
