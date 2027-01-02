@@ -73,6 +73,11 @@ export function appearance(state,racks) {
 // and the minimap, and never send a layout change to the audio engine.
 export function canvasWires({board,layer,anchor,visual,links,beginBend,selectKnot,zh}) {
   const {bends}=visual;
+  // Global link-render mode is view state only (see graph-tools): it
+  // changes only the drawn path and the geometry picking uses, never
+  // endpoints, knots, selection or routing. Read live per paint/pick,
+  // like linkVisibility, so a cycle redraws every wire at once.
+  const renderMode=()=>typeof visual.linkRenderMode==='function'?visual.linkRenderMode():visual.linkRenderMode;
   const byArc=new Map(), byNode=new Map(), byKey=new Map(), states=new WeakMap();
   // Stacking is a visual cue only. Even two cables from the same output
   // can cross at exactly the same coordinates without sharing a reroute.
@@ -185,7 +190,7 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,selectKno
     const mode=typeof visual.linkVisibility==='function'?visual.linkVisibility():visual.linkVisibility;
     return {
       row,a,b,
-      d:wirePath(a,b,knots),
+      d:wirePath(a,b,knots,renderMode()),
       knots,
       hide:shouldHideWire({mode,scopeHidden,endpointHidden})
     };
@@ -395,7 +400,7 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,selectKno
     if (!row || !points(row).length) return;
     const {scope,link}=row;
     const a=anchor(scope,link.from,true), b=anchor(scope,link.to,false,link.port);
-    const segment=wireSegment(a,b,points(row),boardPoint(board,e));
+    const segment=wireSegment(a,b,points(row),boardPoint(board,e),renderMode());
     const handle=state(row).handles[segment-1];
     if (handle) return grab(arc,handle);
   }
@@ -406,7 +411,7 @@ export function canvasWires({board,layer,anchor,visual,links,beginBend,selectKno
     if (index===undefined) {
       const a=anchor(row.scope,row.link.from,true), b=anchor(row.scope,row.link.to,false,row.link.port);
       const p=boardPoint(board,e);
-      const next=insertKnot(a,b,knots,p), at=next.indexOf(p);
+      const next=insertKnot(a,b,knots,p,renderMode()), at=next.indexOf(p);
       if (at<0) return;
       // The segment entering a shared knot belongs to every chain through
       // that knot. Refuse the whole insertion if any chain is already full.
