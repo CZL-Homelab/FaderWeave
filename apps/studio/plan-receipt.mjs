@@ -39,13 +39,19 @@ const FIELDS = new Set(['type', 'run', 'revision', 'state', 'query', 'binding'])
 const isSafeInteger = value => Number.isSafeInteger(value);
 
 // A safety-coverage flag is present when it is a non-empty string, a
-// positive number, `true`, or a non-empty Set/array. Absent means clear.
+// positive number, `true`, or a non-empty Set/array. Empty forms and
+// an absent (undefined) flag are clear. Any other representation is
+// unknown, so it fails closed as
+// covered rather than guessing that a safety gate is idle.
 function covered(value) {
+  if (value === undefined) return false;
   if (value === true) return true;
+  if (value === false) return false;
   if (typeof value === 'string') return value.length > 0;
-  if (typeof value === 'number') return value > 0;
-  if (value instanceof Set || Array.isArray(value)) return value.size > 0;
-  return false;
+  if (typeof value === 'number') return !Number.isFinite(value) || value > 0;
+  if (value instanceof Set) return value.size > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  return true;
 }
 const sameIdentity = (a, b) => a && b &&
   a.run === b.run && a.revision === b.revision && a.binding === b.binding;

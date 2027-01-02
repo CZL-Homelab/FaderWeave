@@ -182,6 +182,27 @@ test('switching, unavailable and hold safety coverage gate and withdraw receipts
   assert.equal(throwing.pending(), null);
 });
 
+test('array safety coverage uses length and unknown representations fail closed', () => {
+  for (const covered of [{ switching: ['in1'] }, { unavailable: ['bus.A1'] }, { hold: ['x'] }]) {
+    const fixture = makeQuery();
+    fixture.setState(running(covered));
+    assert.equal(fixture.query.query(), null, JSON.stringify(covered));
+    assert.equal(fixture.sent.length, 0);
+  }
+  for (const unknown of [{ switching: {} }, { hold: null }, { unavailable: 1.5 }]) {
+    // 1.5 is a positive number, already covered; {} and null are unknown.
+    const fixture = makeQuery();
+    fixture.setState(running(unknown));
+    assert.equal(fixture.query.query(), null, JSON.stringify(unknown));
+    assert.equal(fixture.sent.length, 0);
+  }
+  for (const clear of [{ switching: [] }, { unavailable: new Set() }, { hold: 0 }, { switching: '' }]) {
+    const fixture = makeQuery();
+    fixture.setState(running(clear));
+    assert.deepEqual(fixture.query.query(), { query: 1, run: 4, revision: 2, binding: 0 });
+  }
+});
+
 test('a new query clears the prior confirmation before posting and a throwing post fails closed', () => {
   const { query, setState } = makeQuery();
   query.query();
@@ -283,4 +304,57 @@ test('recorder delegates plan-receipt queries without touching the stem review',
   assert.equal(bare.queryPlanReceipt(), null);
   assert.equal(bare.receivePlanReceipt({}), null);
   assert.equal(bare.planReceiptLatest(), null);
+});
+
+test('busy take blocks preflight and binding mismatch is rejected at the owner', async t => {
+  const { createDom } = await import('./canvas-dom-shim.mjs');
+  const dom = createDom();
+  const { doc, body } = dom;
+  const alerts = doc.createElement('div');
+  alerts.id = 'alerts';
+  body.append(alerts);
+  const { studioMix } = await import('../packages/routes/studio.mjs');
+  const { assignRacks, emptyGraph, withRecorder } = await import('../packages/routes/workflow.mjs');
+  const { recorderTransport } = await import('../apps/studio/recorder.mjs');
+  const child = () => ({ textContent: '', hidden: false, title: '', dataset: {}, onclick: null });
+  const stubElement = () => {
+    const el = { className: '', hidden: true, innerHTML: '', dataset: {}, children: [child(), child(), child(), child()] };
+    Object.defineProperty(el, 'lastChild', { get: () => el.children.at(-1) });
+    return el;
+  };
+  globalThis.document = { createElement: () => stubElement(), querySelector: () => ({ before() {} }) };
+  t.after(() => { dom.uninstall(); delete globalThis.document; });
+  const target = letter => 'o:' + letter.repeat(64);
+  const mix = studioMix(5, 4);
+  mix.buses[0].target = target('a'); mix.buses[1].target = target('b');
+  assignRacks(mix, { 'bus.A1': withRecorder(emptyGraph()), 'bus.A2': withRecorder(emptyGraph()) });
+  const model = { mix, lang: 'en', inUse: true, live: false, switching: '', unavailable: new Set() };
+  const state = { phase: 'running', run: 4 };
+  let queries = 0;
+  const sent = [];
+  const transport = recorderTransport({
+    model, state, post: msg => sent.push(msg), changed() {},
+    stemSnapshot: () => ({ revision: 2, queued: false, binding: 0 }),
+    planReceipt: {
+      query() { queries++; return { query: 1, run: 4, revision: 2, binding: 0 }; },
+      latest: () => Object.freeze({ run: 4, revision: 2, binding: 0, state: 'applied', confirmed: true, query: 1 })
+    }
+  });
+  const selection = [{ role: 'Programme', busId: 'bus.A1' }, { role: 'Host', busId: 'bus.A2' }];
+  const review = transport.reviewStemSelection(selection);
+  const preflight = transport.preflightStemApplied(review, selection);
+  assert.ok(preflight);
+  assert.equal(queries, 0, 'preflight must not call query()');
+  transport.start('bus.A1');
+  assert.equal(transport.busy(), true);
+  assert.equal(transport.preflightStemApplied(review, selection), null, 'busy take blocks preflight');
+  assert.equal(transport.recheckStemApplied(preflight, selection), null);
+  assert.equal(sent.filter(message => message.action === 'record').length, 1, 'only the explicit start posted');
+  const wrongBinding = recorderTransport({
+    model, state, post() {}, changed() {},
+    stemSnapshot: () => ({ revision: 2, queued: false, binding: 0 }),
+    planReceipt: { latest: () => Object.freeze({ run: 4, revision: 2, binding: 9, state: 'applied', confirmed: true, query: 1 }) }
+  });
+  assert.equal(wrongBinding.preflightStemApplied(wrongBinding.reviewStemSelection(selection), selection), null,
+    'receipt for another binding is not current');
 });

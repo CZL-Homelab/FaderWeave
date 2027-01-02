@@ -57,6 +57,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     if (edge) apply(() => { edge.enabled = !edge.enabled; },false,canvas);
   };
   model.inUse = false;
+  model.switching = '';
   changeContext(main, 'in1');
 
   const warning = key => {
@@ -119,7 +120,7 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     binding: state.binding ?? 0, queued: !!queued,
     switching: !!model.switching, unavailable: !!(model.unavailable?.size), hold: !!(model.holdKeys || state.hold) }) });
   const recorder = recorderTransport({model,state,post,changed:deck.record,
-    stemSnapshot: () => ({ revision, queued: !!queued }), planReceipt});
+    stemSnapshot: () => ({ revision, queued: !!queued, binding: state.binding ?? 0 }), planReceipt});
   const picker = devicePicker({model,state,panel,show,close,post,recorder,query,commit:commitDevices,
     stop:()=>action('stop-engine'),render,revision:()=>{ if (queued) sendMix(); return revision; },
     changed(id) {
@@ -684,6 +685,15 @@ export function mountStudio({ model, render, receive, apply, changeContext, edit
     planReceiptDiagnostic: {
       query: () => recorder.queryPlanReceipt(),
       latest: () => recorder.planReceiptLatest()
+    },
+    // Read-only stem diagnostics over the same private owner state.
+    // review/recheck stay snapshot-only; preflight/recheckApplied add
+    // the mount-owned native receipt and never authorize a take.
+    stemDiagnostic: {
+      review: selection => recorder.reviewStemSelection(selection),
+      recheck: (prior, selection) => recorder.recheckStemSelection(prior, selection),
+      preflight: (review, selection) => recorder.preflightStemApplied(review, selection),
+      recheckApplied: (prior, selection) => recorder.recheckStemApplied(prior, selection)
     },
     notice:() => ui.notice(model,state), tools:() => ui.tools(model,state),
     toolbar() { programme.sync(); return ui.toolbar(model,state); },
