@@ -79,7 +79,12 @@ struct CoordinatorStatus {
     TakeError authorizationError = TakeError::none;
     std::uint64_t generation = 0; // Last issued generation; 0 = none.
     std::uint64_t nextGeneration = 1;
-    std::uint64_t acceptedFrames = 0; // Gate counter, mirrored by the core.
+    // Gate-accepted frames. After a sink failure this can exceed
+    // the core's common prefix (the gate approved the batch, the
+    // core sealed before it); push() already reported the failure.
+    std::uint64_t acceptedFrames = 0;
+    // Common prefix actually sealed by the core; 0 until sealed.
+    std::uint32_t committedFrames = 0;
     std::optional<TakePlan> plan; // Armed / bound / running only.
     std::optional<MultiTrackStatus> multi; // Present once sinks are bound.
     TakeTicket ticket; // Current ticket; valid only while running.
@@ -100,6 +105,13 @@ public:
     // An out-of-range value fails bindSinks() before any sink exists.
     explicit MultiTrackTakeCoordinator(std::uint32_t bytesPerFrame)
         : bytesPerFrame_(bytesPerFrame) {}
+    // Exclusive ownership: a copy would duplicate the gate's ticket
+    // state and the sink registrations, letting two coordinators
+    // write the same sinks under one authorization. No copy or move.
+    MultiTrackTakeCoordinator(const MultiTrackTakeCoordinator&) = delete;
+    MultiTrackTakeCoordinator& operator=(const MultiTrackTakeCoordinator&) = delete;
+    MultiTrackTakeCoordinator(MultiTrackTakeCoordinator&&) = delete;
+    MultiTrackTakeCoordinator& operator=(MultiTrackTakeCoordinator&&) = delete;
 
     const TakeAuthorization& authorization() const noexcept { return authorization_; }
     std::uint32_t bytesPerFrame() const noexcept { return bytesPerFrame_; }
@@ -116,7 +128,10 @@ public:
             phase_ == CoordinatorPhase::running) {
             out.plan = authorization_.currentPlan();
         }
-        if (multi_.has_value()) out.multi = multi_->status();
+        if (multi_.has_value()) {
+            out.multi = multi_->status();
+            out.committedFrames = out.multi->committed;
+        }
         out.ticket = phase_ == CoordinatorPhase::running ? authorization_.currentTicket() : TakeTicket{};
         return out;
     }
@@ -272,18 +287,34 @@ public:
         return {false, TakeError::fault};
     }
 
-    // Any non-idle phase -> idle. Stops the gate (invalidating the
-    // ticket and clearing the accepted counter) and drops the frame
-    // core. A failed take must be stopped before a new arm. Idempotent.
+    // Any phase -> idle, but a running take is first cancelled
+    // through the frame core so every sink is sealed exactly once
+    // to the common prefix. If that seal fails, the coordinator
+    // stays failed with the core retained, so status() still
+    // shows committed/recovered; a second stop() then confirms
+    // the reset without sealing again. Armed/bound takes never
+    // wrote, so their core is dropped unsealed (MultiTrack::cancel
+    // from idle seals nothing). Idempotent from idle.
     TakeResult stop() {
-        authorization_.stop();
-        multi_.reset();
-        ticket_ = TakeTicket{};
-        boundGeneration_ = 0;
-        boundKinds_ = {};
-        boundCount_ = 0;
-        error_ = CoordinatorError::none;
-        phase_ = CoordinatorPhase::idle;
+        if (phase_ == CoordinatorPhase::running) {
+            if (!multi_.has_value()) {
+                resetToIdle();
+                return {true, TakeError::none};
+            }
+            multi_->cancel();
+            if (multi_->status().phase == MultiTrackPhase::cancelled) {
+                resetToIdle();
+                return {true, TakeError::none};
+            }
+            // Seal failed: keep the core and the gate's failed
+            // state as recovery evidence; do not report success.
+            error_ = CoordinatorError::seal;
+            authorization_.fail(TakeError::fault);
+            ticket_ = TakeTicket{};
+            phase_ = CoordinatorPhase::failed;
+            return {false, TakeError::fault};
+        }
+        resetToIdle();
         return {true, TakeError::none};
     }
 
@@ -310,6 +341,20 @@ private:
     TakeTicket ticket_{};
     CoordinatorPhase phase_ = CoordinatorPhase::idle;
     CoordinatorError error_ = CoordinatorError::none;
+
+    // Drop the frame core and the binding, stop the gate and go
+    // idle. Callers must seal a running core first; this helper
+    // itself never seals.
+    void resetToIdle() {
+        authorization_.stop();
+        multi_.reset();
+        ticket_ = TakeTicket{};
+        boundGeneration_ = 0;
+        boundKinds_ = {};
+        boundCount_ = 0;
+        error_ = CoordinatorError::none;
+        phase_ = CoordinatorPhase::idle;
+    }
 };
 
 } // namespace fw::multitrack_take
