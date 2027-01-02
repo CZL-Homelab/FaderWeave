@@ -21,8 +21,11 @@
 //   * frames.size() must be 1..kMaxCapturePackFrames (matching the
 //     staging block cap). A too-small output is `capacity`, any other
 //     size mismatch is `bad_size`.
-//   * The input and output memory ranges must not overlap; an alias is
-//     rejected before any byte is written.
+//   * The input and output memory ranges must not overlap; any overlap
+//     (including identical in-place spans) is rejected before any byte
+//     is written. Adjacent half-open spans (end == other begin) are
+//     legal. Both spans must be valid memory ranges; overlap is a
+//     std::less total-order comparison of their byte endpoints.
 //   * Every l/r sample must be finite. Quiet and signaling NaN,
 //     infinities, +/-FLT_MAX, subnormals and both signed zeros are
 //     distinguished by bit pattern: all finite values (including legal
@@ -35,9 +38,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "audio/effects.hpp"
@@ -81,14 +87,28 @@ struct FramePackResult {
 
 namespace capture_seam_detail {
 
+// The wire format is exactly IEEE-754 binary32 little-endian; reject
+// any build where float is not that 32-bit format before packing.
+static_assert(sizeof(float) == sizeof(std::uint32_t),
+              "capture seam requires 32-bit float samples");
+static_assert(std::numeric_limits<float>::is_iec559 &&
+                  std::numeric_limits<float>::radix == 2 &&
+                  std::numeric_limits<float>::digits == 24,
+              "capture seam requires IEEE-754 binary32 float");
+
+// Half-open overlap for two valid byte spans. Pointer endpoints are
+// compared with std::less's strict total order (the same portable
+// pattern used by the audio span checks), never integer address
+// arithmetic, so a wrapped uintptr sum cannot hide an overlap.
 inline bool byteRangesOverlap(const void* left, std::size_t leftBytes,
                               const void* right, std::size_t rightBytes) noexcept {
     if (leftBytes == 0 || rightBytes == 0) return false;
-    const auto leftBegin = reinterpret_cast<std::uintptr_t>(left);
-    const auto leftEnd = leftBegin + leftBytes;
-    const auto rightBegin = reinterpret_cast<std::uintptr_t>(right);
-    const auto rightEnd = rightBegin + rightBytes;
-    return leftBegin < rightEnd && rightBegin < leftEnd;
+    const auto* const leftFirst = static_cast<const std::uint8_t*>(left);
+    const auto* const rightFirst = static_cast<const std::uint8_t*>(right);
+    const auto* const leftEnd = leftFirst + leftBytes;
+    const auto* const rightEnd = rightFirst + rightBytes;
+    const std::less<const std::uint8_t*> less;
+    return less(leftFirst, rightEnd) && less(rightFirst, leftEnd);
 }
 
 inline void putFloat32LE(std::uint8_t* output, float value) noexcept {

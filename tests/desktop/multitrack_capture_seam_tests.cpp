@@ -156,6 +156,90 @@ void rejectsShapeCapacityAndOverlapWithoutWriting() {
     }
 }
 
+void acceptsAdjacentSpansButRejectsEveryOverlap() {
+    // Real boundary regression: the output may start exactly after the
+    // input byte range or end exactly before it, but any shared byte
+    // (including reverse order and identical in-place spans) is rejected.
+    alignas(Frame) std::array<std::uint8_t, 128> storage{};
+    storage.fill(0xA5);
+    constexpr std::size_t kInputBytes = 2 * sizeof(Frame);
+    constexpr std::size_t kOutputBytes = 2 * kCaptureBytesPerFrame;
+    const std::array<Frame, 2> source{{{0.25f, -0.5f}, {0.75f, -1.0f}}};
+
+    // Output immediately after the input.
+    Frame* first = reinterpret_cast<Frame*>(storage.data());
+    for (std::size_t i = 0; i < source.size(); ++i)
+        ::new (static_cast<void*>(first + i)) Frame(source[i]);
+    const std::span<const Frame> inputAfter(first, source.size());
+    const std::span<std::uint8_t> outputAfter(storage.data() + kInputBytes, kOutputBytes);
+    const auto after = packStereoFloat32LE(inputAfter, outputAfter);
+    check(after.ok && after.error == FramePackError::none &&
+              after.packedBytes == kOutputBytes,
+          "output adjacent after the input byte range is accepted");
+    check(readU32LE(storage.data() + kInputBytes) == 0x3E800000u &&
+              readU32LE(storage.data() + kInputBytes + 4) == 0xBF000000u &&
+              readU32LE(storage.data() + kInputBytes + 8) == 0x3F400000u &&
+              readU32LE(storage.data() + kInputBytes + 12) == 0xBF800000u,
+          "adjacent-after pack writes the exact little-endian frame bits");
+    check(readU32LE(storage.data() + 0) == 0x3E800000u &&
+              readU32LE(storage.data() + 8) == 0x3F400000u,
+          "adjacent-after pack leaves the input frame storage untouched");
+
+    // Output immediately before the input (input therefore also starts
+    // at a Frame-aligned address after the 16-byte output range).
+    storage.fill(0x5A);
+    Frame* second = reinterpret_cast<Frame*>(storage.data() + kOutputBytes);
+    for (std::size_t i = 0; i < source.size(); ++i)
+        ::new (static_cast<void*>(second + i)) Frame(source[i]);
+    const std::span<const Frame> inputBefore(second, source.size());
+    const std::span<std::uint8_t> outputBefore(storage.data(), kOutputBytes);
+    const auto before = packStereoFloat32LE(inputBefore, outputBefore);
+    check(before.ok && before.error == FramePackError::none &&
+              before.packedBytes == kOutputBytes,
+          "output adjacent before the input byte range is accepted");
+    check(readU32LE(storage.data()) == 0x3E800000u &&
+              readU32LE(storage.data() + 4) == 0xBF000000u &&
+              readU32LE(storage.data() + 8) == 0x3F400000u &&
+              readU32LE(storage.data() + 12) == 0xBF800000u,
+          "adjacent-before pack writes the exact little-endian frame bits");
+    check(readU32LE(storage.data() + kOutputBytes) == 0x3E800000u &&
+              readU32LE(storage.data() + kOutputBytes + 8) == 0x3F400000u,
+          "adjacent-before pack leaves the input frame storage untouched");
+
+    // Same-address and one-byte overlaps on either side are still
+    // rejected byte-for-byte untouched.
+    for (const std::size_t outputOffset : {std::size_t{32}, std::size_t{33}, std::size_t{31}}) {
+        alignas(Frame) std::array<std::uint8_t, 128> guarded{};
+        guarded.fill(0xA5);
+        Frame* slots = reinterpret_cast<Frame*>(guarded.data() + 32);
+        for (std::size_t i = 0; i < source.size(); ++i)
+            ::new (static_cast<void*>(slots + i)) Frame(source[i]);
+        const std::array<std::uint8_t, 128> snapshot = guarded;
+        const std::span<const Frame> input(slots, source.size());
+        const std::span<std::uint8_t> output(guarded.data() + outputOffset, kOutputBytes);
+        const auto overlap = packStereoFloat32LE(input, output);
+        check(!overlap.ok && overlap.error == FramePackError::overlap &&
+                  guarded == snapshot,
+              "same-address and one-byte overlaps are rejected without writing");
+    }
+
+    // Direct endpoint checks cover zero-length and reversed-order spans.
+    std::array<std::uint8_t, 32> bytes{};
+    const auto* base = bytes.data();
+    check(!capture_seam_detail::byteRangesOverlap(base, 0, base, 32),
+          "zero-length left span never overlaps");
+    check(!capture_seam_detail::byteRangesOverlap(base, 32, base, 0),
+          "zero-length right span never overlaps");
+    check(!capture_seam_detail::byteRangesOverlap(base, 16, base + 16, 16),
+          "left span ending at right begin is adjacent, not overlapping");
+    check(!capture_seam_detail::byteRangesOverlap(base + 16, 16, base, 16),
+          "right span ending at left begin is adjacent, not overlapping");
+    check(capture_seam_detail::byteRangesOverlap(base, 17, base + 16, 16),
+          "one shared byte on the left is an overlap");
+    check(capture_seam_detail::byteRangesOverlap(base + 16, 16, base, 17),
+          "one shared byte on the right is an overlap");
+}
+
 void rejectsNonFiniteWithoutPartialWrite() {
     const float nan = std::numeric_limits<float>::quiet_NaN();
     const float snan = fromBits(0x7F800001u);
@@ -198,12 +282,14 @@ int main() {
         packsKnownLittleEndianLayout();
         preservesFiniteExtremesAndSilenceBitExactly();
         rejectsShapeCapacityAndOverlapWithoutWriting();
+        acceptsAdjacentSpansButRejectsEveryOverlap();
         rejectsNonFiniteWithoutPartialWrite();
     } catch (const std::exception& e) {
         std::cerr << "Failed: " << e.what() << '\n';
         return 1;
     }
     std::cout << "Multitrack capture seam packer passed (little-endian bit-exact, finite/silence, "
-                 "shape/capacity/overlap/non-finite rejection with no partial write).\n";
+                 "shape/capacity/non-finite rejection with no partial write, adjacent spans legal, "
+                 "all in-place/partial overlaps rejected untouched).\n";
     return 0;
 }
