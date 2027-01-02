@@ -27,8 +27,16 @@
 //     of valid, reviewed, distinct TrackKinds in plan order, a
 //     non-zero trusted clock domain, the plan generation and a
 //     TakeTicket that MultiTrackStaging is already bound to with
-//     staging.start(generation, ticket). The assembler never
-//     issues a ticket and never calls staging.start().
+//     staging.start(generation, ticket) and that the
+//     MultiTrackTakeCoordinator is currently running with. The
+//     roster is authorized only by an exact match against the
+//     coordinator's current plan (generation and every kind /
+//     reviewed flag in order): a caller-supplied roster that is
+//     merely reviewed, distinct and the right size -- including
+//     the same kinds in swapped order -- is not enough. bind()
+//     also requires staging.nextFrame == 0, i.e. a fresh take
+//     that has enqueued nothing. The assembler never issues a
+//     ticket and never calls staging.start().
 //   * A chunk is accepted only for the single expected interval
 //     (expectedFirstFrame_, count == framesPerBlock, payload
 //     length == count * bytesPerFrame), for a planned kind that
@@ -43,9 +51,20 @@
 //     sequentially by the one producer that feeds staging. The
 //     writer (consumer) thread is untouched here and dequeues
 //     from staging as usual. No locks, no atomics.
+//   * Generation guard: accept()/stop()/abort() re-verify that
+//     staging is still bound to this assembler's exact
+//     (issuer, generation, serial) before copying or calling any
+//     producer quiesce. Staging may only be re-bound after a
+//     quiescent close (single-producer / quiescent-start
+//     contract); if it has been, a retained assembler from the
+//     old take fails closed (stale_ticket) and never touches the
+//     new take's ring -- this is not a claim of concurrent
+//     cross-generation atomicity.
 //   * stop() is a producer-side drain quiesce: it discards the
-//     pending partial interval (never enqueued) and calls the
-//     producer-only staging.stopDrain(). Committed blocks remain
+//     pending partial interval (never enqueued) -- so only
+//     intervals already committed as whole blocks stay
+//     deliverable -- and calls the producer-only
+//     staging.stopDrain(). Committed blocks remain
 //     deliverable; the writer still owns drain/finish. abort()
 //     is a producer-side abort quiesce only: it discards the
 //     pending partial, calls the producer-only
@@ -70,12 +89,15 @@
 
 #include "multitrack.hpp"
 #include "multitrack_staging.hpp"
+#include "multitrack_take.hpp"
 #include "take_authorization.hpp"
 
 namespace fw::multitrack_assembler {
 
 using multitrack_staging::MultiTrackStaging;
 using multitrack_staging::StagingError;
+using multitrack_take::CoordinatorPhase;
+using multitrack_take::MultiTrackTakeCoordinator;
 using take_authorization::TakeTicket;
 using take_authorization::TakeTrack;
 using take_authorization::TrackKind;
@@ -138,15 +160,19 @@ public:
     // slot (up to kMaxMultiTracks, before the roster is bound).
     // Validates bytesPerFrame (1..kMaxBytesPerFrame), the fixed
     // period length (1..kMaxBlockFrames, and no larger than the
-    // staging block cap) and that the staging geometry matches.
-    // Throws std::invalid_argument on a bad shape, like
-    // MultiTrackStaging. The staging must outlive the assembler.
-    SameClockStemAssembler(MultiTrackStaging& staging, std::uint32_t bytesPerFrame,
-                           std::uint32_t framesPerBlock)
-        : staging_(staging), bytesPerFrame_(bytesPerFrame), framesPerBlock_(framesPerBlock) {
+    // staging block cap) and that the staging and coordinator
+    // geometry matches. Throws std::invalid_argument on a bad
+    // shape, like MultiTrackStaging. Both staging and coordinator
+    // must outlive the assembler; bind() re-queries the
+    // coordinator at control time and never holds a plan copy.
+    SameClockStemAssembler(MultiTrackStaging& staging, MultiTrackTakeCoordinator& coordinator,
+                           std::uint32_t bytesPerFrame, std::uint32_t framesPerBlock)
+        : staging_(staging), coordinator_(coordinator), bytesPerFrame_(bytesPerFrame),
+          framesPerBlock_(framesPerBlock) {
         if (bytesPerFrame == 0 || bytesPerFrame > kMaxBytesPerFrame || framesPerBlock == 0 ||
             framesPerBlock > multitrack_staging::kMaxBlockFrames ||
             staging.bytesPerFrame() != bytesPerFrame ||
+            coordinator.bytesPerFrame() != bytesPerFrame ||
             staging.maxFramesPerBlock() < framesPerBlock)
             throw std::invalid_argument("multitrack assembler bounds");
         const std::size_t bytes =
@@ -184,11 +210,16 @@ public:
     // Control period only, idle -> open. Freezes the roster,
     // generation, ticket and clock domain. The caller must have
     // already bound staging with staging.start(generation, ticket)
-    // for the same ticket; bind() verifies the staging bound
-    // triple, that staging is open and unoverflowed, and that the
-    // roster size matches staging.trackCount(). Every roster entry
-    // must be a valid, reviewed, distinct kind. Returns false with
-    // no state change on any mismatch. Allocates nothing.
+    // for the same ticket and the coordinator must already be
+    // running with that exact ticket; bind() verifies, in order:
+    // the non-allocating coordinator phase / current ticket /
+    // plan generation, the staging bound triple on an open,
+    // unoverflowed, unquiesced ring whose nextFrame is still 0,
+    // and -- via CoordinatorStatus, the only allocating query,
+    // whose failure fails closed -- that the roster matches the
+    // coordinator's current plan exactly, generation and every
+    // kind / reviewed flag in plan order. Returns false with no
+    // state change on any mismatch. Allocates nothing itself.
     bool bind(std::uint64_t generation, TakeTicket ticket, ClockDomain domain,
               std::span<const TakeTrack> roster) noexcept {
         if (phase_ != AssemblerPhase::idle || generation == 0 || !ticket.valid() ||
@@ -202,14 +233,42 @@ public:
             for (std::size_t j = 0; j < i; ++j)
                 if (roster[j].kind == roster[i].kind) return false;
         }
+        // Non-allocating coordinator gate first: a coordinator that
+        // is not running this exact ticket cannot authorize a
+        // roster, whatever the caller supplies.
+        if (coordinator_.phase() != CoordinatorPhase::running ||
+            coordinator_.currentTicket() != ticket ||
+            !coordinator_.currentPlanGeneration().has_value() ||
+            *coordinator_.currentPlanGeneration() != generation)
+            return false;
         const auto stagingStatus = staging_.status();
         if (stagingStatus.phase != multitrack_staging::StagingPhase::open ||
             stagingStatus.overflowed || stagingStatus.abortRequested ||
-            stagingStatus.producerQuiesced ||
+            stagingStatus.producerQuiesced || stagingStatus.nextFrame != 0 ||
             stagingStatus.generation != generation ||
             stagingStatus.boundSerial != ticket.serial ||
             stagingStatus.boundIssuer != ticket.issuer)
             return false;
+        // Roster authorization: only an exact match against the
+        // coordinator's current plan counts. status() copies the
+        // plan and bound destination, so an allocation failure
+        // here fails closed instead of binding on a guess.
+        multitrack_take::CoordinatorStatus coordStatus;
+        try {
+            coordStatus = coordinator_.status();
+        } catch (...) {
+            return false;
+        }
+        if (coordStatus.phase != CoordinatorPhase::running || coordStatus.ticket != ticket ||
+            coordStatus.issuer != ticket.issuer || !coordStatus.plan.has_value() ||
+            coordStatus.plan->generation != generation ||
+            coordStatus.plan->trackCount != roster.size())
+            return false;
+        for (std::size_t i = 0; i < roster.size(); ++i) {
+            if (coordStatus.plan->tracks[i].kind != roster[i].kind ||
+                coordStatus.plan->tracks[i].reviewed != roster[i].reviewed)
+                return false;
+        }
         for (std::size_t i = 0; i < roster.size(); ++i) kinds_[i] = roster[i].kind;
         trackCount_ = roster.size();
         generation_ = generation;
@@ -223,8 +282,10 @@ public:
     }
 
     // Producer only, while open. Receives one chunk for one
-    // planned kind. Validates ticket, clock domain, kind, the
-    // expected interval and the fixed period length, and that the
+    // planned kind. First re-verifies that staging is still bound
+    // to the bound ticket and open, then validates ticket, clock
+    // domain, kind, the expected interval and the fixed period
+    // length, and that the
     // kind has not already arrived for this interval; every
     // rejection is non-mutating. On success the chunk is copied
     // into its pre-allocated buffer. When every planned track is
@@ -239,6 +300,19 @@ public:
                            std::uint32_t count, bool muted = false) noexcept {
         if (phase_ != AssemblerPhase::open) return fail(AssemblerError::wrong_state);
         if (ticket != ticket_) return fail(AssemblerError::stale_ticket);
+        // Generation guard before any copy: if staging has been
+        // closed and re-bound to a newer take, this assembler's
+        // pending partial belongs to a dead take and must neither
+        // be copied nor committed into the new ring. Fail closed.
+        const auto stagingStatus = staging_.status();
+        if (stagingStatus.generation != ticket_.generation ||
+            stagingStatus.boundSerial != ticket_.serial ||
+            stagingStatus.boundIssuer != ticket_.issuer) {
+            phase_ = AssemblerPhase::failed;
+            return fail(AssemblerError::stale_ticket);
+        }
+        if (stagingStatus.phase != multitrack_staging::StagingPhase::open)
+            return fail(AssemblerError::wrong_state); // Non-mutating; stop() can still quiesce.
         if (!domain.trusted) return fail(AssemblerError::untrusted_clock_domain);
         if (domain.id != clockDomain_.id) return fail(AssemblerError::wrong_clock_domain);
         std::size_t index = kMaxMultiTracks;
@@ -267,6 +341,13 @@ public:
     // Allocates nothing.
     AssemblerResult stop() noexcept {
         if (phase_ != AssemblerPhase::open) return fail(AssemblerError::wrong_state);
+        // Generation guard: never quiesce a staging that has been
+        // re-bound to a newer take. This assembler is invalid, but
+        // the new producer's ring must stay untouched.
+        if (!stagingBoundToBoundTicket()) {
+            phase_ = AssemblerPhase::failed;
+            return fail(AssemblerError::stale_ticket);
+        }
         clearPending();
         phase_ = AssemblerPhase::stopped;
         const bool acked = staging_.stopDrain();
@@ -283,6 +364,12 @@ public:
     // staging call when not open. Allocates nothing.
     AssemblerResult abort() noexcept {
         if (phase_ != AssemblerPhase::open) return fail(AssemblerError::wrong_state);
+        // Generation guard, as in stop(): producerStop() on a
+        // re-bound staging would ack the new producer's quiesce.
+        if (!stagingBoundToBoundTicket()) {
+            phase_ = AssemblerPhase::failed;
+            return fail(AssemblerError::stale_ticket);
+        }
         clearPending();
         phase_ = AssemblerPhase::aborted;
         staging_.producerStop();
@@ -293,6 +380,15 @@ private:
     AssemblerResult fail(AssemblerError error) noexcept {
         lastError_ = error;
         return assemblerFail(error);
+    }
+
+    // Staging still bound to this assembler's exact ticket
+    // triple (noexcept atomic snapshot, no allocation).
+    bool stagingBoundToBoundTicket() const noexcept {
+        const auto stagingStatus = staging_.status();
+        return stagingStatus.generation == ticket_.generation &&
+               stagingStatus.boundSerial == ticket_.serial &&
+               stagingStatus.boundIssuer == ticket_.issuer;
     }
 
     bool allPresent() const noexcept {
@@ -311,6 +407,11 @@ private:
     // is dropped and the assembler fails closed, so its payloads
     // can never be submitted later or into a different interval.
     AssemblerResult commit(std::uint32_t firstFrame, std::uint32_t count) noexcept {
+        if (!stagingBoundToBoundTicket()) {
+            clearPending();
+            phase_ = AssemblerPhase::failed;
+            return fail(AssemblerError::stale_ticket);
+        }
         std::array<MultiTrackFrame, kMaxMultiTracks> frames{};
         for (std::size_t i = 0; i < trackCount_; ++i)
             frames[i].bytes = std::span<const std::uint8_t>(buffers_[i].data(),
@@ -330,6 +431,7 @@ private:
     }
 
     MultiTrackStaging& staging_;
+    MultiTrackTakeCoordinator& coordinator_;
     std::uint32_t bytesPerFrame_ = 0;
     std::uint32_t framesPerBlock_ = 0;
     std::array<std::vector<std::uint8_t>, kMaxMultiTracks> buffers_{};
