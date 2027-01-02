@@ -33,8 +33,27 @@ function expectRejected(result, code) {
   assert.equal('candidates' in result, false);
 }
 
+const WAVEFORM_KEYS = new Set(['reference', 'candidate', 'samples', 'waveform']);
+
 function expectJsonSafe(result) {
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), result);
+  const parsed = JSON.parse(JSON.stringify(result));
+  assert.deepEqual(parsed, result);
+  const scan = value => {
+    if (Array.isArray(value)) {
+      for (const item of value) scan(item);
+      return;
+    }
+    if (!value || typeof value !== 'object') {
+      if (typeof value === 'number')
+        assert.ok(Number.isFinite(value), `non-finite diagnostic number: ${value}`);
+      return;
+    }
+    for (const [key, child] of Object.entries(value)) {
+      assert.equal(WAVEFORM_KEYS.has(key), false, `waveform key leaked: ${key}`);
+      scan(child);
+    }
+  };
+  scan(parsed);
 }
 
 test('summarizes medians, silent counts and invalid reasons without ranking', () => {
@@ -268,6 +287,46 @@ test('keeps zero-energy candidates valid and all-invalid groups null', () => {
     assert.equal(summary.invalidReasons[1].label, null);
   }
   expectJsonSafe(noneValid);
+});
+
+test('serializes mixed finite, silent and non-finite diagnostics with null convention', () => {
+  const result = compareSpeechProxyBatch({
+    reference,
+    candidates: [
+      { label: 'finite', candidate: [0.05, 0.1, 0.25, 0.25, 0.45, 0.6] },
+      { label: 'silent', candidate: [0, 0, 0, 0, 0, 0] },
+      { label: 'nan', candidate: [0.1, Number.NaN, 0.25, 0.25, 0.3, 0.4] },
+      { label: 'infinity', candidate: [0.1, Number.POSITIVE_INFINITY, 0.25, 0.25, 0.3, 0.4] },
+      { label: 'negative-infinity',
+        candidate: [Number.NEGATIVE_INFINITY, 0.2, 0.25, 0.25, 0.3, 0.4] }
+    ],
+    windows,
+    sampleRate: SAMPLE_RATE
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.coverage, {
+    totalCount: 5,
+    validCount: 2,
+    invalidCount: 3,
+    hasComparableCandidates: true,
+    allInvalid: false
+  });
+  assert.deepEqual(result.candidates.map(entry => entry.ok), [true, true, false, false, false]);
+  assert.deepEqual(result.candidates.slice(2).map(entry => entry.rejected[0].code),
+    ['nonFiniteSample', 'nonFiniteSample', 'nonFiniteSample']);
+  for (const name of ['onset', 'tail', 'noise']) {
+    const summary = result.windows[name];
+    assert.equal(summary.validCount, 2);
+    assert.equal(summary.silentCount, 1);
+    assert.equal(summary.nonSilentCount, 1);
+    assert.equal(summary.invalidCount, 3);
+    assert.ok(Number.isFinite(summary.median.retention));
+    assert.ok(Number.isFinite(summary.median.changeDb));
+  }
+  // Silent windows keep null dB readings rather than coercing NaN or Infinity.
+  assert.equal(result.candidates[1].windows.onset.changeDb, null);
+  assert.equal(result.candidates[1].windows.onset.retention, 0);
+  expectJsonSafe(result);
 });
 
 test('rejects malformed batch structure and bounds candidate count', () => {
