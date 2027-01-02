@@ -80,7 +80,8 @@ function validateLatency(value, sampleRate, label) {
   return null;
 }
 
-function alignValidated(reference, candidate, sampleRate, referenceLatency, candidateLatency) {
+// Resolve common bounds over validated source arrays; copy only when owned arrays are required.
+function resolveAlignedSpan(reference, candidate, sampleRate, referenceLatency, candidateLatency) {
   if (referenceLatency >= reference.length || candidateLatency >= candidate.length)
     return reject('insufficientFrames', 'Declared latency leaves no comparable frames');
   const refRemaining = reference.length - referenceLatency;
@@ -88,12 +89,6 @@ function alignValidated(reference, candidate, sampleRate, referenceLatency, cand
   const frames = Math.min(refRemaining, candRemaining);
   if (frames < 1)
     return reject('insufficientFrames', 'No equal-length aligned frames remain');
-  const alignedReference = new Float64Array(frames);
-  const alignedCandidate = new Float64Array(frames);
-  for (let i = 0; i < frames; ++i) {
-    alignedReference[i] = reference[referenceLatency + i];
-    alignedCandidate[i] = candidate[candidateLatency + i];
-  }
   return Object.freeze({
     ok: true,
     sampleRate,
@@ -102,14 +97,12 @@ function alignValidated(reference, candidate, sampleRate, referenceLatency, cand
     candidateLatency,
     trimmedReference: refRemaining - frames,
     trimmedCandidate: candRemaining - frames,
-    reference: alignedReference,
-    candidate: alignedCandidate
+    reference,
+    candidate
   });
 }
 
-// Validate, drop declared processing prefixes, and trim the two waveforms to the
-// same common interval. No correlation search or hidden resampling is applied.
-export function alignSpeechProxy(reference, candidate, options = {}) {
+function validateAlignment(reference, candidate, options) {
   const optionError = checkOptions(options, ALIGN_OPTION_KEYS);
   if (optionError) return reject('invalidOptions', optionError);
   const sampleRate = options.sampleRate ?? 48000;
@@ -126,7 +119,31 @@ export function alignSpeechProxy(reference, candidate, options = {}) {
   if (badReference) return badReference;
   const badCandidate = validateWaveform(candidate, 'candidate', maxFrames);
   if (badCandidate) return badCandidate;
-  return alignValidated(reference, candidate, sampleRate, referenceLatency, candidateLatency);
+  return resolveAlignedSpan(reference, candidate, sampleRate, referenceLatency, candidateLatency);
+}
+
+// Validate, drop declared processing prefixes, and trim the two waveforms to the
+// same common interval. No correlation search or hidden resampling is applied.
+export function alignSpeechProxy(reference, candidate, options = {}) {
+  const span = validateAlignment(reference, candidate, options);
+  if (!span.ok) return span;
+  const alignedReference = new Float64Array(span.frames);
+  const alignedCandidate = new Float64Array(span.frames);
+  for (let i = 0; i < span.frames; ++i) {
+    alignedReference[i] = span.reference[span.referenceLatency + i];
+    alignedCandidate[i] = span.candidate[span.candidateLatency + i];
+  }
+  return Object.freeze({
+    ok: true,
+    sampleRate: span.sampleRate,
+    frames: span.frames,
+    referenceLatency: span.referenceLatency,
+    candidateLatency: span.candidateLatency,
+    trimmedReference: span.trimmedReference,
+    trimmedCandidate: span.trimmedCandidate,
+    reference: alignedReference,
+    candidate: alignedCandidate
+  });
 }
 
 function validateWindow(window, name, frames) {
@@ -147,12 +164,14 @@ function logDbOrNull(ratio) {
   return Number.isFinite(db) ? db : null;
 }
 
-function measureWindow(reference, candidate, start, end) {
+function measureWindow(reference, candidate, referenceLatency, candidateLatency, start, end) {
   const frames = end - start;
   let referenceEnergy = 0, candidateEnergy = 0;
   for (let i = start; i < end; ++i) {
-    referenceEnergy += reference[i] * reference[i];
-    candidateEnergy += candidate[i] * candidate[i];
+    const referenceSample = reference[referenceLatency + i];
+    const candidateSample = candidate[candidateLatency + i];
+    referenceEnergy += referenceSample * referenceSample;
+    candidateEnergy += candidateSample * candidateSample;
   }
   if (referenceEnergy <= 0)
     return reject('silentWindow', 'Reference window has zero energy; retention is undefined');
@@ -184,12 +203,12 @@ export function compareSpeechProxy(options) {
   if (optionError) return reject('invalidOptions', optionError);
   if (!options || !('reference' in options) || !('candidate' in options))
     return reject('invalidOptions', 'reference and candidate waveforms are required');
-  const aligned = alignSpeechProxy(options.reference, options.candidate, {
+  const span = validateAlignment(options.reference, options.candidate, {
     sampleRate: options.sampleRate ?? 48000,
     referenceLatency: options.referenceLatency ?? 0,
     candidateLatency: options.candidateLatency ?? 0
   });
-  if (!aligned.ok) return aligned;
+  if (!span.ok) return span;
   const windows = options.windows;
   if (!isPlainObject(windows))
     return reject('invalidWindows', 'windows must define onset, tail and noise spans');
@@ -200,20 +219,27 @@ export function compareSpeechProxy(options) {
   const measured = {};
   for (const name of SPEECH_PROXY_WINDOW_NAMES) {
     const window = windows[name];
-    const badWindow = validateWindow(window, name, aligned.frames);
+    const badWindow = validateWindow(window, name, span.frames);
     if (badWindow) return badWindow;
-    const reading = measureWindow(aligned.reference, aligned.candidate, window.start, window.end);
+    const reading = measureWindow(
+      span.reference,
+      span.candidate,
+      span.referenceLatency,
+      span.candidateLatency,
+      window.start,
+      window.end
+    );
     if (reading.ok === false) return reading;
     measured[name] = Object.freeze({ start: window.start, end: window.end, ...reading });
   }
   return Object.freeze({
     ok: true,
-    sampleRate: aligned.sampleRate,
-    frames: aligned.frames,
-    referenceLatency: aligned.referenceLatency,
-    candidateLatency: aligned.candidateLatency,
-    trimmedReference: aligned.trimmedReference,
-    trimmedCandidate: aligned.trimmedCandidate,
+    sampleRate: span.sampleRate,
+    frames: span.frames,
+    referenceLatency: span.referenceLatency,
+    candidateLatency: span.candidateLatency,
+    trimmedReference: span.trimmedReference,
+    trimmedCandidate: span.trimmedCandidate,
     windows: Object.freeze(measured)
   });
 }
