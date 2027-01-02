@@ -39,6 +39,15 @@ Not wired, and not claimed:
 - The gate owns the approval registry and re-checks every step
   against a fresh read-only snapshot. Snapshots never consume
   `Session::poll()` events.
+- Admission is serial by construction: all `StudioBridge` calls
+  belong to the owner's UI thread, and `Session::replace` /
+  `planReceiptSnapshot` take the Session mutex. A renderer
+  swap request is rejected on a probe before any `replace`;
+  a queued swap sets the bridge transfer ticket synchronously
+  at commit, which blocks issuance and decision until the
+  owner's `pollSwap` clears it. No additional admission lock
+  exists or is needed; `queuedSwapAndStaleBindingAdmission`
+  pins this order with the `Simulation` seams only.
 - Tests own all inputs. Synthetic probes use in-memory sinks and
   the `Simulation` seams (`setBinding`, `setTransfer`,
   `setUnavailable`) only to record bridge-private state a probe

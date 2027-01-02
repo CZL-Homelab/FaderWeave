@@ -997,6 +997,102 @@ static bool mockConsentSupersessionAndRestart() {
     return !bridge.active();
 }
 
+// Queued-swap and applied-serial admission, in owner order.
+// StudioBridge calls all belong to the owner's UI thread and
+// Session::replace / planReceiptSnapshot take the Session
+// mutex, so there is no concurrent admission path to lock:
+// the renderer entry, the queued-transfer window and the
+// post-mix revision move are exercised in a fixed order with
+// the existing Simulation seams, never with a fabricated
+// all-true state. A probe renderer swap is rejected before
+// any Session replace, a queued transfer blocks begin and
+// decide, a failed begin does not supersede the live review,
+// and a consent opened before a mix revision moves cannot
+// decide afterwards.
+static bool queuedSwapAndStaleBindingAdmission() {
+    using fw::json::Value;
+    std::wstring receiptState;
+    unsigned swapRejected = 0;
+    TestBridge bridge([&](std::wstring_view text) {
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() == L"planReceipt") receiptState = data[L"state"].string();
+        if ((data[L"type"].string() == L"swapReview" || data[L"type"].string() == L"swapResult") &&
+            data[L"why"].string() == L"rejected")
+            ++swapRejected;
+    }, {}, true);
+    auto query = [&](unsigned run, unsigned revision) {
+        receiptState.clear();
+        bridge.request(L"{\"action\":\"planReceipt\",\"run\":" + std::to_wstring(run) +
+                       L",\"revision\":" + std::to_wstring(revision) + L",\"query\":1}");
+        return receiptState;
+    };
+    auto waitApplied = [&](unsigned run, unsigned revision) {
+        for (int tick = 0; tick < 400; ++tick) {
+            pause(5);
+            bridge.poll();
+            if (query(run, revision) == L"applied") return true;
+        }
+        return false;
+    };
+    auto mix = [&](unsigned run, unsigned revision) {
+        bridge.request(L"{\"action\":\"mix\",\"run\":" + std::to_wstring(run) +
+                       L",\"revision\":" + std::to_wstring(revision) +
+                       L",\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    };
+    using fw::MockConsent;
+    using fw::MockConsentDecision;
+    const auto begin = [&](unsigned run, unsigned revision, unsigned binding) {
+        return fw::Simulation::beginMockConsent(bridge, run, revision, binding);
+    };
+    const auto decide = [&](MockConsent& consent, MockConsentDecision decision) {
+        return fw::Simulation::decideMockConsent(bridge, std::move(consent), decision);
+    };
+    bridge.request(L"{\"action\":\"start\",\"run\":1,\"probe\":true,\"inputs\":[\"x\"],\"outputs\":[\"y\"],"
+                   L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
+    if (!bridge.running()) return false;
+    mix(1, 1);
+    if (!waitApplied(1, 1)) return false;
+    // Renderer swap entry on a probe: rejected, and the run,
+    // receipt and admission path are untouched.
+    bridge.request(LR"({"action":"swapReview","run":1,"scan":1,"revision":1,"output":false,"slot":1,"from":"x","to":"y"})");
+    bridge.request(LR"({"action":"swapCommit","run":1,"scan":1,"ticket":99})");
+    bridge.request(LR"({"action":"swapCancel","run":1,"scan":1})");
+    if (swapRejected != 2 || !bridge.running() || query(1, 1) != L"applied") return false;
+    if (!fw::Simulation::issueOwnerObservation(bridge).has_value()) return false;
+    // Queued swap: the bridge transfer ticket is set
+    // synchronously at commit on the owner thread, before the
+    // worker applies it. Begin and decide both fail closed;
+    // the failed begin does not supersede the live review.
+    auto consent = begin(1, 1, 0);
+    if (!consent.has_value()) return false;
+    fw::Simulation::setTransfer(bridge, 42);
+    if (fw::Simulation::issueOwnerObservation(bridge).has_value() || begin(1, 1, 0).has_value())
+        return false;
+    fw::Simulation::setTransfer(bridge, 0);
+    auto token = decide(*consent, MockConsentDecision::approved);
+    if (!token.has_value()) return false;
+    // A decide attempted while a transfer is queued is
+    // consumed and fails; a fresh review then works.
+    auto queued = begin(1, 1, 0);
+    if (!queued.has_value()) return false;
+    fw::Simulation::setTransfer(bridge, 42);
+    if (decide(*queued, MockConsentDecision::approved).has_value()) return false;
+    fw::Simulation::setTransfer(bridge, 0);
+    // Revision move: a consent opened at revision 1 cannot
+    // decide once the owner has accepted revision 2, even
+    // before the new plan is poll-confirmed.
+    auto stale = begin(1, 1, 0);
+    if (!stale.has_value()) return false;
+    mix(1, 2);
+    if (decide(*stale, MockConsentDecision::approved).has_value()) return false;
+    if (!waitApplied(1, 2)) return false;
+    if (!begin(1, 2, 0).has_value()) return false;
+    bridge.stop();
+    for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
+    return !bridge.active();
+}
+
 // Owner issuance and mock consent must not consume poll
 // events: issuing a token, beginning/deciding a review and
 // capturing through the gate use only read-only snapshots,
@@ -1075,6 +1171,7 @@ int main() {
     if (!mockConsentBindingChange()) return 28;
     if (!mockConsentRepeatedCyclesAndSingleUse()) return 29;
     if (!mockConsentSupersessionAndRestart()) return 30;
+    if (!queuedSwapAndStaleBindingAdmission()) return 31;
     if (!ownerIssuancePreservesPollEvents()) return 26;
     if (!consentHasNoRequestEntry()) return 27;
     int rejected = 0, levels = 0, events = 0;
