@@ -68,17 +68,28 @@ public:
         std::span<const Compensation> compensations() const noexcept { return compensations_; }
         unsigned maxArrival() const noexcept { return maxArrival_; }
         // Legal edges of the validated graph, including zero-compensation
-        // edges. A legal edge with no entry has compensation 0.
+        // edges. A legal edge with no entry has compensation 0. Both private
+        // edge sets are sorted by compute() for bounded binary lookup; the
+        // public compensations() order remains (to, from).
         bool hasLegalEdge(unsigned from, unsigned to) const noexcept {
-            for (const auto& e : legalEdges_) if (e.from == from && e.to == to) return true;
-            return false;
+            const auto it = std::lower_bound(
+                legalEdges_.begin(), legalEdges_.end(), Edge{from, to},
+                [](const Edge& a, const Edge& b) {
+                    return a.from != b.from ? a.from < b.from : a.to < b.to;
+                });
+            return it != legalEdges_.end() && it->from == from && it->to == to;
         }
         Lookup compensationFor(unsigned from, unsigned to, unsigned& frames) const noexcept {
             if (!ok()) return Lookup::invalidPlan;
             if (!hasLegalEdge(from, to)) return Lookup::unknownEdge;
             frames = 0;
-            for (const auto& c : compensations_)
-                if (c.from == from && c.to == to) frames = c.frames;
+            const auto it = std::lower_bound(
+                compensations_.begin(), compensations_.end(), Compensation{from, to, 0},
+                [](const Compensation& a, const Compensation& b) {
+                    return a.to != b.to ? a.to < b.to : a.from < b.from;
+                });
+            if (it != compensations_.end() && it->to == to && it->from == from)
+                frames = it->frames;
             return Lookup::legal;
         }
     private:
@@ -234,6 +245,10 @@ public:
                       return a.to != b.to ? a.to < b.to : a.from < b.from; });
         plan.fromCompute_ = true;
         plan.legalEdges_ = edges;
+        std::sort(plan.legalEdges_.begin(), plan.legalEdges_.end(),
+                  [](const Edge& a, const Edge& b) {
+                      return a.from != b.from ? a.from < b.from : a.to < b.to;
+                  });
         return plan;
     }
 
