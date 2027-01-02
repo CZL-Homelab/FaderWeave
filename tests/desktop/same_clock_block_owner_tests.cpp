@@ -721,6 +721,121 @@ void ownerStopAbortFullAndReadbackStateMapping() {
     }
 }
 
+
+void lateGapAndMixedClockRejectedWithoutFabricatingFrames() {
+    OwnerFixture f(4, "owner-state-late-gap-clock");
+    const auto makeBytes = [](std::uint8_t seed) {
+        std::array<std::uint8_t, 4 * 8> bytes{};
+        for (std::size_t i = 0; i < bytes.size(); ++i)
+            bytes[i] = static_cast<std::uint8_t>(seed ^ static_cast<std::uint8_t>(i * 11));
+        return bytes;
+    };
+    const auto asSpan = [](const auto& bytes) {
+        return std::span<const std::uint8_t>(bytes.data(), bytes.size());
+    };
+    const auto p0 = makeBytes(0x15), h0 = makeBytes(0x6A);
+    const auto p1 = makeBytes(0x2B), h1 = makeBytes(0x7C);
+    const auto p2 = makeBytes(0x3D), h2 = makeBytes(0x8E);
+    const auto blockOf = [&](const auto& p, const auto& h) {
+        return std::array<OutputBlock, 2>{{
+            OutputBlock{TrackKind::Programme, asSpan(p)},
+            OutputBlock{TrackKind::Host, asSpan(h)}}};
+    };
+    const auto b0 = blockOf(p0, h0);
+    const auto b1 = blockOf(p1, h1);
+    const auto b2 = blockOf(p2, h2);
+    const auto checkNoMutation = [&](const char* message) {
+        const OwnerStatus status = f.owner->status();
+        const StagingStatus staged = f.staging->status();
+        check(status.phase == OwnerPhase::open && staged.phase == StagingPhase::open &&
+                  staged.pending == 0 && staged.enqueued == status.expectedFirstFrame / 4 &&
+                  staged.nextFrame == status.expectedFirstFrame && !staged.overflowed &&
+                  f.assembler->status().presentTracks == 0 &&
+                  f.programme->appends.size() == status.expectedFirstFrame / 4 &&
+                  f.host->appends.size() == status.expectedFirstFrame / 4,
+              message);
+    };
+
+    // Gap before the first block must not zero-fill the missing interval.
+    const OwnerResult initialGap = f.owner->submit(f.ticket, f.domain, b0, 4, 4);
+    check(!initialGap.ok && !initialGap.committed &&
+              initialGap.error == OwnerError::frame_gap &&
+              ownerErrorName(initialGap.error) == "frame_gap" &&
+              f.owner->status().expectedFirstFrame == 0 &&
+              f.owner->status().lastError == OwnerError::frame_gap,
+          "late-gap: initial frame gap is reported explicitly");
+    checkNoMutation("late-gap: initial gap fabricates no frame or state");
+
+    // Mixed trusted clocks and untrusted domains are refused before any
+    // partial track is stored; no async different-clock stitching.
+    const OwnerResult mixed = f.owner->submit(f.ticket, ClockDomain{72, true}, b0, 0, 4);
+    check(!mixed.ok && mixed.error == OwnerError::mixed_clock_domain &&
+              ownerErrorName(mixed.error) == "mixed_clock_domain" &&
+              f.owner->status().expectedFirstFrame == 0,
+          "late-gap: a different trusted clock domain is rejected as mixed");
+    const OwnerResult untrusted = f.owner->submit(f.ticket, ClockDomain{71, false}, b0, 0, 4);
+    check(!untrusted.ok && untrusted.error == OwnerError::untrusted_clock_domain,
+          "late-gap: an untrusted clock domain is rejected");
+    checkNoMutation("late-gap: mixed/untrusted clock stores no partial track or frame");
+
+    check(f.owner->submit(f.ticket, f.domain, b0, 0, 4).committed &&
+              f.writer->pumpOnce().hadBlock &&
+              f.programme->appends.size() == 1 && f.host->appends.size() == 1,
+          "late-gap: valid block 0 commits and pumps");
+
+    // A late callback for the already-consumed interval must not replay,
+    // overwrite or advance; a gap ahead must not synthesize skipped frames.
+    const OwnerResult late = f.owner->submit(f.ticket, f.domain, b0, 0, 4);
+    check(!late.ok && !late.committed && late.error == OwnerError::late_block &&
+              ownerErrorName(late.error) == "late_block" &&
+              f.owner->status().expectedFirstFrame == 4 &&
+              f.owner->status().lastError == OwnerError::late_block,
+          "late-gap: late block is reported explicitly");
+    checkNoMutation("late-gap: late block leaves the committed prefix unchanged");
+    const OwnerResult gap = f.owner->submit(f.ticket, f.domain, b2, 8, 4);
+    check(!gap.ok && !gap.committed && gap.error == OwnerError::frame_gap &&
+              f.owner->status().expectedFirstFrame == 4 &&
+              f.owner->status().lastError == OwnerError::frame_gap,
+          "late-gap: frame gap is reported explicitly");
+    checkNoMutation("late-gap: gap invents neither skipped block nor zero frames");
+
+    // Clock drift at the next interval: a different trusted domain id
+    // cannot be stitched into the bound take; same-frame retry under the
+    // bound domain still commits exactly the complete block.
+    const OwnerResult drifted = f.owner->submit(f.ticket, ClockDomain{72, true}, b1, 4, 4);
+    check(!drifted.ok && drifted.error == OwnerError::mixed_clock_domain &&
+              f.owner->status().expectedFirstFrame == 4 &&
+              f.assembler->status().presentTracks == 0,
+          "late-gap: drifted clock at the next interval is rejected");
+    checkNoMutation("late-gap: drifted clock leaves no pending chunk");
+    // Wrong block length is rejected, never padded or truncated.
+    const std::array<OutputBlock, 2> shortBlock{{
+        OutputBlock{TrackKind::Programme, std::span<const std::uint8_t>(p1.data(), p1.size() - 8)},
+        OutputBlock{TrackKind::Host, std::span<const std::uint8_t>(h1.data(), h1.size() - 8)}}};
+    const OwnerResult driftLength = f.owner->submit(f.ticket, f.domain, shortBlock, 4, 3);
+    check(!driftLength.ok && driftLength.error == OwnerError::bad_shape &&
+              f.owner->status().expectedFirstFrame == 4 &&
+              f.owner->status().phase == OwnerPhase::open,
+          "late-gap: drifted block length is rejected as bad_shape, not padded");
+    const OwnerResult retry = f.owner->submit(f.ticket, f.domain, b1, 4, 4);
+    check(retry.ok && retry.committed && f.owner->status().expectedFirstFrame == 8 &&
+              f.writer->pumpOnce().hadBlock &&
+              f.programme->appends.size() == 2 && f.host->appends.size() == 2 &&
+              f.programme->appends[1].bytes ==
+                  std::vector<std::uint8_t>(p1.begin(), p1.end()) &&
+              f.host->appends[1].bytes == std::vector<std::uint8_t>(h1.begin(), h1.end()),
+          "late-gap: same-frame retry under the bound domain commits the intended block");
+
+    check(f.owner->stop().ok && f.writer->drainAndFinish().ok &&
+              f.writer->phase() == WriterPhase::finished &&
+              f.take->status().phase == CoordinatorPhase::complete &&
+              f.take->status().committedFrames == 8 &&
+              f.programme->appends.size() == 2 && f.host->appends.size() == 2 &&
+              f.programme->seals.size() == 1 && f.programme->seals[0] == 8 &&
+              f.host->seals.size() == 1 && f.host->seals[0] == 8,
+          "late-gap: only the two real 4-frame blocks are sealed; no fabricated metadata");
+}
+
 } // namespace
 
 int main() {
@@ -728,6 +843,7 @@ int main() {
         mixerCallbackSubmitsOneCompleteCoherentBlock();
         structuralRejectionsPreserveRetryAndAcceptIndependentSilence();
         ownerStopAbortFullAndReadbackStateMapping();
+        lateGapAndMixedClockRejectedWithoutFabricatingFrames();
         std::cout << "same_clock_block_owner: one-callback coherent block facade ok\n";
         return 0;
     } catch (const std::exception& error) {
