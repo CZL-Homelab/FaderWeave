@@ -44,6 +44,12 @@ add_test(NAME listener-provenance COMMAND fw_listener_provenance_tests)
 set_tests_properties(listener-provenance PROPERTIES TIMEOUT 30)
 # Header-only latency alignment planner: test-only entry, linked into no
 # library or host, like listener-provenance above.
+# Header-only sparse execution core: test-only entry, linked into no
+# library or host, like latency-alignment above.
+add_executable(fw_sparse_execution_tests ../../tests/desktop/sparse_execution_tests.cpp)
+target_include_directories(fw_sparse_execution_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME sparse-execution COMMAND fw_sparse_execution_tests)
+set_tests_properties(sparse-execution PROPERTIES TIMEOUT 30)
 add_executable(fw_latency_alignment_tests ../../tests/desktop/latency_alignment_tests.cpp)
 target_include_directories(fw_latency_alignment_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME latency-alignment COMMAND fw_latency_alignment_tests)
