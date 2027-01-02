@@ -463,6 +463,10 @@ void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
             case Kind::invert: s = {-s.l, -s.r}; break;
             case Kind::mix: {
                 const Frame t = values[n.b];
+                // A zeroed branch cannot contribute even a signed zero.
+                // Pass the sole nonzero branch through bit-for-bit instead.
+                if (n.basic.y == 0 && n.basic.x == 1) break;
+                if (n.basic.x == 0 && n.basic.y == 1) { s = t; break; }
                 s = sum(scale(s, n.basic.x), scale(t, n.basic.y));
                 break;
             }
