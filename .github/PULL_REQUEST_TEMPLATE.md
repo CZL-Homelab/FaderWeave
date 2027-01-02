@@ -8,7 +8,8 @@
 
 ## What changes and why
 
-<!-- English or Chinese is welcome. Link an issue if one exists. -->
+<!-- Link the original issue if applicable. Check its scope and labels against docs/feedback-register.md. -->
+<!-- 有关联反馈时链接原 Issue，按 docs/feedback-register.md 核对范围和标签。中英文均可。 -->
 
 ## How to verify
 

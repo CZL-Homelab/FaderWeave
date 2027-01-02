@@ -7,6 +7,7 @@
 | Ask a question · 使用问题 | [Q&A](https://github.com/CZL-Homelab/FaderWeave/discussions/categories/q-a) |
 | Discuss an idea · 讨论想法 | [Ideas](https://github.com/CZL-Homelab/FaderWeave/discussions/categories/ideas) |
 | File a reproducible bug or a compatibility report · 报告问题 | [Issue forms](https://github.com/CZL-Homelab/FaderWeave/issues/new/choose) |
+| Check IDs and labels · 了解编号和分类 | [Issue registration guide · 登记规范](docs/feedback-register.md) |
 | Report a vulnerability · 私密报告安全问题 | [Private advisory](https://github.com/CZL-Homelab/FaderWeave/security/advisories/new) |
 
 ## First checks
