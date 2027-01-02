@@ -80,6 +80,52 @@ export function linkVisibilityLabel(mode, zh = false) {
   }
 }
 
+// How many wires the *global* mode hides, counted once per wire.
+//
+// `wires` is an iterable of wire descriptors: either pre-decided
+// `{ endpointHidden, scopeHidden? }` entries, or raw
+// `{ scope, from, to, feed? }` descriptors whose endpoint hiddenness
+// is resolved through `endpointStates`. `endpointStates` may be a
+// `Map` of card key (`scope/id`) to a dataset-like object, a plain
+// object with the same shape, or a lookup function returning such
+// an object (or null).
+//
+// The count is the global mode's own hide set, decided by
+// `shouldHideWire` with the per-scope flag switched off. A per-scope
+// `lines` hide therefore never inflates the global count and never
+// makes the chip appear in `showAll` (where the global set is always
+// empty); a wire hidden by both a scope hide and the global mode is
+// still one wire and counts once, under its global condition. This
+// keeps the indicator honest about view state only: it counts wires
+// the global mode hides, not wires removed, muted or bypassed.
+export function countHiddenWires(wires, mode, endpointStates) {
+  if (!wires || typeof wires[Symbol.iterator] !== 'function') return 0;
+  let lookup;
+  if (typeof endpointStates === 'function') lookup = endpointStates;
+  else if (endpointStates instanceof Map) lookup = key => endpointStates.get(key) ?? null;
+  else if (endpointStates && typeof endpointStates === 'object')
+    lookup = key => Object.prototype.hasOwnProperty.call(endpointStates, key) ? endpointStates[key] ?? null : null;
+  else lookup = () => null;
+  let count = 0;
+  for (const wire of wires) {
+    if (!wire || typeof wire !== 'object') continue;
+    const endpointHidden = wire.endpointHidden !== undefined
+      ? !!wire.endpointHidden
+      : (wire.from !== undefined || wire.to !== undefined ? wireEndpointHidden(wire, lookup) : false);
+    if (shouldHideWire({ mode, scopeHidden: false, endpointHidden })) count++;
+  }
+  return count;
+}
+
+// Bilingual chip text. The wording says hidden *by view*: the wires
+// are still connected and still carry signal; only their drawing is
+// suppressed by the global mode.
+export function hiddenWiresLabel(count, zh = false) {
+  const n = Number.isFinite(Number(count)) ? Math.max(0, Math.floor(Number(count))) : 0;
+  if (zh) return n + ' 条连线因视图隐藏';
+  return n + ' ' + (n === 1 ? 'wire' : 'wires') + ' hidden by view';
+}
+
 // Short name used in aria-labels / titles, without the "links" suffix
 // already carried by the button text.
 export function linkVisibilityName(mode, zh = false) {

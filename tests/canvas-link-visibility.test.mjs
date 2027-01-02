@@ -5,8 +5,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DEFAULT_LINK_VISIBILITY, LINK_VISIBILITY_MODES,
-  endpointIsHidden, linkVisibilityLabel, nextLinkVisibilityMode,
+  DEFAULT_LINK_VISIBILITY, LINK_VISIBILITY_MODES, countHiddenWires,
+  endpointIsHidden, hiddenWiresLabel, linkVisibilityLabel, nextLinkVisibilityMode,
   parseLinkVisibilityMode, shouldHideWire, wireEndpointHidden,
 } from '../apps/studio/canvas-link-visibility.mjs';
 
@@ -86,6 +86,66 @@ test('wireEndpointHidden resolves src through the feed card', () => {
   assert.equal(wireEndpointHidden({ scope: 'in1:A1', from: 'src', to: 'n1', feed: { scope: 'in1:A2', from: 'n9' } }, lookup), true);
   assert.equal(wireEndpointHidden({ scope: 'in1:A1', from: 'src', to: 'n1', feed: { scope: 'in1:A1', from: 'n1' } }, lookup), false);
   assert.equal(wireEndpointHidden({ scope: 'in1:A1', from: 'n1', to: 'n2' }, null), false);
+});
+
+test('countHiddenWires counts the global hide set, once per wire', () => {
+  const wires = [
+    { endpointHidden: true }, { endpointHidden: true }, { endpointHidden: false }, { endpointHidden: false },
+  ];
+  assert.equal(countHiddenWires(wires, 'hideHidden'), 2);
+  assert.equal(countHiddenWires(wires, 'hideAll'), 4);
+  assert.equal(countHiddenWires(wires, 'showAll'), 0);
+  assert.equal(countHiddenWires([], 'hideAll'), 0);
+  assert.equal(countHiddenWires(wires, 'bogus'), 2, 'unknown mode normalises to hideHidden');
+  assert.equal(countHiddenWires(null, 'hideAll'), 0);
+  assert.equal(countHiddenWires(undefined, 'hideAll'), 0);
+});
+
+test('countHiddenWires: per-scope hide precedence does not double-count or inflate', () => {
+  // Hidden by both a per-scope `lines` hide and the global mode: one wire.
+  assert.equal(countHiddenWires([{ scopeHidden: true, endpointHidden: true }], 'hideHidden'), 1);
+  assert.equal(countHiddenWires([{ scopeHidden: true, endpointHidden: true }], 'hideAll'), 1);
+  // A scope-only hide is hidden by its scope, not by the global mode, so it
+  // must not make the global indicator appear in hideHidden or showAll.
+  assert.equal(countHiddenWires([{ scopeHidden: true, endpointHidden: false }], 'hideHidden'), 0);
+  assert.equal(countHiddenWires([{ scopeHidden: true, endpointHidden: false }], 'showAll'), 0);
+  assert.equal(countHiddenWires([{ scopeHidden: true, endpointHidden: false }], 'hideAll'), 1);
+  // showAll counts 0 even when endpoints are hidden and scopes are hidden.
+  assert.equal(countHiddenWires([
+    { endpointHidden: true }, { scopeHidden: true, endpointHidden: true },
+  ], 'showAll'), 0);
+});
+
+test('countHiddenWires resolves raw descriptors through endpointStates', () => {
+  const cards = new Map([
+    ['in1:A1/n1', { muted: 'false', bypass: 'false', chainBypass: 'false' }],
+    ['in1:A1/n2', { muted: 'false', bypass: 'true', chainBypass: 'false' }],
+    ['in1:A2/n9', { muted: 'true', bypass: 'false', chainBypass: 'false' }],
+  ]);
+  const wires = [
+    { scope: 'in1:A1', from: 'src', to: 'n1' },
+    { scope: 'in1:A1', from: 'n1', to: 'n2' },
+    { scope: 'in1:A1', from: 'n2', to: 'out' },
+    { scope: 'in1:A1', from: 'src', to: 'n1', feed: { scope: 'in1:A2', from: 'n9' } },
+  ];
+  assert.equal(countHiddenWires(wires, 'hideHidden', cards), 3);
+  assert.equal(countHiddenWires(wires, 'hideAll', cards), 4);
+  assert.equal(countHiddenWires(wires, 'showAll', cards), 0);
+  // Plain-object endpointStates behave like the Map.
+  const plain = Object.fromEntries(cards);
+  assert.equal(countHiddenWires(wires, 'hideHidden', plain), 3);
+  // A lookup function behaves like the Map, and no states means no endpoint hides.
+  assert.equal(countHiddenWires(wires, 'hideHidden', key => cards.get(key) ?? null), 3);
+  assert.equal(countHiddenWires(wires, 'hideHidden'), 0);
+  assert.equal(countHiddenWires(wires, 'hideAll'), 4);
+});
+
+test('hiddenWiresLabel is bilingual and says hidden by view', () => {
+  assert.equal(hiddenWiresLabel(0), '0 wires hidden by view');
+  assert.equal(hiddenWiresLabel(1), '1 wire hidden by view');
+  assert.equal(hiddenWiresLabel(3), '3 wires hidden by view');
+  assert.equal(hiddenWiresLabel(1, true), '1 条连线因视图隐藏');
+  assert.equal(hiddenWiresLabel(3, true), '3 条连线因视图隐藏');
 });
 
 test('labels are bilingual and mode-specific', () => {
