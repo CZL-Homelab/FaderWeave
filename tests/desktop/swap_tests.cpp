@@ -168,6 +168,7 @@ struct Host final : StudioBridge {
     unsigned catalog=0, scanId=0, reply=0, ticket=0, loss=0, keys=0, registrations=0;
     unsigned diagnostics=0, gaps=0;
     std::wstring receiptState;
+    unsigned receiptQuery = 0;
     std::wstring why, recording, reason, phase, fault;
     unsigned detail=0, accepted=0;
     std::unique_ptr<RecordSink> sink;
@@ -217,6 +218,7 @@ struct Host final : StudioBridge {
         receiptState.clear();
         json::Value msg;
         msg.set(L"action",L"planReceipt"); msg.set(L"run",1u); msg.set(L"revision",revision);
+        msg.set(L"query",++receiptQuery);
         request(msg.text());
         return receiptState;
     }

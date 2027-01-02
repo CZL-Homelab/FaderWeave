@@ -877,44 +877,66 @@ void StudioBridge::updateAudio(bool rendererMix, unsigned revision) {
 
 void StudioBridge::updatePlanReceipt(const Status& status) {
     if (!planReceipt.present) return;
-    if (status.phase == Phase::stopped || status.phase == Phase::failed) {
+    // Re-judge confirmation from this poll's exact status on every call:
+    // a `confirmed` from an earlier poll must never stick across a phase
+    // change, a lost receipt or a superseded accepted serial. Only an
+    // opening or running status whose accepted receipt still maps exactly
+    // to the recorded serial keeps the receipt at all; closing, terminal
+    // or idle phases, an identity mismatch, an unknown (0) accepted
+    // receipt, or an accepted receipt that has moved on all invalidate it.
+    // `opening` may stay pending while the worker catches up. In
+    // `running`, confirmation requires both receipts exactly equal to
+    // the recorded serial: a lagging applied receipt only un-confirms
+    // (the receipt stays pending), while a running status with no
+    // applied receipt at all (0) has lost the receipt and invalidates.
+    // Confirmation is cache-only state; it changes no audio, swap or
+    // recording path.
+    if (status.phase != Phase::opening && status.phase != Phase::running) {
         invalidatePlanReceipt();
         return;
     }
-    if (planReceipt.run != runId || planReceipt.revision != version || planReceipt.binding != binding) {
+    if (planReceipt.run != runId || planReceipt.revision != version || planReceipt.binding != binding ||
+        planReceipt.serial == 0 || status.planAccepted == 0 || status.planAccepted != planReceipt.serial) {
         invalidatePlanReceipt();
         return;
     }
-    // Exact equality only: a partial, newer or older receipt never
-    // confirms, and JS posting a mix is not an apply. Confirmation is
-    // cache-only state; it changes no audio, swap or recording path.
-    if (status.phase == Phase::running && status.planAccepted == planReceipt.serial &&
-        status.planApplied == planReceipt.serial)
-        planReceipt.confirmed = true;
+    if (status.phase == Phase::running && status.planApplied == 0) {
+        invalidatePlanReceipt();
+        return;
+    }
+    planReceipt.confirmed = status.phase == Phase::running && status.planApplied == planReceipt.serial;
 }
 
 void StudioBridge::planReceiptRequest(const Value& request) {
     // Read-only diagnostic. Malformed or stale requests report unknown
     // and never reach the outer fail-stop handler. The Session serial is
     // a uint64 and is deliberately not sent: only the state is reported.
-    unsigned wantedRun = 0, wantedRevision = 0;
-    bool valid = false;
-    if (request.size() == 3) {
+    // `query` is the JS-owned bounded sequence (1..INT32_MAX, never
+    // reused or wrapped by the JS cache; exhaustion fails closed
+    // there). It is validated and echoed so the caller can match the
+    // one outstanding response and reject old, reordered or duplicate
+    // replies; the bridge keeps no query history, so a remounted
+    // caller starting again at 1 is not rejected here.
+    unsigned wantedRun = 0, wantedRevision = 0, wantedQuery = 0;
+    bool valid = false, queryValid = false;
+    if (request.size() == 4) {
         try {
-            const auto take = [&](const wchar_t* key, unsigned& out) {
+            const auto take = [&](const wchar_t* key, unsigned& out, unsigned low) {
                 const double n = request[key].number();
-                if (!(n >= 0 && n <= 2147483647 && n == std::floor(n)))
+                if (!(n >= low && n <= 2147483647 && n == std::floor(n)))
                     throw std::invalid_argument("Studio request");
                 out = static_cast<unsigned>(n);
             };
-            take(L"run", wantedRun);
-            take(L"revision", wantedRevision);
-            valid = true;
-        } catch (...) { valid = false; }
+            take(L"run", wantedRun, 0);
+            take(L"revision", wantedRevision, 0);
+            take(L"query", wantedQuery, 1);
+            valid = queryValid = true;
+        } catch (...) { valid = queryValid = false; }
     }
     auto out = message(L"planReceipt");
     out.set(L"run", runId);
     out.set(L"revision", version);
+    if (queryValid) out.set(L"query", wantedQuery);
     if (binding) out.set(L"binding", binding);
     const wchar_t* state = L"unknown";
     if (valid && wantedRun == runId && wantedRevision == version && planReceipt.present &&
