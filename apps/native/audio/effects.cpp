@@ -496,6 +496,7 @@ void Engine::process(Rack rack, std::span<Frame> frames) noexcept {
             }
             case Kind::gate: {
                 const bool loud = peak(s) > n.gate.threshold;
+                if (!loud && state.hold > n.gate.hold) state.hold = n.gate.hold;
                 const bool pass = loud || state.hold;
                 if (loud) state.hold = n.gate.hold;
                 else if (state.hold) --state.hold;
