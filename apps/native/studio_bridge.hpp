@@ -4,7 +4,10 @@
 #include "audio/take_owner_observation.hpp"
 #include "audio/audition.hpp"
 #include "json.hpp"
+#include <atomic>
 #include <functional>
+#include <limits>
+#include <optional>
 #include <future>
 
 namespace fw {
@@ -28,7 +31,8 @@ public:
         Playback (*playback)(const std::wstring&) = nullptr;
     };
     StudioBridge(Sender reply, Platform services, bool isolated = false)
-        : test(isolated), publish(std::move(reply)), platform(services), audio(services.backend) {}
+        : test(isolated), publish(std::move(reply)), platform(services), audio(services.backend),
+          ownerId_(nextOwnerId()) {}
     virtual ~StudioBridge();
     StudioBridge(const StudioBridge&) = delete;
     StudioBridge& operator=(const StudioBridge&) = delete;
@@ -106,9 +110,27 @@ private:
     void updatePlanReceipt(const Status&);
     void planReceiptRequest(const json::Value&);
     // Read-only owner observation for experimental take freshness.
-    // Built only from private bridge state; never exposed over
-    // the request surface and never mutated by diagnostics.
+    // Diagnostic only: built only from private bridge state, never
+    // exposed over the request surface and never mutated by
+    // diagnostics, and never accepted as approval by any gate.
     OwnerObservation ownerObservation() const noexcept;
+    // Issue an opaque owner observation token for experimental
+    // take freshness. Built only from private bridge state plus
+    // one fresh Session plan-receipt snapshot; returns nullopt
+    // unless every owner condition holds at that instant. Only
+    // this class can construct a token, and no request, JS value
+    // or diagnostic reply can produce one. Host thread only.
+    std::optional<OwnerIssuedObservation> issueOwnerObservation() noexcept;
+    std::uint64_t ownerId() const noexcept { return ownerId_; }
+    static std::uint64_t nextOwnerId() noexcept {
+        static std::atomic<std::uint64_t> counter{1};
+        std::uint64_t current = counter.load(std::memory_order_relaxed);
+        while (current != std::numeric_limits<std::uint64_t>::max()) {
+            if (counter.compare_exchange_weak(current, current + 1, std::memory_order_relaxed))
+                return current;
+        }
+        return 0; // Exhausted: issuance fails closed.
+    }
     void publishRecording(RecordStatus state);
     void pollRecording();
     void mediaRequest(const json::Value&);
@@ -147,6 +169,8 @@ private:
     std::wstring toggle;
     bool stopping = false, probe = false, zh = true, isMuted = false, held = false;
     Session audio;
+    const std::uint64_t ownerId_; // 0 only when the sequence is exhausted.
+    std::uint64_t nextObservationNonce_ = 1;
     RecordStatus take{};
     unsigned takeSlot = 0, takeRun = 0, assignedOutputs = 0;
     bool cancelReview = false, inReview = false;

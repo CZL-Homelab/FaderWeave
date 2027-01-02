@@ -228,8 +228,18 @@ public:
     // The gate reads plan receipt snapshots from exactly this Session, by fixed reference, on
     // every freshness check. Only the synthetic probe path is
     // exercised by tests; no device or host backend is involved.
+    // Standalone (host-unlinked) gate: no owner identity is bound,
+    // so captureFromIssuedOwner() always fails closed on it. The
+    // assertion capture() below remains an R&D/test-only path.
     FreshTakeGate(MultiTrackTakeCoordinator& coordinator, fw::Session& session)
         : coordinator_(coordinator), session_(session), gateId_(nextGateId()) {}
+    // Owner-bound gate: captureFromIssuedOwner() only accepts
+    // tokens issued by the StudioBridge with this ownerId and
+    // re-checked against this gate's Session object.
+    FreshTakeGate(MultiTrackTakeCoordinator& coordinator, fw::Session& session,
+                  std::uint64_t ownerId)
+        : coordinator_(coordinator), session_(session), gateId_(nextGateId()),
+          ownerId_(ownerId) {}
 
     fw::Session& session() noexcept { return session_; }
     const fw::Session& session() const noexcept { return session_; }
@@ -282,6 +292,12 @@ public:
         return revoked;
     }
 
+    // R&D/test-only assertion capture, retained for synthetic
+    // probe fixtures that exercise the freshness checks in
+    // isolation. It trusts the caller-supplied source and
+    // confirmation values, so it is NOT a production safety
+    // entry: production-shaped capture goes through
+    // captureFromIssuedOwner() with an owner-issued token.
     // Capture a review from one read-only plan receipt snapshot
     // (never Session::poll, so no status event is consumed).
     // Returns nullopt unless the
@@ -328,19 +344,36 @@ public:
         return FreshCapture{gateId_, token};
     }
 
-    // Owner-observed capture: stricter than capture(). The
-    // observation must pass the pure admission predicate and its
-    // run/revision/binding must exactly match the presented
-    // identity, or nullopt is returned without touching the
-    // registry. A passing observation delegates to capture()
-    // with LocalForeground / true, so a stale Session snapshot
-    // still fails closed and no caller-supplied source or
-    // confirmation bool is ever trusted on this path.
-    std::optional<FreshCapture> captureFromOwner(PlanIdentity identity,
-                                                 const OwnerObservation& observation) {
-        if (!ownerObservationAllowsFreshReview(observation)) return std::nullopt;
-        if (!isValidIdentity(identity) || identity.run != observation.run ||
-            identity.revision != observation.revision || identity.binding != observation.binding)
+    // Owner-issued capture: the only production-shaped entry.
+    // Accepts only an opaque OwnerIssuedObservation token, by
+    // move (single-use: the caller's handle is zeroed even on
+    // failure), issued by the StudioBridge bound to this gate.
+    // The gate re-checks the token's private fields against a
+    // fresh Session snapshot of this gate's own Session object:
+    // same sessionId, running phase, token epoch and
+    // accepted == applied == token serial, and identity exactly
+    // equal to the token's run/revision/binding. An all-true
+    // diagnostic OwnerObservation, a token from another bridge
+    // or Session (even with identical run/revision/binding), a
+    // moved-from or default token, or a token whose plan has
+    // since moved all return nullopt without touching the
+    // registry. A passing token delegates to capture() with
+    // LocalForeground / true, which re-checks the snapshot
+    // again; no caller-supplied source or confirmation bool is
+    // ever trusted on this path.
+    std::optional<FreshCapture> captureFromIssuedOwner(PlanIdentity identity,
+                                                       OwnerIssuedObservation token) {
+        if (ownerId_ == 0 || !token.issued() || token.ownerId_ != ownerId_ ||
+            !token.ownerConditionsHold())
+            return std::nullopt;
+        if (!isValidIdentity(identity) || identity.run != token.run_ ||
+            identity.revision != token.revision_ || identity.binding != token.binding_)
+            return std::nullopt;
+        const fw::PlanReceiptSnapshot receipt = session_.planReceiptSnapshot();
+        if (receipt.sessionId == 0 || receipt.sessionId != token.sessionId_ ||
+            receipt.phase != fw::Phase::running || receipt.runEpoch != token.epoch_ ||
+            receipt.planAccepted == 0 || receipt.planApplied == 0 ||
+            receipt.planAccepted != token.serial_ || receipt.planApplied != token.serial_)
             return std::nullopt;
         return capture(identity, TakeSource::LocalForeground, true);
     }
@@ -613,6 +646,7 @@ private:
     fw::Session& session_;
     std::optional<ActiveApproval> active_;
     std::uint64_t gateId_ = 0;
+    std::uint64_t ownerId_ = 0; // Bound StudioBridge identity; 0 = standalone.
     std::array<IssuedCapture, kMaxIssuedCaptures> issued_{};
     std::uint64_t nextCaptureToken_ = 1;
     bool captureTokenExhausted_ = false;

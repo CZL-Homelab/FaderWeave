@@ -42,6 +42,10 @@ struct Simulation {
     }
     static Session& session(StudioBridge& host) { return host.audio; }
     static OwnerObservation ownerObservation(StudioBridge& host) { return host.ownerObservation(); }
+    static std::uint64_t ownerId(StudioBridge& host) { return host.ownerId(); }
+    static std::optional<OwnerIssuedObservation> issueOwnerObservation(StudioBridge& host) {
+        return host.issueOwnerObservation();
+    }
     // Test-only seams mirroring feedPlanReceipt: inject the two
     // bridge-private blockers a synthetic probe cannot produce
     // (no real backend reports unavailable / pending transfers).
@@ -286,12 +290,15 @@ static bool planReceiptDiagnostic() {
     return !bridge.active() && badReply.empty();
 }
 
-// Owner observation over a real isolated StudioBridge probe:
-// the observation is built from private bridge state only, a
-// legitimate fresh review needs the mock foreground/review
-// grants explicitly, and owner changes, non-foreground,
-// mock denial, hold, transfer and unavailable all block
-// issuance. planReceipt diagnostics never grant anything.
+// Owner-issued observation over real isolated StudioBridge
+// probes: only a token issued by the bridge bound to the gate,
+// from its own private state and a fresh Session snapshot,
+// captures. The diagnostic OwnerObservation/predicate only
+// reports owner state; a token from a second bridge with
+// identical run/revision/binding, and a moved-from token, all
+// fail closed. Non-foreground, mock denial, owner change,
+// hold, transfer and unavailable all block issuance.
+// planReceipt diagnostics never grant anything.
 static bool ownerObservationContract() {
     using fw::json::Value;
     using namespace fw::multitrack_take;
@@ -327,75 +334,138 @@ static bool ownerObservationContract() {
     for (int tick = 0; tick < 400 && !bridge.running(); ++tick) { pause(5); bridge.poll(); }
     if (!bridge.running()) return false;
     MultiTrackTakeCoordinator take(2);
-    FreshTakeGate gate(take, fw::Simulation::session(bridge));
+    FreshTakeGate gate(take, fw::Simulation::session(bridge), fw::Simulation::ownerId(bridge));
     const auto observe = [&] { return fw::Simulation::ownerObservation(bridge); };
+    const auto issue = [&] { return fw::Simulation::issueOwnerObservation(bridge); };
     const auto identityFor = [](unsigned revision) { return PlanIdentity{1, revision, 0, 1}; };
     const auto roster = [] {
         return std::vector<TakeTrack>{TakeTrack::reviewedTrack(TrackKind::Programme),
                                       TakeTrack::reviewedTrack(TrackKind::Host)};
     }();
-    // No mix yet: the private receipt is absent, so no observation
-    // can issue, even with both mock grants on.
-    if (observe().receiptPresent || gate.captureFromOwner(identityFor(1), observe()).has_value()) return false;
+    // No mix yet: the private receipt is absent, so no token
+    // can be issued, even with both mock grants on.
+    if (observe().receiptPresent || issue().has_value()) return false;
     mix(1, 1, true);
     if (query(1, 1) != L"pending" || !waitApplied(1, 1)) return false;
     const auto good = observe();
     if (!fw::ownerObservationAllowsFreshReview(good) || good.run != 1 || good.revision != 1 ||
         good.binding != 0 || !good.receiptConfirmed) return false;
-    auto captured = gate.captureFromOwner(identityFor(1), good);
+    auto token = issue();
+    if (!token.has_value() || !token->issued()) return false;
+    auto captured = gate.captureFromIssuedOwner(identityFor(1), std::move(*token));
     if (!captured.has_value()) return false;
+    // The moved-from token is dead: presenting it again fails
+    // closed and leaves the live capture alone.
+    if (token->issued() || gate.captureFromIssuedOwner(identityFor(1), std::move(*token)).has_value())
+        return false;
     if (!gate.armFresh(*captured, identityFor(1),
                        ArmRequest{TakeSource::LocalForeground, true, roster, "owner-1", 1}).ok) return false;
     if (!gate.stop().ok) return false;
-    // Non-foreground and mock permission denial block issuance
-    // and leave the current review alone.
+    // Non-foreground and mock permission denial block issuance.
     bridge.foreground = false;
-    if (observe().foreground || gate.captureFromOwner(identityFor(1), observe()).has_value()) return false;
+    if (observe().foreground || issue().has_value()) return false;
     bridge.foreground = true;
-    auto kept = gate.captureFromOwner(identityFor(1), observe());
-    if (!kept.has_value()) return false;
+    auto keptToken = issue();
+    if (!keptToken.has_value()) return false;
     bridge.reviewable = false;
-    if (observe().reviewable || gate.captureFromOwner(identityFor(1), observe()).has_value()) return false;
+    if (observe().reviewable || issue().has_value()) return false;
     bridge.reviewable = true;
+    auto kept = gate.captureFromIssuedOwner(identityFor(1), std::move(*keptToken));
+    if (!kept.has_value()) return false;
     if (!gate.armFresh(*kept, identityFor(1),
                        ArmRequest{TakeSource::LocalForeground, true, roster, "owner-2", 2}).ok) return false;
     if (!gate.stop().ok) return false;
-    // Owner change: a new revision supersedes the previous one.
+    // Owner change: a new revision supersedes the previous one,
+    // and a token for the new revision rejects the old identity.
     mix(1, 2, false);
-    if (!waitApplied(1, 2) || observe().revision != 2 ||
-        gate.captureFromOwner(identityFor(1), observe()).has_value()) return false;
-    auto revised = gate.captureFromOwner(identityFor(2), observe());
+    if (!waitApplied(1, 2) || observe().revision != 2) return false;
+    auto revisedToken = issue();
+    if (!revisedToken.has_value() ||
+        gate.captureFromIssuedOwner(identityFor(1), std::move(*revisedToken)).has_value())
+        return false;
+    auto revisedToken2 = issue();
+    if (!revisedToken2.has_value()) return false;
+    auto revised = gate.captureFromIssuedOwner(identityFor(2), std::move(*revisedToken2));
     if (!revised.has_value()) return false;
     if (!gate.cancelReview(*revised)) return false;
-    // Hold gate: a closed talk gate blocks, and its safe apply
-    // invalidates the private receipt.
+    // Hold gate: a closed talk gate blocks issuance, and its
+    // safe apply invalidates the private receipt.
     mix(1, 3, false);
     if (!waitApplied(1, 3)) return false;
     bridge.request(LR"({"action":"hold","run":1,"op":"arm","epoch":1,"slot":1,"talk":"Ctrl+F2","cough":"","global":false})");
     const auto heldObs = observe();
-    if (!heldObs.holdGate || heldObs.receiptPresent ||
-        gate.captureFromOwner(identityFor(3), heldObs).has_value()) return false;
+    if (!heldObs.holdGate || heldObs.receiptPresent || issue().has_value()) return false;
     bridge.request(LR"({"action":"hold","run":1,"op":"clear","epoch":1})");
     mix(1, 4, true);
     if (!waitApplied(1, 4)) return false;
     // Pending transfer and unavailable block; a planReceipt
     // diagnostic reply (still "applied") grants neither.
     fw::Simulation::setTransfer(bridge, 42);
-    if (!observe().transferPending || gate.captureFromOwner(identityFor(4), observe()).has_value()) return false;
+    if (!observe().transferPending || issue().has_value()) return false;
     fw::Simulation::setTransfer(bridge, 0);
     fw::Simulation::setUnavailable(bridge, 1u << 8);
-    if (!observe().unavailable || query(1, 4) != L"applied" ||
-        gate.captureFromOwner(identityFor(4), observe()).has_value()) return false;
+    if (!observe().unavailable || query(1, 4) != L"applied" || issue().has_value()) return false;
     fw::Simulation::setUnavailable(bridge, 0);
-    // Fresh again after the blockers clear; stop ends it all.
-    auto final = gate.captureFromOwner(identityFor(4), observe());
+    // A standalone gate (no bound owner) rejects even a genuine
+    // token from this bridge.
+    {
+        MultiTrackTakeCoordinator standaloneTake(2);
+        FreshTakeGate standalone(standaloneTake, fw::Simulation::session(bridge));
+        auto foreignToken = issue();
+        if (!foreignToken.has_value() ||
+            standalone.captureFromIssuedOwner(identityFor(4), std::move(*foreignToken)).has_value())
+            return false;
+    }
+    auto finalToken = issue();
+    if (!finalToken.has_value()) return false;
+    auto final = gate.captureFromIssuedOwner(identityFor(4), std::move(*finalToken));
     if (!final.has_value()) return false;
     if (!gate.cancelReview(*final)) return false;
+    // Second bridge, same run/revision/binding values, different
+    // bridge and Session objects: its token must not satisfy the
+    // first bridge's gate, but must satisfy its own.
+    TestBridge other([&](std::wstring_view text) {
+        const auto data = Value::parse(text);
+        if (data[L"type"].string() == L"planReceipt") receiptState = data[L"state"].string();
+    }, {}, true);
+    other.request(L"{\"action\":\"start\",\"run\":1,\"probe\":true,\"inputs\":[\"x\"],\"outputs\":[\"y\"],"
+                  L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    for (int tick = 0; tick < 400 && !other.running(); ++tick) { pause(5); other.poll(); }
+    if (!other.running()) return false;
+    other.request(L"{\"action\":\"mix\",\"run\":1,\"revision\":1,"
+                  L"\"plan\":{\"sends\":[[1,1]],\"processing\":[[false,false,false]]}}");
+    for (int tick = 0; tick < 400; ++tick) {
+        pause(5);
+        other.poll();
+        receiptState.clear();
+        other.request(L"{\"action\":\"planReceipt\",\"run\":1,\"revision\":1,\"query\":1}");
+        if (receiptState == L"applied") break;
+        if (tick == 399) return false;
+    }
+    if (fw::Simulation::ownerId(other) == fw::Simulation::ownerId(bridge)) return false;
+    auto otherToken = fw::Simulation::issueOwnerObservation(other);
+    if (!otherToken.has_value()) return false;
+    if (gate.captureFromIssuedOwner(identityFor(1), std::move(*otherToken)).has_value()) return false;
+    {
+        MultiTrackTakeCoordinator otherTake(2);
+        FreshTakeGate otherGate(otherTake, fw::Simulation::session(other),
+                                fw::Simulation::ownerId(other));
+        auto ownToken = fw::Simulation::issueOwnerObservation(other);
+        if (!ownToken.has_value()) return false;
+        auto own = otherGate.captureFromIssuedOwner(identityFor(1), std::move(*ownToken));
+        if (!own.has_value()) return false;
+        if (!otherGate.armFresh(*own, identityFor(1),
+                                ArmRequest{TakeSource::LocalForeground, true, roster, "owner-other", 1}).ok)
+            return false;
+        if (!otherGate.stop().ok) return false;
+    }
+    other.stop();
+    for (int tick = 0; tick < 400 && other.active(); ++tick) { pause(5); other.poll(); }
+    if (other.active()) return false;
     bridge.stop();
     for (int tick = 0; tick < 400 && bridge.active(); ++tick) { pause(5); bridge.poll(); }
     const auto stopped = observe();
-    return !bridge.active() && !stopped.running && !stopped.receiptPresent &&
-           !gate.captureFromOwner(identityFor(4), stopped).has_value();
+    return !bridge.active() && !stopped.running && !stopped.receiptPresent && !issue().has_value();
 }
 
 int main() {

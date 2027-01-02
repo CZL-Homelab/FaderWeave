@@ -907,6 +907,30 @@ void StudioBridge::updatePlanReceipt(const Status& status) {
     planReceipt.confirmed = status.phase == Phase::running && status.planApplied == planReceipt.serial;
 }
 
+std::optional<OwnerIssuedObservation> StudioBridge::issueOwnerObservation() noexcept {
+    if (ownerId_ == 0 || nextObservationNonce_ == 0 ||
+        nextObservationNonce_ == std::numeric_limits<std::uint64_t>::max())
+        return std::nullopt;
+    if (!running() || !canSwap() || !canReview() || transfer.ticket != 0 || unavailable != 0 ||
+        (held && slot) || hold.closed())
+        return std::nullopt;
+    if (!planReceipt.present || !planReceipt.confirmed || planReceipt.serial == 0 ||
+        planReceipt.run != runId || planReceipt.revision != version ||
+        planReceipt.binding != binding)
+        return std::nullopt;
+    const PlanReceiptSnapshot receipt = audio.planReceiptSnapshot();
+    if (receipt.phase != Phase::running || receipt.sessionId == 0 || receipt.runEpoch == 0 ||
+        receipt.planAccepted == 0 || receipt.planApplied == 0 ||
+        receipt.planAccepted != receipt.planApplied ||
+        receipt.planAccepted != planReceipt.serial)
+        return std::nullopt;
+    const std::uint64_t nonce = nextObservationNonce_++;
+    return OwnerIssuedObservation{ownerId_, receipt.sessionId, nonce, runId, version, binding,
+                                  receipt.runEpoch, receipt.planAccepted, running(), canSwap(),
+                                  canReview(), planReceipt.present, planReceipt.confirmed, true,
+                                  false, false, false};
+}
+
 OwnerObservation StudioBridge::ownerObservation() const noexcept {
     return {running(), canSwap(), canReview(), runId, version, binding,
             planReceipt.present, planReceipt.confirmed,

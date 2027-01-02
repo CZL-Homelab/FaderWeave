@@ -234,7 +234,7 @@ void Session::measureLoad(bool enabled) noexcept {
 }
 PlanReceiptSnapshot Session::planReceiptSnapshot() noexcept {
     std::lock_guard lock(mutex);
-    return {report.phase, currentRunEpoch, pendingPlanSerial, appliedPlanSerial};
+    return {report.phase, instanceId_, currentRunEpoch, pendingPlanSerial, appliedPlanSerial};
 }
 
 Status Session::poll() {

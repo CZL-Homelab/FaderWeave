@@ -51,6 +51,12 @@ struct SessionMeters : Meters {
 // and serials 0, exactly as poll() reports them.
 struct PlanReceiptSnapshot {
     Phase phase = Phase::idle;
+    // Identity of the Session object that issued this snapshot.
+    // Monotonic for the process, never reused and never
+    // caller-supplied; freshness consumers compare it against a
+    // token issued from the same Session object, not merely
+    // against equal run/revision/binding values.
+    std::uint64_t sessionId = 0;
     std::uint64_t runEpoch = 0;
     std::uint64_t planAccepted = 0;
     std::uint64_t planApplied = 0;
@@ -118,7 +124,18 @@ inline std::uint64_t nextRunEpoch(std::uint64_t issued, bool& exhausted) noexcep
 
 class Session {
     friend struct Simulation; // Snapshot the probe matrix under its mutex.
+    std::uint64_t instanceId() const noexcept { return instanceId_; }
+    static std::uint64_t nextInstanceId() noexcept {
+        static std::atomic<std::uint64_t> counter{1};
+        std::uint64_t current = counter.load(std::memory_order_relaxed);
+        while (current != std::numeric_limits<std::uint64_t>::max()) {
+            if (counter.compare_exchange_weak(current, current + 1, std::memory_order_relaxed))
+                return current;
+        }
+        return 0; // Exhausted: freshness consumers fail closed.
+    }
     const BackendFactory create;
+    const std::uint64_t instanceId_; // 0 only when the sequence is exhausted.
     std::unique_ptr<Backend> backend; // Absent during a silent test.
     std::atomic<bool> quit{false};
     // Hint only. External producers set it under mutex. Only the pump
@@ -169,7 +186,7 @@ class Session {
     void cancel() noexcept;
 public:
     // Without a factory, only the device-free silent test can run.
-    explicit Session(BackendFactory factory = nullptr) : create(factory) {}
+    explicit Session(BackendFactory factory = nullptr) : create(factory), instanceId_(nextInstanceId()) {}
     ~Session();
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
