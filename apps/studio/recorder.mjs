@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This transport never enters the mix, scene, undo stack or remote controller.
+import { recheckStemSelection as recheckStemDiagnostic, reviewStemSelection as reviewStemDiagnostic } from './stem-selection-review.mjs';
 export const phases={
   idle:['就绪','Ready'], selecting:['选择新文件','Choosing a file'], opening:['正在打开','Opening'],
   recording:['录音中','Recording'], finishing:['正在收尾','Finishing'], saved:['已保存','Saved'],
@@ -29,12 +30,58 @@ function banner() {
   el.innerHTML='<strong role="status"></strong><time></time><span></span><button type="button"></button>';
   return el;
 }
-export function recorderTransport({model,state,post,changed}) {
+export function recorderTransport({model,state,post,changed,stemSnapshot}) {
   const strip=banner(), badge=banner();
   document.querySelector('#alerts').before(strip);
   let take,root;
   const busy=()=>!!take && !terminal.has(take.phase);
   const tr=pair=>pair[model.lang==='zh'?0:1];
+  // Read-only stem-selection diagnostic against this transport's own live
+  // state. The mountStudio owner supplies `stemSnapshot`, a side-effect-free
+  // closure over its private sendMix revision/queued handle. It is called
+  // exactly once per review, never flushed (flushing would post a mix plan),
+  // and never authorizes a take: the JS revision only proves a plan was
+  // posted, not that native applied it (no revision acknowledgement is
+  // returned), and a clear `queued` only means no frame is pending at this
+  // instant. Actual recording still needs the existing single-bus path and
+  // native foreground approval. Missing/unknown snapshot state, a busy
+  // take, a stopped run or any non-local signal fail closed with null.
+  function stemDiagnosticInput(selection) {
+    try {
+      if (typeof stemSnapshot !== 'function' || !model || !state || !model.mix ||
+          model.inUse !== true || busy()) return null;
+      const snapshot = stemSnapshot();
+      if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) ||
+          Object.keys(snapshot).length !== 2 ||
+          !Object.hasOwn(snapshot, 'revision') || !Object.hasOwn(snapshot, 'queued')) return null;
+      return {
+        mix: model.mix,
+        run: state.run,
+        revision: snapshot.revision,
+        selection,
+        runtime: {
+          // Only mountStudio's local desktop owner supplies the snapshot;
+          // presence of the closure is the local-owner attestation.
+          local: true,
+          run: state.run,
+          revision: snapshot.revision,
+          phase: state.phase,
+          // model.live is the only non-local signal this owner has
+          // (Hydra observation); treat any truthy value as both remote and
+          // live so the stem gate rejects it instead of guessing.
+          remote: !!model.live,
+          live: !!model.live,
+          // Pass through untouched: undefined is unknown, not idle.
+          switching: model.switching,
+          // busy() above already rejected an active take.
+          take: null,
+          queued: snapshot.queued,
+          // Pass through untouched: undefined is unknown, not available.
+          unavailable: model.unavailable
+        }
+      };
+    } catch { return null; }
+  }
   function status(id) {
     const own=take?.id===id;
     const active=own && busy();
@@ -103,6 +150,16 @@ export function recorderTransport({model,state,post,changed}) {
       return {bus:take.code,phase:take.phase,time:elapsed(take.frames)};
     },
     canTravel:mix=>!busy() || allowed(take.id,mix.racks?.[take.id]),
+    // Diagnostic only: returns the frozen stem review, or null. Never
+    // posts, flushes or starts a take.
+    reviewStemSelection(selection) {
+      const input = stemDiagnosticInput(selection);
+      return input ? reviewStemDiagnostic(input) : null;
+    },
+    recheckStemSelection(prior, selection) {
+      const input = stemDiagnosticInput(selection);
+      return input ? recheckStemDiagnostic(prior, input) : null;
+    },
     mount(dialog) {
       root=dialog;
       dialog.querySelector('.wf-foot').append(badge);
