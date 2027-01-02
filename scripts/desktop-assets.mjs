@@ -46,7 +46,7 @@ const files = [
   'apps/studio/canvas-camera.mjs', 'third_party/litegraph/navigation.js',
   'apps/studio/canvas-sizing.mjs', 'apps/studio/canvas-sizing.css', 'apps/studio/canvas-toolbox.mjs', 'apps/studio/canvas-toolbox.css',
   'apps/studio/canvas-widget.mjs', 'apps/studio/canvas-widget.css', 'apps/studio/canvas-model.mjs',
-  'apps/studio/canvas-knots.mjs', 'apps/studio/canvas-wires.mjs', 'apps/studio/canvas-cables.css',
+  'apps/studio/canvas-knots.mjs', 'apps/studio/canvas-wires.mjs', 'apps/studio/canvas-link-visibility.mjs', 'apps/studio/canvas-cables.css',
   'apps/studio/canvas-map.mjs', 'apps/studio/canvas-map.css',
   'apps/studio/canvas-guides.mjs', 'apps/studio/canvas-navigation.mjs', 'apps/studio/canvas-navigation.css',
   'apps/studio/canvas-templates.mjs', 'apps/studio/template-library.mjs', 'apps/studio/template-dialog.mjs',
