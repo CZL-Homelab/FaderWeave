@@ -69,10 +69,10 @@ static long firstNonzero(const std::vector<Frame>& v) {
 }
 
 static std::vector<Frame> run(ListenerDelaySession& session, unsigned slot,
-                              ListenerDelaySession::Epoch epoch, InputId source,
+                              const ListenerDelaySession::Ticket& ticket, InputId source,
                               const std::vector<Frame>& input) {
     std::vector<Frame> output(input.size(), Frame{0.0f, 0.0f});
-    const bool ok = session.process(slot, epoch, source, 1, 3, input, output);
+    const bool ok = session.process(slot, ticket, source, 1, 3, input, output);
     CHECK(ok);
     return ok ? output : std::vector<Frame>{};
 }
@@ -84,7 +84,8 @@ int main() {
         CHECK(ListenerDelaySession::kLaneCount == 2);
         CHECK(!session.configured(0) && !session.configured(1) && !session.configured(2));
         std::vector<Frame> out(4, Frame{9.0f, 9.0f});
-        CHECK(!session.process(0, 0, InputId::HostMic, 1, 3, impulse(4), out));
+        CHECK(!session.currentTicket(0).valid());
+        CHECK(!session.process(0, session.currentTicket(0), InputId::HostMic, 1, 3, impulse(4), out));
         CHECK(out[0].l == 9.0f && out[3].r == 9.0f);
 
         const auto plan37 = delayPlan(37);
@@ -97,6 +98,7 @@ int main() {
         CHECK(session.epoch(0) == 0 && session.allowedMask(0) == 0);
         CHECK(session.configure(0, trusted(1), 31, plan37, bindings(InputId::HostMic, InputId::HostMic)));
         CHECK(session.configured(0) && session.epoch(0) == 1);
+        CHECK(session.currentTicket(0).valid() && session.currentTicket(0).owner != 0);
         CHECK(session.allowedMask(0) == 31); // L1 excludes nothing.
         CHECK(!session.configured(1)); // Other lane untouched.
     }
@@ -111,21 +113,34 @@ int main() {
         CHECK(session.allowedMask(1) == 15); // L2 excludes PlayerTrack (bit 4).
         CHECK(session.openMask(0) == 31 && session.openMask(1) == 31);
         CHECK(session.epoch(0) == 1 && session.epoch(1) == 1);
+        const auto lane0Ticket = session.currentTicket(0);
+        const auto lane1Ticket = session.currentTicket(1);
+        CHECK(lane0Ticket.valid() && lane1Ticket.valid());
+        CHECK(lane0Ticket.owner == lane1Ticket.owner &&
+              lane0Ticket.epoch == lane1Ticket.epoch &&
+              lane0Ticket.lane == 0 && lane1Ticket.lane == 1);
+        // A ticket from one lane cannot process the other lane, even with
+        // the same owner, epoch, source and plan edge.
+        std::vector<Frame> cross(8, Frame{9.0f, 9.0f});
+        CHECK(!session.process(1, lane0Ticket, InputId::HostMic, 1, 3, impulse(8), cross));
+        CHECK(cross[0].l == 9.0f && cross[7].r == 9.0f);
+        CHECK(!session.process(0, lane1Ticket, InputId::HostMic, 1, 3, impulse(8), cross));
+        CHECK(cross[0].l == 9.0f && cross[7].r == 9.0f);
 
         // Excluded source on L2 is refused with output untouched.
         std::vector<Frame> out(8, Frame{9.0f, 9.0f});
-        CHECK(!session.process(1, session.epoch(1), InputId::PlayerTrack, 1, 3,
+        CHECK(!session.process(1, session.currentTicket(1), InputId::PlayerTrack, 1, 3,
                                impulse(8), out));
         CHECK(out[0].l == 9.0f && out[7].r == 9.0f);
         // Unknown InputId cast is refused too.
-        CHECK(!session.process(1, session.epoch(1), static_cast<InputId>(99), 1, 3,
+        CHECK(!session.process(1, session.currentTicket(1), static_cast<InputId>(99), 1, 3,
                                impulse(8), out));
         CHECK(out[0].l == 9.0f && out[7].r == 9.0f);
         // Allowed source on the same lane works (HostMic is bit 0).
-        const auto l2 = run(session, 1, session.epoch(1), InputId::HostMic, impulse(64));
+        const auto l2 = run(session, 1, session.currentTicket(1), InputId::HostMic, impulse(64));
         CHECK(firstNonzero(l2) == 37);
         // HostMic works on L1 too, with the same edge but independent bank.
-        const auto l1 = run(session, 0, session.epoch(0), InputId::HostMic, impulse(64));
+        const auto l1 = run(session, 0, session.currentTicket(0), InputId::HostMic, impulse(64));
         CHECK(firstNonzero(l1) == 37);
     }
 
@@ -144,14 +159,16 @@ int main() {
         const auto lane1In = impulse(20);
         std::vector<Frame> lane0Out(20, Frame{0.0f, 0.0f});
         std::vector<Frame> lane1Out(20, Frame{0.0f, 0.0f});
-        CHECK(session.process(0, session.epoch(0), InputId::HostMic, 1, 3, lane0In, lane0Out));
-        CHECK(session.process(1, session.epoch(1), InputId::HostMic, 1, 3, lane1In, lane1Out));
+        CHECK(session.process(0, session.currentTicket(0), InputId::HostMic, 1, 3, lane0In, lane0Out));
+        CHECK(session.process(1, session.currentTicket(1), InputId::HostMic, 1, 3, lane1In, lane1Out));
         // Delay 37 has not surfaced yet. Delay 11 surfaced at frame 11.
         CHECK(firstNonzero(lane0Out) == -1);
         CHECK(firstNonzero(lane1Out) == 11);
 
         const auto epoch0Before = session.epoch(0);
         const auto epoch1Before = session.epoch(1);
+        const auto ticket0Before = session.currentTicket(0);
+        const auto ticket1Before = session.currentTicket(1);
 
         // Change only lane 1's caller mask (open all voice bits except
         // PlayerTrack) -> lane 1 clears history and advances epoch.
@@ -162,14 +179,14 @@ int main() {
         CHECK(session.epoch(0) == epoch0Before); // Lane 0 epoch untouched.
         // Old lane 1 epoch is now refused; lane 1 has no stale history.
         std::vector<Frame> stale(16, Frame{9.0f, 9.0f});
-        CHECK(!session.process(1, epoch1Before, InputId::HostMic, 1, 3, impulse(16), stale));
+        CHECK(!session.process(1, ticket1Before, InputId::HostMic, 1, 3, impulse(16), stale));
         CHECK(stale[0].l == 9.0f && stale[15].r == 9.0f);
-        const auto lane1Fresh = run(session, 1, session.epoch(1), InputId::HostMic, impulse(16));
+        const auto lane1Fresh = run(session, 1, session.currentTicket(1), InputId::HostMic, impulse(16));
         CHECK(firstNonzero(lane1Fresh) == 11); // New epoch starts empty, no old impulse.
 
         // Lane 0 history survived lane 1's mask change: the impulse fed
         // before the change still emerges 17 frames into the next block.
-        const auto lane0Tail = run(session, 0, session.epoch(0), InputId::HostMic, impulse(64));
+        const auto lane0Tail = run(session, 0, ticket0Before, InputId::HostMic, impulse(64));
         CHECK(firstNonzero(lane0Tail) == 17);
         // And lane 0 accepted its old/current epoch the whole time.
         CHECK(session.epoch(0) == epoch0Before);
@@ -178,18 +195,20 @@ int main() {
         // lane 1 keeps its history and epoch.
         const auto epoch0 = session.epoch(0);
         const auto epoch1 = session.epoch(1);
+        const auto ticket0BeforeReset = session.currentTicket(0);
         // Put fresh history into both lanes so the isolation is observable.
         std::vector<Frame> sink(20, Frame{0.0f, 0.0f});
-        CHECK(session.process(0, epoch0, InputId::HostMic, 1, 3, impulse(20), sink));
+        CHECK(session.process(0, ticket0BeforeReset, InputId::HostMic, 1, 3, impulse(20), sink));
         // Lane 1's fresh epoch already had a full 16-frame impulse ending
         // at 11; feed a bit more wait state via a second block would emit
         // it, so we first verify lane 0 reset leaves lane 1 untouched.
         CHECK(session.beginEpoch(0));
         CHECK(session.epoch(0) == epoch0 + 1);
         CHECK(session.epoch(1) == epoch1);
-        CHECK(!session.process(0, epoch0, InputId::HostMic, 1, 3, impulse(8), sink));
+        CHECK(!session.process(0, ticket0BeforeReset, InputId::HostMic, 1, 3, impulse(8), sink));
+        CHECK(session.currentTicket(0) != ticket0BeforeReset);
         // Old lane 0 impulse is gone: a new impulse appears at full delay.
-        const auto lane0Reset = run(session, 0, session.epoch(0), InputId::HostMic, impulse(64));
+        const auto lane0Reset = run(session, 0, session.currentTicket(0), InputId::HostMic, impulse(64));
         CHECK(firstNonzero(lane0Reset) == 37);
         // Lane 1 reset via mask change did not disturb lane 0's old
         // epoch, proven above; lane 0's epoch change did not disturb lane 1.
@@ -200,13 +219,14 @@ int main() {
         // clean history check: feed lane 0 half-delay, then change lane 1.
         const auto lane0Epoch = session.epoch(0);
         const auto lane1Epoch = session.epoch(1);
+        const auto lane0EpochTicket = session.currentTicket(0);
         std::vector<Frame> half(20, Frame{0.0f, 0.0f});
-        CHECK(session.process(0, lane0Epoch, InputId::HostMic, 1, 3, impulse(20), half));
+        CHECK(session.process(0, lane0EpochTicket, InputId::HostMic, 1, 3, impulse(20), half));
         CHECK(session.setOpenMask(1, 7)); // Mask change on lane 1 only.
         CHECK(session.epoch(1) == lane1Epoch + 1);
         CHECK(session.epoch(0) == lane0Epoch);
         CHECK(session.allowedMask(1) == 7);
-        const auto lane0Survives = run(session, 0, lane0Epoch, InputId::HostMic, impulse(64));
+        const auto lane0Survives = run(session, 0, lane0EpochTicket, InputId::HostMic, impulse(64));
         CHECK(firstNonzero(lane0Survives) == 17); // Lane 0 history intact.
     }
 
@@ -215,15 +235,17 @@ int main() {
         ListenerDelaySession session;
         CHECK(session.configure(0, trusted(1), 31, delayPlan(37), bindings(InputId::HostMic, InputId::HostMic)));
         const auto epoch = session.epoch(0);
+        const auto ticket = session.currentTicket(0);
         std::vector<Frame> half(20, Frame{0.0f, 0.0f});
-        CHECK(session.process(0, epoch, InputId::HostMic, 1, 3, impulse(20), half));
+        CHECK(session.process(0, ticket, InputId::HostMic, 1, 3, impulse(20), half));
         // Invalid mask update is refused without clearing epoch/history.
         CHECK(!session.setOpenMask(0, 32));
         CHECK(!session.setOpenMask(2, 31));
         CHECK(!session.beginEpoch(9));
         CHECK(session.epoch(0) == epoch);
+        CHECK(session.currentTicket(0) == ticket);
         CHECK(session.openMask(0) == 31 && session.allowedMask(0) == 31);
-        const auto tail = run(session, 0, epoch, InputId::HostMic, impulse(64));
+        const auto tail = run(session, 0, ticket, InputId::HostMic, impulse(64));
         CHECK(firstNonzero(tail) == 17); // History survived refusals.
         // Unchanged mask is an accepted no-op and does not clear history.
         CHECK(session.setOpenMask(0, 31));
@@ -236,24 +258,28 @@ int main() {
         ListenerDelaySession session;
         CHECK(session.configure(0, trusted(1), 31, delayPlan(37), bindings(InputId::HostMic, InputId::HostMic)));
         const auto epoch = session.epoch(0);
+        const auto ticket = session.currentTicket(0);
+        CHECK(ticket.epoch == epoch);
         std::vector<Frame> out(4, Frame{9.0f, 9.0f});
-        CHECK(!session.process(0, epoch, InputId::HostMic, 1, 9, impulse(4), out));
+        CHECK(!session.process(0, ticket, InputId::HostMic, 1, 9, impulse(4), out));
         CHECK(out[0].l == 9.0f && out[3].r == 9.0f);
-        CHECK(!session.process(0, epoch, InputId::HostMic, 1, 3,
+        CHECK(!session.process(0, ticket, InputId::HostMic, 1, 3,
                                impulse(4), std::span<Frame>(out.data(), 3)));
         CHECK(out[0].l == 9.0f && out[3].r == 9.0f);
         // In-place processing also works through the session.
         std::vector<Frame> inplace = impulse(64);
-        CHECK(session.process(0, epoch, InputId::HostMic, 1, 3,
+        CHECK(session.process(0, ticket, InputId::HostMic, 1, 3,
                               std::span<const Frame>(inplace.data(), inplace.size()),
                               std::span<Frame>(inplace.data(), inplace.size())));
         CHECK(firstNonzero(inplace) == 37);
         // In-place refusal (excluded source on L2) leaves caller storage untouched.
         CHECK(session.configure(1, trusted(2), 31, delayPlan(37), bindings(InputId::HostMic, InputId::HostMic)));
         const auto lane1Epoch = session.epoch(1);
+        const auto lane1Ticket = session.currentTicket(1);
+        CHECK(lane1Ticket.epoch == lane1Epoch);
         std::vector<Frame> untrusted = impulse(8);
         const auto snapshot = untrusted;
-        CHECK(!session.process(1, lane1Epoch, InputId::PlayerTrack, 1, 3,
+        CHECK(!session.process(1, lane1Ticket, InputId::PlayerTrack, 1, 3,
                                std::span<const Frame>(untrusted.data(), untrusted.size()),
                                std::span<Frame>(untrusted.data(), untrusted.size())));
         CHECK(equalFrames(untrusted, snapshot));
@@ -268,38 +294,42 @@ int main() {
         const auto mixed = bindings(InputId::HostMic, InputId::PhoneMic);
         CHECK(session.configure(0, trusted(1), 31, plan37, mixed));
         const auto epoch = session.epoch(0);
+        const auto ticket = session.currentTicket(0);
+        CHECK(ticket.epoch == epoch);
 
         // Positive: each bound edge accepts its own source and delay.
-        const auto hostDry = run(session, 0, epoch, InputId::HostMic, impulse(64));
+        const auto hostDry = run(session, 0, ticket, InputId::HostMic, impulse(64));
         CHECK(firstNonzero(hostDry) == 37); // 1->3 carries the hard delay.
         std::vector<Frame> phoneOut(8, Frame{0.0f, 0.0f});
-        CHECK(session.process(0, epoch, InputId::PhoneMic, 2, 3, impulse(8), phoneOut));
+        CHECK(session.process(0, ticket, InputId::PhoneMic, 2, 3, impulse(8), phoneOut));
         CHECK(firstNonzero(phoneOut) == 0); // 2->3 is transparent.
 
         // Negative: a different allowed source cannot use that edge.
         std::vector<Frame> refused(8, Frame{9.0f, 9.0f});
-        CHECK(!session.process(0, epoch, InputId::PhoneMic, 1, 3, impulse(8), refused));
+        CHECK(!session.process(0, ticket, InputId::PhoneMic, 1, 3, impulse(8), refused));
         CHECK(refused[0].l == 9.0f && refused[7].r == 9.0f);
-        CHECK(!session.process(0, epoch, InputId::HostMic, 2, 3, impulse(8), refused));
+        CHECK(!session.process(0, ticket, InputId::HostMic, 2, 3, impulse(8), refused));
         CHECK(refused[0].l == 9.0f && refused[7].r == 9.0f);
         // Synthetic fake source: valid but unbound TabletMic cannot borrow
         // either edge's identity, history or output slot.
-        CHECK(!session.process(0, epoch, InputId::TabletMic, 1, 3, impulse(8), refused));
+        CHECK(!session.process(0, ticket, InputId::TabletMic, 1, 3, impulse(8), refused));
         CHECK(refused[0].l == 9.0f && refused[7].r == 9.0f);
-        CHECK(!session.process(0, epoch, InputId::TabletMic, 2, 3, impulse(8), refused));
+        CHECK(!session.process(0, ticket, InputId::TabletMic, 2, 3, impulse(8), refused));
         CHECK(refused[0].l == 9.0f && refused[7].r == 9.0f);
 
         // Refused calls neither write nor drain history: after half-delay on
         // the bound edge, a fake pulse attempt leaves the original tail at 17.
         CHECK(session.beginEpoch(0));
         const auto freshEpoch = session.epoch(0);
+        const auto freshTicket = session.currentTicket(0);
+        CHECK(freshTicket.epoch == freshEpoch && freshTicket != ticket);
         std::vector<Frame> halfOut(20, Frame{0.0f, 0.0f});
-        CHECK(session.process(0, freshEpoch, InputId::HostMic, 1, 3, impulse(20), halfOut));
+        CHECK(session.process(0, freshTicket, InputId::HostMic, 1, 3, impulse(20), halfOut));
         CHECK(firstNonzero(halfOut) == -1);
         std::vector<Frame> fakeOut(20, Frame{9.0f, 9.0f});
-        CHECK(!session.process(0, freshEpoch, InputId::TabletMic, 1, 3, impulse(20), fakeOut));
+        CHECK(!session.process(0, freshTicket, InputId::TabletMic, 1, 3, impulse(20), fakeOut));
         CHECK(fakeOut[0].l == 9.0f && fakeOut[19].r == 9.0f);
-        const auto tail = run(session, 0, freshEpoch, InputId::HostMic, impulse(64));
+        const auto tail = run(session, 0, freshTicket, InputId::HostMic, impulse(64));
         CHECK(firstNonzero(tail) == 17);
 
         // Excluded source attribution is rejected on L2 (PlayerTrack excluded).
@@ -312,9 +342,9 @@ int main() {
         ListenerDelaySession partial;
         const std::vector<Binding> onlyDelayed = {{1, 3, InputId::HostMic}};
         CHECK(partial.configure(0, trusted(1), 31, plan37, onlyDelayed));
-        const auto partialEpoch = partial.epoch(0);
+        const auto partialTicket = partial.currentTicket(0);
         std::vector<Frame> partialOut(4, Frame{9.0f, 9.0f});
-        CHECK(!partial.process(0, partialEpoch, InputId::HostMic, 2, 3, impulse(4), partialOut));
+        CHECK(!partial.process(0, partialTicket, InputId::HostMic, 2, 3, impulse(4), partialOut));
         CHECK(partialOut[0].l == 9.0f && partialOut[3].r == 9.0f);
 
         // Ambiguous or invalid bindings reject configure without disturbing
@@ -322,8 +352,9 @@ int main() {
         ListenerDelaySession guard;
         CHECK(guard.configure(0, trusted(1), 31, plan37, mixed));
         const auto guardEpoch = guard.epoch(0);
+        const auto guardTicket = guard.currentTicket(0);
         std::vector<Frame> guardHalf(20, Frame{0.0f, 0.0f});
-        CHECK(guard.process(0, guardEpoch, InputId::HostMic, 1, 3, impulse(20), guardHalf));
+        CHECK(guard.process(0, guardTicket, InputId::HostMic, 1, 3, impulse(20), guardHalf));
         const std::vector<Binding> duplicateEdge = {
             {1, 3, InputId::HostMic}, {1, 3, InputId::PhoneMic}, {2, 3, InputId::HostMic}};
         const std::vector<Binding> unknownEdge = {
@@ -336,11 +367,62 @@ int main() {
         CHECK(!guard.configure(0, trusted(1), 31, plan37, badSource));
         CHECK(!guard.configure(0, trusted(1), 31, plan37, missingCompensation));
         CHECK(guard.epoch(0) == guardEpoch);
-        const auto guardTail = run(guard, 0, guardEpoch, InputId::HostMic, impulse(64));
+        CHECK(guard.currentTicket(0) == guardTicket);
+        const auto guardTail = run(guard, 0, guardTicket, InputId::HostMic, impulse(64));
         CHECK(firstNonzero(guardTail) == 17);
         std::vector<Frame> guardRefused(8, Frame{9.0f, 9.0f});
-        CHECK(!guard.process(0, guardEpoch, InputId::PhoneMic, 1, 3, impulse(8), guardRefused));
+        CHECK(!guard.process(0, guardTicket, InputId::PhoneMic, 1, 3, impulse(8), guardRefused));
         CHECK(guardRefused[0].l == 9.0f && guardRefused[7].r == 9.0f);
+    }
+
+    // Owner-bound tickets distinguish independent sessions that share the
+    // same lane/epoch, reject stale tickets, and preserve independent
+    // synthetic pulses and histories on normal same-owner processing.
+    {
+        ListenerDelaySession a, b;
+        const auto plan37 = delayPlan(37);
+        const auto plan11 = delayPlan(11);
+        CHECK(a.configure(0, trusted(1), 31, plan37, bindings(InputId::HostMic, InputId::HostMic)));
+        CHECK(b.configure(0, trusted(1), 31, plan11, bindings(InputId::HostMic, InputId::HostMic)));
+        const auto ticketA = a.currentTicket(0);
+        const auto ticketB = b.currentTicket(0);
+        CHECK(ticketA.valid() && ticketB.valid());
+        CHECK(ticketA.epoch == 1 && ticketB.epoch == 1);
+        CHECK(ticketA.lane == 0 && ticketB.lane == 0);
+        CHECK(ticketA.owner != 0 && ticketB.owner != 0 && ticketA.owner != ticketB.owner);
+        CHECK(ticketA != ticketB);
+
+        // Foreign tickets are refused with output untouched and no history.
+        std::vector<Frame> untouched(8, Frame{9.0f, 9.0f});
+        CHECK(!a.process(0, ticketB, InputId::HostMic, 1, 3, impulse(8), untouched));
+        CHECK(untouched[0].l == 9.0f && untouched[7].r == 9.0f);
+        CHECK(!b.process(0, ticketA, InputId::HostMic, 1, 3, impulse(8), untouched));
+        CHECK(untouched[0].l == 9.0f && untouched[7].r == 9.0f);
+
+        // Each owner still processes its own distinct pulse and delay.
+        const auto outA = run(a, 0, ticketA, InputId::HostMic, impulse(64));
+        CHECK(firstNonzero(outA) == 37);
+        std::vector<Frame> pulseB(64, Frame{0.0f, 0.0f});
+        pulseB[0] = Frame{-0.75f, 0.25f};
+        const auto outB = run(b, 0, ticketB, InputId::HostMic, pulseB);
+        CHECK(firstNonzero(outB) == 11);
+        CHECK(outB[11].l == -0.75f && outB[11].r == 0.25f);
+
+        // Same owner: beginEpoch retires the old ticket and fresh works.
+        const auto oldA = a.currentTicket(0);
+        CHECK(a.beginEpoch(0));
+        const auto freshA = a.currentTicket(0);
+        CHECK(freshA != oldA && freshA.owner == oldA.owner &&
+              freshA.epoch == oldA.epoch + 1);
+        std::vector<Frame> stale(8, Frame{9.0f, 9.0f});
+        CHECK(!a.process(0, oldA, InputId::HostMic, 1, 3, impulse(8), stale));
+        CHECK(stale[0].l == 9.0f && stale[7].r == 9.0f);
+        const auto freshOutA = run(a, 0, freshA, InputId::HostMic, impulse(64));
+        CHECK(firstNonzero(freshOutA) == 37);
+
+        // Owner B's history and processing are unaffected by A's reset.
+        const auto outBAgain = run(b, 0, ticketB, InputId::HostMic, impulse(64));
+        CHECK(firstNonzero(outBAgain) == 11);
     }
 
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }

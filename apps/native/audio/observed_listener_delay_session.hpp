@@ -18,7 +18,12 @@
 // There is no setOpenMask() or raw caller-mask configuration entry point.
 //
 // Authority: explicit per-lane monotonic control versions assigned by the
-// single control owner, NOT Matrix recency or the underlying epoch.
+// single control owner, NOT Matrix recency or the underlying epoch alone.
+// The underlying ListenerDelaySession also owns a process-wide, never-reused
+// owner id (saturating allocation; exhaustion fails closed) and binds it
+// with lane and epoch into each Ticket. process() requires the exact current
+// ticket; a foreign session's ticket, a stale ticket or the other lane's
+// ticket is refused with scalar-only checks (no lock or allocation).
 //
 //   * Every configure() carries an explicit controlVersion. The old
 //     version-less form is intentionally removed so a caller cannot bypass
@@ -43,14 +48,17 @@
 // lane slot, any failed or stale/duplicate configure() explicitly invalidates
 // that lane, resets its history (advancing its epoch) while leaving the other
 // lane's configuration, epoch and history untouched. Invalidation uses only
-// the underlying session's per-lane beginEpoch(), so no frozen API changes
-// are required. process() is refused for an invalidated lane even if the
-// caller presents its latest epoch.
+// the underlying session's per-lane beginEpoch(); the wrapper stops issuing
+// tickets for the lane, and process() is refused for an invalidated lane even
+// if the caller presents a ticket with the underlying current epoch.
 //
 // Exactly one control owner calls configure()/beginEpoch()/process(); no locks
-// or atomics are added. Copying or moving the adapter is disabled so two
-// wrappers cannot alias one lane state. The high-water marks are in-memory only
-// for the lifetime of this adapter instance; a new instance starts fresh.
+// or atomics are added to this adapter or its process path. The underlying
+// session allocates its non-reused owner id once at construction from a
+// saturating atomic counter; exhaustion fails closed. Copying or moving the
+// adapter is disabled so two wrappers cannot alias one lane state. The
+// high-water marks are in-memory only for the lifetime of this adapter
+// instance; a new instance starts fresh.
 #include "listener_delay_session.hpp"
 #include "listener_policy_parity.hpp"
 
@@ -65,6 +73,7 @@ class ObservedListenerDelaySession {
 public:
     static constexpr std::size_t kLaneCount = ListenerDelaySession::kLaneCount;
     using Epoch = ListenerDelaySession::Epoch;
+    using Ticket = ListenerDelaySession::Ticket;
     using ControlVersion = std::uint64_t;
     using EdgeSourceBinding = ListenerDelaySession::EdgeSourceBinding;
 
@@ -116,20 +125,29 @@ public:
         return session_.beginEpoch(slot);
     }
 
-    // Process one edge under the current epoch of an active lane. A stale,
-    // invalidated or otherwise rejected call publishes nothing.
-    bool process(unsigned slot, Epoch expectedEpoch,
+    // Process one edge under the current owner-bound ticket of an active
+    // lane. A foreign session ticket, stale ticket, other lane's ticket,
+    // invalidated lane or otherwise rejected call publishes nothing.
+    bool process(unsigned slot, const Ticket& expectedTicket,
                  listener_provenance::InputId source, unsigned from, unsigned to,
                  std::span<const Frame> input, std::span<Frame> output) noexcept {
         if (slot >= kLaneCount || !active_[slot]) return false;
-        return session_.process(slot, expectedEpoch, source, from, to, input, output);
+        return session_.process(slot, expectedTicket, source, from, to, input, output);
     }
 
     bool configured(unsigned slot) const noexcept {
         return slot < kLaneCount && active_[slot] && session_.configured(slot);
     }
+    // Diagnostic epoch value only; process() accepts only currentTicket().
     Epoch epoch(unsigned slot) const noexcept {
         return slot < kLaneCount ? session_.epoch(slot) : 0;
+    }
+    // Current owner-bound ticket, only while this adapter has an active
+    // authorization for the lane. Invalidated or unconfigured lanes issue
+    // no ticket (invalid default), so an inactive lane cannot be replayed.
+    Ticket currentTicket(unsigned slot) const noexcept {
+        if (slot >= kLaneCount || !active_[slot]) return Ticket{};
+        return session_.currentTicket(slot);
     }
     // Highest controlVersion accepted or rejected as new for this lane
     // (0 before any explicit command). Never moves for stale/duplicate calls.

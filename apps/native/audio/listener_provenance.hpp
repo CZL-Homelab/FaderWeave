@@ -7,6 +7,7 @@
 // no audio samples enter this model. Source identity is the explicit
 // InputId enum below; a display name can never authorize a route.
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -186,6 +187,19 @@ struct TraceResult {
 
 namespace detail {
 
+// Saturating process-wide owner allocation: hands out ids 1..UINT64_MAX-1
+// via CAS and returns 0 (never issued) once exhausted, so an owner id is
+// never reused for another instance. Called only from constructors.
+inline std::uint64_t nextOwnerId() noexcept {
+    static std::atomic<std::uint64_t> counter{1};
+    std::uint64_t current = counter.load(std::memory_order_relaxed);
+    while (current != std::numeric_limits<std::uint64_t>::max()) {
+        if (counter.compare_exchange_weak(current, current + 1, std::memory_order_relaxed))
+            return current;
+    }
+    return 0;
+}
+
 struct Evaluation {
     unsigned audio = 0;
     unsigned triggers = 0;
@@ -324,13 +338,29 @@ inline TraceResult trace(const Graph& graph, const ListenerConfig& config,
 // trusted probe/rehearsal configuration. begin() and reset() both start
 // a NEW generation: nextFrame returns to 0 and every accepted-frame and
 // closed-history entry from the previous generation is discarded, so
-// stale history can never leak into a new generation. Copying or moving
-// would duplicate the live generation, frame position and history, so
-// the clock is single-owner and cannot be cloned or moved.
+// stale history can never leak into a new generation.
+//
+// A generation scalar alone is not a ticket: two independent clocks can
+// both begin at generation 1. Each clock therefore owns a process-wide,
+// never-reused owner id (saturating allocation; exhaustion fails closed),
+// and begin()/reset() return a Ticket binding both owner and generation.
+// query() and accept() require this clock's current ticket, so a foreign
+// owner's ticket or an old generation ticket is refused without recording
+// or advancing state. The checks are scalar-only with no lock or
+// allocation. Copying or moving would duplicate the live owner,
+// generation, frame position and history, so the clock is single-owner
+// and cannot be cloned or moved.
 class ListenerClock {
 public:
+    struct Ticket {
+        std::uint64_t owner = 0;      // Issuing clock; 0 = unissued/exhausted.
+        std::uint64_t generation = 0; // 0 = never begun.
+        bool valid() const noexcept { return owner != 0 && generation != 0; }
+        bool operator==(const Ticket&) const = default;
+    };
+
     ListenerClock(unsigned listener, bool probe, bool rehearsal) noexcept
-        : listener_(listener), probe_(probe), rehearsal_(rehearsal) {}
+        : owner_(detail::nextOwnerId()), listener_(listener), probe_(probe), rehearsal_(rehearsal) {}
     ListenerClock(const ListenerClock&) = delete;
     ListenerClock& operator=(const ListenerClock&) = delete;
     ListenerClock(ListenerClock&&) = delete;
@@ -351,11 +381,12 @@ public:
     const std::array<unsigned, kMaxNodes>& closedHistory() const noexcept { return closedHistory_; }
     unsigned closedHistoryCount() const noexcept { return closedHistoryCount_; }
 
-    std::uint64_t begin() noexcept {
-        if (generation_ == std::numeric_limits<std::uint64_t>::max()) {
-            // Generation space exhausted: refuse a new generation.
+    Ticket begin() noexcept {
+        if (owner_ == 0 ||
+            generation_ == std::numeric_limits<std::uint64_t>::max()) {
+            // Owner or generation space exhausted: fail closed, no new ticket.
             active_ = false;
-            return generation_;
+            return Ticket{};
         }
         ++generation_;
         active_ = true;
@@ -365,15 +396,19 @@ public:
         acceptedRanges_ = 0;
         closedHistoryCount_ = 0;
         closedHistory_.fill(0);
-        return generation_;
+        return Ticket{owner_, generation_};
     }
 
-    std::uint64_t reset() noexcept { return begin(); }
+    Ticket reset() noexcept { return begin(); }
 
     // Accept only a contiguous, in-order, non-duplicate, non-empty range
-    // for the current generation. Any refusal leaves state untouched.
-    bool accept(std::uint64_t firstFrame, std::uint64_t count, unsigned inputMask) noexcept {
-        if (!active_ || !trusted() || count == 0 || inputMask > kInputMask) return false;
+    // for this clock's current ticket. A foreign owner ticket, a stale
+    // generation ticket or any refusal leaves state untouched.
+    bool accept(const Ticket& ticket, std::uint64_t firstFrame, std::uint64_t count,
+                unsigned inputMask) noexcept {
+        if (!active_ || !trusted() || !ticket.valid() ||
+            ticket.owner != owner_ || ticket.generation != generation_ ||
+            count == 0 || inputMask > kInputMask) return false;
         if (firstFrame != nextFrame_) return false; // Gap, backward or duplicate.
         if (count > std::numeric_limits<std::uint64_t>::max() - firstFrame) return false; // Overflow.
         nextFrame_ = firstFrame + count;
@@ -383,13 +418,15 @@ public:
         return true;
     }
 
-    // Trace tied to the current generation. A stale generation, an
-    // unbegun clock, or an untrusted configuration fails closed with an
-    // empty, invalid result and records nothing. Only a valid trace
-    // records its closed nodes into this generation's history.
-    TraceResult query(std::uint64_t generation, const Graph& graph, unsigned openMask,
+    // Trace tied to this clock's current ticket. A foreign owner ticket,
+    // a stale generation ticket, an unbegun clock, or an untrusted
+    // configuration fails closed with an empty, invalid result and
+    // records nothing. Only a valid trace records its closed nodes into
+    // this generation's history.
+    TraceResult query(const Ticket& ticket, const Graph& graph, unsigned openMask,
                       unsigned output) noexcept {
-        if (!active_ || generation != generation_ || !trusted()) return TraceResult{};
+        if (!active_ || !ticket.valid() || ticket.owner != owner_ ||
+            ticket.generation != generation_ || !trusted()) return TraceResult{};
         TraceResult result = traceGraph(graph, config(), openMask, output);
         if (!result.valid) return result;
         for (unsigned i = 0; i < result.closedCount; ++i) {
@@ -401,6 +438,7 @@ public:
     }
 
 private:
+    std::uint64_t owner_ = 0; // Assigned once; never reused; 0 = exhausted.
     unsigned listener_ = 0;
     bool probe_ = false;
     bool rehearsal_ = false;
