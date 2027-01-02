@@ -25,10 +25,17 @@
 // the native maxSyncFrames bound before replacing active matrix output
 // alignments. The single-output form updates one output; the staged batch
 // form validates every distinct target first, builds one fixed-size local
-// Matrix candidate without allocation, and commits all targets with one
-// assignment. Any stale, foreign, tampered, invalid, duplicate or conflicting
-// target leaves the original Matrix untouched, so the previous native
-// configuration stays authoritative.
+// Matrix candidate from the caller's current Matrix without allocation, and
+// commits all targets with one assignment. Any stale, foreign, tampered,
+// invalid, duplicate or conflicting target leaves the original Matrix
+// untouched, so the previous native configuration stays authoritative.
+//
+// A receipt authorizes one approved plan snapshot; it is not a snapshot of
+// the Matrix. Projection is a single synchronous control-owner call: the
+// caller's current Matrix is sampled once, external legal updates to
+// non-target fields/outputs are preserved, and callers must supply targets
+// derived from that current Matrix rather than a cached prior projection.
+// Concurrent Matrix writers are outside this contract.
 #include "mixer.hpp"
 #include "observed_listener_delay_session.hpp"
 
@@ -227,10 +234,13 @@ public:
     // maxSyncFrames with storage present for a non-zero delay. Duplicate or
     // conflicting targets for the same output reject the whole batch. After
     // all targets validate, one local fixed-size Matrix candidate is copied
-    // and updated, then assigned once to the caller's Matrix; validation and
-    // the commit never allocate. This is control-thread staging only, not an
-    // audio-thread guarantee and not production wiring. Any rejection leaves
-    // the original Matrix, previous native alignment and history untouched.
+    // from the caller's current Matrix and updated, then assigned once to the
+    // caller's Matrix; validation and the commit never allocate. This is
+    // control-thread staging only, not an audio-thread guarantee and not
+    // production wiring. Any rejection leaves the original Matrix, previous
+    // native alignment and history untouched. Legal updates already present
+    // in the current Matrix outside the explicit target outputs are carried
+    // into the candidate unchanged; no earlier staged copy is cached here.
     bool projectNativeAlignments(
         fw::Matrix& matrix, const PlanReceipt& receipt,
         std::span<const NativeAlignmentTarget> targets) const noexcept {

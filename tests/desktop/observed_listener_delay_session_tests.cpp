@@ -2142,6 +2142,93 @@ int main() {
               dual.configured(1));
     }
 
+    // Staged projection is a synchronous current-Matrix transaction: a legal
+    // external update made after the receipt/targets were obtained (peer lane
+    // projection, native alignment replacement and unrelated matrix fields)
+    // is sampled into the candidate and preserved on every non-target field.
+    // The same current receipt/targets then commit only their explicit
+    // outputs, and an old receipt remains refused after plan replacement.
+    {
+        using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+        const auto dualJoin = LA::compute(
+            {nd(1, NodeClass::passthrough), nd(2, NodeClass::processing, 29),
+             nd(3, NodeClass::passthrough), nd(4, NodeClass::processing, 7),
+             nd(5, NodeClass::passthrough)},
+            {{1, 3}, {2, 3}, {1, 5}, {4, 5}});
+        const std::vector<Binding> bindings{
+            {1, 3, InputId::HostMic}, {2, 3, InputId::HostMic},
+            {1, 5, InputId::HostMic}, {4, 5, InputId::HostMic}};
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        open(matrix, InputId::HostMic, 2);
+        open(matrix, InputId::PhoneMic, 2);
+        matrix.modes[3] = BusMode::swap;
+        ObservedListenerDelaySession dual;
+        Scope target(1, dual, 0), peer(2, dual, 1);
+        CHECK(target.beginClock() && peer.beginClock());
+        CHECK(target.configureApproved(1, matrix, dualJoin, bindings));
+        CHECK(peer.configureApproved(1, matrix, delayPlan(13),
+                                     bindBoth(InputId::HostMic)));
+        const auto targetReceipt = target.planReceipt();
+        const auto peerReceipt = peer.planReceipt();
+        CHECK(targetReceipt.valid() && peerReceipt.valid());
+
+        auto targetBank0 = std::make_unique<SyncBank>();
+        auto targetBank1 = std::make_unique<SyncBank>();
+        auto peerBank = std::make_unique<SyncBank>();
+        auto nativeBank = std::make_unique<SyncBank>();
+        Matrix native = matrix;
+        native.alignment[0] = {3, nativeBank.get(), false};
+        native.alignment[3] = {5, nativeBank.get(), true};
+        const Scope::NativeAlignmentTarget targets[]{
+            {0, 1, 3, targetBank0.get()}, {1, 1, 5, targetBank1.get()}};
+
+        // External legal updates after the target receipt and target list
+        // were obtained: peer lane projects output 2, native alignment 3 is
+        // replaced, and unrelated Matrix fields are edited.
+        CHECK(peer.projectNativeAlignment(native, peerReceipt, 2, 1, 3,
+                                          peerBank.get()));
+        native.alignment[3] = {9, nativeBank.get(), false};
+        native.sends[4][1] = {0.25f, 0.5f};
+        native.modes[1] = BusMode::mono;
+        native.restart[2][0] = true;
+        const auto externalOnly = native;
+
+        CHECK(target.projectNativeAlignments(native, targetReceipt, targets));
+        CHECK(native.alignment[0].frames == 29 &&
+              native.alignment[0].storage == targetBank0.get() &&
+              native.alignment[0].reset &&
+              native.alignment[1].frames == 7 &&
+              native.alignment[1].storage == targetBank1.get() &&
+              native.alignment[1].reset);
+        CHECK(native.alignment[2].frames == 13 &&
+              native.alignment[2].storage == peerBank.get() &&
+              native.alignment[2].reset &&
+              native.alignment[3].frames == 9 &&
+              native.alignment[3].storage == nativeBank.get() &&
+              !native.alignment[3].reset);
+        CHECK(native.sends[4][1].l == externalOnly.sends[4][1].l &&
+              native.sends[4][1].r == externalOnly.sends[4][1].r &&
+              native.modes[1] == BusMode::mono &&
+              native.restart[2][0]);
+
+        // A plan replacement invalidates the old receipt; the current Matrix
+        // (already externally updated) stays untouched on refusal.
+        const auto committed = native;
+        const auto replacement = LA::compute(
+            {nd(1, NodeClass::passthrough), nd(2, NodeClass::processing, 17),
+             nd(3, NodeClass::passthrough)},
+            {{1, 3}, {2, 3}});
+        CHECK(target.configureApproved(2, matrix, replacement,
+                                       bindBoth(InputId::HostMic)));
+        CHECK(!target.projectNativeAlignments(native, targetReceipt, targets));
+        for (unsigned i = 0; i < maxOutputs; ++i)
+            CHECK(native.alignment[i].frames == committed.alignment[i].frames &&
+                  native.alignment[i].storage == committed.alignment[i].storage &&
+                  native.alignment[i].reset == committed.alignment[i].reset);
+        CHECK(native.modes[1] == BusMode::mono && native.restart[2][0]);
+    }
+
     // Bounded control/projection path: read-only receipt/budget queries,
     // compensation lookup, single and staged batch projection and one planned
     // edge process perform no heap allocation (assertion uses the same
