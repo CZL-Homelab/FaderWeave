@@ -1231,6 +1231,148 @@ int main() {
               session.epoch(1) == lane1Epoch);
     }
 
+
+    // Approved-plan receipts: two lanes in one observed session share the
+    // same numeric clock generation, lane epoch and legal edge set, but each
+    // accepted plan snapshot owns a distinct receipt. Compensation and
+    // processing derive only from that lane's approved plan; a tampered or
+    // cross-lane receipt, an illegal edge or a changed plan snapshot fails
+    // closed without publishing or consuming peer history.
+    {
+        using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+        const auto dualJoin = [](unsigned first, unsigned second) {
+            return LA::compute(
+                {nd(1, NodeClass::passthrough), nd(2, NodeClass::processing, first),
+                 nd(3, NodeClass::passthrough), nd(4, NodeClass::processing, second),
+                 nd(5, NodeClass::passthrough)},
+                {{1, 3}, {2, 3}, {1, 5}, {4, 5}});
+        };
+        const auto bindDual = [](InputId source) {
+            return std::vector<Binding>{
+                {1, 3, source}, {2, 3, source}, {1, 5, source}, {4, 5, source}};
+        };
+        Matrix matrix = probeMatrix();
+        open(matrix, InputId::HostMic, 1);
+        open(matrix, InputId::HostMic, 2);
+        ObservedListenerDelaySession dual;
+        Scope l1(1, dual, 0), l2(2, dual, 1);
+        CHECK(l1.beginClock() && l2.beginClock());
+        CHECK(l1.clockTicket().generation == 1 &&
+              l2.clockTicket().generation == 1);
+        const auto plan0 = dualJoin(37, 11);
+        const auto plan1 = dualJoin(11, 5);
+        CHECK(plan0.ok() && plan1.ok());
+        CHECK(l1.configureApproved(6, matrix, plan0, bindDual(InputId::HostMic)));
+        CHECK(l2.configureApproved(4, matrix, plan1, bindDual(InputId::HostMic)));
+        const auto receipt0 = l1.planReceipt();
+        const auto receipt1 = l2.planReceipt();
+        CHECK(receipt0.valid() && receipt1.valid());
+        CHECK(receipt0.planOwner != 0 && receipt1.planOwner != 0 &&
+              receipt0.planOwner != receipt1.planOwner);
+        CHECK(receipt0.clock.generation == 1 &&
+              receipt1.clock.generation == 1);
+        CHECK(receipt0.lane.epoch == 1 && receipt1.lane.epoch == 1);
+        CHECK(receipt0.lane.lane == 0 && receipt1.lane.lane == 1);
+        CHECK(receipt0.listener == 1 && receipt1.listener == 2);
+
+        unsigned frames = 999;
+        CHECK(l1.compensation(receipt0, 1, 3, frames) && frames == 37);
+        CHECK(l1.compensation(receipt0, 1, 5, frames) && frames == 11);
+        CHECK(l1.compensation(receipt0, 2, 3, frames) && frames == 0); // Legal zero.
+        CHECK(l1.compensation(receipt0, 4, 5, frames) && frames == 0);
+        CHECK(!l1.compensation(receipt0, 3, 5, frames)); // Unknown edge.
+        CHECK(l2.compensation(receipt1, 1, 3, frames) && frames == 11);
+        CHECK(l2.compensation(receipt1, 1, 5, frames) && frames == 5);
+        // Cross-lane plan receipts are refused even with equal legal edges.
+        CHECK(!l1.compensation(receipt1, 1, 3, frames));
+        CHECK(!l2.compensation(receipt0, 1, 3, frames));
+        // Caller-tampered receipt fields are refused without touching state.
+        auto tampered = receipt0;
+        tampered.planOwner = receipt1.planOwner;
+        CHECK(!l1.compensation(tampered, 1, 3, frames));
+        auto tamperedOut = std::vector<Frame>(8, Frame{9.0f, 9.0f});
+        CHECK(!l1.processPlanned(tampered, InputId::HostMic, 1, 3,
+                                 impulse(8), tamperedOut));
+        CHECK(tamperedOut.front().l == 9.0f && tamperedOut.back().r == 9.0f);
+        tampered = receipt0;
+        tampered.lane.epoch = 2;
+        CHECK(!l1.compensation(tampered, 1, 3, frames));
+        tampered = receipt0;
+        tampered.listener = 2;
+        CHECK(!l1.compensation(tampered, 1, 3, frames));
+
+        // Stage independent pending pulses on both lanes through plan
+        // receipts, then verify refused cross-lane/illegal calls did not
+        // drain either lane's history.
+        std::vector<Frame> pending0(10, Frame{0.0f, 0.0f});
+        pending0[0] = Frame{1.0f, 0.5f};
+        CHECK(l1.processPlanned(receipt0, InputId::HostMic, 1, 3,
+                                pending0, pending0));
+        CHECK(firstNonzero(pending0) == -1);
+        std::vector<Frame> pending1(2, Frame{0.0f, 0.0f});
+        pending1[0] = Frame{-0.75f, 0.25f};
+        CHECK(l2.processPlanned(receipt1, InputId::HostMic, 1, 5,
+                                pending1, pending1));
+        CHECK(firstNonzero(pending1) == -1);
+
+        std::vector<Frame> refused(8, Frame{9.0f, 9.0f});
+        CHECK(!l1.processPlanned(receipt1, InputId::HostMic, 1, 3,
+                                 impulse(8), refused));
+        CHECK(!l1.processPlanned(receipt0, InputId::HostMic, 3, 5,
+                                 impulse(8), refused));
+        CHECK(!l1.processPlanned(receipt0, InputId::HostMic, 2, 3,
+                                 std::span<const Frame>(refused.data(), 4),
+                                 std::span<Frame>(refused.data() + 2, 4))); // Overlap.
+        CHECK(refused.front().l == 9.0f && refused.back().r == 9.0f);
+
+        // Legal zero edge through the receipt is transparent; pending delayed
+        // history on edge 1->3 still emerges at exact frame 27 (37 - 10).
+        auto zero = impulse(6);
+        std::vector<Frame> zeroOut(6, Frame{0.0f, 0.0f});
+        CHECK(l1.processPlanned(receipt0, InputId::HostMic, 2, 3, zero, zeroOut));
+        CHECK(sameFrames(zeroOut, zero));
+        auto tail0 = std::vector<Frame>(40, Frame{0.0f, 0.0f});
+        std::vector<Frame> tail0Out(40, Frame{0.0f, 0.0f});
+        CHECK(l1.processPlanned(receipt0, InputId::HostMic, 1, 3, tail0, tail0Out));
+        CHECK(firstNonzero(tail0Out) == 27);
+        CHECK(tail0Out[27].l == 1.0f && tail0Out[27].r == 0.5f);
+        auto tail1 = std::vector<Frame>(16, Frame{0.0f, 0.0f});
+        std::vector<Frame> tail1Out(16, Frame{0.0f, 0.0f});
+        CHECK(l2.processPlanned(receipt1, InputId::HostMic, 1, 5, tail1, tail1Out));
+        CHECK(firstNonzero(tail1Out) == 3); // 5 - 2 pending frames.
+        CHECK(tail1Out[3].l == -0.75f && tail1Out[3].r == 0.25f);
+
+        // Stage fresh peer history, replace only lane 0 with a new approved
+        // plan snapshot: the old receipt is refused and its old tail never
+        // leaks, while lane 1's receipt, epoch and pending history survive.
+        std::vector<Frame> peerPending(4, Frame{0.0f, 0.0f});
+        peerPending[0] = Frame{0.75f, -0.25f};
+        CHECK(l2.processPlanned(receipt1, InputId::HostMic, 1, 5,
+                                peerPending, peerPending));
+        const auto replacement = dualJoin(23, 7);
+        CHECK(l1.configureApproved(7, matrix, replacement,
+                                   bindDual(InputId::HostMic)));
+        const auto receipt0b = l1.planReceipt();
+        CHECK(receipt0b.valid() && receipt0b.clock == receipt0.clock &&
+              receipt0b.lane.lane == receipt0.lane.lane &&
+              receipt0b.planOwner != receipt0.planOwner);
+        CHECK(!l1.compensation(receipt0, 23, 7, frames));
+        CHECK(l1.compensation(receipt0b, 1, 3, frames) && frames == 23);
+        CHECK(l1.compensation(receipt0b, 1, 5, frames) && frames == 7);
+        std::vector<Frame> oldRefused(8, Frame{9.0f, 9.0f});
+        CHECK(!l1.processPlanned(receipt0, InputId::HostMic, 1, 3,
+                                 impulse(8), oldRefused));
+        CHECK(oldRefused.front().l == 9.0f && oldRefused.back().r == 9.0f);
+        auto fresh = run(dual, 0, receipt0b.lane, InputId::HostMic, impulse(64));
+        CHECK(firstNonzero(fresh) == 23); // New plan proves no old history remains.
+        auto peerTail = std::vector<Frame>(32, Frame{0.0f, 0.0f});
+        std::vector<Frame> peerTailOut(32, Frame{0.0f, 0.0f});
+        CHECK(l2.processPlanned(receipt1, InputId::HostMic, 1, 5,
+                                peerTail, peerTailOut));
+        CHECK(firstNonzero(peerTailOut) == 1); // 5 - 4 pending frames.
+        CHECK(peerTailOut[1].l == 0.75f && peerTailOut[1].r == -0.25f);
+    }
+
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "observed_listener_delay_session_tests: ok\n";
     return 0;
