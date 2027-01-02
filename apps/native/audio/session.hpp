@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 #include "backend.hpp"
 #include "programme.hpp"
 #include <atomic>
@@ -53,11 +55,25 @@ struct Status {
     std::uint32_t detail = 0; // Native error code, for diagnostics only.
     // Plan receipt for the current run only. accepted is the serial of the
     // latest pending Matrix submission; applied is the serial whose
-    // Mixer::apply has actually completed on the worker. 0 means none
-    // yet (unknown). Applied may skip intermediate serials when
-    // submissions coalesce. Terminal and start reset both to 0.
+    // Mixer::apply has actually completed on the worker. 0 means unknown:
+    // none yet, no live run to issue one, or the sequence is exhausted.
+    // Applied may skip intermediate serials when submissions coalesce.
+    // Terminal and start reset both to 0. Serials never wrap.
     std::uint64_t planAccepted = 0, planApplied = 0;
 };
+
+// Next receipt serial for a run, or 0 when the run can issue no more.
+// Pure and boundary-testable: the caller holds the session mutex and
+// assigns the return to the issued counter only when it is non-zero.
+// 0 is reserved for "unknown"; at UINT64_MAX the sequence is exhausted
+// for this run (flag set, no wrap to 1) and only a fresh start recovers.
+inline std::uint64_t nextPlanSerial(std::uint64_t issued, bool& exhausted) noexcept {
+    if (exhausted || issued == std::numeric_limits<std::uint64_t>::max()) {
+        exhausted = true;
+        return 0;
+    }
+    return issued + 1;
+}
 
 class Session {
     friend struct Simulation; // Snapshot the probe matrix under its mutex.
@@ -74,11 +90,13 @@ class Session {
     std::mutex mutex;
     Matrix pending{};
     // Plan receipt state, all under mutex. issued is the last serial
-    // handed out this run; pending is the serial of `pending`; applied
-    // is the last serial the worker finished applying. Never copy the
-    // serial separately from the Matrix it describes.
+    // handed out this run (UINT64_MAX once exhausted); pending is the
+    // serial of `pending`; applied is the last serial the worker finished
+    // applying. Exhaustion clears both receipts to unknown (0) and no
+    // later submission in this run may reissue, backfill or wrap.
+    // Never copy the serial separately from the Matrix it describes.
     std::uint64_t issuedPlanSerial = 0, pendingPlanSerial = 0, appliedPlanSerial = 0;
-    std::uint64_t issuePlanSerial() noexcept; // Caller holds mutex.
+    bool planSerialExhausted = false;
     std::array<std::unique_ptr<SyncBank>,maxOutputs> syncStorage;
     InputBranches branchStorage;
     void prepareStorage(const Matrix&);
