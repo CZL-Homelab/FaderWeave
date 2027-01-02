@@ -1095,6 +1095,286 @@ void plannedStagedMultiOutputPlayback() {
     check(!mixer->readMeters().resyncs, "staged playback no resync");
 }
 
+// Multi-output staged projection on a synthetic graph with distinct delays
+// (23/5 frames, not the earlier 37/11 fixture) into the real Mixer. At a
+// block boundary another listener lane deletes a processing branch from its
+// approved graph and projects its new zero edge, the guest-return structure
+// loses an unrelated send, and the target lane first rejects a dangling-edge
+// plan (invalidating its old receipt) then installs a deleted-branch graph
+// that replaces one target delay with a legal zero edge. The original guest
+// return send and its queued pulse must stay continuous across the apply,
+// while the replaced lane/output pulses land at the new exact frames.
+void plannedStagedTopologyChangeIsolation() {
+    using LA = LatencyAlignment;
+    using InputId = listener_provenance::InputId;
+    using Binding = ListenerDelaySession::EdgeSourceBinding;
+    using Scope = synthetic_rnd::SyntheticListenerLaneScope;
+    const auto nd = [](unsigned id, LA::NodeClass kind, unsigned proc = 0) {
+        return LA::Node{id, kind, LA::Clock{48000, 1}, proc, 0, false};
+    };
+    const auto joinPlan = [&](unsigned join, unsigned proc) {
+        return LA::compute(
+            {nd(1, LA::NodeClass::passthrough),
+             nd(2, LA::NodeClass::processing, proc),
+             nd(join, LA::NodeClass::passthrough)},
+            {{1, join}, {2, join}});
+    };
+    const auto joinBindings = [&](unsigned join) {
+        return std::vector<Binding>{
+            {1, join, InputId::HostMic}, {2, join, InputId::HostMic}};
+    };
+    constexpr unsigned lane0Frames = 23;
+    constexpr unsigned lane2Frames = 5;
+    constexpr unsigned peerFrames = 9;
+    const auto plan0 = LA::compute(
+        {nd(1, LA::NodeClass::passthrough), nd(2, LA::NodeClass::processing, lane0Frames),
+         nd(3, LA::NodeClass::passthrough), nd(4, LA::NodeClass::processing, lane2Frames),
+         nd(5, LA::NodeClass::passthrough)},
+        {{1, 3}, {2, 3}, {1, 5}, {4, 5}});
+    const std::vector<Binding> bindings0{
+        {1, 3, InputId::HostMic}, {2, 3, InputId::HostMic},
+        {1, 5, InputId::HostMic}, {4, 5, InputId::HostMic}};
+    auto planPeer = joinPlan(3, peerFrames);
+    const auto bindingsPeer = joinBindings(3);
+    check(plan0.ok() && planPeer.ok(), "topology staged initial plans");
+    unsigned frames = 0;
+    check(plan0.compensationFor(1, 3, frames) == LA::Plan::Lookup::legal &&
+          frames == lane0Frames &&
+          plan0.compensationFor(1, 5, frames) == LA::Plan::Lookup::legal &&
+          frames == lane2Frames,
+          "topology staged initial delays");
+
+    Matrix mix;
+    mix.inputs = 5;
+    mix.outputs = 4;
+    mix.sends[0][0] = {1, 1}; // Host pulse -> target output 0 (23 frames).
+    mix.sends[0][1] = {1, 1}; // Host pulse -> peer output 1 (9 frames).
+    mix.sends[0][2] = {1, 1}; // Host pulse -> target output 2 (5 frames).
+    mix.sends[2][3] = {0.5f, 0.5f}; // Unused guest-return branch, later deleted.
+    mix.sends[3][3] = {1, 1};       // Independent guest return -> output 3.
+
+    ObservedListenerDelaySession session;
+    Scope target(1, session, 0), peer(2, session, 1);
+    check(target.beginClock() && peer.beginClock(), "topology staged clocks");
+    check(target.configureApproved(1, mix, plan0, bindings0),
+          "topology staged target plan");
+    check(peer.configureApproved(1, mix, planPeer, bindingsPeer),
+          "topology staged peer plan");
+    const auto targetReceipt = target.planReceipt();
+    const auto peerReceipt = peer.planReceipt();
+    check(targetReceipt.valid() && peerReceipt.valid(), "topology staged receipts");
+
+    auto bank0 = std::make_unique<SyncBank>();
+    auto bank2 = std::make_unique<SyncBank>();
+    auto bankPeer = std::make_unique<SyncBank>();
+    const Scope::NativeAlignmentTarget targets[]{
+        {0, 1, 3, bank0.get()}, {2, 1, 5, bank2.get()}};
+    check(target.projectNativeAlignments(mix, targetReceipt, targets) &&
+          mix.alignment[0].frames == lane0Frames &&
+          mix.alignment[0].storage == bank0.get() &&
+          mix.alignment[0].reset &&
+          mix.alignment[2].frames == lane2Frames &&
+          mix.alignment[2].storage == bank2.get() &&
+          mix.alignment[2].reset &&
+          !mix.alignment[3].reset,
+          "topology staged target projection");
+    check(peer.projectNativeAlignment(mix, peerReceipt, 1, 1, 3, bankPeer.get()) &&
+          mix.alignment[1].frames == peerFrames &&
+          mix.alignment[1].storage == bankPeer.get() &&
+          mix.alignment[1].reset,
+          "topology staged peer projection");
+
+    auto mixer = std::make_unique<Mixer>();
+    mixer->apply(mix);
+    for (auto& alignment : mix.alignment) alignment.reset = false;
+
+    constexpr unsigned lookahead = 2 * period;
+    std::vector<unsigned> schedule{480, 480, 480};
+    const unsigned pattern[]{17, 127, 1, 233, 480, 61, 311, 7, 180, 43, 2, 480};
+    unsigned total = 3 * period;
+    while (total < 6500) {
+        const unsigned size = pattern[(schedule.size() - 3) %
+                                      (sizeof(pattern) / sizeof(pattern[0]))];
+        schedule.push_back(size);
+        total += size;
+    }
+    unsigned changeFrame = 0;
+    {
+        unsigned base = 0;
+        for (const unsigned size : schedule) {
+            const unsigned next = base + size;
+            if (next >= 3000) {
+                changeFrame = next;
+                break;
+            }
+            base = next;
+        }
+    }
+    const unsigned host0 = 4 * period + 17;
+    const unsigned host1 = changeFrame + period + 37;
+    const unsigned guestPending = changeFrame - 200;
+    const unsigned guestFresh = changeFrame + period + 131;
+    const unsigned host0Out0 = host0 + lookahead + lane0Frames;
+    const unsigned host0Out1 = host0 + lookahead + peerFrames;
+    const unsigned host0Out2 = host0 + lookahead + lane2Frames;
+    const unsigned host1Out0 = host1 + lookahead + lane0Frames;
+    const unsigned host1Out1 = host1 + lookahead;
+    const unsigned host1Out2 = host1 + lookahead;
+    const unsigned guestPendingOut = guestPending + lookahead;
+    const unsigned guestFreshOut = guestFresh + lookahead;
+    check(changeFrame > host0Out0 && host0Out0 > host0 &&
+          host1 > changeFrame &&
+          guestPending > 3 * period && guestPending < changeFrame &&
+          guestPendingOut > changeFrame &&
+          total > guestFreshOut + period && total > host1Out0 + period,
+          "topology staged schedule bounds");
+
+    const auto hostInput = [&](unsigned n) -> Frame {
+        return n == host0 || n == host1 ? Frame{0.25f, -0.125f} : Frame{};
+    };
+    const auto guestInput = [&](unsigned n) -> Frame {
+        return n == guestPending || n == guestFresh ? Frame{-0.5f, 0.75f} : Frame{};
+    };
+    const auto expected = [&](unsigned output, unsigned pos) -> Frame {
+        if (output == 0) {
+            if (pos == host0Out0 || pos == host1Out0)
+                return {0.25f, -0.125f};
+            return {};
+        }
+        if (output == 1) {
+            if (pos == host0Out1 || pos == host1Out1)
+                return {0.25f, -0.125f};
+            return {};
+        }
+        if (output == 2) {
+            if (pos == host0Out2 || pos == host1Out2)
+                return {0.25f, -0.125f};
+            return {};
+        }
+        if (output == 3) {
+            if (pos == guestPendingOut || pos == guestFreshOut)
+                return {-0.5f, 0.75f};
+        }
+        return {};
+    };
+
+    const auto trimmedPeer = LA::compute(
+        {nd(1, LA::NodeClass::passthrough), nd(2, LA::NodeClass::processing, peerFrames),
+         nd(3, LA::NodeClass::passthrough)},
+        {{1, 3}});
+    const std::vector<Binding> trimmedPeerBindings{{1, 3, InputId::HostMic}};
+    const auto trimmedTarget = LA::compute(
+        {nd(1, LA::NodeClass::passthrough), nd(2, LA::NodeClass::processing, lane0Frames),
+         nd(3, LA::NodeClass::passthrough), nd(4, LA::NodeClass::processing, lane2Frames),
+         nd(5, LA::NodeClass::passthrough)},
+        {{1, 3}, {2, 3}, {1, 5}});
+    const std::vector<Binding> trimmedTargetBindings{
+        {1, 3, InputId::HostMic}, {2, 3, InputId::HostMic},
+        {1, 5, InputId::HostMic}};
+    const auto dangling = LA::compute(
+        {nd(1, LA::NodeClass::passthrough), nd(2, LA::NodeClass::processing, 11)},
+        {{1, 9}});
+    check(trimmedPeer.ok() && trimmedTarget.ok() && dangling.problem() ==
+          LA::Problem::danglingEdge, "topology staged replacement fixtures");
+    check(trimmedTarget.compensationFor(1, 5, frames) == LA::Plan::Lookup::legal &&
+          frames == 0, "topology staged deleted branch becomes zero");
+
+    unsigned base = 0;
+    bool changed = false;
+    for (const unsigned size : schedule) {
+        std::vector<Frame> in0(size), in3(size);
+        for (unsigned k = 0; k < size; ++k) {
+            const unsigned n = base + k;
+            in0[k] = hostInput(n);
+            in3[k] = guestInput(n);
+        }
+        mixer->capture(0, in0);
+        mixer->capture(3, in3);
+        std::array<std::vector<Frame>, 4> outputs{
+            std::vector<Frame>(size), std::vector<Frame>(size),
+            std::vector<Frame>(size), std::vector<Frame>(size)};
+        for (unsigned output = 0; output < 4; ++output)
+            mixer->render(output, outputs[output]);
+        for (unsigned k = 0; k < size; ++k) {
+            const unsigned pos = base + k;
+            for (unsigned output = 0; output < 4; ++output) {
+                const Frame want = expected(output, pos);
+                check(outputs[output][k].l == want.l &&
+                      outputs[output][k].r == want.r,
+                      "topology staged exact pulse frame");
+            }
+        }
+        base += size;
+        if (base == changeFrame && !changed) {
+            // Another lane deletes a processing branch: new receipt, new zero
+            // edge on output 1; unrelated guest-return send is deleted.
+            check(peer.configureApproved(2, mix, trimmedPeer,
+                                         trimmedPeerBindings),
+                  "topology staged peer trimmed graph");
+            const auto peerReceiptB = peer.planReceipt();
+            check(peerReceiptB.valid() && peerReceiptB != peerReceipt &&
+                  peer.projectNativeAlignment(mix, peerReceiptB, 1, 1, 3,
+                                              nullptr) &&
+                  mix.alignment[1].frames == 0 &&
+                  mix.alignment[1].storage == nullptr &&
+                  mix.alignment[1].reset,
+                  "topology staged peer trimmed projection");
+            mix.sends[2][3] = {};
+            const auto beforeFailure = mix;
+
+            // Failed target plan consumes version 2 and invalidates the old
+            // receipt; the current native matrix (peer update + guest send
+            // change) stays authoritative.
+            check(!target.configureApproved(2, mix, dangling, bindings0),
+                  "topology staged failed plan rejected");
+            const auto targetReceiptB = target.planReceipt();
+            check(!targetReceiptB.valid() && targetReceipt.valid() &&
+                  session.highestControlVersion(0) == 2,
+                  "topology staged failed plan consumed version");
+            check(!target.projectNativeAlignments(mix, targetReceipt, targets),
+                  "topology staged old receipt refused");
+            for (unsigned i = 0; i < maxOutputs; ++i)
+                check(mix.alignment[i].frames == beforeFailure.alignment[i].frames &&
+                      mix.alignment[i].storage == beforeFailure.alignment[i].storage &&
+                      mix.alignment[i].reset == beforeFailure.alignment[i].reset,
+                      "topology staged failure kept current matrix");
+
+            // Valid replacement deletes edge 4->5; old receipt remains
+            // refused, fresh staged targets replace output 2 with legal zero.
+            check(target.configureApproved(3, mix, trimmedTarget,
+                                           trimmedTargetBindings),
+                  "topology staged target trimmed graph");
+            const auto targetReceiptC = target.planReceipt();
+            check(targetReceiptC.valid() && targetReceiptC != targetReceipt &&
+                  !target.projectNativeAlignments(mix, targetReceipt, targets),
+                  "topology staged old receipt still refused");
+            const Scope::NativeAlignmentTarget fresh[]{
+                {0, 1, 3, bank0.get()}, {2, 1, 5, nullptr}};
+            check(target.projectNativeAlignments(mix, targetReceiptC, fresh) &&
+                  mix.alignment[0].frames == lane0Frames &&
+                  mix.alignment[0].storage == bank0.get() &&
+                  mix.alignment[0].reset &&
+                  mix.alignment[1].frames == 0 &&
+                  mix.alignment[1].storage == nullptr &&
+                  mix.alignment[1].reset &&
+                  mix.alignment[2].frames == 0 &&
+                  mix.alignment[2].storage == nullptr &&
+                  mix.alignment[2].reset &&
+                  mix.alignment[3].frames == 0 &&
+                  mix.alignment[3].storage == nullptr &&
+                  !mix.alignment[3].reset && !mix.sends[2][3].l &&
+                  !mix.sends[2][3].r && mix.sends[3][3].l == 1 &&
+                  mix.sends[3][3].r == 1,
+                  "topology staged replacement commit preserved guest");
+            mixer->apply(mix);
+            for (auto& alignment : mix.alignment) alignment.reset = false;
+            changed = true;
+        }
+    }
+    check(changed && base == total && !mixer->readMeters().resyncs,
+          "topology staged coverage and no resync");
+}
+
 void plannedOutputAlignment() {
     using LA = LatencyAlignment;
     const auto graph = [](unsigned first, unsigned second) {
@@ -1988,6 +2268,7 @@ int main(int argc, char** argv) {
     plannedMergeSplitLimiterIsolation();
     plannedNativeMaxAndChainedScope();
     plannedStagedMultiOutputPlayback();
+    plannedStagedTopologyChangeIsolation();
     approvedPlanFailureKeepsNativeFallback();
     outputAlignment();
     replacementHistory();
