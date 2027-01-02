@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Standalone synthetic tests for fw::sparse_shadow_session::MatrixShadowSession.
+// Device-free, offline, synthetic signals only. Not a production check.
+// Built by the portable native CTest target; can also be compiled
+// directly with:
+//   g++ -std=c++20 -Wall -Wextra -Wpedantic -I apps/native
+//       tests/desktop/sparse_matrix_shadow_session_tests.cpp apps/native/audio/effects.cpp -o shadow_session_tests
+#include "audio/sparse_matrix_shadow_session.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <new>
+#include <optional>
+#include <utility>
+#include <vector>
+
+// Synthetic one-shot allocation failure injection, following the
+// multitrack tests' pattern: no production hook is added. The test
+// replaces global operator new and throws std::bad_alloc once for an
+// allocation size in the armed inclusive range. A range or lower
+// bound lets a large allocation match even when an STL implementation
+// adds alignment or growth overhead, while still excluding every
+// smaller allocation; each test asserts that the fault actually fired
+// on the intended allocation. The guard disarms on scope exit, before
+// any check or teardown allocation.
+namespace {
+struct AllocationFailure {
+    std::size_t minBytes = 0;
+    std::size_t maxBytes = 0;
+    int remaining = 0;
+    bool hit = false;
+    std::size_t hitBytes = 0;
+};
+AllocationFailure g_allocationFailure;
+} // namespace
+
+void* operator new(std::size_t size) {
+    if (g_allocationFailure.remaining > 0 &&
+        size >= g_allocationFailure.minBytes && size <= g_allocationFailure.maxBytes) {
+        --g_allocationFailure.remaining;
+        g_allocationFailure.hit = true;
+        g_allocationFailure.hitBytes = size;
+        throw std::bad_alloc();
+    }
+    if (void* const block = std::malloc(size == 0 ? 1 : size)) return block;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* block) noexcept { std::free(block); }
+void operator delete(void* block, std::size_t) noexcept { std::free(block); }
+void operator delete[](void* block) noexcept { std::free(block); }
+void operator delete[](void* block, std::size_t) noexcept { std::free(block); }
+
+namespace {
+class ThrowOnAllocation {
+public:
+    explicit ThrowOnAllocation(std::size_t bytes) : ThrowOnAllocation(bytes, bytes) {}
+    ThrowOnAllocation(std::size_t minBytes, std::size_t maxBytes) {
+        g_allocationFailure = AllocationFailure{minBytes, maxBytes, 1, false, 0};
+    }
+    ~ThrowOnAllocation() { g_allocationFailure = AllocationFailure{}; }
+    bool fired() const noexcept { return g_allocationFailure.hit; }
+    std::size_t firedBytes() const noexcept { return g_allocationFailure.hitBytes; }
+    ThrowOnAllocation(const ThrowOnAllocation&) = delete;
+    ThrowOnAllocation& operator=(const ThrowOnAllocation&) = delete;
+};
+
+using namespace fw;
+using namespace fw::sparse_exec;
+using namespace fw::sparse_gate;
+using namespace fw::sparse_publish;
+using namespace fw::sparse_shadow;
+using namespace fw::sparse_shadow_session;
+
+void check(bool ok, const char* message) {
+    if (!ok) { std::cerr << "Failed: " << message << '\n'; std::exit(1); }
+}
+bool approx(double a, double b, double tol = 1e-6) { return std::fabs(a - b) <= tol; }
+
+Matrix baseMatrix(unsigned inputs, unsigned outputs) {
+    Matrix m;
+    m.inputs = inputs;
+    m.outputs = outputs;
+    return m;
+}
+void setSend(Matrix& m, unsigned i, unsigned j, float gain) { m.sends[i][j] = {gain, gain}; }
+
+ExternalRosterIdentity identityFor(std::uint32_t in0, std::uint32_t in1,
+                                   std::uint32_t out0, std::uint32_t out1) {
+    ExternalRosterIdentity id;
+    id.inputIds = {in0, in1, 0, 0, 0, 0, 0, 0};
+    id.outputIds = {out0, out1, 0, 0, 0, 0, 0, 0};
+    return id;
+}
+ShadowRequest requestFor(const Matrix& m, const ExternalRosterIdentity& identity,
+                         bool stopped = false) {
+    ShadowRequest request;
+    request.matrix = &m;
+    request.stopped = stopped;
+    request.externalIdentity = identity;
+    return request;
+}
+ShadowRequest unmappedRequest(const Matrix& m, bool stopped = false) {
+    ShadowRequest request;
+    request.matrix = &m;
+    request.stopped = stopped;
+    return request;
+}
+
+struct SpySink final : BlockSink {
+    int calls = 0;
+    std::vector<std::vector<std::vector<Frame>>> history;
+    bool publish(std::span<const ChannelBlock> outputs) noexcept override {
+        ++calls;
+        std::vector<std::vector<Frame>> copy;
+        for (const ChannelBlock& b : outputs) copy.emplace_back(b.frames.begin(), b.frames.end());
+        history.push_back(std::move(copy));
+        return true;
+    }
+};
+struct Inputs {
+    std::vector<std::unique_ptr<std::vector<Frame>>> store;
+    std::vector<ConstChannelBlock> blocks;
+};
+Inputs makeInputs(const std::vector<std::uint32_t>& ids, const std::vector<Frame>& constants,
+                  std::size_t frames) {
+    Inputs in;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        in.store.push_back(std::make_unique<std::vector<Frame>>(frames, constants[i]));
+        in.blocks.push_back(ConstChannelBlock{ids[i], *in.store.back()});
+    }
+    return in;
+}
+void checkFrame(Frame got, Frame want, const char* message) {
+    check(approx(got.l, want.l) && approx(got.r, want.r), message);
+}
+// Dense reference for the 2x2 fixture: sends (0,0)=1, (0,1)=0.5, (1,1)=2.
+void checkDenseBlock(const SpySink& sink, std::size_t call, Frame in0, Frame in1, const char* message) {
+    check(sink.history.size() > call, message);
+    check(sink.history[call].size() == 2, message);
+    checkFrame(sink.history[call][0][0], in0, message);
+    checkFrame(sink.history[call][1][0],
+               {0.5f * in0.l + 2.0f * in1.l, 0.5f * in0.r + 2.0f * in1.r}, message);
+}
+void checkNoSnapshot(const MatrixShadowSession& session, const char* message) {
+    check(!session.bound() && !session.authorized() && session.currentSnapshot() == nullptr &&
+          !session.localInputIdFor(1001) && !session.localOutputIdFor(2001) &&
+          !session.externalInputIdFor(1) && !session.externalOutputIdFor(3), message);
+}
+void checkUnboundRender(MatrixShadowSession& session, SpySink& sink, const char* message) {
+    const int callsBefore = sink.calls;
+    Inputs inputs = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(inputs.blocks, sink).status == PublishStatus::unbound &&
+          sink.calls == callsBefore, message);
+}
+Matrix denseFixture() {
+    Matrix m = baseMatrix(2, 2);
+    setSend(m, 0, 0, 1.0f);
+    setSend(m, 0, 1, 0.5f);
+    setSend(m, 1, 1, 2.0f);
+    return m;
+}
+
+void unboundRenderPublishesNothing() {
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.highestControlVersion() == 0, "fresh session has no high-water mark");
+    checkNoSnapshot(session, "fresh session has no snapshot");
+    checkUnboundRender(session, sink, "unbound render publishes nothing");
+}
+
+void bindsAndPublishesDenseReference() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    SessionBindResult r = session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4);
+    check(r.ok && r.error == SessionError::none && r.controlVersion == 1 &&
+          r.highestControlVersion == 1 && session.bound() && session.authorized() &&
+          session.frames() == 4 && session.highestControlVersion() == 1, "explicit-roster bind v1");
+    check(session.currentSnapshot() != nullptr && session.currentSnapshot()->hasExternalIdentity,
+          "current snapshot carries the explicit roster");
+    check(session.localInputIdFor(1001) == std::optional<std::uint32_t>{1} &&
+          session.localInputIdFor(1002) == std::optional<std::uint32_t>{2} &&
+          session.localOutputIdFor(2001) == std::optional<std::uint32_t>{3} &&
+          session.externalOutputIdFor(4) == std::optional<std::uint32_t>{2002},
+          "lookups resolve against the bound snapshot");
+    check(session.inputIds().size() == 2 && session.inputIds()[0] == 1 &&
+          session.outputIds().size() == 2 && session.outputIds()[1] == 4, "publisher roster is local ids");
+    const Frame in0{0.25f, -0.5f}, in1{0.75f, 0.125f};
+    Inputs inputs = makeInputs({*session.localInputIdFor(1001), *session.localInputIdFor(1002)},
+                               {in0, in1}, 4);
+    check(session.render(inputs.blocks, sink).published() && sink.calls == 1, "bound render publishes once");
+    checkDenseBlock(sink, 0, in0, in1, "published block matches dense reference");
+}
+
+void reshuffleRebindsUnderNewLocalIds() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind before reshuffle");
+    // Reorder: external ids 1001/1002 swap slots. Local ids follow slots,
+    // so 1001 moves from local 1 to local 2. Only a new-version bind with
+    // a fresh explicit mapping may rebind; the old mapping must not apply.
+    SessionBindResult r = session.bind(requestFor(m, identityFor(1002, 1001, 2001, 2002)), 2, 4);
+    check(r.ok && session.highestControlVersion() == 2, "reshuffled bind v2");
+    check(session.localInputIdFor(1001) == std::optional<std::uint32_t>{2} &&
+          session.localInputIdFor(1002) == std::optional<std::uint32_t>{1},
+          "reshuffle remaps external ids to new local ids");
+    const Frame slot0{0.25f, -0.5f}, slot1{0.75f, 0.125f}; // By slot, not by external id.
+    Inputs inputs = makeInputs({*session.localInputIdFor(1002), *session.localInputIdFor(1001)},
+                               {slot0, slot1}, 4);
+    check(session.render(inputs.blocks, sink).published(), "reshuffled render publishes");
+    checkDenseBlock(sink, 0, slot0, slot1, "reshuffled block follows slots via new mapping");
+}
+
+void missingExternalIdentityFailsClosed() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind v1 with roster");
+    Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(good.blocks, sink).published(), "v1 publishes before missing-roster attempt");
+    // The unmapped request would convert fine on its own; the session
+    // must refuse it and fail closed instead of falling back to local ids.
+    SessionBindResult r = session.bind(unmappedRequest(m), 2, 4);
+    check(!r.ok && r.error == SessionError::missing_external_identity &&
+          r.shadowError == ShadowError::none && session.highestControlVersion() == 2,
+          "missing explicit roster rejected and consumes v2");
+    checkNoSnapshot(session, "missing roster drops binding and snapshot");
+    checkUnboundRender(session, sink, "render after missing roster publishes nothing");
+    // Same version cannot be retried even with a roster now supplied.
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).error ==
+              SessionError::stale_control,
+          "consumed v2 is stale for the corrected request");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "recovery bind v3");
+    check(session.render(good.blocks, sink).published(), "recovered bind publishes again");
+}
+
+void conversionFailureFailsClosedAndConsumesVersion() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind v1");
+    Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(good.blocks, sink).published(), "v1 publishes");
+
+    Matrix bad = m;
+    bad.sends[0][0] = {1.0f, 0.5f}; // Asymmetric: convertShadow rejects it.
+    SessionBindResult r = session.bind(requestFor(bad, identityFor(1001, 1002, 2001, 2002)), 2, 4);
+    check(!r.ok && r.error == SessionError::conversion &&
+          r.shadowError == ShadowError::asymmetric && session.highestControlVersion() == 2,
+          "conversion failure reported with shadow error and consumes v2");
+    checkNoSnapshot(session, "conversion failure drops binding and snapshot");
+    checkUnboundRender(session, sink, "render after conversion failure publishes nothing");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).error ==
+              SessionError::stale_control,
+          "failed conversion cannot be retried at v2");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "recovery bind v3");
+    check(session.render(good.blocks, sink).published(), "recovered bind publishes again");
+
+    // A duplicate external id is a conversion failure too.
+    ExternalRosterIdentity dup = identityFor(1001, 1001, 2001, 2002);
+    SessionBindResult dupResult = session.bind(requestFor(m, dup), 4, 4);
+    check(!dupResult.ok && dupResult.error == SessionError::conversion &&
+          dupResult.shadowError == ShadowError::externalIdentity, "duplicate roster id rejected by conversion");
+    checkNoSnapshot(session, "duplicate roster drops binding and snapshot");
+    checkUnboundRender(session, sink, "render after duplicate roster publishes nothing");
+}
+
+void staleAndDuplicateCommandsFailClosed() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind v1");
+    // Duplicate version with an asymmetric Matrix: stale must win over
+    // conversion, proving the high-water check runs before any work
+    // and the old command cannot smuggle a new plan in.
+    Matrix bad = m;
+    bad.sends[0][0] = {1.0f, 0.5f};
+    SessionBindResult dup = session.bind(requestFor(bad, identityFor(3001, 1002, 2001, 2002)), 1, 4);
+    check(!dup.ok && dup.error == SessionError::stale_control &&
+          dup.shadowError == ShadowError::none && session.highestControlVersion() == 1,
+          "duplicate version fails closed without converting");
+    checkNoSnapshot(session, "stale command drops binding and snapshot");
+    checkUnboundRender(session, sink, "render after stale command publishes nothing");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 0, 4).error ==
+              SessionError::stale_control,
+          "lower version is stale too");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).ok, "new version re-authorises");
+    Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(good.blocks, sink).published(), "re-authorised bind publishes again");
+}
+
+void unknownSourceChangesNothing() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind v1");
+    Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(good.blocks, sink).published(), "v1 publishes");
+    SessionBindResult r = session.bind(requestFor(m, identityFor(3001, 1002, 2001, 2002)), 99, 4,
+                                       static_cast<ControlSource>(99));
+    check(!r.ok && r.error == SessionError::unknown_source &&
+          session.highestControlVersion() == 1 && session.bound(), "unknown source neither consumes nor unbinds");
+    check(session.localInputIdFor(1001) == std::optional<std::uint32_t>{1}, "snapshot untouched by unknown source");
+    check(session.render(good.blocks, sink).published(), "binding still publishes after unknown source");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).ok, "next trusted version works");
+}
+
+void publisherShapeFailureFailsClosed() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind v1 frames 4");
+    SessionBindResult r = session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 0);
+    check(!r.ok && r.error == SessionError::publisher && r.gateError == GateError::none &&
+          session.highestControlVersion() == 2, "zero-frame bind fails as publisher error and consumes v2");
+    checkNoSnapshot(session, "shape failure drops binding and snapshot");
+    checkUnboundRender(session, sink, "render after shape failure publishes nothing");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).error ==
+              SessionError::stale_control,
+          "shape failure cannot be retried at v2");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "recovery bind v3 frames 4");
+    Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(good.blocks, sink).published(), "recovered bind publishes again");
+}
+
+void stoppedRebindPublishesSilence() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind running v1");
+    Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(good.blocks, sink).published(), "running bind publishes");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002), true), 2, 4).ok, "bind stopped v2");
+    check(session.render(good.blocks, sink).published() && sink.history.back().size() == 2 &&
+          sink.history.back()[0][0].l == 0.0f && sink.history.back()[1][0].r == 0.0f,
+          "stopped rebind publishes silence, not a rejection");
+}
+
+void explicitUnbindDropsSnapshotWithoutConsuming() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "bind v1");
+    session.unbind();
+    check(session.highestControlVersion() == 1, "explicit unbind does not move the high-water mark");
+    checkNoSnapshot(session, "explicit unbind drops binding and snapshot");
+    checkUnboundRender(session, sink, "render after explicit unbind publishes nothing");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).ok, "bind v2 after unbind");
+}
+
+void conversionAllocationFailureFailsClosed() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "alloc: bind v1");
+    Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(good.blocks, sink).published(), "alloc: v1 publishes before conversion fault");
+
+    // convertShadow's first allocation is requests.reserve(inputs *
+    // outputs): 4 SendRequests. Faulting exactly that size must not
+    // let bad_alloc escape bind(), must consume v2, and must drop the
+    // old snapshot and publisher binding.
+    SessionBindResult r;
+    bool threw = false;
+    bool faultHit = false;
+    std::size_t faultBytes = 0;
+    try {
+        ThrowOnAllocation fault(4 * sizeof(SendRequest));
+        r = session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4);
+        faultHit = fault.fired();
+        faultBytes = fault.firedBytes();
+    } catch (...) {
+        threw = true;
+    }
+    check(!threw, "alloc: conversion bad_alloc is contained, not propagated");
+    check(faultHit && faultBytes == 4 * sizeof(SendRequest),
+          "alloc: conversion fault actually hit the reserve allocation");
+    check(!r.ok && r.error == SessionError::allocation &&
+          r.shadowError == ShadowError::none && r.gateError == GateError::none &&
+          session.highestControlVersion() == 2,
+          "alloc: conversion allocation failure is a structured error and consumes v2");
+    checkNoSnapshot(session, "alloc: conversion allocation failure drops binding and snapshot");
+    checkUnboundRender(session, sink, "alloc: render after conversion allocation failure publishes nothing");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).error ==
+              SessionError::stale_control,
+          "alloc: consumed v2 is stale for the corrected request");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "alloc: recovery bind v3");
+    check(session.render(good.blocks, sink).published(), "alloc: recovered bind publishes again");
+}
+
+void publisherAllocationFailureFailsClosed() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "alloc: bind v1 frames 4");
+    Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(good.blocks, sink).published(), "alloc: v1 publishes before publisher fault");
+
+    // A 8192-frame rebind grows the publisher scratch to
+    // 2 outputs * 8192 frames * sizeof(Frame) bytes (128 KiB). That is
+    // far above every earlier allocation convertShadow and the gate
+    // make for the 2x2 denseFixture plan (measured locally: max 480
+    // bytes), so matching any allocation at or above the requested
+    // scratch bytes faults only BlockPublisher::bind()'s adoptShape,
+    // after the gate has already accepted the new plan, even if the
+    // STL allocator requests alignment or growth overhead beyond the
+    // exact byte count. The old session let bad_alloc escape there
+    // with the previous binding still reported bound; the fixed one
+    // must fail closed instead. Assert the fault fired so a missed
+    // injection cannot pass as an unarmed successful bind.
+    constexpr std::size_t scratchBytes = 2u * 8192u * sizeof(Frame);
+    SessionBindResult r;
+    bool threw = false;
+    bool faultHit = false;
+    std::size_t faultBytes = 0;
+    try {
+        ThrowOnAllocation fault(scratchBytes, std::numeric_limits<std::size_t>::max());
+        r = session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 8192);
+        faultHit = fault.fired();
+        faultBytes = fault.firedBytes();
+    } catch (...) {
+        threw = true;
+    }
+    check(!threw, "alloc: publisher bad_alloc is contained, not propagated");
+    check(faultHit && faultBytes >= scratchBytes,
+          "alloc: publisher fault actually hit the large publisher scratch allocation");
+    check(!r.ok && r.error == SessionError::allocation &&
+          r.shadowError == ShadowError::none && r.gateError == GateError::none &&
+          session.highestControlVersion() == 2,
+          "alloc: publisher allocation failure is a structured error and consumes v2");
+    checkNoSnapshot(session, "alloc: publisher allocation failure drops binding and snapshot");
+    checkUnboundRender(session, sink, "alloc: render after publisher allocation failure publishes nothing");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).error ==
+              SessionError::stale_control,
+          "alloc: consumed v2 is stale for the corrected request");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "alloc: recovery bind v3");
+    check(session.render(good.blocks, sink).published(), "alloc: recovered bind publishes again");
+}
+} // namespace
+
+int main() {
+    unboundRenderPublishesNothing();
+    bindsAndPublishesDenseReference();
+    reshuffleRebindsUnderNewLocalIds();
+    missingExternalIdentityFailsClosed();
+    conversionFailureFailsClosedAndConsumesVersion();
+    staleAndDuplicateCommandsFailClosed();
+    unknownSourceChangesNothing();
+    publisherShapeFailureFailsClosed();
+    stoppedRebindPublishesSilence();
+    explicitUnbindDropsSnapshotWithoutConsuming();
+    conversionAllocationFailureFailsClosed();
+    publisherAllocationFailureFailsClosed();
+    std::cout << "sparse_matrix_shadow_session_tests: all checks passed\n";
+    return 0;
+}
