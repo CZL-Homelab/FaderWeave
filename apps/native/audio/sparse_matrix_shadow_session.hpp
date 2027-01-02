@@ -30,7 +30,13 @@
 //       publishable after the very proposal that should have
 //       revoked it -- the gap SessionGate already closes for
 //       install failures, now closed one layer up for conversion
-//       failures.
+//       failures. The same fail-closed rule covers a resource
+//       failure (bad_alloc or any other exception) escaping
+//       either fallible stage, convertShadow() or
+//       BlockPublisher::bind(): bind() contains it, reports the
+//       structured SessionError::allocation, and clears the old
+//       binding and snapshot -- the high-water mark, already
+//       recorded, still consumes the version.
 //     * It keeps the ShadowResult of the current binding only, so
 //       external <-> local lookups resolve against the snapshot
 //       that was actually bound. Any failure drops that snapshot
@@ -92,6 +98,10 @@ enum class SessionError : unsigned {
     missing_external_identity, // Trusted new version without an explicit roster.
     conversion,                // convertShadow() rejected the request.
     publisher,                 // BlockPublisher::bind() rejected the converted state.
+    allocation,                // A fallible stage (convertShadow() or
+                               // BlockPublisher::bind()) threw, e.g.
+                               // std::bad_alloc. High-water mark
+                               // retained; binding and snapshot dropped.
 };
 
 struct SessionBindResult {
@@ -175,10 +185,17 @@ public:
     // with no state change. A stale trusted version fails closed:
     // publisher unbound, snapshot cleared, no conversion. A new
     // trusted version advances the high-water mark first, then any
-    // missing-roster, conversion or publisher failure also fails
-    // closed (unbound, no snapshot) and consumes the version.
-    // Only a fully successful bind stores the new ShadowResult as
-    // the current snapshot.
+    // missing-roster, conversion, publisher or allocation failure
+    // also fails closed (unbound, no snapshot) and consumes the
+    // version. The two fallible stages (convertShadow() and
+    // BlockPublisher::bind()) are each guarded: an exception such
+    // as std::bad_alloc is caught, the previous binding and
+    // snapshot are cleared via failClosed(), and the structured
+    // allocation error is returned instead of propagating -- so
+    // the old snapshot can never be published after a proposal
+    // that should have revoked it, even when the high-water mark
+    // has already moved. Only a fully successful bind stores the
+    // new ShadowResult as the current snapshot.
     SessionBindResult bind(const fw::sparse_shadow::ShadowRequest& request,
                            std::uint64_t controlVersion,
                            std::size_t frames,
@@ -209,22 +226,53 @@ public:
                                      fw::sparse_gate::GateError::none,
                                      controlVersion, highestControlVersion_};
         }
-        fw::sparse_shadow::ShadowResult converted = fw::sparse_shadow::convertShadow(request);
+        // Stage 1 -- conversion. convertShadow() allocates (the
+        // send-request vector, admission storage); a bad_alloc
+        // there must not escape with the old binding still in
+        // force. Contain it, fail closed, and report the
+        // structured allocation error; the high-water mark above
+        // has already consumed this version.
+        fw::sparse_shadow::ShadowResult converted;
+        try {
+            converted = fw::sparse_shadow::convertShadow(request);
+        } catch (...) {
+            failClosed();
+            return SessionBindResult{false, SessionError::allocation,
+                                     fw::sparse_shadow::ShadowError::none,
+                                     fw::sparse_gate::GateError::none,
+                                     controlVersion, highestControlVersion_};
+        }
         if (!converted.ok) {
             failClosed();
             return SessionBindResult{false, SessionError::conversion, converted.error,
                                      fw::sparse_gate::GateError::none,
                                      controlVersion, highestControlVersion_};
         }
-        fw::sparse_publish::BindResult bound = publisher_.bind(converted.state, controlVersion,
-                                                                frames, source);
-        if (!bound.ok) {
-            current_.reset(); // Publisher already unbound itself.
-            return SessionBindResult{false, SessionError::publisher,
-                                     fw::sparse_shadow::ShadowError::none, bound.error,
+        // Stage 2 -- publisher bind and snapshot commit.
+        // BlockPublisher::bind() allocates in extractRoster() and
+        // adoptShape() (the latter after the gate has accepted the
+        // new plan, leaving the publisher mid-shape-change), so a
+        // bad_alloc there must be contained the same way: unbind
+        // and clear the snapshot before reporting, never leave the
+        // previous binding publishable. The commit is inside the
+        // guard for the same reason.
+        fw::sparse_publish::BindResult bound;
+        try {
+            bound = publisher_.bind(converted.state, controlVersion, frames, source);
+            if (!bound.ok) {
+                current_.reset(); // Publisher already unbound itself.
+                return SessionBindResult{false, SessionError::publisher,
+                                         fw::sparse_shadow::ShadowError::none, bound.error,
+                                         controlVersion, highestControlVersion_};
+            }
+            current_ = std::move(converted);
+        } catch (...) {
+            failClosed();
+            return SessionBindResult{false, SessionError::allocation,
+                                     fw::sparse_shadow::ShadowError::none,
+                                     fw::sparse_gate::GateError::none,
                                      controlVersion, highestControlVersion_};
         }
-        current_ = std::move(converted);
         return SessionBindResult{true, SessionError::none,
                                  fw::sparse_shadow::ShadowError::none,
                                  fw::sparse_gate::GateError::none,

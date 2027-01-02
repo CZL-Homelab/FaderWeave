@@ -9,13 +9,52 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <optional>
 #include <utility>
 #include <vector>
 
+// Synthetic one-shot allocation failure injection, following the
+// multitrack tests' pattern: no production hook is added. The test
+// replaces global operator new and throws std::bad_alloc once for a
+// chosen allocation size while armed. The guard disarms on scope
+// exit, before any check or teardown allocation.
 namespace {
+struct AllocationFailure {
+    std::size_t bytes = 0;
+    int remaining = 0;
+};
+AllocationFailure g_allocationFailure;
+} // namespace
+
+void* operator new(std::size_t size) {
+    if (g_allocationFailure.remaining > 0 && size == g_allocationFailure.bytes) {
+        --g_allocationFailure.remaining;
+        throw std::bad_alloc();
+    }
+    if (void* const block = std::malloc(size == 0 ? 1 : size)) return block;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* block) noexcept { std::free(block); }
+void operator delete(void* block, std::size_t) noexcept { std::free(block); }
+void operator delete[](void* block) noexcept { std::free(block); }
+void operator delete[](void* block, std::size_t) noexcept { std::free(block); }
+
+namespace {
+class ThrowOnAllocation {
+public:
+    explicit ThrowOnAllocation(std::size_t bytes) {
+        g_allocationFailure = AllocationFailure{bytes, 1};
+    }
+    ~ThrowOnAllocation() { g_allocationFailure = AllocationFailure{}; }
+    ThrowOnAllocation(const ThrowOnAllocation&) = delete;
+    ThrowOnAllocation& operator=(const ThrowOnAllocation&) = delete;
+};
+
 using namespace fw;
 using namespace fw::sparse_exec;
 using namespace fw::sparse_gate;
@@ -300,6 +339,78 @@ void explicitUnbindDropsSnapshotWithoutConsuming() {
     checkUnboundRender(session, sink, "render after explicit unbind publishes nothing");
     check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).ok, "bind v2 after unbind");
 }
+
+void conversionAllocationFailureFailsClosed() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "alloc: bind v1");
+    Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(good.blocks, sink).published(), "alloc: v1 publishes before conversion fault");
+
+    // convertShadow's first allocation is requests.reserve(inputs *
+    // outputs): 4 SendRequests. Faulting exactly that size must not
+    // let bad_alloc escape bind(), must consume v2, and must drop the
+    // old snapshot and publisher binding.
+    SessionBindResult r;
+    bool threw = false;
+    try {
+        ThrowOnAllocation fault(4 * sizeof(SendRequest));
+        r = session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4);
+    } catch (...) {
+        threw = true;
+    }
+    check(!threw, "alloc: conversion bad_alloc is contained, not propagated");
+    check(!r.ok && r.error == SessionError::allocation &&
+          r.shadowError == ShadowError::none && r.gateError == GateError::none &&
+          session.highestControlVersion() == 2,
+          "alloc: conversion allocation failure is a structured error and consumes v2");
+    checkNoSnapshot(session, "alloc: conversion allocation failure drops binding and snapshot");
+    checkUnboundRender(session, sink, "alloc: render after conversion allocation failure publishes nothing");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).error ==
+              SessionError::stale_control,
+          "alloc: consumed v2 is stale for the corrected request");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "alloc: recovery bind v3");
+    check(session.render(good.blocks, sink).published(), "alloc: recovered bind publishes again");
+}
+
+void publisherAllocationFailureFailsClosed() {
+    Matrix m = denseFixture();
+    MatrixShadowSession session;
+    SpySink sink;
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 1, 4).ok, "alloc: bind v1 frames 4");
+    Inputs good = makeInputs({1, 2}, {Frame{0.25f, -0.5f}, Frame{0.75f, 0.125f}}, 4);
+    check(session.render(good.blocks, sink).published(), "alloc: v1 publishes before publisher fault");
+
+    // A 8192-frame rebind grows the publisher scratch to
+    // 2 outputs * 8192 frames * sizeof(Frame) bytes -- far above any
+    // allocation convertShadow or the gate makes for an 8x8 plan, so
+    // this size faults only BlockPublisher::bind()'s adoptShape,
+    // after the gate has already accepted the new plan. The old
+    // session let bad_alloc escape there with the previous binding
+    // still reported bound; the fixed one must fail closed instead.
+    constexpr std::size_t scratchBytes = 2u * 8192u * sizeof(Frame);
+    SessionBindResult r;
+    bool threw = false;
+    try {
+        ThrowOnAllocation fault(scratchBytes);
+        r = session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 8192);
+    } catch (...) {
+        threw = true;
+    }
+    check(!threw, "alloc: publisher bad_alloc is contained, not propagated");
+    check(!r.ok && r.error == SessionError::allocation &&
+          r.shadowError == ShadowError::none && r.gateError == GateError::none &&
+          session.highestControlVersion() == 2,
+          "alloc: publisher allocation failure is a structured error and consumes v2");
+    checkNoSnapshot(session, "alloc: publisher allocation failure drops binding and snapshot");
+    checkUnboundRender(session, sink, "alloc: render after publisher allocation failure publishes nothing");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 2, 4).error ==
+              SessionError::stale_control,
+          "alloc: consumed v2 is stale for the corrected request");
+    check(session.bind(requestFor(m, identityFor(1001, 1002, 2001, 2002)), 3, 4).ok, "alloc: recovery bind v3");
+    check(session.render(good.blocks, sink).published(), "alloc: recovered bind publishes again");
+}
 } // namespace
 
 int main() {
@@ -313,6 +424,8 @@ int main() {
     publisherShapeFailureFailsClosed();
     stoppedRebindPublishesSilence();
     explicitUnbindDropsSnapshotWithoutConsuming();
+    conversionAllocationFailureFailsClosed();
+    publisherAllocationFailureFailsClosed();
     std::cout << "sparse_matrix_shadow_session_tests: all checks passed\n";
     return 0;
 }
